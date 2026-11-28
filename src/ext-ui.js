@@ -515,6 +515,33 @@ export function projectRows(rows, fields = []) {
  * @param {{dir:string, spec:object, maxBytes?:number}} o `dir` 是扩展目录
  * @returns {{ok:boolean, rows:Array, updatedAt:number, truncated:boolean, reason?:string}}
  */
+/** meta 透传的三道上限：深度 / 每层键数 / 数组长度。 */
+export const META_MAX_DEPTH = 4;
+export const META_MAX_KEYS = 40;
+export const META_MAX_ARRAY = 60;
+
+/**
+ * 把 `ui-data.json` 里的 `meta` 裁成「前端能安全吃下」的形状。
+ *
+ * 标量原样；数组按长度截断、逐项递归；对象按每层键数截断、逐值递归；
+ * 超过 `META_MAX_DEPTH` 的层退化成 `String(v)`（真正的兜底，不是常规路径）。
+ *
+ * 为什么要递归而不是「对象一律 String」：面板是扩展自己写的页面，
+ * `meta.state.history` 这类列表是正常用法，字符串化会让 `Array.isArray`
+ * 为假，页面只能显示「没读出来」（见 `readUiData` 里的注释）。
+ */
+export function plainMeta(v, depth = 0) {
+  if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+  if (depth >= META_MAX_DEPTH) return String(v);
+  if (Array.isArray(v)) return v.slice(0, META_MAX_ARRAY).map((x) => plainMeta(x, depth + 1));
+  if (typeof v === 'object') {
+    return Object.fromEntries(
+      Object.entries(v).slice(0, META_MAX_KEYS).map(([k, x]) => [k, plainMeta(x, depth + 1)]),
+    );
+  }
+  return String(v);
+}
+
 export function readUiData({ dir, spec, maxBytes = MAX_UI_BYTES } = {}) {
   const file = String(spec?.view?.source?.file ?? '');
   if (!file) return { ok: false, rows: [], updatedAt: 0, truncated: false, reason: '没声明数据文件' };
@@ -578,20 +605,19 @@ export function readUiData({ dir, spec, maxBytes = MAX_UI_BYTES } = {}) {
   /**
    * 附带的运行状态（今日刷了几轮、上次错误、推送额度……）。
    *
-   * 只透传一层标量对象，不做递归：页面是扩展自己写的，宿主没必要替它
-   * 做数据整形；但也别把整棵大树原样丢给前端，那等于绕开字段白名单。
+   * **限深、限宽、限长，但不做「对象一律 String」**。以前第三层只要不是标量
+   * 就 `String(v)`，于是扩展往 meta 里放的 `history: [...]` 全变成
+   * `"[object Object],[object Object]…"`、`caps: { like: 15 }` 变成
+   * `"[object Object]"` —— 页面拿到的是字符串，`Array.isArray` 为假、
+   * `caps.like` 是 undefined，表现就是「有动作但历史读不出来」「额度全 0」
+   * （2026-11-29 抖音面板实测，一个根因三个现象）。
+   *
+   * 页面是扩展自己写的，宿主没必要替它做数据整形；但也不能把整棵大树原样
+   * 丢给前端（那等于绕开字段白名单），所以按深度 / 每层键数 / 数组长度裁剪。
+   * 四层足够 `meta.state.history[i].title`：meta → state → history → item → 标量。
    */
   const meta = parsed?.meta && typeof parsed.meta === 'object' && !Array.isArray(parsed.meta)
-    ? Object.fromEntries(Object.entries(parsed.meta).slice(0, 40).map(([k, v]) => {
-      if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return [k, v];
-      if (v && typeof v === 'object' && !Array.isArray(v)) {
-        return [k, Object.fromEntries(Object.entries(v).slice(0, 20).map(([k2, v2]) => [
-          k2,
-          (v2 === null || typeof v2 === 'string' || typeof v2 === 'number' || typeof v2 === 'boolean') ? v2 : String(v2),
-        ]))];
-      }
-      return [k, String(v)];
-    }))
+    ? plainMeta(parsed.meta)
     : null;
   return {
     ok: true,
