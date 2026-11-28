@@ -340,10 +340,14 @@ test('runtimeScan：能列出别的运行时装了什么，@scope 要展开一�
   assert.deepEqual(r[1].packages, []);
 }));
 
-test('runtimeScan：空 / null / 脏数据都不抛', async () => {
+test('runtimeScan：空 / null / 脏数据都不抛', sandbox(async (dir) => {
   const d = await fresh();
   assert.deepEqual(d.runtimeScan(), []);
   assert.deepEqual(d.runtimeScan(null), []);
-  assert.equal(d.runtimeScan([{}])[0].exists, false);
+  // 脏数据必须给一个明确不存在的 dir：空 dir 会被 join('', 'node_modules')
+  // 解析成相对 cwd —— 开发机一旦装了 devDependencies，cwd 里就有 node_modules，
+  // 这条会误判 exists=true（与功能无关，是测试自身的 cwd 依赖）。
+  const dirty = [{ dir: join(dir, 'no-such-runtime') }];
+  assert.equal(d.runtimeScan(dirty)[0].exists, false);
   assert.equal(d.runtimeScan([{}])[0].dir, '');
-});
+}));

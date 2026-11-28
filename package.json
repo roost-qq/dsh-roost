@@ -13,6 +13,7 @@
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.js\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "persona-index": "node scripts/build-persona-index.mjs",
     "persona-index:check": "node scripts/build-persona-index.mjs --check",
     "ext-docs": "node scripts/build-ext-docs.mjs",
@@ -70,5 +71,10 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
   }
 }
