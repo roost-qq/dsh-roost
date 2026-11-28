@@ -3571,3 +3571,26 @@ test('路由：/support/open 的 framework-web 在没装框架时拒绝，并说
     assert.equal(r.json.target, undefined, '失败时不该把拼到一半的地址回传');
   } finally { h.off?.(); }
 });
+
+test('路由：/status 逐块容错 —— 畸形 usage.json 不再让整条接口 500', async () => {
+  // 2026-11-29 真机：另一个插件把 days[日期] 写成记录数组，
+  // usage.summary() 取 b.total['uncached'] 抛 TypeError，
+  // 整个 /status 500，面板只显示「读不到宿主状态」。
+  const h = await bootHost();
+  try {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    writeFileSync(join(h.dir, 'usage.json'), JSON.stringify({
+      version: 2,
+      days: { [day]: [{ at: Date.now(), module: '别的插件', in: 100, out: 10 }] },
+    }), 'utf8');
+
+    const r = await h.call('/status');
+    assert.equal(r.status, 200, '单个子系统抛错不该拖垮整条响应');
+    assert.equal(r.json.ok, true);
+    assert.ok(Array.isArray(r.json.statusErrors), '要让面板看到哪块没读到');
+    assert.equal(r.json.today.uncached, 0, '认不出的数据按 0 算');
+    assert.ok(r.json.roost !== undefined, '其余字段必须照常返回');
+  } finally { h.off?.(); }
+});

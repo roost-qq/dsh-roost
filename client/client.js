@@ -1774,10 +1774,19 @@ window.__ModuleLoader__.load({
       )
 
     /** 一行状态提示：只在真有问题（或真的好）时出现 */
-    function Banner({ st, setupSt }) {
+    function Banner({ st, setupSt, err = '' }) {
       if (!st) return h('div', { className: 'roost-banner bad' },
         h('b', null, '读不到宿主状态。'),
-        h('i', null, '「刷新」再试一次；一直这样说明插件没加载完，重载 DSH。'))
+        /**
+         * 把接口原话带出来（2026-11-29）。
+         *
+         * 以前这里只有一句通用文案，`/status` 返回的 `message`
+         * （真机上是一句 TypeError）在 `setSt()` 那一步被丢掉了 ——
+         * 面板故障排查全凭猜，得顺手翻代码才发现跟面板本身无关。
+         */
+        h('i', null, err
+          ? `接口原话：${err}`
+          : '「刷新」再试一次；一直这样说明插件没加载完，重载 DSH。'))
       const lt = st.lastTurn
       if (!st.listening) {
         return h('div', { className: 'roost-banner bad' },
@@ -1820,6 +1829,18 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'roost-banner bad' },
           h('b', null, '最近一轮失败了。'),
           h('i', null, `${lt.error || '未知错误'} —— 细节看「排障」。`))
+      }
+      /**
+       * 部分子系统没读到（接口 200，但某几块抛错被降级）。
+       *
+       * 不提示的话，用户看到的是「今天 0 次」「队列空闲」这种**长得像正常**
+       * 的假数据，比整页报错更难发现。
+       */
+      if (Array.isArray(st.statusErrors) && st.statusErrors.length) {
+        const list = st.statusErrors
+        return h('div', { className: 'roost-banner warn' },
+          h('b', null, `${list.length} 块状态没读到。`),
+          h('i', null, `${list.slice(0, 3).join('；')}${list.length > 3 ? '…' : ''} —— 这几处显示的是兜底值。`))
       }
       return null
     }
@@ -2123,7 +2144,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function OverviewTab({ st, setupSt, toast, reload, busy, onGo, logs }) {
+    function OverviewTab({ st, setupSt, statusErr = '', toast, reload, busy, onGo, logs }) {
       /** 「重新打开向导」按钮的忙碌态，和外面的 busy（自测）分开 */
       const [wizardBusy, setWizardBusy] = useState(false)
       const reopenWizard = async () => {
@@ -2406,7 +2427,7 @@ window.__ModuleLoader__.load({
       const wizardPending = Boolean(st?.wizard && !st.wizard.completed)
 
       return h('div', null,
-        h(Banner, { st, setupSt }),
+        h(Banner, { st, setupSt, err: statusErr }),
 
         /**
          * 有新版就顶一条横幅（后台查到的，不在这里发请求）。
@@ -27291,6 +27312,13 @@ window.__ModuleLoader__.load({
       }, [tab, logAuto])
 
       const [st, setSt] = useState(null)
+      /**
+       * `/status` 请求级失败时的原话。
+       *
+       * `st` 为空只说明「没拿到」，为什么没拿到全在响应体的 `message` 里：
+       * 以前直接丢成 null，面板就只剩一句「读不到宿主状态」。
+       */
+      const [statusErr, setStatusErr] = useState('')
       const [setupSt, setSetupSt] = useState(null)
       const [config, setConfig] = useState(null)
       /** 配置版本（mtime）：整份保存时带回去，别处改过就 409 而不是覆盖 */
@@ -27365,6 +27393,8 @@ window.__ModuleLoader__.load({
 
       const loadStatus = useCallback(async () => {
         const [a, b] = await Promise.all([get('/status'), get('/setup')])
+        /** 失败原因必须留住，否则面板只剩一句通用文案，排查全靠猜 */
+        setStatusErr(a.ok === false ? String(a.message || `HTTP ${a.httpStatus || '?'}`) : '')
         setSt(a.ok === false ? null : a)
         setSetupSt(b.ok === false ? null : b)
       }, [])
@@ -28166,7 +28196,7 @@ window.__ModuleLoader__.load({
         },
           h(RenderBoundary, { key: 'tab:' + tab },
             h('div', { className: 'roost-body-inner' + (['overview', 'memory', 'people'].includes(tab) ? ' is-data-view' : '') },
-            tab === 'overview' ? h(OverviewTab, { st, setupSt, toast, reload: loadStatus, busy, run, onGo: goTab, logs }) : null,
+            tab === 'overview' ? h(OverviewTab, { st, setupSt, statusErr, toast, reload: loadStatus, busy, run, onGo: goTab, logs }) : null,
           /**
            * 设置总览（2026-11-26）：开关现状 + 三级跳转。
            * 只有「运行」两个总闸在这里可写，其余都在各功能页。

@@ -98,3 +98,62 @@ test('落盘后重新加载还在', () => {
   const again = createUsage({ file });
   assert.equal(again.summary({ days: 1 }).total.uncached, 123);
 });
+
+/* ---------------- 畸形天桶：宁可少一段历史，也不能整页 500 ---------------- */
+
+/** 本地日历天的 `YYYY-MM-DD`（`summary()` 也是按本地日算的） */
+function localDay(ts = Date.now()) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function withRaw(raw) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roost-usage-'));
+  const file = path.join(dir, 'usage.json');
+  fs.writeFileSync(file, JSON.stringify(raw), 'utf8');
+  const warns = [];
+  const u = createUsage({ file, log: (m) => warns.push(m) });
+  return { u, warns, file };
+}
+
+test('天桶是记录数组（别的插件的格式）：跳过该天，summary 不抛', () => {
+  // 2026-11-29 真机：aurabot 把 days[日期] 写成 [{at, module, in, out}]，
+  // summary() 取 b.total['uncached'] 直接 TypeError，/status 整页 500。
+  const day = localDay();
+  const { u, warns } = withRaw({
+    version: 2,
+    days: { [day]: [{ at: Date.now(), module: '刷抖音（后台）', in: 100, out: 10 }] },
+  });
+  const s = u.summary({ days: 1 });
+  assert.equal(s.days.length, 1, '今天这一格仍要出现（图表不能少一根柱子）');
+  assert.equal(s.total.uncached, 0, '不认识的数据按 0 算，不猜口径');
+  assert.equal(s.total.turns, 0);
+  assert.ok(warns.some((m) => m.includes('跳过')), '应留下一条 warn，不能静默丢数据');
+});
+
+test('天桶缺 total：同样跳过，不抛', () => {
+  const day = localDay();
+  const { u } = withRaw({ days: { [day]: { chats: { g1: { uncached: 10 } } } } });
+  assert.equal(u.summary({ days: 1 }).total.uncached, 0);
+});
+
+test('桶里是字符串数字：归一成 number，不能变字符串拼接', () => {
+  const day = localDay();
+  const { u } = withRaw({
+    days: { [day]: { total: { uncached: '100', cacheRead: '0', cacheWrite: '0', output: '5', turns: '1' }, chats: {} } },
+  });
+  const s = u.summary({ days: 1 });
+  assert.equal(typeof s.total.uncached, 'number');
+  assert.equal(s.total.uncached, 100);
+  assert.equal(s.total.output, 5);
+});
+
+test('坏数据被清洗后重新落盘，文件里不再有数组天桶', () => {
+  const day = localDay();
+  const { u, file } = withRaw({ days: { [day]: [{ at: Date.now() }] } });
+  u.record({ chatId: 'g1', usage: u1(10) });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Array.isArray(saved.days[day]), false, '数组会被写回成干净对象');
+  assert.equal(saved.days[day].total.uncached, 10);
+});
