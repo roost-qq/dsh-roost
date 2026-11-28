@@ -11,7 +11,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, utimesSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -203,6 +203,49 @@ export function createActions({ systemTurn }) {
     assert.equal(r.result.message, 'ok:bili:材料');
     assert.equal(calls.length, 1);
     assert.equal(calls[0][2].windowName, '刷B站');
+  } finally {
+    clearInProcessCache(ext.id);
+    cleanup(ext.root);
+  }
+});
+
+/**
+ * 2026-11-29：`loadModule()` 以前用同一个 `file://` URL 再 `import()`，
+ * 而 Node 的 ESM 缓存按 URL 认模块 —— 文件改了、`mtime` 也变了，但拿回来
+ * 的还是上一次那个 module namespace。表现是「面板按钮的逻辑改了没生效，
+ * 只能重启宿主」，而注释里写的是「改完文件不需要重启」。
+ *
+ * 修法是在 URL 上带 `?v=<mtimeMs>`。这条用例守住它：入口一变，
+ * 下一次调用必须拿到新导出的函数。
+ */
+test('改了入口文件：下一次调用拿到新代码（ESM 缓存要按 mtime 破）', async () => {
+  const v1 = `
+export function createActions() {
+  return { async v() { return { ok: true, message: 'v1' }; } };
+}
+`;
+  const v2 = `
+export function createActions() {
+  return { async v() { return { ok: true, message: 'v2' }; } };
+}
+`;
+  const ext = makeExt(v1);
+  try {
+    clearInProcessCache(ext.id);
+    const first = await runInProcessAction({ ...ext, action: 'v' });
+    assert.equal(first.result.message, 'v1');
+
+    const file = join(ext.root, 'main.mjs');
+    writeFileSync(file, v2, 'utf8');
+    /**
+     * 两段源码长度一样，写得太快可能落在同一毫秒里（Windows 上 mtime 精度
+     * 够，但不该靠它）。显式把修改时间往后推，模拟「过一会儿又改了一次」。
+     */
+    const later = new Date(Date.now() + 2000);
+    utimesSync(file, later, later);
+
+    const second = await runInProcessAction({ ...ext, action: 'v' });
+    assert.equal(second.result.message, 'v2', '入口文件改了，下一次点击必须用新代码');
   } finally {
     clearInProcessCache(ext.id);
     cleanup(ext.root);
