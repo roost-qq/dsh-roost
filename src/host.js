@@ -14221,9 +14221,40 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       route('/mood', async (req, res) => {
         /** B4：心情历史跟着状态一起回，面板不用再开一个请求 */
         if (req.method === 'GET') {
-          return send(res, 200, { ok: true, ...mood.get(), history: moodHistory.list(20) });
+          return send(res, 200, {
+            ok: true,
+            ...mood.get(),
+            /**
+             * 自定义情绪项用**列表**覆盖掉 `mood.get()` 里那份纯值对象。
+             *
+             * 面板要的是标签和缺省值，而且只该看到配置里声明过的项
+             * （`mood.json` 里可能还留着已经删掉的旧键）。同名覆盖是为了
+             * 不给前端两套形状——`emotions` 永远是一个数组。
+             */
+            emotions: mood.listEmotions(),
+            history: moodHistory.list(20),
+          });
         }
         const body = await readBody(req);
+        /**
+         * 自定义情绪项：`{ emotion: { key, value } }`。
+         *
+         * 只认配置里声明过的 key——面板还没加进来的键不该能从接口写进
+         * `mood.json`，否则那文件会攒下一堆没人认识的字段。
+         */
+        const emo = body?.emotion;
+        if (emo && typeof emo === 'object') {
+          const r = mood.setEmotion(String(emo.key ?? ''), Number(emo.value));
+          if (!r.applied) {
+            return send(res, 400, {
+              ok: false,
+              message: r.why || '没这个情绪项',
+              ...mood.get(),
+              emotions: mood.listEmotions(),
+            });
+          }
+          return send(res, 200, { ok: true, applied: true, ...mood.get(), emotions: mood.listEmotions() });
+        }
         const raw = body?.feedback;
         if (raw == null) return send(res, 400, { ok: false, message: '缺 feedback' });
         const r = mood.feedback(String(raw));

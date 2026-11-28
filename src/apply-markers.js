@@ -154,14 +154,14 @@ export function createMarkerApplier({ memory, journal, self, closing, mood, alia
        * 按逗号切的后果：`reason=被凶了，有点难受` 被切成两段，
        * 第二段没有 key 而 reason 已经有值 → 直接丢掉，原因只剩「被凶了」。
        */
-      const kv = parseMoodMark(v);
+      /**
+       * 自定义情绪项也要能写：`<<mood: 烦躁=0.8>>`。键表由配置提供，
+       * 没声明的键不会被当成情绪项（否则 `reason=她说 a=b` 会被拆断）。
+       */
+      const kv = parseMoodMark(v, mood.emotionKeys?.() ?? []);
       if (Object.keys(kv).length) {
-        mood.set({
-          valence: kv.valence,
-          energy: kv.energy,
-          sociability: kv.sociability,
-          reason: kv.reason,
-        });
+        /** 整包交给 `mood.set`：它自己按配置筛自定义键，未知键一律忽略 */
+        mood.set(kv);
         touched = '情绪变了';
       }
       return '';
