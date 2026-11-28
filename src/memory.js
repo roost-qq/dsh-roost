@@ -2382,6 +2382,68 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
     },
 
     /**
+     * 人格记忆继承：把来源人格的事实**复制**进目标人格，来源一个字节不动。
+     *
+     * 只处理 chat 作用域。`m.global` 没有人物维度——全局事实本来就所有人格
+     * 共享，再「继承」一份只会变成重复条目，而且继承完还删不掉（谁也不知道
+     * 那份副本是继承来的）。
+     *
+     * 为什么不让调用方循环调 `add()`：
+     *   1. `add()` 每条 `save()` 一次。继承几十上百条就是几十次全量写盘，
+     *      memory.json 大了以后每次几百毫秒。这里照 `import()` 的做法，
+     *      一次算完再落盘。
+     *   2. `add()` 命中「重提」分支会 `+w`、改 `at`。继承必须是**幂等**的：
+     *      重复点一次提交不该把权重刷高一次。所以目标库里已有的条目直接跳过，
+     *      根本不进 `addInto`。
+     *
+     * 逐条带 `opts`（`w` / `tier` / `status` / `tags` / `about` / `at`）：
+     * 一条 core 事实搬过去变成 `w=1` 的普通条目，等于把「她最在意的那几件事」
+     * 降级成杂事——继承就白做了。
+     *
+     * @param {{rows?: Array<{chatId:string, text:string, opts?:object}>}} [o]
+     *   `chatId` 必须是**目标物理键**（`chatId::p:<人格>`），由调用方算好。
+     *   这里不碰人格映射：把逻辑键写进物理库的后果是「隔离开着却读不到」。
+     * @returns {{ok:boolean, added:number, skipped:number, dropped:string[]}}
+     */
+    inheritInto({ rows = [] } = {}) {
+      const input = Array.isArray(rows) ? rows : [];
+      if (!input.length) return { ok: true, added: 0, skipped: 0, dropped: [] };
+      const m = load();
+      let added = 0;
+      let skipped = 0;
+      const dropped = [];
+      for (const r of input) {
+        const chatId = String(r?.chatId ?? '');
+        const text = clean(r?.text);
+        if (!chatId || !text) {
+          skipped += 1;
+          continue;
+        }
+        const cur = Array.isArray(m.chats[chatId]) ? m.chats[chatId] : [];
+        const mm = (m.meta.chats[chatId] = m.meta.chats[chatId] || {});
+        /** 目标库里已经有了 → 跳过。走 addInto 的重提分支会 +w、改 at，不幂等 */
+        if (cur.includes(text)) {
+          skipped += 1;
+          continue;
+        }
+        const opts = r?.opts && typeof r.opts === 'object' ? r.opts : {};
+        /**
+         * **先量长度再写**：`addInto` 直接往传进去的数组里 push，返回的是同一个
+         * 引用。写完再比 `next.length > cur.length` 永远是假（两个名字指一份数组），
+         * 结果「写进去了但计数为 0」——`import()` 那边也是先量 `before`。
+         */
+        const before = cur.length;
+        const next = addInto(cur, mm, text, opts, dropped);
+        if (next.length > before) added += 1;
+        else skipped += 1;
+        m.chats[chatId] = next;
+      }
+      /** 一条都没进就不写盘：默认状态字节不变（与 retention 的「有改动才 save」同款） */
+      const ok = added > 0 ? save() === true : true;
+      return { ok, added, skipped, dropped };
+    },
+
+    /**
      * D11 retention 专用接口（阶段 4c）。
      *
      * 作废复用现成的 `until`（注入只取活条目），另加 `expiredBy='retention'`

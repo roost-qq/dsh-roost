@@ -4256,6 +4256,149 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * 人格记忆继承（V2 借鉴 4b）：把来源人格记得的事**复制**给目标人格。
+     *
+     * 为什么单独一个组件：这里要用 useState，而 HerTab 的 hooks 都在函数体
+     * 顶部；拆成子组件才能既拿到 get/post/toast，又不破坏 hooks 调用顺序。
+     *
+     * 界面上不给人称改写：改写要调模型，花钱且结果不可复现，"她/我"指代
+     * 判错会把事实改反。改成每条**行内可编辑**，这一步交给使用者自己判断。
+     */
+    function MemoryInheritBlock({ toast, personas = [], enabled = false }) {
+      const [from, setFrom] = useState('')
+      const [to, setTo] = useState('')
+      const [plan, setPlan] = useState(null)
+      const [sel, setSel] = useState({})
+      const [edits, setEdits] = useState({})
+      const [busy, setBusy] = useState(false)
+
+      const list = Array.isArray(personas) ? personas : []
+
+      const loadPlan = async () => {
+        if (!from || !to) return toast('先选「从哪个人格」和「给哪个人格」')
+        if (from === to) return toast('来源和目标不能是同一个人格')
+        setBusy(true)
+        /** 单引号拼接，不用模板串：`routes.test.js` 的「前后端对齐」按 `'/路径` 字面比对 */
+        const r = await get('/memory/inherit/plan?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to))
+        setBusy(false)
+        if (r?.ok === false) return toast(r.message || '读不出来')
+        setPlan(r)
+        /** 默认勾「目标里还没有的」：已有的提交也只会被跳过，勾着纯属噪音 */
+        const next = {}
+        for (const g of r.groups || []) {
+          ;(g.facts || []).forEach((f, i) => { if (!f.inTarget) next[`${g.chatId}|${i}`] = true })
+        }
+        setSel(next)
+        setEdits({})
+      }
+
+      /** 勾了哪些（带上行内改过的正文），按钮上的数字和提交的内容都从这里来 */
+      const picked = (() => {
+        const out = []
+        for (const g of plan?.groups || []) {
+          ;(g.facts || []).forEach((f, i) => {
+            const k = `${g.chatId}|${i}`
+            if (sel[k]) out.push({ key: k, group: g, fact: f, text: String(edits[k] ?? f.text) })
+          })
+        }
+        return out
+      })()
+
+      const commit = async () => {
+        const items = picked
+          .map((x) => ({
+            chatId: x.group.chatId,
+            text: String(x.text).trim(),
+            w: x.fact.w, tier: x.fact.tier, status: x.fact.status,
+            tags: x.fact.tags, about: x.fact.about, at: x.fact.at,
+          }))
+          .filter((x) => x.text)
+        if (!items.length) return toast('一条都没勾')
+        setBusy(true)
+        const r = await post('/memory/inherit/commit', { from, to, items })
+        setBusy(false)
+        if (r?.ok === false) return toast(r.message || '没写进去')
+        toast(`已写入 ${r.added} 条${r.skipped ? `，跳过 ${r.skipped} 条` : ''}`)
+        await loadPlan()
+      }
+
+      const toggle = (k) => setSel((s) => {
+        const n = { ...s }
+        if (n[k]) delete n[k]
+        else n[k] = true
+        return n
+      })
+
+      return h(Sec, {
+        title: '记忆继承',
+        right: plan
+          ? h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: loadPlan }, '重新读')
+          : null,
+      },
+        h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+          '换人格后，旧人格记得的事可以复制给新人格。复制不搬家：来源一条都不会少，目标里已有的会自动跳过，重复提交也不会加权重。',
+          '只复制「会话里的记忆」——全局事实本来就所有人格共享，不需要复制。'),
+        enabled
+          ? null
+          : h('div', { className: 'roost-note roost-warn', style: { marginBottom: 8 } },
+              '人格隔离没开，所有人格共用一份记忆，这时继承没有意义。先在上面开启人格隔离。'),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, '从'),
+          h(Dropdown, {
+            className: 'roost-input',
+            style: { width: 150, padding: '3px 8px', fontSize: 11.5 },
+            value: from,
+            onChange: (e) => { setFrom(e.target.value); setPlan(null) },
+          },
+            h('option', { value: '' }, '选人格…'),
+            list.map((x) => h('option', { key: x.id, value: x.id }, x.name))),
+          h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, '给'),
+          h(Dropdown, {
+            className: 'roost-input',
+            style: { width: 150, padding: '3px 8px', fontSize: 11.5 },
+            value: to,
+            onChange: (e) => { setTo(e.target.value); setPlan(null) },
+          },
+            h('option', { value: '' }, '选人格…'),
+            list.map((x) => h('option', { key: x.id, value: x.id }, x.name))),
+          h('button', {
+            type: 'button', className: 'roost-btn', disabled: busy || !enabled || !from || !to, onClick: loadPlan,
+          }, busy ? '读取中…' : '看能继承什么')),
+        plan
+          ? h('div', { style: { marginTop: 10 } },
+              (plan.groups || []).length
+                ? h('div', null,
+                    h('div', { className: 'roost-muted', style: { fontSize: 11.5, marginBottom: 6 } },
+                      `共 ${plan.total} 条，其中 ${plan.alreadyInTarget} 条目标里已有（默认不勾）。`),
+                    (plan.groups || []).map((g) => h('div', { key: g.chatId, style: { marginBottom: 10 } },
+                      h('div', { style: { fontSize: 12, fontWeight: 500, marginBottom: 4 } },
+                        `${g.title || g.chatId.slice(0, 12) + '…'}（${(g.facts || []).length} 条）`),
+                      (g.facts || []).map((f, i) => {
+                        const k = `${g.chatId}|${i}`
+                        return h('div', { key: k, style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 3 } },
+                          h('input', { type: 'checkbox', checked: Boolean(sel[k]), onChange: () => toggle(k) }),
+                          h('input', {
+                            className: 'roost-input',
+                            style: { flex: '1 1 auto', padding: '2px 6px', fontSize: 11.5, opacity: sel[k] ? 1 : 0.6 },
+                            value: String(edits[k] ?? f.text),
+                            onChange: (e) => setEdits((m) => ({ ...m, [k]: e.target.value })),
+                          }),
+                          f.inTarget
+                            ? h('span', { className: 'roost-muted', style: { fontSize: 10.5, whiteSpace: 'nowrap' } }, '已有')
+                            : null,
+                          f.fromLegacy
+                            ? h('span', { className: 'roost-muted', style: { fontSize: 10.5, whiteSpace: 'nowrap' } }, '共享')
+                            : null)
+                      }))),
+                    h('button', {
+                      type: 'button', className: 'roost-primary', disabled: busy || !picked.length, onClick: commit,
+                    }, busy ? '写入中…' : `写入 ${picked.length} 条`))
+                : h('div', { className: 'roost-note', style: { margin: 0 } }, '没有可继承的条目。'))
+          : null,
+      )
+    }
+
     function HerTab({ config, personas, mem, chats, onPickChat, toast, save, reload, quick, repoSeed, feat, reloadCaps, busy }) {
       /** 编辑区正在打开的人格 id */
       const [editId, setEditId] = useState('')
@@ -4663,6 +4806,16 @@ window.__ModuleLoader__.load({
               !scopeState ? '读取状态…' : (scopeState.enabled ? '当前：已开启' : '当前：已关闭')),
           ),
         ),
+
+        /**
+         * 人格记忆继承：紧跟在人格隔离后面，因为它是隔离的**后续动作**——
+         * 开了隔离之后，新人格从空白开始，才需要「把旧人格记得的事带过来」。
+         */
+        h(MemoryInheritBlock, {
+          toast,
+          personas: scopeState?.personas || [],
+          enabled: Boolean(scopeState?.enabled),
+        }),
 
         /**
          * 名字放在最上面：它决定「她是谁」，人格只决定「她怎么说话」。

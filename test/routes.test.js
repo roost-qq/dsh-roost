@@ -115,6 +115,17 @@ async function bootHost(cfgPatch = {}, seed = {}) {
   if (seed.sessions) {
     writeFileSync(join(dir, 'sessions.json'), JSON.stringify({ chats: seed.sessions }), 'utf8');
   }
+  /**
+   * 种子人格归属账本。
+   *
+   * 人格隔离的「开着」是**两个条件同时成立**：`config.persona.scope.enabled`
+   * 和账本里有一个合法策略（`persona-scope.js` 的 `state()`）。只改配置
+   * 不算开——那是「想开但没选归属方式」的中间态，代码故意不生效。
+   * 所以测继承这类「必须隔离开着」的功能，两个都得给。
+   */
+  if (seed.ownership) {
+    writeFileSync(join(dir, 'persona-ownership.json'), JSON.stringify(seed.ownership), 'utf8');
+  }
   // 种子日记：用同一个模块写库，路径和 host 里的一致
   if (seed.journal?.length) {
     const { createJournal } = await import('../src/journal.js');
@@ -295,6 +306,108 @@ test('路由：memory.enabled 开着时同一份数据会注入（对照组）',
   assert.ok(r.json.memoryText.length > 0, '开着就必须注入，否则这个开关测不出东西');
   assert.match(r.json.memoryText, /主人住在杭州/);
   off?.();
+});
+
+/* ---------------- 人格记忆继承 ---------------- */
+
+/**
+ * 这套的落点是**键到底写对没有**。
+ *
+ * 单元测试（`memory-inherit.test.js`）已经证明了 `inheritInto` 的语义，
+ * 这里要证明的是路由那一层：目标人格的物理键算对了、旧共享键也被算成候选、
+ * 逻辑键一个字节不动。这三件任一错掉，界面都会显示「继承成功」而实际丢数据。
+ */
+const INHERIT_CFG = { server: { token: 'REAL_TOKEN', port: 17321 }, persona: { scope: { enabled: true } } };
+const INHERIT_SEED = {
+  memory: {
+    global: [],
+    chats: {
+      'g1::p:default': ['主人喜欢喝冰美式', '主人怕打雷'],
+      g1: ['这群管张三叫鱼头'],
+    },
+    personas: {},
+  },
+  /** `shared` = 旧共享键所有人格都能读，所以它也该出现在候选里 */
+  ownership: { policy: 'shared', owner: '', byChat: {}, marks: {} },
+  /** 会话表格式是 `{ [chatId]: {sessionId,title,kind} }`，`list()` 直接展开它 */
+  sessions: { g1: { sessionId: 's1', title: '测试群', kind: 'group' } },
+};
+
+test('人格继承：plan 列出目标人格专属键 + 旧共享键', async () => {
+  const { call, off } = await bootHost(INHERIT_CFG, INHERIT_SEED);
+  try {
+    const r = await call('/memory/inherit/plan?from=default&to=teacher');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+    const texts = r.json.groups.flatMap((g) => g.facts.map((f) => f.text));
+    assert.ok(texts.includes('主人喜欢喝冰美式'), '来源人格自己的键要列出来');
+    assert.ok(texts.includes('这群管张三叫鱼头'), 'shared 策略下旧共享键也是候选');
+    assert.equal(r.json.groups[0].title, '测试群', '面板要能显示群名，不是一串短码');
+    const own = r.json.groups[0].facts.find((f) => f.text === '主人喜欢喝冰美式');
+    assert.equal(own.fromLegacy, false);
+    const legacy = r.json.groups[0].facts.find((f) => f.text === '这群管张三叫鱼头');
+    assert.equal(legacy.fromLegacy, true);
+  } finally {
+    off?.();
+  }
+});
+
+test('人格继承：commit 写目标物理键，来源与逻辑键都不动，重复提交幂等', async () => {
+  const { call, off } = await bootHost(INHERIT_CFG, INHERIT_SEED);
+  try {
+    const plan = await call('/memory/inherit/plan?from=default&to=teacher');
+    const items = plan.json.groups.flatMap(
+      (g) => g.facts.filter((f) => !f.inTarget).map((f) => ({ ...f, chatId: g.chatId })),
+    );
+    assert.equal(items.length, 3);
+
+    const r1 = await call('/memory/inherit/commit', { method: 'POST', body: { from: 'default', to: 'teacher', items } });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.added, 3);
+
+    const raw = JSON.parse(readFileSync(join(process.env.DSH_ROOST_DATA, 'memory.json'), 'utf8'));
+    assert.deepEqual(raw.chats['g1::p:default'], ['主人喜欢喝冰美式', '主人怕打雷'], '来源一条都不能少');
+    assert.deepEqual(raw.chats.g1, ['这群管张三叫鱼头'], '逻辑键不能被写（隔离开着时它读不到）');
+    assert.equal(raw.chats['g1::p:teacher'].length, 3, '目标人格的物理键要拿到三条');
+
+    /** 再点一次「写入」：不该加条目、也不该把权重刷高 */
+    const before = JSON.parse(readFileSync(join(process.env.DSH_ROOST_DATA, 'memory.json'), 'utf8'));
+    const r2 = await call('/memory/inherit/commit', { method: 'POST', body: { from: 'default', to: 'teacher', items } });
+    assert.equal(r2.json.added, 0, '重复提交不该再加');
+    const after = JSON.parse(readFileSync(join(process.env.DSH_ROOST_DATA, 'memory.json'), 'utf8'));
+    assert.deepEqual(after.meta.chats['g1::p:teacher'], before.meta.chats['g1::p:teacher'], '权重和时间都不能变');
+  } finally {
+    off?.();
+  }
+});
+
+test('人格继承：隔离没开时两条路由都 400，不做半截事', async () => {
+  /** 只改配置、不写归属账本 = 「想开但没选归属方式」，`state()` 判为未开 */
+  const { call, off } = await bootHost({ persona: { scope: { enabled: true } } }, { ...INHERIT_SEED, ownership: undefined });
+  try {
+    const p = await call('/memory/inherit/plan?from=default&to=teacher');
+    assert.equal(p.status, 400);
+    assert.match(p.json.message, /人格隔离/);
+
+    const c = await call('/memory/inherit/commit', {
+      method: 'POST', body: { from: 'default', to: 'teacher', items: [{ chatId: 'g1', text: 'x' }] },
+    });
+    assert.equal(c.status, 400);
+  } finally {
+    off?.();
+  }
+});
+
+test('人格继承：来源与目标相同 / 人格不存在都拒绝', async () => {
+  const { call, off } = await bootHost(INHERIT_CFG, INHERIT_SEED);
+  try {
+    const same = await call('/memory/inherit/plan?from=default&to=default');
+    assert.equal(same.status, 400);
+    const ghost = await call('/memory/inherit/plan?from=default&to=nobody');
+    assert.equal(ghost.status, 404);
+  } finally {
+    off?.();
+  }
 });
 
 /**

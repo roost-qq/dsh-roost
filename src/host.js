@@ -151,7 +151,7 @@ import { createPendingOpenings } from './pending-opening.js';
 import { createTimers } from './timers.js';
 import { createUsage } from './usage.js';
 import { priceTierOf } from './offpeak.js';
-import { createOwnership, createPersonaScope, unscopeKey, LEGACY_POLICIES, LEGACY_LABELS } from './persona-scope.js';
+import { createOwnership, createPersonaScope, unscopeKey, scopeKey, legacyKeysFor, inheritGuard, SCOPE_JOIN, LEGACY_POLICIES, LEGACY_LABELS } from './persona-scope.js';
 import { segmentsOf } from './timing.js';
 import { createMarkerApplier } from './apply-markers.js';
 import { createJournalBridge } from './journal-bridge.js';
@@ -4054,13 +4054,22 @@ export function apply(ctx) {
   /** 遗忘闸门：facts / 档案 / 图谱共用同一份「已遗忘名单」，判定只写一次 */
   const forgetFilter = createForgetFilter({ persons, log: (m) => log.warn(m) });
 
-  const memory = personaScope.wrapMemory(createMemory({
+  const memoryRaw = createMemory({
     capacityOf: () => cfg.memory?.capacity,
     /** 按人遗忘：读不出、也写不进（收口在 memory 内部，不怕漏调用点） */
     factFilter: forgetFilter,
     /** 读盘失败 / 坏文件隔离都要留痕：这类问题以前是静默的 */
     log: (m) => log.warn(m),
-  }));
+  });
+  /**
+   * `memory` 是**包过人格映射**的那份：传逻辑 chatId，它自己换算物理键、
+   * 追加归属允许的旧键。日常读写都走它。
+   *
+   * `memoryRaw` 是同一份闭包状态的裸 store：人格记忆继承要按**物理键**
+   * 精确读写（`xxx::p:<人格>`），不能让人格映射再插一脚——否则「继承给谁」
+   * 会被当前会话挂着谁覆盖掉。两者共享 cache，写一边另一边立刻看得见。
+   */
+  const memory = personaScope.wrapMemory(memoryRaw);
   /**
    * G8 一次性适配：老库 v1（无 schemaVersion）补注入热度字段并落盘为 v2。
    * 不推算历史（没有 hitDays 记录，按 w 编造会让老记忆凭空抗遗忘），只补空值。
@@ -15143,6 +15152,182 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         const n = memory.import(body ?? {});
         log.info(`从旧版导入记忆 ${n} 条`);
         send(res, 200, { ok: true, imported: n });
+      }),
+
+      /**
+       * 人格记忆继承 · 第一步：列出可继承的条目（只读，不写盘）。
+       *
+       * 为什么按**物理键**读，而不走 `memory`（包过人格映射的那份）：
+       * 继承的目标是「给某个人格」，不是「给当前会话挂着的那个人格」。
+       * 走映射的话，使用者选了目标 A、而该会话此刻挂着 B，就会写进 B——
+       * 界面上看不出任何异常，只是记忆去了错的地方。
+       *
+       * 只列 chat 作用域：`m.global` 没有人物维度，全局事实本来就所有人格共享。
+       * 来源人格能看到的「旧共享键」（开隔离之前记的）也算候选——`owner` /
+       * `perChat` 策略下目标人格读不到它们，不复制就真的丢了；`shared` 策略下
+       * 复制是多一份副本，但 `collectChat` 按正文去重，注入不会重复。
+       */
+      route('/memory/inherit/plan', (req, res) => {
+        const url = new URL(req.url || '/', 'http://x');
+        const from = String(url.searchParams.get('from') ?? '').trim();
+        const to = String(url.searchParams.get('to') ?? '').trim();
+        const st = personaScope.state();
+        let personaIds = [];
+        try { personaIds = personas.list().map((p) => p.id); } catch {}
+        const bad = inheritGuard({ from, to, state: st, personaIds });
+        if (bad) return send(res, bad.code, { ok: false, message: bad.message });
+
+        /** 会话标题：面板上只给 `xxx…` 短码，使用者分不清是哪个群 */
+        const titles = new Map();
+        try {
+          for (const c of sessions.list()) {
+            const k = unscopeKey(c.chatId);
+            const prev = titles.get(k);
+            if (!prev || (c.at || 0) > (prev.at || 0)) {
+              titles.set(k, {
+                title: String(c.title || ''),
+                kind: String(c.kind || kindFromPreset(c.preset)),
+                at: c.at || 0,
+              });
+            }
+          }
+        } catch {}
+
+        let scanned = [];
+        try { scanned = memoryRaw.scanKeys() || []; } catch {}
+        const rawKeys = new Set(scanned.map((k) => String(k.chatId)));
+        /** 物理键还原成逻辑会话再去重：`xxx::p:a` 和 `xxx::p:b` 是同一个群 */
+        const logicalKeys = [];
+        const seenLogical = new Set();
+        for (const k of scanned) {
+          const l = unscopeKey(String(k.chatId));
+          if (!l || seenLogical.has(l)) continue;
+          seenLogical.add(l);
+          logicalKeys.push(l);
+        }
+
+        /** 只取还活着的：被新说法取代（`until`）和归档（`archivedAt`）的不继承 */
+        const alive = (key) => {
+          if (!rawKeys.has(key)) return [];
+          let rows = [];
+          try { rows = memoryRaw.listFull(key, []).chat || []; } catch { rows = []; }
+          return rows.filter((r) => !r.until && !r.archivedAt);
+        };
+
+        const groups = [];
+        let total = 0;
+        let alreadyInTarget = 0;
+        for (const logical of logicalKeys) {
+          const ownKey = `${logical}${SCOPE_JOIN}${from}`;
+          const canLegacy = legacyKeysFor({
+            chatId: logical, personaId: from,
+            policy: st.policy, owner: st.owner, byChat: st.byChat, marks: st.marks,
+            enabled: true,
+          }).length > 0;
+
+          const own = alive(ownKey).map((r) => ({ ...r, fromLegacy: false }));
+          const legacy = canLegacy ? alive(logical).map((r) => ({ ...r, fromLegacy: true })) : [];
+          /** 同一条正文两处都有时只留自己的那份，免得面板上出现两遍 */
+          const seenText = new Set(own.map((r) => r.text));
+          const facts = [...own, ...legacy.filter((r) => !seenText.has(r.text))];
+          if (!facts.length) continue;
+
+          const targetKey = scopeKey(logical, to, true);
+          const existing = new Set(alive(targetKey).map((r) => r.text));
+
+          groups.push({
+            chatId: logical,
+            title: titles.get(logical)?.title || '',
+            kind: titles.get(logical)?.kind || '',
+            facts: facts.map((r) => {
+              const inTarget = existing.has(r.text);
+              if (inTarget) alreadyInTarget += 1;
+              total += 1;
+              return {
+                text: r.text,
+                w: r.w,
+                tier: r.tier,
+                status: r.status,
+                tags: r.tags || [],
+                about: r.about || '',
+                at: r.at || 0,
+                fromLegacy: r.fromLegacy,
+                inTarget,
+              };
+            }),
+          });
+        }
+
+        return send(res, 200, {
+          ok: true,
+          from,
+          to,
+          groups,
+          total,
+          alreadyInTarget,
+          note: '复制，不搬家：来源人格的记忆一条都不会少。目标里已有的同一条会自动跳过，重复提交不会加权重。',
+        });
+      }),
+
+      /**
+       * 人格记忆继承 · 第二步：把勾选的条目写进目标人格（复制不搬家）。
+       *
+       * 不校验「这条是否真在来源里」：面板允许行内改文本，改完就不再逐字相等。
+       * 写权限和 `/memory/add` 同一档——面板本来就能手记事实，这里不是新的
+       * 安全边界。
+       */
+      route('/memory/inherit/commit', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const body = await readBody(req);
+        const from = String(body?.from ?? '').trim();
+        const to = String(body?.to ?? '').trim();
+        const st = personaScope.state();
+        let personaIds = [];
+        try { personaIds = personas.list().map((p) => p.id); } catch {}
+        const bad = inheritGuard({ from, to, state: st, personaIds });
+        if (bad) return send(res, bad.code, { ok: false, message: bad.message });
+
+        const items = Array.isArray(body?.items) ? body.items : [];
+        if (!items.length) return send(res, 400, { ok: false, message: '一条都没勾' });
+        /** 上限防手滑：一次几千条既慢又没法撤销 */
+        if (items.length > 2000) {
+          return send(res, 400, { ok: false, message: `一次最多 2000 条（这次 ${items.length} 条），分批来` });
+        }
+
+        const rows = [];
+        for (const it of items) {
+          const logical = unscopeKey(String(it?.chatId ?? '').trim());
+          const text = String(it?.text ?? '').trim();
+          if (!logical || !text) continue;
+          const opts = {};
+          const w = Number(it?.w);
+          if (w > 0) opts.w = w;
+          if (typeof it?.tier === 'string') opts.tier = it.tier;
+          if (typeof it?.status === 'string') opts.status = it.status;
+          if (Array.isArray(it?.tags) && it.tags.length) opts.tags = it.tags;
+          const about = String(it?.about ?? '').trim();
+          if (about) opts.about = about;
+          const at = Number(it?.at);
+          if (at > 0) opts.at = at;
+          rows.push({ chatId: scopeKey(logical, to, true), text, opts });
+        }
+        if (!rows.length) return send(res, 400, { ok: false, message: '没有一条能用的（缺会话或正文）' });
+
+        let r;
+        try {
+          r = memoryRaw.inheritInto({ rows });
+        } catch (e) {
+          return send(res, 500, { ok: false, message: `写入失败：${e.message}` });
+        }
+        addLog('info', 'persona', `记忆继承：${from} → ${to}，写入 ${r.added} 条，跳过 ${r.skipped} 条`);
+        return send(res, 200, {
+          ok: r.ok !== false,
+          added: r.added,
+          skipped: r.skipped,
+          /** 容量挤掉的要如实说：写盘成功 ≠ 这条还在库里 */
+          dropped: (r.dropped || []).slice(0, 20),
+          message: r.ok === false ? '写盘失败，请检查数据目录权限' : `已写入 ${r.added} 条`,
+        });
       }),
 
       route('/mind', (req, res) => {
