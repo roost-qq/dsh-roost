@@ -533,6 +533,33 @@ function kindFromPreset(preset) {
   return '';
 }
 
+/**
+ * 把一条 `reviewFacts` 的结果翻译成人话（面板 toast / op 回执共用）。
+ *
+ * 为什么值得单独写：以前点完复习只回一句「已更新」，用户根本不知道改了
+ * 什么，于是也不会再点第二次。这里必须把**实际变化**报出来——亮度、
+ * 衰减常数 τ、保留度系数，三个都是用户能理解、也能验证的量。
+ *
+ * `τ` 为 `Infinity` 表示 core 档（永不衰减），不报天数。
+ */
+function reviewSummary(item) {
+  if (!item || item.ok !== true) return item?.message || '没复习成';
+  const b = item.before || {};
+  const a = item.after || {};
+  const pct = (x) => `${Math.round((Number(x) || 0) * 100)}%`;
+  const parts = [`亮度 ${pct(b.brightness)} → ${pct(a.brightness)}`];
+  if (a.tau === Infinity) {
+    parts.push('永久层不衰减');
+  } else if (Number.isFinite(a.tau)) {
+    parts.push(`衰减常数 ${(Number(b.tau) || 0).toFixed(1)} → ${a.tau.toFixed(1)} 天`);
+  }
+  if (a.importance !== b.importance) {
+    parts.push(`保留度 ${(Number(b.importance) || 0).toFixed(2)} → ${(Number(a.importance) || 0).toFixed(2)}`);
+  }
+  parts.push(`第 ${Number(a.reviewCount) || 0} 次复习`);
+  return `复习过：${parts.join('，')}`;
+}
+
 function makeLogger(ctx) {
   const L = ctx.logger ?? console;
   const wrap = (fn) => (...args) => {
@@ -4070,6 +4097,27 @@ export function apply(ctx) {
    * 会被当前会话挂着谁覆盖掉。两者共享 cache，写一边另一边立刻看得见。
    */
   const memory = personaScope.wrapMemory(memoryRaw);
+
+  /**
+   * 逐条事实操作用的别名：**账号别名 + 人格归属允许的旧键**。
+   *
+   * 为什么要补这一层（`2026-11-29` 自检抓出来的真 bug）：
+   * `PLAN.memory` 里写操作的 alias 一律是 `null`，理由是「删除不跨键」——
+   * 这对**键换算**是对的（包装层不能自作主张把写落到共享键上），但调用方
+   * 自己传进来的 aliases 被一并省掉了。结果人格隔离开启后：
+   *   · 读：`listFull` 是 read 模式，自动追加旧键 → 面板**看得见**旧共享键里的事实；
+   *   · 写：`editFact` / `reviewFacts` 只拿到账号别名 → 定位不到同一条 → 回「没找到」。
+   * 面板上「看得见、改不了」，而且改文字 / 归档 / 改层级 / 复习 / 忘掉全中。
+   *
+   * 这里只在**调用方**把旧键补进去，不改 PLAN 的写语义（包装层仍然不自动跨键）；
+   * 且 `legacyKeys()` 在隔离关闭时恒返回空数组，普通部署一个字节行为都不变。
+   */
+  const factAliasesOf = (chatId) => {
+    const base = aliasesOf(chatId);
+    const legacy = personaScope.legacyKeys(chatId);
+    return legacy.length ? [...base, ...legacy.filter((k) => !base.includes(k))] : base;
+  };
+
   /**
    * G8 一次性适配：老库 v1（无 schemaVersion）补注入热度字段并落盘为 v2。
    * 不推算历史（没有 hitDays 记录，按 w 编造会让老记忆凭空抗遗忘），只补空值。
@@ -13411,12 +13459,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
               const scope = arg?.scope === 'global' ? 'global' : 'chat';
               try {
                 const r = arg?.cancel === true
-                  ? memory.clearFollowUp(chatId, fact, aliasesOf(chatId))
+                  ? memory.clearFollowUp(chatId, fact, factAliasesOf(chatId))
                   : memory.setFollowUp(chatId, fact, {
                     at: Number(arg?.at) || 0,
                     inDays: Number(arg?.inDays) || 0,
                     question: String(arg?.question ?? ''),
-                  }, scope, aliasesOf(chatId));
+                  }, scope, factAliasesOf(chatId));
                 return send(res, r.ok ? 200 : 400, r);
               } catch (e) {
                 return send(res, 500, { ok: false, message: `设待跟进失败：${e?.message ?? e}` });
@@ -13425,27 +13473,52 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
 
             /**
              * G8 批量复习/改档（对齐对方 review-many/tier，上限 200）。
-             * 只包现有 editFact 的 reviewedAt/tier 写入，不改 w/tier 语义、
-             * 不引入 hitDays 升档——复习只拉回衰减起点（双信号分工）。
+             * 改档只包现有 `editFact` 的 tier 写入，不改 w/tier 语义、不引入
+             * hitDays 升档——升档仍由 evidence 独占（双信号分工）。
              * 对方这两个路由自己面板都没接（HANDOFF.md:239），这里只提供 op 层给扩展/面板用。
+             *
+             * 4a：复习改走 `memory.reviewFacts`——一次 load 一次 save。以前是在
+             * 循环里逐条调 `editFact`，200 条等于 200 次全量读盘 + 200 次全量写盘。
              */
-            case 'memory.reviewMany':
+            case 'memory.reviewMany': {
+              const idsRaw = Array.isArray(arg?.ids) ? arg.ids : [];
+              const ids = idsRaw.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 200);
+              if (!ids.length) return send(res, 400, { ok: false, message: '没有要处理的事实（ids 空）' });
+              const scope = arg?.scope === 'global' ? 'global' : 'chat';
+              const r = memory.reviewFacts(chatId, ids, { scope, aliases: factAliasesOf(chatId) });
+              const failed = (r.items || []).filter((x) => !x.ok).map((x) => x.id);
+              /** 批量只回一条样例：200 条的逐条变化在 toast 里读不完 */
+              const first = (r.items || []).find((x) => x.ok);
+              const wrote = r.ok !== false;
+              return send(res, 200, {
+                ok: r.done > 0 && wrote,
+                done: r.done,
+                failed,
+                message: !wrote
+                  ? `复习了 ${r.done} 条但没写进盘（记忆文件被占用或写不进去），稍后重试`
+                  : r.done
+                    ? `已复习 ${r.done} 条${failed.length ? `，${failed.length} 条没处理` : ''}`
+                    : (r.message || '一条都没复习成'),
+                sample: first
+                  ? { text: first.text, before: first.before, after: first.after, message: reviewSummary(first) }
+                  : null,
+              });
+            }
+
             case 'memory.tierMany': {
               const idsRaw = Array.isArray(arg?.ids) ? arg.ids : [];
               const ids = idsRaw.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 200);
               if (!ids.length) return send(res, 400, { ok: false, message: '没有要处理的事实（ids 空）' });
               const scope = arg?.scope === 'global' ? 'global' : 'chat';
+              const tier = String(arg?.tier || '');
+              if (!['short', 'long', 'core'].includes(tier)) {
+                return send(res, 400, { ok: false, message: '层级只能是 short / long / core' });
+              }
               let done = 0;
               const failed = [];
               for (const id of ids) {
                 try {
-                  const patch = op === 'memory.reviewMany'
-                    ? { reviewedAt: Date.now() }
-                    : { tier: String(arg?.tier || '') };
-                  if (op === 'memory.tierMany' && !['short', 'long', 'core'].includes(patch.tier)) {
-                    return send(res, 400, { ok: false, message: '层级只能是 short / long / core' });
-                  }
-                  const r = memory.editFact(chatId, scope, id, patch, aliasesOf(chatId));
+                  const r = memory.editFact(chatId, scope, id, { tier }, factAliasesOf(chatId));
                   if (r?.ok) done += 1;
                   else failed.push(id);
                 } catch (e) { failed.push(id); }
@@ -13454,9 +13527,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
                 ok: done > 0,
                 done,
                 failed,
-                message: op === 'memory.reviewMany'
-                  ? `已复习 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}`
-                  : `已改档 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}`,
+                message: `已改档 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}`,
               });
             }
 
@@ -13868,7 +13939,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
                * chatId 为空时是**不过滤**语义 = 全库，所以先挡一道。
                */
               if (!chatId) return send(res, 400, { ok: false, message: '不知道是哪个会话：缺 chatId，先选一个会话再删' });
-              const n = memory.remove(chatId, word, aliasesOf(chatId));
+              const n = memory.remove(chatId, word, factAliasesOf(chatId));
               /**
                * 日记同删。
                *
@@ -14886,7 +14957,34 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             if (b?.pin !== undefined) patch.pin = b.pin;
             if (b?.tier !== undefined) patch.tier = b.tier;
             break;
-          case 'review': patch.reviewedAt = Date.now(); break;
+          /**
+           * 4a：复习不再只是写一个时间戳。
+           *
+           * 以前这里是 `patch.reviewedAt = Date.now()` 走 `editFact`，效果只有
+           * "衰减起点拉回今天"，其余一个字节不变，toast 也只回「已更新」——
+           * 用户点完看不出发生了什么。现在走 `memory.reviewFacts`，它会一并
+           * 抬 `importance`（τ 的保留度系数，此前是个没人写的空槽）并记
+           * `reviewCount`，然后把 before/after 原样带回来。
+           *
+           * 这里**早返回**，不落到下面共用的 `editFact`：那条路径的 patch
+           * 白名单里虽然还留着 `reviewedAt`（外部扩展可能仍在用），但复习
+           * 需要的那几项它表达不了。
+           */
+          case 'review': {
+            const r = memory.reviewFacts(
+              chatId,
+              [String(b?.id ?? b?.key ?? b?.text ?? '')],
+              { scope, aliases: factAliasesOf(chatId) },
+            );
+            const it = r.items?.[0];
+            if (!it || !it.ok) {
+              return send(res, it ? 400 : 404, {
+                ok: false,
+                message: it?.message || '没找到这条事实（可能已删或换了会话）',
+              });
+            }
+            return send(res, 200, { ok: true, ...it, message: reviewSummary(it) });
+          }
           case 'tier': patch.tier = b?.tier; break;
           /**
            * 标签：走同一个 editFact 写入口。接受数组或逗号分隔字符串（面板输入框），
@@ -14904,7 +15002,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         }
         /** update 时 text 是**新正文**，不能拿它定位；必须给 id 或 key */
         const idOrText = String(b?.id ?? b?.key ?? (action === 'update' ? '' : b?.text) ?? '').trim();
-        const r = memory.editFact(chatId, scope, idOrText, patch, aliasesOf(chatId));
+        const r = memory.editFact(chatId, scope, idOrText, patch, factAliasesOf(chatId));
         return send(res, r?.ok ? 200 : 400, r);
       }),
 

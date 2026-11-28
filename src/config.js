@@ -1884,6 +1884,15 @@ const EMOTION_RESERVED = new Set([
   'valence', 'energy', 'sociability', 'reason', 'reasonAt', 'updatedAt', 'emotions',
   '__proto__', 'constructor', 'prototype',
 ]);
+/**
+ * 键名白名单——**必须和面板 `MoodTab.addEmotion` 的校验逐字一致**。
+ *
+ * 后端原先只挡保留字，前端却限了字符集：手改 `config.json` 塞进 `a.b`、
+ * `x y` 这类键能落盘。`parseMoodMark` 虽然做了正则转义不会崩，但「a.b=0.5」
+ * 这种标记读起来语义是坏的；而且同一个键在界面上加不进去、在文件里却能存在，
+ * 排查时极容易误判。两处口径统一，脏键在读盘出口就被丢掉。
+ */
+const EMOTION_KEY_RE = /^[A-Za-z\u4e00-\u9fa5][\w\u4e00-\u9fa5-]{0,23}$/;
 
 /**
  * 归一化 `config.mood.emotions`。
@@ -1904,7 +1913,8 @@ export function normalizeMoodEmotions(mood) {
   const seen = new Set();
   for (const it of Array.isArray(mood.emotions) ? mood.emotions : []) {
     const key = String(it?.key ?? '').trim().slice(0, 24);
-    if (!key || seen.has(key) || EMOTION_RESERVED.has(key) || key.startsWith('__')) continue;
+    if (!key || seen.has(key) || EMOTION_RESERVED.has(key)
+      || key.startsWith('__') || !EMOTION_KEY_RE.test(key)) continue;
     const label = String(it?.label ?? '').trim().slice(0, 12) || key;
     const raw = Number(it?.default);
     seen.add(key);

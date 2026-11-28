@@ -46,6 +46,20 @@ test('归一化：去重、空键丢掉、label 缺省用键名', () => {
   ]);
 });
 
+test('归一化：非法字符集一律拒（和面板加项时的校验同一口径）', () => {
+  const mood = {
+    emotions: [
+      { key: 'a.b', label: '带点', default: 0.5 },
+      { key: '1abc', label: '数字开头', default: 0.5 },
+      { key: 'x y', label: '带空格', default: 0.5 },
+      { key: '烦躁', label: '合法', default: 0.5 },
+      { key: 'calm_down', label: '合法下划线', default: 0.5 },
+    ],
+  };
+  normalizeMoodEmotions(mood);
+  assert.deepEqual(mood.emotions.map((x) => x.key), ['烦躁', 'calm_down']);
+});
+
 test('归一化：保留键与原型污染名一律拒', () => {
   const m = {
     emotions: [
@@ -205,6 +219,88 @@ test('衰减：自定义项按同一个半衰期回到缺省值', () => {
     assert.ok(v < 1, `必须衰减：${v}`);
     assert.ok(v > 0.5, `不能衰减过头（缺省值 0.5）：${v}`);
     assert.ok(Math.abs(v - 0.625) < 0.02, `8 小时约 0.625，实际 ${v}`);
+  } finally {
+    done();
+  }
+});
+
+test('删掉再加回来：盘上的旧值被清掉，从缺省重新开始', () => {
+  const { dir, done } = fresh();
+  writeFileSync(join(dir, 'mood.json'), JSON.stringify({
+    valence: 0, energy: 0.5, sociability: 0.5,
+    updatedAt: Date.now(),
+    emotions: { irritated: 0.95 },
+  }), 'utf8');
+  try {
+    const before = createMood({ cfgOf: () => ({ emotions: emo(['irritated', '烦躁', 0.5]) }) });
+    assert.equal(before.get().emotions.irritated, 0.95, '配置还在时旧值照常读');
+
+    /** 用户把它从配置里删掉，之后随便改一次心情触发一次 save */
+    const removed = createMood({ cfgOf: () => ({ emotions: [] }) });
+    removed.set({ valence: 0.1 });
+    const raw = rawOf(dir);
+    assert.equal(raw.emotions, undefined, '删掉的项不该在盘上留旧值');
+
+    /** 后来又加回来：旧值不再复活，面板看到的是缺省 0.5（还没有存储值） */
+    const again = createMood({ cfgOf: () => ({ emotions: emo(['irritated', '烦躁', 0.5]) }) });
+    assert.equal(again.get().emotions.irritated, undefined, '0.95 不该复活');
+    const listed = again.listEmotions().find((x) => x.key === 'irritated');
+    assert.ok(listed);
+    assert.equal(listed.value, 0.5, '面板从缺省值开始');
+  } finally {
+    done();
+  }
+});
+
+/* ---------------- 配置往返（这是整条链最容易静默失效的一环） ----------------
+ * `saveConfig` 用 `pruneTo(DEFAULTS)` 裁键：`mood.emotions` 一旦没登记进
+ * DEFAULTS，面板存得上、重载就没了，而且日志里一个字都没有。
+ * 这组断言就是钉住那条线。
+ */
+
+test('配置往返：mood.emotions 存得进、重载读得回', async () => {
+  const { dir, done } = fresh();
+  const { saveConfig, loadConfig } = await import('../src/config.js');
+  try {
+    saveConfig({ mood: { emotions: emo(['irritated', '烦躁', 0.2], ['close', '亲昵', 0.8]) } });
+    const back = loadConfig().mood.emotions;
+    assert.equal(back.length, 2, `存了 2 条，读回 ${back.length} 条——多半是没进 DEFAULTS`);
+    assert.deepEqual(back[0], { key: 'irritated', label: '烦躁', default: 0.2 });
+    assert.deepEqual(back[1], { key: 'close', label: '亲昵', default: 0.8 });
+    /** 盘上也真的写了 */
+    const raw = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    assert.equal(raw.mood.emotions.length, 2);
+  } finally {
+    done();
+  }
+});
+
+test('配置往返：改别的 mood 字段不会把 emotions 冲掉（patchConfig 深合并）', async () => {
+  const { done } = fresh();
+  const { saveConfig, patchConfig, loadConfig } = await import('../src/config.js');
+  try {
+    saveConfig({ mood: { emotions: emo(['close', '亲昵', 0.8]) } });
+    /** 面板上改半衰期走的就是这条路：只提交它自己那一项 */
+    patchConfig({ mood: { halfLifeHours: 6 } });
+    const cfg = loadConfig();
+    assert.equal(cfg.mood.halfLifeHours, 6, '改动要生效');
+    assert.equal(cfg.mood.emotions.length, 1, 'emotions 不能被顺手抹掉');
+    assert.equal(cfg.mood.emotions[0].key, 'close');
+  } finally {
+    done();
+  }
+});
+
+test('配置往返：手写的脏 emotions 在出口被归一化（超 7 条截断、保留键丢掉）', async () => {
+  const { dir, done } = fresh();
+  const { loadConfig } = await import('../src/config.js');
+  try {
+    const many = Array.from({ length: 12 }, (_, i) => ({ key: `k${i}`, label: `标${i}`, default: 0.5 }));
+    many.push({ key: 'reason', label: '抢占', default: 0.5 });
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ mood: { emotions: many } }), 'utf8');
+    const back = loadConfig().mood.emotions;
+    assert.equal(back.length, MAX_EXTRA_EMOTIONS, `上限 ${MAX_EXTRA_EMOTIONS} 条`);
+    assert.ok(!back.some((x) => x.key === 'reason'), 'reason 是保留键，不能当情绪项');
   } finally {
     done();
   }

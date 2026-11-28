@@ -410,6 +410,115 @@ test('人格继承：来源与目标相同 / 人格不存在都拒绝', async ()
   }
 });
 
+/* ---------------- 复习信号（4a） ---------------- */
+
+/**
+ * 路由这一层要证明两件事：
+ *   1. `/memory/fact` 的 `review` 回报的是**实际变化**，不是一句「已更新」
+ *   2. `memory.reviewMany` 一次处理多条，且不会顺手改热度（G8 的专属字段）
+ */
+const REVIEW_SEED = {
+  memory: {
+    global: [],
+    chats: { g1: ['主人每天六点起床', '主人不吃香菜'] },
+    /**
+     * 必须连 meta 桶一起给。`add()` 每次都会建 `meta.chats[chatId]`，
+     * 手写种子不建的话 `findFact` 定位不到（它要求 `mm` 存在），
+     * 表现是「事实在库里，但复习说找不到」。
+     */
+    meta: { global: {}, chats: { g1: {} } },
+    personas: {},
+  },
+};
+
+test('复习：/memory/fact review 回报亮度与 τ 的实际变化', async () => {
+  const { call, off } = await bootHost({}, REVIEW_SEED);
+  try {
+    const r = await call('/memory/fact', {
+      method: 'POST',
+      body: { action: 'review', id: '主人每天六点起床', scope: 'chat', chatId: 'g1' },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.after.reviewCount, 1);
+    assert.ok(r.json.after.importance > r.json.before.importance, 'importance 要上抬');
+    assert.ok(r.json.after.brightness > r.json.before.brightness, '亮度要变');
+    /** 文案里必须有数字：只说「已更新」等于没说 */
+    assert.match(r.json.message, /复习过/);
+    assert.match(r.json.message, /亮度 \d+% → \d+%/);
+    assert.match(r.json.message, /第 1 次复习/);
+
+    const raw = JSON.parse(readFileSync(join(process.env.DSH_ROOST_DATA, 'memory.json'), 'utf8'));
+    const meta = raw.meta.chats.g1['主人每天六点起床'];
+    assert.equal(meta.reviewCount, 1);
+    assert.equal(meta.hitDays, undefined, '复习不得写热度');
+  } finally { off?.(); }
+});
+
+test('复习：归档的条目拒绝复习，并说清要先恢复', async () => {
+  const { call, off } = await bootHost({}, REVIEW_SEED);
+  try {
+    await call('/memory/fact', {
+      method: 'POST',
+      body: { action: 'archive', id: '主人不吃香菜', scope: 'chat', chatId: 'g1' },
+    });
+    const r = await call('/memory/fact', {
+      method: 'POST',
+      body: { action: 'review', id: '主人不吃香菜', scope: 'chat', chatId: 'g1' },
+    });
+    assert.equal(r.status, 400);
+    assert.equal(r.json.ok, false);
+    assert.match(r.json.message, /恢复/);
+  } finally { off?.(); }
+});
+
+test('复习：memory.reviewMany 批量只落一次盘，回一条样例', async () => {
+  const { call, off } = await bootHost({}, REVIEW_SEED);
+  try {
+    const r = await call('/quick', {
+      method: 'POST',
+      body: {
+        /** 面板必须显式带标记，漏传会被 400 拒掉（不再默认「不带 = 面板」） */
+        viaExt: '@panel',
+        op: 'memory.reviewMany',
+        chatId: 'g1',
+        arg: { scope: 'chat', ids: ['主人每天六点起床', '主人不吃香菜', '不存在的一条'] },
+      },
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal(r.json.done, 2);
+    assert.deepEqual(r.json.failed, ['不存在的一条']);
+    assert.ok(r.json.sample?.message, '批量要给一条样例，否则用户不知道改了什么');
+    assert.match(r.json.sample.message, /复习过/);
+
+    const raw = JSON.parse(readFileSync(join(process.env.DSH_ROOST_DATA, 'memory.json'), 'utf8'));
+    for (const t of ['主人每天六点起床', '主人不吃香菜']) {
+      assert.equal(raw.meta.chats.g1[t].reviewCount, 1, `${t} 应被复习`);
+      assert.equal(raw.meta.chats.g1[t].hitDays, undefined, '复习不得写热度');
+    }
+  } finally { off?.(); }
+});
+
+/**
+ * 人格隔离下「看得见、改不了」的接线断言（2026-11-29 自检）。
+ *
+ * 语义回归放在 `memory-review.test.js`（那里能把 personaOf 喂成真实人格，
+ * 真正走到旧共享键）。`bootHost` 里没有消息流过，`personaByChat` 恒空，
+ * `phys(chatId)` 会原样返回逻辑键——在这里写路由级测试是**空转**，
+ * 变异后照样绿，所以这里只钉「调用方确实把旧键补进去了」这件事。
+ */
+test('接线：逐条事实写入点都带人格旧键，不是只修读路径', () => {
+  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  assert.ok(host.includes('const factAliasesOf = (chatId) =>'), '缺统一入口');
+  assert.ok(host.includes('personaScope.legacyKeys(chatId)'), '没把归属允许的旧键并进来');
+  const uses = (host.match(/factAliasesOf\(chatId\)/g) || []).length;
+  /**
+   * followUp 撤/设、reviewMany、tierMany、remove、/memory/fact 复习与编辑，共 7 处。
+   * 少一处，那一项就是「面板看得见、点了没反应」。
+   */
+  assert.ok(uses >= 7, `逐条事实写入点应全换掉，实际 ${uses} 处`);
+});
+
 /**
  * 跨会话串味（2026-11-22 修）。
  *

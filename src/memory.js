@@ -125,6 +125,23 @@ const DAY_MS = 86_400_000;
  * hitDays 通过 strength 拉长 τ（封顶 10 天等效，防噪声记忆赖着不走）；
  * importance 越高 τ 越长。双信号分工：这里只影响衰减，不改 tier（core 升档仍由 evidence 独占）。
  */
+/**
+ * τ（时间常数，天）——从 `retentionOf` 里拆出来的**纯计算**。
+ *
+ * 拆出来是为了让面板能如实告诉用户"这次复习把 τ 从 20 天变成 22.6 天"：
+ * 反馈里要显示的那个数必须和排序用的那个数**同源**，否则面板报 22.6、
+ * 实际按 20 排，比不显示更糟。
+ *
+ * 语义分工没变：hitDays 拉长 τ、importance 拉长 τ，两者都只影响**衰减快慢**，
+ * 不改 tier（升档仍由 evidence 独占）。
+ */
+export function retentionTauOf(meta, base = RETENTION_BASE) {
+  const strength = 1 + Math.min(10, Math.max(0, Number(meta?.hitDays) || 0));
+  const imp = Number.isFinite(Number(meta?.importance)) ? Math.max(0, Math.min(1, Number(meta.importance))) : 0.5;
+  const b = Number.isFinite(Number(base)) && Number(base) > 0 ? Number(base) : RETENTION_BASE;
+  return b * strength * (0.5 + imp);
+}
+
 export function retentionOf(meta, now = Date.now(), base = RETENTION_BASE) {
   /**
    * B2（2026-11-28 复核 #3）：衰减起点**不再看 `lastHit`**。
@@ -143,11 +160,7 @@ export function retentionOf(meta, now = Date.now(), base = RETENTION_BASE) {
   const last = Math.max(Number(meta?.at) || 0, Number(meta?.reviewedAt) || 0);
   /** 无任何时间戳（老库无 meta）时不衰减——保留旧的 start? days:0 语义 */
   const days = last ? Math.max(0, (now - last) / DAY_MS) : 0;
-  const strength = 1 + Math.min(10, Math.max(0, Number(meta?.hitDays) || 0));
-  const imp = Number.isFinite(Number(meta?.importance)) ? Math.max(0, Math.min(1, Number(meta.importance))) : 0.5;
-  const b = Number.isFinite(Number(base)) && Number(base) > 0 ? Number(base) : RETENTION_BASE;
-  const tau = b * strength * (0.5 + imp);
-  return Math.exp(-days / tau);
+  return Math.exp(-days / retentionTauOf(meta, base));
 }
 
 /**
@@ -273,6 +286,98 @@ export function growTier(meta) {
   if (cur === 'short' && (ev >= 2 || w >= 2)) return 'long';
   if (cur === 'long' && (ev >= 4 || w >= 4)) return 'core';
   return cur;
+}
+
+/* ---------------- 复习信号（4a） ----------------
+ * 面板上一直有个「还记得（复习）」按钮，但它只写一个 `reviewedAt`：
+ * 衰减起点拉回今天，其余什么都没变，toast 也只回一句「已更新」——
+ * 用户点完不知道发生了什么，也就不会再用第二次。
+ *
+ * 这里的定位是**把显式复习变成一个诚实的信号**，不是把 V2 的艾宾浩斯
+ * 调度器搬过来。三条边界必须先说清楚：
+ *
+ *   1. **不碰 `hitDays` / `lastHit` / `lastHitDay`**。那是 G8 `bumpHeat` 的
+ *      专属字段，语义是"模型真的在回复里引用了这条"，而且被 `memory-heat.js`
+ *      的五层防护（自然日去重 / 封顶 40 / 最近 4 轮排除 / τ 内饱和）包着。
+ *      让面板按钮也能写它，等于给用户开一个绕过全部防护的"手工刷热度"后门，
+ *      而且会把"真想起"和"我手动标了一下"混成同一个数——那正是要避免的事。
+ *   2. **不碰 `w`**。`w` 是"被反复提到"的自动权重，`scoreOfFact` 里直接乘在
+ *      结果上。复习一次 w+0.5 就是"点一下按钮分数就涨"，比删掉的 `touch()`
+ *      还糟。
+ *   3. **不碰 `tier`**。升档由 evidence 条数独占（见 `growTier` 注释），
+ *      主人 2026-11-24 定的双信号分工。
+ *
+ * 那改什么？只改**衰减速度**，也就是 τ 的第二个因子 `(0.5 + importance)`：
+ * `importance` 这个槽位早就接进了 `retentionOf` 和 `brightnessOf`，但全仓
+ * **没有一个写入方**——它恒为默认 0.5，等于一条铺好没通电的线。复习是最合适
+ * 的通电方式："我觉得这条值得记得久一点"是使用者的主观判断，不是"我想起来了"，
+ * 语义正好对得上。
+ *
+ * 会不会变成另一种"注入即加冕"？会有一点点：复习 → importance↑ → 分数↑ →
+ * 更常注入 → hitDays↑ → τ 更长。区别在于**这个环的起点是人手点一次**，
+ * 不是自动循环；而且 τ 有硬顶（importance 封顶 1 时最多 ×1.5）。
+ * `touch()` 的病根是它自己给自己发信号，这里不是。
+ */
+
+/** 每次复习把 importance 往 1 推多少（指数逼近，永不越界） */
+export const REVIEW_IMP_STEP = 0.25;
+/** 复习次数上限：防脏数据，不是业务限制 */
+export const REVIEW_COUNT_MAX = 9999;
+
+/**
+ * 复习一次后的 meta（**返回新对象，不改入参**，便于单测与变异验证）。
+ *
+ * importance 走 `cur + (1-cur)×step` 的指数逼近：
+ *   0.50 → 0.625 → 0.719 → 0.789 → 0.842 → 0.881 → 0.911 → 0.933 …
+ * 对应 τ（base=20、无热度）：20 → 22.5 → 24.4 → 25.8 → 26.8 → 27.6 → 28.2 → 28.7 天，
+ * 封顶 1.0 时 30 天。**最多 ×1.5**，不足以让一条旧事永远压住新事。
+ *
+ * 信念护栏：`confidence < 0.5`（被反驳到快不信了）时不抬 importance，
+ * 和 `growTier` 的同名判断一个口径——否则"越被证伪越抗遗忘"。
+ */
+export function reviewTouch(meta, { now: at = 0, step = REVIEW_IMP_STEP } = {}) {
+  const m = meta && typeof meta === 'object' ? meta : {};
+  const t = Number(at) > 0 ? Number(at) : Date.now();
+  const next = { ...m };
+  next.reviewedAt = t;
+  /** 与 `reviewedAt` 分开记：那个字段历史上也被 `editFact` 写过，来源不纯 */
+  next.lastReviewAt = t;
+  next.reviewCount = Math.min(
+    REVIEW_COUNT_MAX,
+    Math.max(0, Math.trunc(Number(m.reviewCount) || 0)) + 1,
+  );
+  const conf = Number(m.confidence);
+  const weak = Number.isFinite(conf) && conf < 0.5;
+  if (!weak) {
+    const cur = Number.isFinite(Number(m.importance))
+      ? Math.max(0, Math.min(1, Number(m.importance)))
+      : 0.5;
+    const s = Number.isFinite(Number(step)) ? Math.max(0, Math.min(1, Number(step))) : REVIEW_IMP_STEP;
+    /** 抹掉浮点尾巴：面板要显示 0.625 而不是 0.6249999999999999 */
+    next.importance = Math.round(Math.min(1, cur + (1 - cur) * s) * 1e6) / 1e6;
+  }
+  return next;
+}
+
+/**
+ * 一条事实的"衰减视图"——面板与接口反馈共用的一份只读快照。
+ *
+ * `tau` 对 `core` 档给 `Infinity`：那一档 `TIER_DECAY.core = 0`，
+ * 走 `retentionTauOf` 会拿到兜底值 20，显示成"20 天"是错的（它根本不衰减）。
+ */
+export function factDecayView(meta, at = 0) {
+  const t = Number(at) > 0 ? Number(at) : Date.now();
+  const tier = FACT_TIERS.includes(meta?.tier) ? meta.tier : 'long';
+  return {
+    tier,
+    brightness: brightnessOf(meta, t),
+    tau: tier === 'core' ? Infinity : retentionTauOf(meta, RETENTION_BASE * (TIER_DECAY[tier] || 1)),
+    importance: Number.isFinite(Number(meta?.importance))
+      ? Math.max(0, Math.min(1, Number(meta.importance)))
+      : 0.5,
+    reviewedAt: Number(meta?.reviewedAt) > 0 ? Number(meta.reviewedAt) : 0,
+    reviewCount: Math.max(0, Math.trunc(Number(meta?.reviewCount) || 0)),
+  };
 }
 
 /* ---------------- 可信度分级（2026-11-18） ----------------
@@ -1609,6 +1714,18 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
             hitDays: Math.max(0, Math.trunc(Number(x.hitDays) || 0)),
             lastHitDay: String(x.lastHitDay || ''),
             lastHit: Number(x.lastHit) > 0 ? Number(x.lastHit) : 0,
+            /**
+             * 4a：保留度系数与显式复习次数。
+             *
+             * 面板要把两个来源分开显示——`hitDays` 是"模型真引用过"，
+             * `reviewCount` 是"用户手动标过"。混成一个数就回到了
+             * 「同名不同物」那个坑里。老库缺省给 0.5 / 0，不写回盘。
+             */
+            importance: Number.isFinite(Number(x.importance))
+              ? Math.max(0, Math.min(1, Number(x.importance)))
+              : 0.5,
+            reviewCount: Math.max(0, Math.trunc(Number(x.reviewCount) || 0)),
+            lastReviewAt: Number(x.lastReviewAt) > 0 ? Number(x.lastReviewAt) : null,
             brightness: brightnessOf(x, Date.now()),
             /** 证据账本：老库给默认（0 条 / 满信念），不写回盘 */
             ...evidenceOf(x),
@@ -2150,6 +2267,62 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
     },
 
     /**
+     * 4a：显式复习（面板「还记得」/ 扩展 op `memory.reviewMany` 共用）。
+     *
+     * **一次 load、一次 save**。以前 `reviewMany` 是在循环里逐条调 `editFact`，
+     * 200 条就是 200 次全量读盘 + 200 次全量写盘；面板批量复习时会明显卡住。
+     *
+     * 逐条返回 `{ok, id, text, before, after, message}`：`before/after` 都是
+     * `factDecayView` 的形状（亮度 / τ / importance / 复习次数）。面板据此
+     * 告诉用户"这次复习实际改了什么"——只回一句「已更新」等于什么也没说。
+     *
+     * 已归档 / 被取代的条目**拒绝复习**：它们不参与注入，复习不会让它回来，
+     * 只会制造"我复习过了"的错觉。要复习先恢复（`archivedAt: 0`）。
+     */
+    reviewFacts(chatId, ids, { scope = 'global', aliases = [], at = 0 } = {}) {
+      const want = Array.isArray(ids)
+        ? ids.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : [];
+      if (!want.length) return { ok: false, message: '没给要复习哪条事实', done: 0, items: [] };
+      const m = load();
+      const t = Number(at) > 0 ? Number(at) : now();
+      const items = [];
+      let dirty = false;
+      for (const id of want) {
+        const hit = findFact(m, chatId, scope, id, aliases);
+        if (!hit) {
+          items.push({ ok: false, id, message: '没找到这条事实（可能已删或换了会话）' });
+          continue;
+        }
+        const cur = hit.mm[hit.text] && typeof hit.mm[hit.text] === 'object' ? hit.mm[hit.text] : {};
+        if (cur.until || cur.archivedAt) {
+          items.push({
+            ok: false,
+            id: factIdOf(hit.text),
+            text: hit.text,
+            message: cur.until
+              ? '这条已经被新说法取代，复习不会让它重新注入'
+              : '这条已归档，复习不会让它重新注入；先恢复',
+          });
+          continue;
+        }
+        const before = factDecayView(cur, t);
+        const next = reviewTouch(cur, { now: t });
+        hit.mm[hit.text] = next;
+        dirty = true;
+        const after = factDecayView(next, t);
+        const changed = [];
+        if (after.reviewedAt !== before.reviewedAt) changed.push('reviewedAt');
+        if (after.importance !== before.importance) changed.push('importance');
+        if (after.reviewCount !== before.reviewCount) changed.push('reviewCount');
+        items.push({ ok: true, id: factIdOf(hit.text), text: hit.text, before, after, changed });
+      }
+      /** 有写才落盘：全部失败时不该平白多一次全量写 */
+      const ok = dirty ? save() === true : true;
+      return { ok, done: items.filter((x) => x.ok).length, items };
+    },
+
+    /**
      * 待跟进：这条事实到点了该问一句（比如「他下周三考试」→ 周四问结果）。
      *
      * 为什么挂在 fact 的 meta 上、不另开一张提醒表：问的是"那条事实的结果"，
@@ -2399,6 +2572,11 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * 逐条带 `opts`（`w` / `tier` / `status` / `tags` / `about` / `at`）：
      * 一条 core 事实搬过去变成 `w=1` 的普通条目，等于把「她最在意的那几件事」
      * 降级成杂事——继承就白做了。
+     *
+     * **只能拿 `memoryRaw`（裸 store）调，不能走 `personaScope` 包装的那份。**
+     * 它不在 `PLAN` 里（行是数组、不是位置参数，规则表表达不了），所以包装层
+     * 不会替它换算键——传逻辑 chatId 进来会**原样写到逻辑键上**，人格隔离开启
+     * 之后那个键读不到，表现是「提示写入成功，但目标人格什么都没多」。
      *
      * @param {{rows?: Array<{chatId:string, text:string, opts?:object}>}} [o]
      *   `chatId` 必须是**目标物理键**（`chatId::p:<人格>`），由调用方算好。

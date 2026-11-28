@@ -268,10 +268,27 @@ export function createMood(opts = null) {
     try {
       const m = load();
       /**
+       * 配置里删掉的项，盘上的旧值也一起清掉。
+       *
+       * 不清的话：用户删掉「烦躁」→ 界面确实不显示了（`listEmotions()` 按配置过滤）
+       * → 过几天又加回来，旧值直接复活，不是从缺省 0.5 开始。看着像「她一直记着」，
+       * 其实是配置来回改留下的脏数据。
+       *
+       * 反过来，配置里还声明着的项一个都不动——`listEmotions()` 与 `decay()` 都按
+       * 配置走，这里必须跟它们同一个口径。配置为空时 kept 为空，下面的分支会把
+       * 整个键省掉，老部署依旧逐字节不变。
+       */
+      const allowed = new Set(emotionItemsOf(cfgOf).map((it) => it.key));
+      const kept = {};
+      for (const [k, v] of Object.entries(m.emotions || {})) {
+        if (allowed.has(k)) kept[k] = v;
+      }
+      m.emotions = kept;
+      /**
        * 没有自定义情绪项就**不写这个键**：`mood.json` 是运行期状态，
        * 但老部署不该因为升级多出一个空字段（字节级「默认不变」）。
        */
-      if (m.emotions && !Object.keys(m.emotions).length) {
+      if (!Object.keys(m.emotions).length) {
         const { emotions, ...rest } = m;
         writeJsonAtomic(file(), rest);
         return;

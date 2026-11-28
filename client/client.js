@@ -4319,7 +4319,13 @@ window.__ModuleLoader__.load({
         const r = await post('/memory/inherit/commit', { from, to, items })
         setBusy(false)
         if (r?.ok === false) return toast(r.message || '没写进去')
-        toast(`已写入 ${r.added} 条${r.skipped ? `，跳过 ${r.skipped} 条` : ''}`)
+        /**
+         * `dropped` 必须说出来。后端注释明写「容量挤掉的要如实说」——
+         * 写盘成功 ≠ 这条还在库里：目标会话满了会按分数挤掉最低的那几条，
+         * 而面板如果只说「已写入 5 条」，用户会以为 5 条都在。
+         */
+        const dropN = Array.isArray(r.dropped) ? r.dropped.length : 0
+        toast(`已写入 ${r.added} 条${r.skipped ? `，跳过 ${r.skipped} 条` : ''}${dropN ? `，${dropN} 条因容量被挤掉` : ''}`)
         await loadPlan()
       }
 
@@ -4338,7 +4344,13 @@ window.__ModuleLoader__.load({
       },
         h('div', { className: 'roost-note', style: { marginBottom: 8 } },
           '换人格后，旧人格记得的事可以复制给新人格。复制不搬家：来源一条都不会少，目标里已有的会自动跳过，重复提交也不会加权重。',
-          '只复制「会话里的记忆」——全局事实本来就所有人格共享，不需要复制。'),
+          '只复制「会话里的记忆」——全局事实本来就所有人格共享，不需要复制。',
+          /**
+           * 这句是**实话**，不是免责声明：继承过来的事实保留原来的记录时间（`at`），
+           * 而注入只取排名前 6（全局）/ 3（本会话）条。所以一条 60 天前的普通事实
+           * 带过来之后大概率永远排不进注入队列——不提前说，用户会以为「继承了就等于她知道了」。
+           */
+          '继承过来的事保留原来的记录时间，所以很旧的可能排在注入队列后面；想让它们先被想起来，在星图里给它们提高「重要度」或「层级」。'),
         enabled
           ? null
           : h('div', { className: 'roost-note roost-warn', style: { marginBottom: 8 } },
@@ -7750,6 +7762,15 @@ window.__ModuleLoader__.load({
             pin: Number(f.pin) || 0,
             archivedAt: Number(f.archivedAt) || 0,
             reviewedAt: Number(f.reviewedAt) || 0,
+            /**
+             * 4a：两个来源分开带过去。
+             *   hitDays     —— 模型真的在回复里引用过（G8 记账，真检索信号）
+             *   reviewCount —— 用户自己点过几次复习
+             * 合成一个数就回到了「同名不同物」那个坑，详情里必须分两处显示。
+             */
+            hitDays: Number(f.hitDays) || 0,
+            reviewCount: Number(f.reviewCount) || 0,
+            lastReviewAt: Number(f.lastReviewAt) || 0,
             /** 证据演化（阶段1 算好的）：星点详情里展示趋势与出处，别让它在 UI 层丢掉 */
             trend: String(f.trend || ''),
             confidence: Number.isFinite(Number(f.confidence)) ? Number(f.confidence) : 1,
@@ -8273,7 +8294,13 @@ window.__ModuleLoader__.load({
             chatId: mem?.chatId || '',
             ...extra,
           })
-          toast(r?.ok === false ? (r.message || '没改上') : '已更新')
+          /**
+           * 复习要把**实际变化**报出来（亮度 / τ / 保留度 / 第几次）。
+           * 只回一句「已更新」的话，用户点完看不出发生了什么，也就不会再点。
+           */
+          toast(r?.ok === false
+            ? (r.message || '没改上')
+            : (action === 'review' ? (r.message || '已复习') : '已更新'))
           setEdit(null)
           if (r?.ok && reload) reload()
         } catch (e) {
@@ -8292,14 +8319,22 @@ window.__ModuleLoader__.load({
         setBatchBusy(true)
         try {
           let done = 0
+          let sample = ''
           const failed = []
           for (const call of plan) {
             const r = await quick(call.op, call.arg)
             if (r?.ok === false) { failed.push(...call.arg.ids); continue }
             done += Number(r?.done || 0)
             if (Array.isArray(r?.failed)) failed.push(...r.failed)
+            /** 4a：服务端只回一条样例，批量时用它说明「这次复习到底改了什么」 */
+            if (!sample && r?.sample?.message) sample = String(r.sample.message)
           }
-          toast(done ? `已处理 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}` : '一条都没改上')
+          const tail = failed.length ? `，${failed.length} 条没处理` : ''
+          if (!done) toast('一条都没改上')
+          else if (kind === 'review') {
+            /** 样例文案自带「复习过：」前缀，拼进去会重复，剥掉再拼 */
+            toast(`已复习 ${done} 条${tail}${sample ? ` · ${sample.replace(/^复习过：/, '')}` : ''}`)
+          } else toast(`已处理 ${done} 条${tail}`)
           if (done && reload) reload()
         } catch (e) {
           toast('没做成：' + e.message)
@@ -8514,7 +8549,10 @@ window.__ModuleLoader__.load({
                 `${detail.groupLabel} · 亮度 ${Math.round(detail.brightness * 100)}% · 权重 ×${detail.w || 1} · ${fmt(detail.at)}`
                 + (detail.kind === 'fact' ? ` · 层级 ${({ short: '临时', long: '长期', core: '永久' })[detail.tier] || '长期'}` : '')
                 + (detail.kind === 'fact' && detail.pin > 0 ? ` · 重要度 ${Math.round(detail.pin * 100)}%` : '')
-                + (detail.reviewedAt ? ` · 复习于 ${fmt(detail.reviewedAt)}` : '')
+                + (detail.kind === 'fact' && detail.hitDays > 0 ? ` · 被引用 ${detail.hitDays} 天` : '')
+                + (detail.reviewCount > 0
+                  ? ` · 复习 ${detail.reviewCount} 次${detail.lastReviewAt ? `（最近 ${fmt(detail.lastReviewAt)}）` : ''}`
+                  : (detail.reviewedAt ? ` · 复习于 ${fmt(detail.reviewedAt)}` : ''))
                 + (detail.archived ? ' · 已归档/被取代，不参与注入' : '')
                 + ({ strengthening: ' · 证据增强中', weakening: ' · 证据走弱', stale: ' · 证据陈旧' }[detail.trend] || '')
                 + (detail.kind === 'fact' && Number(detail.confidence) < 0.99
@@ -8523,6 +8561,12 @@ window.__ModuleLoader__.load({
                 ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 } },
                     h('button', {
                       type: 'button', className: 'roost-btn', disabled: factBusy,
+                      /**
+                       * 4a：把话说清楚。以前这个按钮只写一个 `reviewedAt`，
+                       * 用户以为等于「她真的想起来了」，其实只是把衰减起点拉回今天。
+                       * 真正的「被想起」由注入链路自动记账，在上一行「被引用 N 天」。
+                       */
+                      title: '把衰减起点拉回今天，并小幅提高保留度（最多让 τ 变成 1.5 倍）。不等于「她真的想起了这条」',
                       onClick: () => factAct('review'),
                     }, '还记得（复习）'),
                     h(Dropdown, {

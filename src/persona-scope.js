@@ -164,6 +164,12 @@ export const PLAN = {
     remove: [0, null, 'write'], clearChat: [0, null, 'write'],
     editFact: [0, null, 'write'],
     /**
+     * 4a 复习：`reviewFacts(chatId, ids, {scope, aliases})`，chatId 在第一位。
+     * 写操作按既有约定不追加旧键（别名由调用方自己传 `aliasesOf(chatId)`）。
+     * 漏登记 → 人格隔离开启后按逻辑键找事实，命中 0 条，面板只回「没找到」。
+     */
+    reviewFacts: [0, null, 'write'],
+    /**
      * E2 待跟进：签名分别是
      *   `setFollowUp(chatId, fact, opts, scope, aliases)` → 别名在**第 5 个**参数
      *   `dueFollowUps(chatId, aliases, opts)`             → 别名在**第 2 个**
