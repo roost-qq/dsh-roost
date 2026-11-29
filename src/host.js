@@ -12031,7 +12031,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             active: safe('channel.active', () => channels.active()?.name || '', ''),
           },
           /** 向导状态：前端只认 needed 一个字段决定要不要盖全屏遮罩 */
-          wizard: safe('wizard', () => wizard.state(), { needed: false, completed: false }),
+          /**
+           * 兜底必须是 `null`，不能是「未完成」的假状态。
+           *
+           * 前端用 `st?.wizard && !st.wizard.completed` 决定要不要显示
+           * 「重新走接入向导」；给一个 `completed:false` 会在取值失败时
+           * **凭空催用户重接一遍**，比不显示更糟。
+           */
+          wizard: safe('wizard', () => wizard.state(), null),
           waiting: turns.waiting,
           permissions: cfg.permissions,
           lastTurn,
