@@ -37,7 +37,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { dataDir } from './config.js';
+import { dataDir, normalizeMoodEmotions } from './config.js';
 
 import { writeJsonAtomic } from './atomic.js';
 
@@ -78,6 +78,35 @@ const TOUCH_COOLDOWN = 5 * 60 * 1000;
 const REASON_TTL = 6 * 60 * 60 * 1000;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * 配置里的自定义情绪项（V2 借鉴 4c）。
+ *
+ * ## 为什么这一版**不进提示词**
+ *
+ * 三条核心维度各有真实事件源：点赞点踩推 valence、有人说话拉 energy/sociability、
+ * 长时间没人理靠衰减回中性。自定义维度**没有**事件源——它们只能被模型写
+ * `<<mood: 烦躁=0.8>>` 或被用户在面板上拖。给一个没有事件源推动的数值接上
+ * 注入，等于让语气凭空漂：今天 0.8、明天还是 0.8，因为没人会去动它。
+ *
+ * 所以先只做「落盘 + 面板 + 标记可写」，等看得见它到底会不会被用到，
+ * 再决定要不要让 effects 层（表情 / 语音概率）读它。对方 aurabot 的
+ * `contextLine` 也只注入标量 label+style，向量主要供面板——收益不该被夸大。
+ *
+ * ## 值域为什么统一 0..1
+ *
+ * 不做双向量纲：「烦躁」高是好是坏只有使用者知道，代码替它选一个量纲，
+ * 面板左右两边的含义就变成猜的了。
+ *
+ * @returns {Array<{key:string, label:string, default:number}>}
+ */
+function emotionItemsOf(cfgOf) {
+  const c = (typeof cfgOf === 'function' ? cfgOf() : cfgOf) || {};
+  /** 过一遍归一化：面板刚存进来、手改过的配置都可能有重复键或超界值 */
+  const box = { emotions: Array.isArray(c.emotions) ? c.emotions : [] };
+  normalizeMoodEmotions(box);
+  return box.emotions;
+}
 
 /** 向目标渐近：离得远就多走一点，快到了就少走一点 */
 const rise = (cur, target, rate) => cur + (target - cur) * rate;
@@ -122,20 +151,34 @@ export function feedbackArgsOf(raw) {
  * 结果原因只剩「被凶了」。这里改成「按 key 定位、值取到下一个 key 之前」，
  * 原因里带逗号也不怕。
  *
+ * `extraKeys` 是配置里声明的自定义情绪项（`config.mood.emotions[].key`）。
+ * **只认传进来的键**，不是「任意 `a=b` 都当情绪」：那样 `reason=她说 a=b`
+ * 会被拆成 `reason=她说` + `a=b`，原因被截断。键名按长度从长到短排，
+ * 否则配置了一个 `rea` 就会在 `reason=` 里抢先命中。
+ *
  * @param {string} raw
+ * @param {string[]} [extraKeys]
  * @returns {{valence?:number, energy?:number, sociability?:number, reason?:string}}
  */
-export function parseMoodMark(raw) {
+export function parseMoodMark(raw, extraKeys = []) {
   const s = String(raw ?? '').trim();
   if (!s) return {};
 
-  const KEY = /(valence|energy|sociability|reason)\s*[=:：]\s*/gi;
+  const base = ['valence', 'energy', 'sociability', 'reason'];
+  const extra = (Array.isArray(extraKeys) ? extraKeys : [])
+    .filter((k) => typeof k === 'string' && k.trim() && !base.includes(k.trim()))
+    .map((k) => k.trim());
+  const names = [...new Set([...base, ...extra])].sort((a, b) => b.length - a.length);
+  const canon = new Map(names.map((n) => [n.toLowerCase(), n]));
+  const esc = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const KEY = new RegExp(`(${esc.join('|')})\\s*[=:：]\\s*`, 'gi');
   const hits = [...s.matchAll(KEY)];
   if (!hits.length) return { reason: s.slice(0, 60) };
 
   const out = {};
   for (let i = 0; i < hits.length; i++) {
-    const key = hits[i][1].toLowerCase();
+    /** 用回配置里的原样键名：CJK 无所谓，但 `Angry` 被 toLowerCase 后就对不上配置了 */
+    const key = canon.get(hits[i][1].toLowerCase()) ?? hits[i][1];
     const from = hits[i].index + hits[i][0].length;
     const to = i + 1 < hits.length ? hits[i + 1].index : s.length;
     // 值末尾可能拖着分隔符（`valence=0.3, reason=x` 里的那个逗号）
@@ -168,6 +211,17 @@ function paramsOf(cfgOf) {
   return { halfMs: halfHours * 3_600_000, baseline };
 }
 
+/** 从盘上的原始对象里读自定义情绪值：只留 0..1 的有限数，脏数据直接丢 */
+function readEmotions(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const n = Number(v);
+    if (Number.isFinite(n)) out[k] = clamp(n, 0, 1);
+  }
+  return out;
+}
+
 export function createMood(opts = null) {
   /** 3.5：参数现读。两种传法都收：`createMood({ cfgOf })`（与其它模块一致）或直接传函数 */
   const cfgOf = opts && typeof opts === 'object' ? opts.cfgOf : opts;
@@ -189,6 +243,12 @@ export function createMood(opts = null) {
         /** 原因是什么时候写下的。老文件没有这个字段，当 0（= 已过期） */
         reasonAt: Number(raw?.reasonAt ?? 0),
         reason: String(raw?.reason ?? ''),
+        /**
+         * 自定义情绪项的值。老文件没有这个字段 → 空对象。
+         * 空对象在 `save()` 里会被省掉，所以老文件在用户真的加了情绪项之前
+         * 一个字节都不会变。
+         */
+        emotions: readEmotions(raw?.emotions),
       };
     } catch {
       cache = {
@@ -198,6 +258,7 @@ export function createMood(opts = null) {
         updatedAt: Date.now(),
         reasonAt: 0,
         reason: '',
+        emotions: {},
       };
     }
     return cache;
@@ -205,7 +266,34 @@ export function createMood(opts = null) {
 
   function save() {
     try {
-      writeJsonAtomic(file(), load());
+      const m = load();
+      /**
+       * 配置里删掉的项，盘上的旧值也一起清掉。
+       *
+       * 不清的话：用户删掉「烦躁」→ 界面确实不显示了（`listEmotions()` 按配置过滤）
+       * → 过几天又加回来，旧值直接复活，不是从缺省 0.5 开始。看着像「她一直记着」，
+       * 其实是配置来回改留下的脏数据。
+       *
+       * 反过来，配置里还声明着的项一个都不动——`listEmotions()` 与 `decay()` 都按
+       * 配置走，这里必须跟它们同一个口径。配置为空时 kept 为空，下面的分支会把
+       * 整个键省掉，老部署依旧逐字节不变。
+       */
+      const allowed = new Set(emotionItemsOf(cfgOf).map((it) => it.key));
+      const kept = {};
+      for (const [k, v] of Object.entries(m.emotions || {})) {
+        if (allowed.has(k)) kept[k] = v;
+      }
+      m.emotions = kept;
+      /**
+       * 没有自定义情绪项就**不写这个键**：`mood.json` 是运行期状态，
+       * 但老部署不该因为升级多出一个空字段（字节级「默认不变」）。
+       */
+      if (!Object.keys(m.emotions).length) {
+        const { emotions, ...rest } = m;
+        writeJsonAtomic(file(), rest);
+        return;
+      }
+      writeJsonAtomic(file(), m);
     } catch {
       /* 存不下就算了，不能因为情绪把这一轮弄挂 */
     }
@@ -230,6 +318,22 @@ export function createMood(opts = null) {
     m.valence = m.valence * k;
     m.energy = baseline + (m.energy - baseline) * k;
     m.sociability = baseline + (m.sociability - baseline) * k;
+    /**
+     * 自定义情绪项也往各自的 `default` 靠，用同一个半衰期。
+     *
+     * 不衰减的话，模型写一次 `烦躁=0.9` 就永久停在 0.9——比「忘了衰减」更糟：
+     * 它看起来像持续情绪，其实只是再没人动过。
+     */
+    const items = emotionItemsOf(cfgOf);
+    if (items.length) {
+      const next = { ...m.emotions };
+      for (const it of items) {
+        const cur = Number(next[it.key]);
+        const from = Number.isFinite(cur) ? cur : it.default;
+        next[it.key] = clamp(it.default + (from - it.default) * k, 0, 1);
+      }
+      m.emotions = next;
+    }
     m.updatedAt = Date.now();
     save();
     return m;
@@ -316,8 +420,15 @@ export function createMood(opts = null) {
       return { ...m };
     },
 
-    /** 模型自己改（`<<mood: valence=-0.3, reason=被凶了>>` 之类） */
-    set({ valence, energy, sociability, reason } = {}) {
+    /**
+     * 模型自己改（`<<mood: valence=-0.3, reason=被凶了>>` 之类）。
+     *
+     * 自定义情绪项也走这里：`patch` 里凡是**配置声明过**的键都当情绪项写，
+     * 没声明的一律忽略——否则模型随手写个 `<<mood: 随便=1>>` 就能往
+     * `mood.json` 里塞没人认识的字段，而 `pruneTo` 管不到这个文件。
+     */
+    set(patch = {}) {
+      const { valence, energy, sociability, reason } = patch || {};
       const m = decay();
       if (Number.isFinite(valence)) m.valence = clamp(Number(valence), -1, 1);
       if (Number.isFinite(energy)) m.energy = clamp(Number(energy), 0, 1);
@@ -326,9 +437,66 @@ export function createMood(opts = null) {
         m.reason = String(reason).slice(0, 60);
         m.reasonAt = Date.now();
       }
+      const items = emotionItemsOf(cfgOf);
+      if (items.length) {
+        const next = { ...m.emotions };
+        let hit = false;
+        for (const it of items) {
+          const v = Number(patch?.[it.key]);
+          if (!Number.isFinite(v)) continue;
+          next[it.key] = clamp(v, 0, 1);
+          hit = true;
+        }
+        if (hit) m.emotions = next;
+      }
       m.updatedAt = Date.now();
       save();
       return { ...m };
+    },
+
+    /** 配置里声明了哪些自定义情绪项（键名）。`parseMoodMark` 靠它认标记里的键 */
+    emotionKeys() {
+      return emotionItemsOf(cfgOf).map((x) => x.key);
+    },
+
+    /**
+     * 面板用：每一项带上标签、当前值、缺省落点。
+     *
+     * 只返回**配置里声明过**的项。`mood.json` 里可能还留着已经删掉的旧键
+     * （用户把某项删了），那些不该再出现在界面上，也不该再参与衰减。
+     */
+    listEmotions() {
+      const m = load();
+      return emotionItemsOf(cfgOf).map((it) => {
+        const cur = Number(m.emotions?.[it.key]);
+        return {
+          key: it.key,
+          label: it.label,
+          default: it.default,
+          value: Number.isFinite(cur) ? clamp(cur, 0, 1) : it.default,
+        };
+      });
+    },
+
+    /**
+     * 面板手动拖一个自定义情绪项。
+     *
+     * 为什么允许手动改：这些维度**没有事件源**，不给拖就永远是缺省值，
+     * 等于加了个死字段。核心三维仍然只能靠事件变（面板上写着这句）。
+     *
+     * @returns {{applied:boolean, why?:string, key?:string, value?:number}}
+     */
+    setEmotion(key, value) {
+      const k = String(key ?? '').trim();
+      const item = emotionItemsOf(cfgOf).find((x) => x.key === k);
+      if (!item) return { applied: false, why: '配置里没有这个情绪项' };
+      const v = Number(value);
+      if (!Number.isFinite(v)) return { applied: false, why: '值要是数字' };
+      const m = decay();
+      m.emotions = { ...m.emotions, [k]: clamp(v, 0, 1) };
+      m.updatedAt = Date.now();
+      save();
+      return { applied: true, key: k, value: m.emotions[k] };
     },
   };
 }

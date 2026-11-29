@@ -4256,6 +4256,161 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * 人格记忆继承（V2 借鉴 4b）：把来源人格记得的事**复制**给目标人格。
+     *
+     * 为什么单独一个组件：这里要用 useState，而 HerTab 的 hooks 都在函数体
+     * 顶部；拆成子组件才能既拿到 get/post/toast，又不破坏 hooks 调用顺序。
+     *
+     * 界面上不给人称改写：改写要调模型，花钱且结果不可复现，"她/我"指代
+     * 判错会把事实改反。改成每条**行内可编辑**，这一步交给使用者自己判断。
+     */
+    function MemoryInheritBlock({ toast, personas = [], enabled = false }) {
+      const [from, setFrom] = useState('')
+      const [to, setTo] = useState('')
+      const [plan, setPlan] = useState(null)
+      const [sel, setSel] = useState({})
+      const [edits, setEdits] = useState({})
+      const [busy, setBusy] = useState(false)
+
+      const list = Array.isArray(personas) ? personas : []
+
+      const loadPlan = async () => {
+        if (!from || !to) return toast('先选「从哪个人格」和「给哪个人格」')
+        if (from === to) return toast('来源和目标不能是同一个人格')
+        setBusy(true)
+        /** 单引号拼接，不用模板串：`routes.test.js` 的「前后端对齐」按 `'/路径` 字面比对 */
+        const r = await get('/memory/inherit/plan?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to))
+        setBusy(false)
+        if (r?.ok === false) return toast(r.message || '读不出来')
+        setPlan(r)
+        /** 默认勾「目标里还没有的」：已有的提交也只会被跳过，勾着纯属噪音 */
+        const next = {}
+        for (const g of r.groups || []) {
+          ;(g.facts || []).forEach((f, i) => { if (!f.inTarget) next[`${g.chatId}|${i}`] = true })
+        }
+        setSel(next)
+        setEdits({})
+      }
+
+      /** 勾了哪些（带上行内改过的正文），按钮上的数字和提交的内容都从这里来 */
+      const picked = (() => {
+        const out = []
+        for (const g of plan?.groups || []) {
+          ;(g.facts || []).forEach((f, i) => {
+            const k = `${g.chatId}|${i}`
+            if (sel[k]) out.push({ key: k, group: g, fact: f, text: String(edits[k] ?? f.text) })
+          })
+        }
+        return out
+      })()
+
+      const commit = async () => {
+        const items = picked
+          .map((x) => ({
+            chatId: x.group.chatId,
+            text: String(x.text).trim(),
+            w: x.fact.w, tier: x.fact.tier, status: x.fact.status,
+            tags: x.fact.tags, about: x.fact.about, at: x.fact.at,
+          }))
+          .filter((x) => x.text)
+        if (!items.length) return toast('一条都没勾')
+        setBusy(true)
+        const r = await post('/memory/inherit/commit', { from, to, items })
+        setBusy(false)
+        if (r?.ok === false) return toast(r.message || '没写进去')
+        /**
+         * `dropped` 必须说出来。后端注释明写「容量挤掉的要如实说」——
+         * 写盘成功 ≠ 这条还在库里：目标会话满了会按分数挤掉最低的那几条，
+         * 而面板如果只说「已写入 5 条」，用户会以为 5 条都在。
+         */
+        const dropN = Array.isArray(r.dropped) ? r.dropped.length : 0
+        toast(`已写入 ${r.added} 条${r.skipped ? `，跳过 ${r.skipped} 条` : ''}${dropN ? `，${dropN} 条因容量被挤掉` : ''}`)
+        await loadPlan()
+      }
+
+      const toggle = (k) => setSel((s) => {
+        const n = { ...s }
+        if (n[k]) delete n[k]
+        else n[k] = true
+        return n
+      })
+
+      return h(Sec, {
+        title: '记忆继承',
+        right: plan
+          ? h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: loadPlan }, '重新读')
+          : null,
+      },
+        h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+          '换人格后，旧人格记得的事可以复制给新人格。复制不搬家：来源一条都不会少，目标里已有的会自动跳过，重复提交也不会加权重。',
+          '只复制「会话里的记忆」——全局事实本来就所有人格共享，不需要复制。',
+          /**
+           * 这句是**实话**，不是免责声明：继承过来的事实保留原来的记录时间（`at`），
+           * 而注入只取排名前 6（全局）/ 3（本会话）条。所以一条 60 天前的普通事实
+           * 带过来之后大概率永远排不进注入队列——不提前说，用户会以为「继承了就等于她知道了」。
+           */
+          '继承过来的事保留原来的记录时间，所以很旧的可能排在注入队列后面；想让它们先被想起来，在星图里给它们提高「重要度」或「层级」。'),
+        enabled
+          ? null
+          : h('div', { className: 'roost-note roost-warn', style: { marginBottom: 8 } },
+              '人格隔离没开，所有人格共用一份记忆，这时继承没有意义。先在上面开启人格隔离。'),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, '从'),
+          h(Dropdown, {
+            className: 'roost-input',
+            style: { width: 150, padding: '3px 8px', fontSize: 11.5 },
+            value: from,
+            onChange: (e) => { setFrom(e.target.value); setPlan(null) },
+          },
+            h('option', { value: '' }, '选人格…'),
+            list.map((x) => h('option', { key: x.id, value: x.id }, x.name))),
+          h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, '给'),
+          h(Dropdown, {
+            className: 'roost-input',
+            style: { width: 150, padding: '3px 8px', fontSize: 11.5 },
+            value: to,
+            onChange: (e) => { setTo(e.target.value); setPlan(null) },
+          },
+            h('option', { value: '' }, '选人格…'),
+            list.map((x) => h('option', { key: x.id, value: x.id }, x.name))),
+          h('button', {
+            type: 'button', className: 'roost-btn', disabled: busy || !enabled || !from || !to, onClick: loadPlan,
+          }, busy ? '读取中…' : '看能继承什么')),
+        plan
+          ? h('div', { style: { marginTop: 10 } },
+              (plan.groups || []).length
+                ? h('div', null,
+                    h('div', { className: 'roost-muted', style: { fontSize: 11.5, marginBottom: 6 } },
+                      `共 ${plan.total} 条，其中 ${plan.alreadyInTarget} 条目标里已有（默认不勾）。`),
+                    (plan.groups || []).map((g) => h('div', { key: g.chatId, style: { marginBottom: 10 } },
+                      h('div', { style: { fontSize: 12, fontWeight: 500, marginBottom: 4 } },
+                        `${g.title || g.chatId.slice(0, 12) + '…'}（${(g.facts || []).length} 条）`),
+                      (g.facts || []).map((f, i) => {
+                        const k = `${g.chatId}|${i}`
+                        return h('div', { key: k, style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 3 } },
+                          h('input', { type: 'checkbox', checked: Boolean(sel[k]), onChange: () => toggle(k) }),
+                          h('input', {
+                            className: 'roost-input',
+                            style: { flex: '1 1 auto', padding: '2px 6px', fontSize: 11.5, opacity: sel[k] ? 1 : 0.6 },
+                            value: String(edits[k] ?? f.text),
+                            onChange: (e) => setEdits((m) => ({ ...m, [k]: e.target.value })),
+                          }),
+                          f.inTarget
+                            ? h('span', { className: 'roost-muted', style: { fontSize: 10.5, whiteSpace: 'nowrap' } }, '已有')
+                            : null,
+                          f.fromLegacy
+                            ? h('span', { className: 'roost-muted', style: { fontSize: 10.5, whiteSpace: 'nowrap' } }, '共享')
+                            : null)
+                      }))),
+                    h('button', {
+                      type: 'button', className: 'roost-primary', disabled: busy || !picked.length, onClick: commit,
+                    }, busy ? '写入中…' : `写入 ${picked.length} 条`))
+                : h('div', { className: 'roost-note', style: { margin: 0 } }, '没有可继承的条目。'))
+          : null,
+      )
+    }
+
     function HerTab({ config, personas, mem, chats, onPickChat, toast, save, reload, quick, repoSeed, feat, reloadCaps, busy }) {
       /** 编辑区正在打开的人格 id */
       const [editId, setEditId] = useState('')
@@ -4663,6 +4818,16 @@ window.__ModuleLoader__.load({
               !scopeState ? '读取状态…' : (scopeState.enabled ? '当前：已开启' : '当前：已关闭')),
           ),
         ),
+
+        /**
+         * 人格记忆继承：紧跟在人格隔离后面，因为它是隔离的**后续动作**——
+         * 开了隔离之后，新人格从空白开始，才需要「把旧人格记得的事带过来」。
+         */
+        h(MemoryInheritBlock, {
+          toast,
+          personas: scopeState?.personas || [],
+          enabled: Boolean(scopeState?.enabled),
+        }),
 
         /**
          * 名字放在最上面：它决定「她是谁」，人格只决定「她怎么说话」。
@@ -7597,6 +7762,15 @@ window.__ModuleLoader__.load({
             pin: Number(f.pin) || 0,
             archivedAt: Number(f.archivedAt) || 0,
             reviewedAt: Number(f.reviewedAt) || 0,
+            /**
+             * 4a：两个来源分开带过去。
+             *   hitDays     —— 模型真的在回复里引用过（G8 记账，真检索信号）
+             *   reviewCount —— 用户自己点过几次复习
+             * 合成一个数就回到了「同名不同物」那个坑，详情里必须分两处显示。
+             */
+            hitDays: Number(f.hitDays) || 0,
+            reviewCount: Number(f.reviewCount) || 0,
+            lastReviewAt: Number(f.lastReviewAt) || 0,
             /** 证据演化（阶段1 算好的）：星点详情里展示趋势与出处，别让它在 UI 层丢掉 */
             trend: String(f.trend || ''),
             confidence: Number.isFinite(Number(f.confidence)) ? Number(f.confidence) : 1,
@@ -8120,7 +8294,13 @@ window.__ModuleLoader__.load({
             chatId: mem?.chatId || '',
             ...extra,
           })
-          toast(r?.ok === false ? (r.message || '没改上') : '已更新')
+          /**
+           * 复习要把**实际变化**报出来（亮度 / τ / 保留度 / 第几次）。
+           * 只回一句「已更新」的话，用户点完看不出发生了什么，也就不会再点。
+           */
+          toast(r?.ok === false
+            ? (r.message || '没改上')
+            : (action === 'review' ? (r.message || '已复习') : '已更新'))
           setEdit(null)
           if (r?.ok && reload) reload()
         } catch (e) {
@@ -8139,14 +8319,22 @@ window.__ModuleLoader__.load({
         setBatchBusy(true)
         try {
           let done = 0
+          let sample = ''
           const failed = []
           for (const call of plan) {
             const r = await quick(call.op, call.arg)
             if (r?.ok === false) { failed.push(...call.arg.ids); continue }
             done += Number(r?.done || 0)
             if (Array.isArray(r?.failed)) failed.push(...r.failed)
+            /** 4a：服务端只回一条样例，批量时用它说明「这次复习到底改了什么」 */
+            if (!sample && r?.sample?.message) sample = String(r.sample.message)
           }
-          toast(done ? `已处理 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}` : '一条都没改上')
+          const tail = failed.length ? `，${failed.length} 条没处理` : ''
+          if (!done) toast('一条都没改上')
+          else if (kind === 'review') {
+            /** 样例文案自带「复习过：」前缀，拼进去会重复，剥掉再拼 */
+            toast(`已复习 ${done} 条${tail}${sample ? ` · ${sample.replace(/^复习过：/, '')}` : ''}`)
+          } else toast(`已处理 ${done} 条${tail}`)
           if (done && reload) reload()
         } catch (e) {
           toast('没做成：' + e.message)
@@ -8361,7 +8549,10 @@ window.__ModuleLoader__.load({
                 `${detail.groupLabel} · 亮度 ${Math.round(detail.brightness * 100)}% · 权重 ×${detail.w || 1} · ${fmt(detail.at)}`
                 + (detail.kind === 'fact' ? ` · 层级 ${({ short: '临时', long: '长期', core: '永久' })[detail.tier] || '长期'}` : '')
                 + (detail.kind === 'fact' && detail.pin > 0 ? ` · 重要度 ${Math.round(detail.pin * 100)}%` : '')
-                + (detail.reviewedAt ? ` · 复习于 ${fmt(detail.reviewedAt)}` : '')
+                + (detail.kind === 'fact' && detail.hitDays > 0 ? ` · 被引用 ${detail.hitDays} 天` : '')
+                + (detail.reviewCount > 0
+                  ? ` · 复习 ${detail.reviewCount} 次${detail.lastReviewAt ? `（最近 ${fmt(detail.lastReviewAt)}）` : ''}`
+                  : (detail.reviewedAt ? ` · 复习于 ${fmt(detail.reviewedAt)}` : ''))
                 + (detail.archived ? ' · 已归档/被取代，不参与注入' : '')
                 + ({ strengthening: ' · 证据增强中', weakening: ' · 证据走弱', stale: ' · 证据陈旧' }[detail.trend] || '')
                 + (detail.kind === 'fact' && Number(detail.confidence) < 0.99
@@ -8370,6 +8561,12 @@ window.__ModuleLoader__.load({
                 ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 } },
                     h('button', {
                       type: 'button', className: 'roost-btn', disabled: factBusy,
+                      /**
+                       * 4a：把话说清楚。以前这个按钮只写一个 `reviewedAt`，
+                       * 用户以为等于「她真的想起来了」，其实只是把衰减起点拉回今天。
+                       * 真正的「被想起」由注入链路自动记账，在上一行「被引用 N 天」。
+                       */
+                      title: '把衰减起点拉回今天，并小幅提高保留度（最多让 τ 变成 1.5 倍）。不等于「她真的想起了这条」',
                       onClick: () => factAct('review'),
                     }, '还记得（复习）'),
                     h(Dropdown, {
@@ -9403,6 +9600,49 @@ window.__ModuleLoader__.load({
       const dval = (k) => (moodDraft !== null && moodDraft[k] !== undefined
         ? moodDraft[k]
         : String(moodCfg[k] ?? ''))
+
+      /**
+       * 自定义情绪项（V2 借鉴 4c）。
+       *
+       * `emoVals` 是滑块草稿：拖动时只改本地，**松手才提交**——range 的
+       * onChange 每移动一格都触发，直接打接口会一秒发几十个请求。
+       */
+      const [emoVals, setEmoVals] = useState({})
+      const [emoDraft, setEmoDraft] = useState({ key: '', label: '' })
+      const emoList = Array.isArray(config?.mood?.emotions) ? config.mood.emotions : []
+      const saveEmotions = async (next) => {
+        if (!saveCfg) return
+        const r = await saveCfg({ mood: { emotions: next } })
+        toast(r?.ok === false ? (r.message || '没存上') : '已保存')
+      }
+      const addEmotion = async () => {
+        const key = emoDraft.key.trim()
+        const label = emoDraft.label.trim() || key
+        if (!key) return toast('先给这一项起个键名')
+        if (!/^[A-Za-z\u4e00-\u9fa5][\w\u4e00-\u9fa5-]{0,23}$/.test(key)) {
+          return toast('键名只能字母/汉字/数字/下划线/短横，且以字母或汉字开头')
+        }
+        if (emoList.some((x) => x.key === key)) return toast('这个键已经有了')
+        if (emoList.length >= 7) return toast('最多 7 项（3 条核心 + 7 条自定义 = 十维）')
+        await saveEmotions([
+          ...emoList.map((x) => ({ key: x.key, label: x.label, default: x.default })),
+          { key, label, default: 0.5 },
+        ])
+        setEmoDraft({ key: '', label: '' })
+      }
+      const removeEmotion = async (key) => {
+        await saveEmotions(
+          emoList.filter((x) => x.key !== key).map((x) => ({ key: x.key, label: x.label, default: x.default })),
+        )
+      }
+      const commitEmotion = async (key) => {
+        const v = Number(emoVals[key])
+        if (!Number.isFinite(v)) return
+        const r = await post('/mood', { emotion: { key, value: v } })
+        if (r?.ok === false) return toast(r.message || '没写进去')
+        reloadMood()
+      }
+
       return h('div', null,
         h(Sec, { n: '01', title: '此刻情绪' },
           mood
@@ -9449,9 +9689,73 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'roost-empty' }, '读不到情绪——插件刚起来时会空几秒'),
         ),
 
+        /**
+         * 自定义情绪项（V2 借鉴 4c）。
+         *
+         * 这一版**只落盘、不进提示词**：三条核心各有事件源（点赞点踩 / 有人说话 /
+         * 长时间没人理），多出来的维度没有，只能靠模型写 `<<mood: 键=值>>`
+         * 或在这里拖。给没有事件源的数值接上注入，等于让语气凭空漂——
+         * 先让它可见、可调，看看到底会不会被用到。
+         */
+        h(Sec, {
+          n: '02',
+          title: '自定义情绪项',
+          right: h('span', { className: 'roost-note', style: { margin: 0 } }, `${emoList.length} / 7`),
+        },
+          h('div', { className: 'roost-note', style: { marginTop: 0 } },
+            '三条核心维度（心情 / 精力 / 想说话）各有真实事件源；这里加的是你自己定义的维度，比如「烦躁」「亲昵」「好奇」。',
+            '值域统一 0–1，没人动它会按上面的半衰期慢慢回到缺省值。'),
+          h('div', { className: 'roost-note' },
+            '注意：这一版这些维度只记录、不参与语气。它们没有事件源，先看看到底会不会被用到，再接进提示词或表情选择。'),
+          (mood?.emotions || []).length
+            ? h('div', { style: { marginTop: 8 } },
+                (mood.emotions || []).map((it) => {
+                  const shown = Number(emoVals[it.key] ?? it.value)
+                  return h('div', {
+                    key: it.key,
+                    style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' },
+                  },
+                    h('span', { style: { fontSize: 12, minWidth: 64 } }, it.label),
+                    h('input', {
+                      type: 'range', min: 0, max: 1, step: 0.05,
+                      style: { flex: '1 1 140px' },
+                      value: Number.isFinite(shown) ? shown : 0.5,
+                      onChange: (e) => setEmoVals((m) => ({ ...m, [it.key]: e.target.value })),
+                      /** 松手才提交：range 的 onChange 每移一格都触发 */
+                      onPointerUp: () => commitEmotion(it.key),
+                      onKeyUp: () => commitEmotion(it.key),
+                    }),
+                    h('span', {
+                      className: 'roost-muted', style: { fontSize: 11, width: 34, textAlign: 'right' },
+                    }, (Number.isFinite(shown) ? shown : 0.5).toFixed(2)),
+                    h('button', {
+                      type: 'button', className: 'roost-btn', style: { padding: '1px 6px', fontSize: 11 },
+                      onClick: () => removeEmotion(it.key),
+                    }, '删'),
+                  )
+                }))
+            : h('div', { className: 'roost-note', style: { margin: 0 } },
+                '还没加过。下面填一个键名和显示名就行。'),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' } },
+            h('input', {
+              className: 'roost-input', style: { width: 140 }, placeholder: '键名（如 irritated）',
+              value: emoDraft.key, onChange: (e) => setEmoDraft({ ...emoDraft, key: e.target.value }),
+            }),
+            h('input', {
+              className: 'roost-input', style: { width: 140 }, placeholder: '显示名（如 烦躁）',
+              value: emoDraft.label, onChange: (e) => setEmoDraft({ ...emoDraft, label: e.target.value }),
+            }),
+            h('button', {
+              type: 'button', className: 'roost-btn',
+              disabled: !saveCfg || emoList.length >= 7,
+              onClick: addEmotion,
+            }, '添加'),
+          ),
+        ),
+
         /** 3.5：衰减参数。不变量（半衰期≥0.5h、基线 0.45–0.9）由后端 paramsOf 夹紧，
          *  这里只挡明显手滑（负数/超界就提示），真写了坏值后端也会救回来 */
-        h(Sec, { n: '02', title: '衰减与基线' },
+        h(Sec, { n: '03', title: '衰减与基线' },
           h('div', { className: 'roost-note', style: { marginTop: 0 } },
             '没人理她时，情绪按指数衰减回中性：半衰期越长，一次开心/生气影响得越久。'),
           h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' } },
@@ -9482,7 +9786,7 @@ window.__ModuleLoader__.load({
             '基线是衰减的落点，不是她「平时多开心」的开关：低于 0.45 会被后端夹回 0.45——衰减必须能停在低阈值之上，否则「有点累」会从事件变成常态。'),
         ),
 
-        h(Sec, { n: '03', title: '变化记录' },
+        h(Sec, { n: '04', title: '变化记录' },
           (mood?.history || []).length
             ? h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 180 } },
                 mood.history.map((x, i) =>
@@ -9505,7 +9809,7 @@ window.__ModuleLoader__.load({
          * 2026-11-26：`moodEffects` 从权限页搬来。它管的是「心情要不要影响她说话」，
          * 放在心情页才对得上——在权限页没人会想到去那儿找。
          */
-        h(Sec, { n: '04', title: '心情怎么影响说话' },
+        h(Sec, { n: '05', title: '心情怎么影响说话' },
           h(FeatureGroup, {
             feat, quick, toast, reload: reloadCaps, busy, ids: ['moodEffects'],
           }),

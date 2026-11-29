@@ -42,7 +42,7 @@ const ROUTE_NOTES = {
   'POST /v1/roost.call': '由宿主代转一次直连协议调用（只读能力 / 插件工具 / `msg.send`）；框架地址与令牌不出宿主，写与管理面不开放',
   'POST /v1/roost.read': '只读版转发：只能调 `runtime.status` 这类只读能力，scope 是 `state:read`，不必申请发消息权限；发消息 / 插件工具仍走 `/v1/roost.call`',
   'GET /v1/state': '读机器人与当前会话的状态（在线、绑定、档位）',
-  'GET /v1/mood': '读当前心情',
+  'GET /v1/mood': '读当前心情：`{ valence, energy, sociability, reason, reasonAt, updatedAt, emotions }`。`emotions` 是**自定义情绪项的值对象**（`{ 键名: 0..1 }`），没配置时为空对象；键名清单在 `config.mood.emotions`（面板「心情」页可加）',
   'GET /v1/context': '读当前会话的上下文摘要（条数、窗口占用）',
   'GET /v1/memory': '读当前会话的记忆（列表形态）；scope:global 会带上全局那层',
   'POST /v1/memory': '往**当前会话**的记忆里写一条；**不能写 global**（会影响所有会话），要记自己的东西用 /v1/memory/ext.add',

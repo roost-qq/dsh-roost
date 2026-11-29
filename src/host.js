@@ -151,7 +151,7 @@ import { createPendingOpenings } from './pending-opening.js';
 import { createTimers } from './timers.js';
 import { createUsage } from './usage.js';
 import { priceTierOf } from './offpeak.js';
-import { createOwnership, createPersonaScope, unscopeKey, LEGACY_POLICIES, LEGACY_LABELS } from './persona-scope.js';
+import { createOwnership, createPersonaScope, unscopeKey, scopeKey, legacyKeysFor, inheritGuard, SCOPE_JOIN, LEGACY_POLICIES, LEGACY_LABELS } from './persona-scope.js';
 import { segmentsOf } from './timing.js';
 import { createMarkerApplier } from './apply-markers.js';
 import { createJournalBridge } from './journal-bridge.js';
@@ -531,6 +531,33 @@ function kindFromPreset(preset) {
   if (preset === 'roost-social') return 'group';
   if (preset === 'roost-private') return 'c2c';
   return '';
+}
+
+/**
+ * 把一条 `reviewFacts` 的结果翻译成人话（面板 toast / op 回执共用）。
+ *
+ * 为什么值得单独写：以前点完复习只回一句「已更新」，用户根本不知道改了
+ * 什么，于是也不会再点第二次。这里必须把**实际变化**报出来——亮度、
+ * 衰减常数 τ、保留度系数，三个都是用户能理解、也能验证的量。
+ *
+ * `τ` 为 `Infinity` 表示 core 档（永不衰减），不报天数。
+ */
+function reviewSummary(item) {
+  if (!item || item.ok !== true) return item?.message || '没复习成';
+  const b = item.before || {};
+  const a = item.after || {};
+  const pct = (x) => `${Math.round((Number(x) || 0) * 100)}%`;
+  const parts = [`亮度 ${pct(b.brightness)} → ${pct(a.brightness)}`];
+  if (a.tau === Infinity) {
+    parts.push('永久层不衰减');
+  } else if (Number.isFinite(a.tau)) {
+    parts.push(`衰减常数 ${(Number(b.tau) || 0).toFixed(1)} → ${a.tau.toFixed(1)} 天`);
+  }
+  if (a.importance !== b.importance) {
+    parts.push(`保留度 ${(Number(b.importance) || 0).toFixed(2)} → ${(Number(a.importance) || 0).toFixed(2)}`);
+  }
+  parts.push(`第 ${Number(a.reviewCount) || 0} 次复习`);
+  return `复习过：${parts.join('，')}`;
 }
 
 function makeLogger(ctx) {
@@ -4054,13 +4081,43 @@ export function apply(ctx) {
   /** 遗忘闸门：facts / 档案 / 图谱共用同一份「已遗忘名单」，判定只写一次 */
   const forgetFilter = createForgetFilter({ persons, log: (m) => log.warn(m) });
 
-  const memory = personaScope.wrapMemory(createMemory({
+  const memoryRaw = createMemory({
     capacityOf: () => cfg.memory?.capacity,
     /** 按人遗忘：读不出、也写不进（收口在 memory 内部，不怕漏调用点） */
     factFilter: forgetFilter,
     /** 读盘失败 / 坏文件隔离都要留痕：这类问题以前是静默的 */
     log: (m) => log.warn(m),
-  }));
+  });
+  /**
+   * `memory` 是**包过人格映射**的那份：传逻辑 chatId，它自己换算物理键、
+   * 追加归属允许的旧键。日常读写都走它。
+   *
+   * `memoryRaw` 是同一份闭包状态的裸 store：人格记忆继承要按**物理键**
+   * 精确读写（`xxx::p:<人格>`），不能让人格映射再插一脚——否则「继承给谁」
+   * 会被当前会话挂着谁覆盖掉。两者共享 cache，写一边另一边立刻看得见。
+   */
+  const memory = personaScope.wrapMemory(memoryRaw);
+
+  /**
+   * 逐条事实操作用的别名：**账号别名 + 人格归属允许的旧键**。
+   *
+   * 为什么要补这一层（`2026-11-29` 自检抓出来的真 bug）：
+   * `PLAN.memory` 里写操作的 alias 一律是 `null`，理由是「删除不跨键」——
+   * 这对**键换算**是对的（包装层不能自作主张把写落到共享键上），但调用方
+   * 自己传进来的 aliases 被一并省掉了。结果人格隔离开启后：
+   *   · 读：`listFull` 是 read 模式，自动追加旧键 → 面板**看得见**旧共享键里的事实；
+   *   · 写：`editFact` / `reviewFacts` 只拿到账号别名 → 定位不到同一条 → 回「没找到」。
+   * 面板上「看得见、改不了」，而且改文字 / 归档 / 改层级 / 复习 / 忘掉全中。
+   *
+   * 这里只在**调用方**把旧键补进去，不改 PLAN 的写语义（包装层仍然不自动跨键）；
+   * 且 `legacyKeys()` 在隔离关闭时恒返回空数组，普通部署一个字节行为都不变。
+   */
+  const factAliasesOf = (chatId) => {
+    const base = aliasesOf(chatId);
+    const legacy = personaScope.legacyKeys(chatId);
+    return legacy.length ? [...base, ...legacy.filter((k) => !base.includes(k))] : base;
+  };
+
   /**
    * G8 一次性适配：老库 v1（无 schemaVersion）补注入热度字段并落盘为 v2。
    * 不推算历史（没有 hitDays 记录，按 w 编造会让老记忆凭空抗遗忘），只补空值。
@@ -13402,12 +13459,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
               const scope = arg?.scope === 'global' ? 'global' : 'chat';
               try {
                 const r = arg?.cancel === true
-                  ? memory.clearFollowUp(chatId, fact, aliasesOf(chatId))
+                  ? memory.clearFollowUp(chatId, fact, factAliasesOf(chatId))
                   : memory.setFollowUp(chatId, fact, {
                     at: Number(arg?.at) || 0,
                     inDays: Number(arg?.inDays) || 0,
                     question: String(arg?.question ?? ''),
-                  }, scope, aliasesOf(chatId));
+                  }, scope, factAliasesOf(chatId));
                 return send(res, r.ok ? 200 : 400, r);
               } catch (e) {
                 return send(res, 500, { ok: false, message: `设待跟进失败：${e?.message ?? e}` });
@@ -13416,27 +13473,52 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
 
             /**
              * G8 批量复习/改档（对齐对方 review-many/tier，上限 200）。
-             * 只包现有 editFact 的 reviewedAt/tier 写入，不改 w/tier 语义、
-             * 不引入 hitDays 升档——复习只拉回衰减起点（双信号分工）。
+             * 改档只包现有 `editFact` 的 tier 写入，不改 w/tier 语义、不引入
+             * hitDays 升档——升档仍由 evidence 独占（双信号分工）。
              * 对方这两个路由自己面板都没接（HANDOFF.md:239），这里只提供 op 层给扩展/面板用。
+             *
+             * 4a：复习改走 `memory.reviewFacts`——一次 load 一次 save。以前是在
+             * 循环里逐条调 `editFact`，200 条等于 200 次全量读盘 + 200 次全量写盘。
              */
-            case 'memory.reviewMany':
+            case 'memory.reviewMany': {
+              const idsRaw = Array.isArray(arg?.ids) ? arg.ids : [];
+              const ids = idsRaw.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 200);
+              if (!ids.length) return send(res, 400, { ok: false, message: '没有要处理的事实（ids 空）' });
+              const scope = arg?.scope === 'global' ? 'global' : 'chat';
+              const r = memory.reviewFacts(chatId, ids, { scope, aliases: factAliasesOf(chatId) });
+              const failed = (r.items || []).filter((x) => !x.ok).map((x) => x.id);
+              /** 批量只回一条样例：200 条的逐条变化在 toast 里读不完 */
+              const first = (r.items || []).find((x) => x.ok);
+              const wrote = r.ok !== false;
+              return send(res, 200, {
+                ok: r.done > 0 && wrote,
+                done: r.done,
+                failed,
+                message: !wrote
+                  ? `复习了 ${r.done} 条但没写进盘（记忆文件被占用或写不进去），稍后重试`
+                  : r.done
+                    ? `已复习 ${r.done} 条${failed.length ? `，${failed.length} 条没处理` : ''}`
+                    : (r.message || '一条都没复习成'),
+                sample: first
+                  ? { text: first.text, before: first.before, after: first.after, message: reviewSummary(first) }
+                  : null,
+              });
+            }
+
             case 'memory.tierMany': {
               const idsRaw = Array.isArray(arg?.ids) ? arg.ids : [];
               const ids = idsRaw.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 200);
               if (!ids.length) return send(res, 400, { ok: false, message: '没有要处理的事实（ids 空）' });
               const scope = arg?.scope === 'global' ? 'global' : 'chat';
+              const tier = String(arg?.tier || '');
+              if (!['short', 'long', 'core'].includes(tier)) {
+                return send(res, 400, { ok: false, message: '层级只能是 short / long / core' });
+              }
               let done = 0;
               const failed = [];
               for (const id of ids) {
                 try {
-                  const patch = op === 'memory.reviewMany'
-                    ? { reviewedAt: Date.now() }
-                    : { tier: String(arg?.tier || '') };
-                  if (op === 'memory.tierMany' && !['short', 'long', 'core'].includes(patch.tier)) {
-                    return send(res, 400, { ok: false, message: '层级只能是 short / long / core' });
-                  }
-                  const r = memory.editFact(chatId, scope, id, patch, aliasesOf(chatId));
+                  const r = memory.editFact(chatId, scope, id, { tier }, factAliasesOf(chatId));
                   if (r?.ok) done += 1;
                   else failed.push(id);
                 } catch (e) { failed.push(id); }
@@ -13445,9 +13527,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
                 ok: done > 0,
                 done,
                 failed,
-                message: op === 'memory.reviewMany'
-                  ? `已复习 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}`
-                  : `已改档 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}`,
+                message: `已改档 ${done} 条${failed.length ? `，${failed.length} 条没找到` : ''}`,
               });
             }
 
@@ -13859,7 +13939,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
                * chatId 为空时是**不过滤**语义 = 全库，所以先挡一道。
                */
               if (!chatId) return send(res, 400, { ok: false, message: '不知道是哪个会话：缺 chatId，先选一个会话再删' });
-              const n = memory.remove(chatId, word, aliasesOf(chatId));
+              const n = memory.remove(chatId, word, factAliasesOf(chatId));
               /**
                * 日记同删。
                *
@@ -14212,9 +14292,40 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       route('/mood', async (req, res) => {
         /** B4：心情历史跟着状态一起回，面板不用再开一个请求 */
         if (req.method === 'GET') {
-          return send(res, 200, { ok: true, ...mood.get(), history: moodHistory.list(20) });
+          return send(res, 200, {
+            ok: true,
+            ...mood.get(),
+            /**
+             * 自定义情绪项用**列表**覆盖掉 `mood.get()` 里那份纯值对象。
+             *
+             * 面板要的是标签和缺省值，而且只该看到配置里声明过的项
+             * （`mood.json` 里可能还留着已经删掉的旧键）。同名覆盖是为了
+             * 不给前端两套形状——`emotions` 永远是一个数组。
+             */
+            emotions: mood.listEmotions(),
+            history: moodHistory.list(20),
+          });
         }
         const body = await readBody(req);
+        /**
+         * 自定义情绪项：`{ emotion: { key, value } }`。
+         *
+         * 只认配置里声明过的 key——面板还没加进来的键不该能从接口写进
+         * `mood.json`，否则那文件会攒下一堆没人认识的字段。
+         */
+        const emo = body?.emotion;
+        if (emo && typeof emo === 'object') {
+          const r = mood.setEmotion(String(emo.key ?? ''), Number(emo.value));
+          if (!r.applied) {
+            return send(res, 400, {
+              ok: false,
+              message: r.why || '没这个情绪项',
+              ...mood.get(),
+              emotions: mood.listEmotions(),
+            });
+          }
+          return send(res, 200, { ok: true, applied: true, ...mood.get(), emotions: mood.listEmotions() });
+        }
         const raw = body?.feedback;
         if (raw == null) return send(res, 400, { ok: false, message: '缺 feedback' });
         const r = mood.feedback(String(raw));
@@ -14846,7 +14957,34 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             if (b?.pin !== undefined) patch.pin = b.pin;
             if (b?.tier !== undefined) patch.tier = b.tier;
             break;
-          case 'review': patch.reviewedAt = Date.now(); break;
+          /**
+           * 4a：复习不再只是写一个时间戳。
+           *
+           * 以前这里是 `patch.reviewedAt = Date.now()` 走 `editFact`，效果只有
+           * "衰减起点拉回今天"，其余一个字节不变，toast 也只回「已更新」——
+           * 用户点完看不出发生了什么。现在走 `memory.reviewFacts`，它会一并
+           * 抬 `importance`（τ 的保留度系数，此前是个没人写的空槽）并记
+           * `reviewCount`，然后把 before/after 原样带回来。
+           *
+           * 这里**早返回**，不落到下面共用的 `editFact`：那条路径的 patch
+           * 白名单里虽然还留着 `reviewedAt`（外部扩展可能仍在用），但复习
+           * 需要的那几项它表达不了。
+           */
+          case 'review': {
+            const r = memory.reviewFacts(
+              chatId,
+              [String(b?.id ?? b?.key ?? b?.text ?? '')],
+              { scope, aliases: factAliasesOf(chatId) },
+            );
+            const it = r.items?.[0];
+            if (!it || !it.ok) {
+              return send(res, it ? 400 : 404, {
+                ok: false,
+                message: it?.message || '没找到这条事实（可能已删或换了会话）',
+              });
+            }
+            return send(res, 200, { ok: true, ...it, message: reviewSummary(it) });
+          }
           case 'tier': patch.tier = b?.tier; break;
           /**
            * 标签：走同一个 editFact 写入口。接受数组或逗号分隔字符串（面板输入框），
@@ -14864,7 +15002,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         }
         /** update 时 text 是**新正文**，不能拿它定位；必须给 id 或 key */
         const idOrText = String(b?.id ?? b?.key ?? (action === 'update' ? '' : b?.text) ?? '').trim();
-        const r = memory.editFact(chatId, scope, idOrText, patch, aliasesOf(chatId));
+        const r = memory.editFact(chatId, scope, idOrText, patch, factAliasesOf(chatId));
         return send(res, r?.ok ? 200 : 400, r);
       }),
 
@@ -15143,6 +15281,182 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         const n = memory.import(body ?? {});
         log.info(`从旧版导入记忆 ${n} 条`);
         send(res, 200, { ok: true, imported: n });
+      }),
+
+      /**
+       * 人格记忆继承 · 第一步：列出可继承的条目（只读，不写盘）。
+       *
+       * 为什么按**物理键**读，而不走 `memory`（包过人格映射的那份）：
+       * 继承的目标是「给某个人格」，不是「给当前会话挂着的那个人格」。
+       * 走映射的话，使用者选了目标 A、而该会话此刻挂着 B，就会写进 B——
+       * 界面上看不出任何异常，只是记忆去了错的地方。
+       *
+       * 只列 chat 作用域：`m.global` 没有人物维度，全局事实本来就所有人格共享。
+       * 来源人格能看到的「旧共享键」（开隔离之前记的）也算候选——`owner` /
+       * `perChat` 策略下目标人格读不到它们，不复制就真的丢了；`shared` 策略下
+       * 复制是多一份副本，但 `collectChat` 按正文去重，注入不会重复。
+       */
+      route('/memory/inherit/plan', (req, res) => {
+        const url = new URL(req.url || '/', 'http://x');
+        const from = String(url.searchParams.get('from') ?? '').trim();
+        const to = String(url.searchParams.get('to') ?? '').trim();
+        const st = personaScope.state();
+        let personaIds = [];
+        try { personaIds = personas.list().map((p) => p.id); } catch {}
+        const bad = inheritGuard({ from, to, state: st, personaIds });
+        if (bad) return send(res, bad.code, { ok: false, message: bad.message });
+
+        /** 会话标题：面板上只给 `xxx…` 短码，使用者分不清是哪个群 */
+        const titles = new Map();
+        try {
+          for (const c of sessions.list()) {
+            const k = unscopeKey(c.chatId);
+            const prev = titles.get(k);
+            if (!prev || (c.at || 0) > (prev.at || 0)) {
+              titles.set(k, {
+                title: String(c.title || ''),
+                kind: String(c.kind || kindFromPreset(c.preset)),
+                at: c.at || 0,
+              });
+            }
+          }
+        } catch {}
+
+        let scanned = [];
+        try { scanned = memoryRaw.scanKeys() || []; } catch {}
+        const rawKeys = new Set(scanned.map((k) => String(k.chatId)));
+        /** 物理键还原成逻辑会话再去重：`xxx::p:a` 和 `xxx::p:b` 是同一个群 */
+        const logicalKeys = [];
+        const seenLogical = new Set();
+        for (const k of scanned) {
+          const l = unscopeKey(String(k.chatId));
+          if (!l || seenLogical.has(l)) continue;
+          seenLogical.add(l);
+          logicalKeys.push(l);
+        }
+
+        /** 只取还活着的：被新说法取代（`until`）和归档（`archivedAt`）的不继承 */
+        const alive = (key) => {
+          if (!rawKeys.has(key)) return [];
+          let rows = [];
+          try { rows = memoryRaw.listFull(key, []).chat || []; } catch { rows = []; }
+          return rows.filter((r) => !r.until && !r.archivedAt);
+        };
+
+        const groups = [];
+        let total = 0;
+        let alreadyInTarget = 0;
+        for (const logical of logicalKeys) {
+          const ownKey = `${logical}${SCOPE_JOIN}${from}`;
+          const canLegacy = legacyKeysFor({
+            chatId: logical, personaId: from,
+            policy: st.policy, owner: st.owner, byChat: st.byChat, marks: st.marks,
+            enabled: true,
+          }).length > 0;
+
+          const own = alive(ownKey).map((r) => ({ ...r, fromLegacy: false }));
+          const legacy = canLegacy ? alive(logical).map((r) => ({ ...r, fromLegacy: true })) : [];
+          /** 同一条正文两处都有时只留自己的那份，免得面板上出现两遍 */
+          const seenText = new Set(own.map((r) => r.text));
+          const facts = [...own, ...legacy.filter((r) => !seenText.has(r.text))];
+          if (!facts.length) continue;
+
+          const targetKey = scopeKey(logical, to, true);
+          const existing = new Set(alive(targetKey).map((r) => r.text));
+
+          groups.push({
+            chatId: logical,
+            title: titles.get(logical)?.title || '',
+            kind: titles.get(logical)?.kind || '',
+            facts: facts.map((r) => {
+              const inTarget = existing.has(r.text);
+              if (inTarget) alreadyInTarget += 1;
+              total += 1;
+              return {
+                text: r.text,
+                w: r.w,
+                tier: r.tier,
+                status: r.status,
+                tags: r.tags || [],
+                about: r.about || '',
+                at: r.at || 0,
+                fromLegacy: r.fromLegacy,
+                inTarget,
+              };
+            }),
+          });
+        }
+
+        return send(res, 200, {
+          ok: true,
+          from,
+          to,
+          groups,
+          total,
+          alreadyInTarget,
+          note: '复制，不搬家：来源人格的记忆一条都不会少。目标里已有的同一条会自动跳过，重复提交不会加权重。',
+        });
+      }),
+
+      /**
+       * 人格记忆继承 · 第二步：把勾选的条目写进目标人格（复制不搬家）。
+       *
+       * 不校验「这条是否真在来源里」：面板允许行内改文本，改完就不再逐字相等。
+       * 写权限和 `/memory/add` 同一档——面板本来就能手记事实，这里不是新的
+       * 安全边界。
+       */
+      route('/memory/inherit/commit', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const body = await readBody(req);
+        const from = String(body?.from ?? '').trim();
+        const to = String(body?.to ?? '').trim();
+        const st = personaScope.state();
+        let personaIds = [];
+        try { personaIds = personas.list().map((p) => p.id); } catch {}
+        const bad = inheritGuard({ from, to, state: st, personaIds });
+        if (bad) return send(res, bad.code, { ok: false, message: bad.message });
+
+        const items = Array.isArray(body?.items) ? body.items : [];
+        if (!items.length) return send(res, 400, { ok: false, message: '一条都没勾' });
+        /** 上限防手滑：一次几千条既慢又没法撤销 */
+        if (items.length > 2000) {
+          return send(res, 400, { ok: false, message: `一次最多 2000 条（这次 ${items.length} 条），分批来` });
+        }
+
+        const rows = [];
+        for (const it of items) {
+          const logical = unscopeKey(String(it?.chatId ?? '').trim());
+          const text = String(it?.text ?? '').trim();
+          if (!logical || !text) continue;
+          const opts = {};
+          const w = Number(it?.w);
+          if (w > 0) opts.w = w;
+          if (typeof it?.tier === 'string') opts.tier = it.tier;
+          if (typeof it?.status === 'string') opts.status = it.status;
+          if (Array.isArray(it?.tags) && it.tags.length) opts.tags = it.tags;
+          const about = String(it?.about ?? '').trim();
+          if (about) opts.about = about;
+          const at = Number(it?.at);
+          if (at > 0) opts.at = at;
+          rows.push({ chatId: scopeKey(logical, to, true), text, opts });
+        }
+        if (!rows.length) return send(res, 400, { ok: false, message: '没有一条能用的（缺会话或正文）' });
+
+        let r;
+        try {
+          r = memoryRaw.inheritInto({ rows });
+        } catch (e) {
+          return send(res, 500, { ok: false, message: `写入失败：${e.message}` });
+        }
+        addLog('info', 'persona', `记忆继承：${from} → ${to}，写入 ${r.added} 条，跳过 ${r.skipped} 条`);
+        return send(res, 200, {
+          ok: r.ok !== false,
+          added: r.added,
+          skipped: r.skipped,
+          /** 容量挤掉的要如实说：写盘成功 ≠ 这条还在库里 */
+          dropped: (r.dropped || []).slice(0, 20),
+          message: r.ok === false ? '写盘失败，请检查数据目录权限' : `已写入 ${r.added} 条`,
+        });
       }),
 
       route('/mind', (req, res) => {

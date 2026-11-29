@@ -655,6 +655,16 @@ export const DEFAULTS = {
     effects: false,
     halfLifeHours: 4,
     baseline: 0.5,
+    /**
+     * 自定义情绪项（V2 借鉴 4c）。默认空数组 = 行为与升级前逐字节一致。
+     *
+     * 每一项 `{ key, label, default }`，值域 0..1。三条核心维度各有真实事件源
+     * （点赞点踩 / 有人说话 / 长时间没人理），多出来的维度没有，只能靠
+     * 模型写 `<<mood: 烦躁=0.8>>` 或用户在面板上拖——所以这一版只落盘，
+     * 不进提示词。**必须列在这里**：`saveConfig` 用 `pruneTo(DEFAULTS)` 裁键，
+     * 漏了它就是「面板存得上、重载就没了」。
+     */
+    emotions: [],
   },
   /**
    * 错峰（D10 / 3.2）。mode 两种：
@@ -1861,9 +1871,66 @@ function normalizeChatCommandsCfg(cmds) {
   cmds.disabled = out;
 }
 
+/** 自定义情绪项最多几条：3 条核心 + 7 条自定义 = 十维 */
+export const MAX_EXTRA_EMOTIONS = 7;
+
+/**
+ * 自定义情绪项的键名黑名单。
+ *
+ * 这些键会被当成 `mood.json` 里的字段名写下去：`valence` 那几个会直接盖掉
+ * 核心三维，`__proto__` / `constructor` 是原型污染的三个老面孔。
+ */
+const EMOTION_RESERVED = new Set([
+  'valence', 'energy', 'sociability', 'reason', 'reasonAt', 'updatedAt', 'emotions',
+  '__proto__', 'constructor', 'prototype',
+]);
+/**
+ * 键名白名单——**必须和面板 `MoodTab.addEmotion` 的校验逐字一致**。
+ *
+ * 后端原先只挡保留字，前端却限了字符集：手改 `config.json` 塞进 `a.b`、
+ * `x y` 这类键能落盘。`parseMoodMark` 虽然做了正则转义不会崩，但「a.b=0.5」
+ * 这种标记读起来语义是坏的；而且同一个键在界面上加不进去、在文件里却能存在，
+ * 排查时极容易误判。两处口径统一，脏键在读盘出口就被丢掉。
+ */
+const EMOTION_KEY_RE = /^[A-Za-z\u4e00-\u9fa5][\w\u4e00-\u9fa5-]{0,23}$/;
+
+/**
+ * 归一化 `config.mood.emotions`。
+ *
+ * 为什么要在读盘和写盘两处都跑：`pruneTo` 只裁键不裁值，而这是个用户可编辑的
+ * 开放数组——面板存一次、手改一次都可能留下重复键、空 label、超界 default。
+ * 不归一化的话，`mood.json` 里会长出一堆没人认识的字段，而且 `emotionItems()`
+ * 每次都要重新过滤。
+ *
+ * 值域统一 0..1（不做双向量纲）：「烦躁」高是好是坏只有使用者知道，
+ * 让代码替它选一个量纲，面板左右两边的含义就变成猜的了。
+ *
+ * @param {object} mood `cfg.mood`，原地改
+ */
+export function normalizeMoodEmotions(mood) {
+  if (!mood || typeof mood !== 'object' || Array.isArray(mood)) return;
+  const out = [];
+  const seen = new Set();
+  for (const it of Array.isArray(mood.emotions) ? mood.emotions : []) {
+    const key = String(it?.key ?? '').trim().slice(0, 24);
+    if (!key || seen.has(key) || EMOTION_RESERVED.has(key)
+      || key.startsWith('__') || !EMOTION_KEY_RE.test(key)) continue;
+    const label = String(it?.label ?? '').trim().slice(0, 12) || key;
+    const raw = Number(it?.default);
+    seen.add(key);
+    out.push({
+      key,
+      label,
+      /** 缺省落点 0.5：和核心三维的中性值一致，面板上「不高不低」就是它 */
+      default: Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5,
+    });
+    if (out.length >= MAX_EXTRA_EMOTIONS) break;
+  }
+  mood.emotions = out;
+}
+
 /** 群响应模式只有这三档；未知值一律回 chat，避免手改配置把群聊弄哑。 */
 const GROUP_RESPONSE_MODES = new Set(['chat', 'observe', 'off']);
-
 /**
  * 群聊扩展配置的读盘/写盘归一化。
  *
@@ -1984,6 +2051,8 @@ export function loadConfig() {
   const cfg = upgradeOldDefaults(merge(structuredClone(DEFAULTS), saved));
   normalizeChatGroup(cfg.group);
   normalizeChatCommandsCfg(cfg.commands);
+  /** 自定义情绪项：读盘兜底（面板存过、手改过都要过一遍） */
+  normalizeMoodEmotions(cfg.mood);
   /**
    * 小闹钟/追问四键的**读盘兜底**（对齐 aurabot core/config.js:738-740）。
    * pruneTo 只裁键不裁值：没有这层，config.json 里写 reminderLimit=100 就真允许
@@ -2154,6 +2223,8 @@ export function saveConfig(next) {
   const cfg = coerceSecrets(pruneTo(DEFAULTS, merged));
   normalizeChatGroup(cfg.group);
   normalizeChatCommandsCfg(cfg.commands);
+  /** 自定义情绪项：读盘兜底（面板存过、手改过都要过一遍） */
+  normalizeMoodEmotions(cfg.mood);
   writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
   /**
    * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。

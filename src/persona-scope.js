@@ -118,6 +118,31 @@ export function createOwnership({ file, log = () => {} } = {}) {
 }
 
 /**
+ * 人格记忆继承的入参校验（plan 与 commit 共用，避免两处判断走岔）。
+ *
+ * 三条硬前置：隔离开着、来源和目标不是同一个、两个 id 都真实存在。
+ * 返回 `{ code, message }` 表示拒绝，返回 `null` 表示通过。
+ *
+ * 为什么「隔离没开」要拒绝而不是静默放行：关闭隔离时所有人格共用一份记忆，
+ * 「继承」等于把同一批条目再写一遍，多出一份谁也分不清来历的副本；
+ * 更糟的是关掉隔离之后那份副本还在，使用者会以为「已经清理干净了」。
+ */
+export function inheritGuard({ from, to, state, personaIds = [] } = {}) {
+  if (!state?.enabled) {
+    return {
+      code: 400,
+      message: '人格隔离没开。所有人格现在共用一份记忆，「继承」等于把同一批条目再写一遍。先开启人格隔离。',
+    };
+  }
+  if (!from || !to) return { code: 400, message: '要同时指定「从哪个人格」和「给哪个人格」' };
+  if (from === to) return { code: 400, message: '来源和目标不能是同一个人格' };
+  const ids = new Set(personaIds);
+  if (!ids.has(from)) return { code: 404, message: `没有「${from}」这个人格` };
+  if (!ids.has(to)) return { code: 404, message: `没有「${to}」这个人格` };
+  return null;
+}
+
+/**
  * 规则表：`chat` = chatId 在哪，`alias` = aliases 在哪，`mode` = 读/写。
  *
  *   chat:  0 / 1 / ...       → args[n] 是字符串 chatId
@@ -138,6 +163,12 @@ export const PLAN = {
     setPersonaOverride: [0, null, 'write'], setAuthz: [0, null, 'write'],
     remove: [0, null, 'write'], clearChat: [0, null, 'write'],
     editFact: [0, null, 'write'],
+    /**
+     * 4a 复习：`reviewFacts(chatId, ids, {scope, aliases})`，chatId 在第一位。
+     * 写操作按既有约定不追加旧键（别名由调用方自己传 `aliasesOf(chatId)`）。
+     * 漏登记 → 人格隔离开启后按逻辑键找事实，命中 0 条，面板只回「没找到」。
+     */
+    reviewFacts: [0, null, 'write'],
     /**
      * E2 待跟进：签名分别是
      *   `setFollowUp(chatId, fact, opts, scope, aliases)` → 别名在**第 5 个**参数
