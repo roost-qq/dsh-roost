@@ -223,6 +223,8 @@ test('星图组件：2D/3D 开关、3D 专属开关、420px 画布、交互都�
   assert.ok(['none', 'pan-y'].includes(canvas.props.style.touchAction), '画布必须声明 touch-action')
   assert.ok(readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
     .includes("touchAction: is3d ? 'none' : 'pan-y'"), '3D 用 none，2D 保留纵向滚页')
+  assert.ok(readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+    .includes("e2.type === 'pointercancel'"), '浏览器接管的 cancel 不能当成点星')
   assert.equal(canvas.props.onWheel, undefined, '滚轮必须走原生监听')
   /** 3D 专属功能要标明只在 3D，不能在 2D 假装能用 */
   assert.ok(txt.includes('仅 3D'))

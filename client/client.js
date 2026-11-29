@@ -1577,13 +1577,24 @@ window.__ModuleLoader__.load({
      * 实测 DSH 面板里 fixed 就是相对视口，扣 .roost-root 偏移会把侧栏里的
      * 弹层整体推到左上角（2026-11-24 截图事故）。rootRect 仅为兼容调用保留。
      */
+    /**
+     * fixed 弹层要用「布局视口」坐标，而 getBoundingClientRect() 给的是
+     * 视觉视口坐标。桌面 pinch-zoom 时两者有 offset，不补就会飘。
+     * 没有 visualViewport 的老 WebView 退回 window.innerWidth/Height + 0 偏移。
+     */
+    function viewportMetrics() {
+      const win = typeof window !== 'undefined' ? window : null
+      const vv = win?.visualViewport
+      const width = vv && Number(vv.width) > 0 ? Number(vv.width) : (win ? Number(win.innerWidth) || 0 : 0)
+      const height = vv && Number(vv.height) > 0 ? Number(vv.height) : (win ? Number(win.innerHeight) || 0 : 0)
+      return { width, height, ox: vv ? Number(vv.offsetLeft) || 0 : 0, oy: vv ? Number(vv.offsetTop) || 0 : 0, vv }
+    }
     function dropdownPos(rect, rootRect, popupH) {
       if (!rect) return null
-      const vw = typeof window !== 'undefined' ? Number(window.innerWidth) || 0 : 0
-      const vh = typeof window !== 'undefined' ? Number(window.innerHeight) || 0 : 0
+      const { width: vw, height: vh, ox, oy } = viewportMetrics()
       const w = Math.max(Number(rect.width) || 0, 110)
       /** 视口右缘的窄按钮：弹层最窄 110px，不能让右侧溢出屏幕 */
-      const left = vw ? Math.max(4, Math.min(rect.left, vw - w - 8)) : rect.left
+      const left = vw ? Math.max(ox + 4, Math.min(rect.left + ox, ox + vw - w - 8)) : rect.left + ox
       /**
        * 翻到上方时用**弹层真实高度**，不能用固定 240（max-height）。
        * 只有一个选项时弹层才 ~40px，预留 240 会让它飘在按钮上方两百多像素、
@@ -1592,10 +1603,10 @@ window.__ModuleLoader__.load({
        * offsetHeight 重定位一次。
        */
       const h = Number(popupH) > 0 ? Math.min(240, Number(popupH)) : 240
-      const below = rect.bottom + 4
-      const above = rect.top - 4 - h
+      const below = rect.bottom + oy + 4
+      const above = rect.top + oy - 4 - h
       /** 下方放不下就翻到上方；上方也放不下才依旧向下（再由 max-height 截） */
-      const top = vh && below + h > vh && above > 4 ? above : below
+      const top = vh && below + h > oy + vh && above > oy + 4 ? above : below
       return { left, top, width: rect.width }
     }
 
@@ -1682,7 +1693,8 @@ window.__ModuleLoader__.load({
         const reposition = () => {
           const r = box.current?.getBoundingClientRect?.()
           if (!r) return
-          const vh = typeof window !== 'undefined' ? Number(window.innerHeight) || 0 : 0
+          const { height: vh } = viewportMetrics()
+          /** r 是视觉视口坐标，可见范围就是 [0, vh]，不能再叠 oy */
           if (vh && (r.bottom < 0 || r.top > vh)) { setOpen(false); return }
           anchor.current = r
           setPos(dropdownPos(r, null, pop.current?.offsetHeight))
@@ -1692,16 +1704,27 @@ window.__ModuleLoader__.load({
           reposition()
         }
         if (typeof document !== 'undefined') {
-          document.addEventListener('mousedown', onDown)
+          /** pointerdown 同时覆盖鼠标与触摸；混合设备上点到外面也能关 */
+          document.addEventListener('pointerdown', onDown)
           document.addEventListener('scroll', onScroll, true)
         }
         if (typeof window !== 'undefined') window.addEventListener('resize', reposition)
+        /** pinch-zoom 只动 visualViewport，不会触发 window.resize / document.scroll */
+        const vv = viewportMetrics().vv
+        if (vv && typeof vv.addEventListener === 'function') {
+          vv.addEventListener('resize', reposition)
+          vv.addEventListener('scroll', reposition)
+        }
         return () => {
           if (typeof document !== 'undefined') {
-            document.removeEventListener('mousedown', onDown)
+            document.removeEventListener('pointerdown', onDown)
             document.removeEventListener('scroll', onScroll, true)
           }
           if (typeof window !== 'undefined') window.removeEventListener('resize', reposition)
+          if (vv && typeof vv.removeEventListener === 'function') {
+            vv.removeEventListener('resize', reposition)
+            vv.removeEventListener('scroll', reposition)
+          }
         }
       }, [open])
       /** 底部弹窗打开时锁住面板滚动，卸载/关闭时按计数解锁 */
@@ -1717,6 +1740,14 @@ window.__ModuleLoader__.load({
         if (disabled) return
         const k = e?.key
         if (k === 'Escape') { setOpen(false); if (sheet) closeSheet(); return }
+        /** 触屏弹窗没有键盘导航，Enter/Space/方向键只负责打开，Esc 关 */
+        if (COARSE_POINTER) {
+          if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Enter' || k === ' ') {
+            if (typeof e.preventDefault === 'function') e.preventDefault()
+            if (!sheet) openSheet()
+          }
+          return
+        }
         if (k === 'ArrowDown' || k === 'ArrowUp') {
           if (typeof e.preventDefault === 'function') e.preventDefault()
           if (!open) { openIt(); return }
@@ -1756,6 +1787,7 @@ window.__ModuleLoader__.load({
             disabled: Boolean(disabled), title,
             'aria-haspopup': 'dialog', 'aria-expanded': sheet ? 'true' : 'false',
             onClick: openSheet,
+            onKeyDown: onKey,
           },
             h('span', { className: 'roost-dropdown-val' }, current ? current.label : ''),
             h('span', { className: 'roost-dropdown-caret', 'aria-hidden': 'true' })),
@@ -8600,7 +8632,8 @@ window.__ModuleLoader__.load({
                 window.removeEventListener('pointerup', up)
                 window.removeEventListener('pointercancel', up)
               }
-              if (moved || !e2) return
+              /** 浏览器接管手势（2D 纵向滚页）发的 cancel 不是「点星」 */
+              if (!e2 || e2.type === 'pointercancel' || moved) return
               const p = localOf(e2)
               const s = hitAt(p.x, p.y)
               setSel(s ? s.id : null)
@@ -19079,11 +19112,18 @@ window.__ModuleLoader__.load({
       const save = async () => {
         if (!saveCfg) return toast('配置不可写，没存上')
         const value = draft.trim()
-        if (value && !/^https?:\/\//i.test(value)) return toast('要填完整地址，以 http:// 或 https:// 开头')
-        if (/[?#]/.test(value)) return toast('只填站点根，不要带 ?key= 或 #')
+        if (value) {
+          let u
+          try { u = new URL(value) } catch { return toast('地址格式不对，照 https://panel.example.com 这样填') }
+          if (!/^https?:$/.test(u.protocol)) return toast('只支持 http:// 或 https://')
+          if (u.username || u.password || u.search || u.hash) {
+            return toast('只填站点根，不要带账号密码、?key= 或 #')
+          }
+        }
+        const normalized = value ? value.replace(/\/+$/, '') : ''
         setBusy(true)
         try {
-          const r = await saveCfg({ setup: { webuiPublicUrl: value } })
+          const r = await saveCfg({ setup: { webuiPublicUrl: normalized } })
           if (r && r.ok === false) return toast(r.message || '没存上')
           toast(value ? '面板链接已改用对外地址' : '已恢复本机地址')
           if (reload) await reload()

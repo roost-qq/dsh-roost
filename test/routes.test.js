@@ -1226,6 +1226,33 @@ test('配置：端口非法时 400，并说清范围', async () => {
 });
 
 /**
+ * 对外地址只存站点根：key 现拼不落盘。
+ * 服务端必须自己拦，否则 POST /config 能把 ?key=SECRET 写进配置再被 /v1/config 读出。
+ */
+test('配置：面板对外地址只许站点根，key/凭据不许落盘', async () => {
+  const { call, off } = await bootHost();
+  try {
+    for (const bad of [
+      'https://panel.example.com/?key=SECRET',
+      'https://u:p@panel.example.com',
+      'javascript:alert(1)',
+      'ftp://panel.example.com',
+    ]) {
+      const r = await call('/config', { method: 'PUT', body: { setup: { webuiPublicUrl: bad } } });
+      assert.equal(r.status, 400, `${bad} 必须被服务端拒绝`);
+    }
+    const ok = await call('/config', {
+      method: 'PUT', body: { setup: { webuiPublicUrl: 'https://panel.example.com/' } },
+    });
+    assert.equal(ok.status, 200);
+    const got = await call('/config');
+    assert.equal(got.json.config.setup.webuiPublicUrl, 'https://panel.example.com', '尾斜杠归一且无 key');
+  } finally {
+    off?.();
+  }
+});
+
+/**
  * 打码的密钥原样提交回来，真值必须保住。
  *
  * `saveConfig` 的基线是 DEFAULTS（token 默认空串），所以「把 `******` 删掉」

@@ -46,6 +46,7 @@ import { createCapabilityStore } from './capability-store.js';
 import { createExtGroups } from './ext-groups.js';
 import { createQuota, shouldCharge, QUOTA_DEFAULTS } from './quota.js';
 import { createSetup } from './setup.js';
+import { checkUrlSync } from './ssrf.js';
 import { shouldRegisterQqTools } from './qq-tools.js';
 import { createMemory, W_EXPLICIT } from './memory.js';
 import { buildMindModel, renderMindModel } from './mind-model.js';
@@ -3574,6 +3575,37 @@ export function apply(ctx) {
         };
       }
       body.server.port = n;
+    }
+
+    /**
+     * 面板对外地址只存站点根，key 在使用时现拼。
+     * UI 已拦一道，这里必须再拦：`POST /config` 与扩展配置通道都能走到
+     * applyConfigBody，否则 `?key=SECRET` 会被写进配置并被 /v1/config 读出。
+     */
+    if (body?.setup && typeof body.setup === 'object' && 'webuiPublicUrl' in body.setup) {
+      const raw = String(body.setup.webuiPublicUrl ?? '').trim();
+      if (raw) {
+        let u;
+        try { u = new URL(raw); } catch {
+          return { status: 400, body: { ok: false, message: '面板对外地址不是合法 URL' } };
+        }
+        if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) {
+          return {
+            status: 400,
+            body: { ok: false, message: '面板对外地址只填站点根（http/https），不要带账号密码、?key= 或 #' },
+          };
+        }
+        try {
+          checkUrlSync(raw, {
+            allowLoopback: true,
+            allowPrivate: true,
+            allowPorts: [Number(u.port) || (u.protocol === 'https:' ? 443 : 80)],
+          });
+        } catch (e) {
+          return { status: 400, body: { ok: false, message: `面板对外地址不合法：${e.message}` } };
+        }
+        body.setup.webuiPublicUrl = raw.replace(/\/+$/, '');
+      }
     }
 
     const beforePort = cfg.server.port;
