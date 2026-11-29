@@ -529,7 +529,8 @@ window.__ModuleLoader__.load({
 /* 透明度拉满 = 全透明：连描边和投影一起撤掉。只把 background 放透明的话，
    卡片仍留一圈边和一层阴影，看着就像没生效（主人 2026-11-24 反馈）。 */
 .roost-root.card-transparent .roost-sec:not(.roost-plain),
-.roost-root.card-transparent .roost-wizard-card{
+.roost-root.card-transparent .roost-wizard-card,
+.roost-root.card-transparent .pv-name-sec{
   background:transparent;border-color:transparent;box-shadow:none}
 .roost-sec:first-child{margin-top:2px}
 .roost-sec:nth-child(2){animation-delay:.04s}
@@ -8212,6 +8213,8 @@ window.__ModuleLoader__.load({
     function StarMap({ mem, toast, reload, quick, busy }) {
       const ref = useRef(null)
       const hits = useRef([])
+      /** 拖拽中的 window 监听清理器：切页签卸载时也要撤，否则残留监听会拿空 ref 抛错 */
+      const dragCleanup = useRef(null)
       const [mode, setMode] = useState(() => starPref('mode', '3d') === '2d' ? '2d' : '3d')
       const [spin, setSpin] = useState(() => starPref('spin', true) !== false)
       /** 流动星尘只在 3D 成立（透视才有前后漂移），2D 下禁用 */
@@ -8272,6 +8275,12 @@ window.__ModuleLoader__.load({
         }
         try { cv.addEventListener('wheel', onWheel, { passive: false }) } catch { return }
         return () => { try { cv.removeEventListener('wheel', onWheel) } catch {} }
+      }, [])
+
+      /** 拖拽中切页签：撤掉挂在 window 上的监听，残留回调会在 ref 变 null 后抛 TypeError */
+      useEffect(() => () => {
+        try { dragCleanup.current?.() } catch {}
+        dragCleanup.current = null
       }, [])
 
       /**
@@ -8619,7 +8628,24 @@ window.__ModuleLoader__.load({
             const start = localOf(ev)
             const from = { pan: { ...pan }, yaw, pitch }
             let moved = false
+            /** 统一收口：正常松手与组件卸载都走这里，不留下半挂的 window 监听 */
+            const detach = () => {
+              /** 未松手就切页签时，指针捕获还挂在 canvas 上；一并释放，别拦后续手势 */
+              try {
+                if (ref.current && typeof ref.current.releasePointerCapture === 'function') {
+                  ref.current.releasePointerCapture(ev.pointerId)
+                }
+              } catch {}
+              if (typeof window !== 'undefined') {
+                window.removeEventListener('pointermove', mv)
+                window.removeEventListener('pointerup', up)
+                window.removeEventListener('pointercancel', up)
+              }
+              if (dragCleanup.current === detach) dragCleanup.current = null
+            }
             const mv = (e2) => {
+              /** 组件卸载后 ref.current 为 null：别再算坐标，顺手清理 */
+              if (!ref.current) return detach()
               const p = localOf(e2)
               const dx = p.x - start.x, dy = p.y - start.y
               if (Math.abs(dx) + Math.abs(dy) > 3) moved = true
@@ -8627,21 +8653,20 @@ window.__ModuleLoader__.load({
               else setPan({ x: from.pan.x + dx, y: from.pan.y + dy })
             }
             const up = (e2) => {
-              if (typeof window !== 'undefined') {
-                window.removeEventListener('pointermove', mv)
-                window.removeEventListener('pointerup', up)
-                window.removeEventListener('pointercancel', up)
-              }
+              detach()
               /** 浏览器接管手势（2D 纵向滚页）发的 cancel 不是「点星」 */
-              if (!e2 || e2.type === 'pointercancel' || moved) return
+              if (!e2 || e2.type === 'pointercancel' || moved || !ref.current) return
               const p = localOf(e2)
               const s = hitAt(p.x, p.y)
               setSel(s ? s.id : null)
             }
             if (typeof window !== 'undefined') {
+              /** 同一时刻只会有一轮拖拽：换手先撤上一轮，避免清理器指错对象 */
+              if (dragCleanup.current) dragCleanup.current()
               window.addEventListener('pointermove', mv)
               window.addEventListener('pointerup', up)
               window.addEventListener('pointercancel', up)
+              dragCleanup.current = detach
             }
           },
           onMouseMove: (ev) => {
@@ -9796,10 +9821,18 @@ window.__ModuleLoader__.load({
       const [emoVals, setEmoVals] = useState({})
       const [emoDraft, setEmoDraft] = useState({ key: '', label: '' })
       const emoList = Array.isArray(config?.mood?.emotions) ? config.mood.emotions : []
+      /** 与后端 `src/config.js` 的 EMOTION_RESERVED 保持一致：这些键会被写进 mood.json 盖掉核心维度 */
+      const EMO_RESERVED = ['valence', 'energy', 'sociability', 'reason', 'reasonAt', 'updatedAt', 'emotions', '__proto__', 'constructor', 'prototype']
       const saveEmotions = async (next) => {
         if (!saveCfg) return
         const r = await saveCfg({ mood: { emotions: next } })
-        toast(r?.ok === false ? (r.message || '没存上') : '已保存')
+        if (r?.ok === false) return toast(r.message || '没存上')
+        /**
+         * 滑块列表渲染源是 `/mood` 快照（`mood.emotions`），不是 config；
+         * saveCfg 只更新 config，不刷快照 —— 不 reload 就是「提示已保存、列表没变」。
+         */
+        if (reloadMood) await reloadMood()
+        toast('已保存')
       }
       const addEmotion = async () => {
         const key = emoDraft.key.trim()
@@ -9807,6 +9840,9 @@ window.__ModuleLoader__.load({
         if (!key) return toast('先给这一项起个键名')
         if (!/^[A-Za-z\u4e00-\u9fa5][\w\u4e00-\u9fa5-]{0,23}$/.test(key)) {
           return toast('键名只能字母/汉字/数字/下划线/短横，且以字母或汉字开头')
+        }
+        if (key.startsWith('__') || EMO_RESERVED.includes(key)) {
+          return toast('「' + key + '」是核心维度/内部字段的保留键，换一个名字')
         }
         if (emoList.some((x) => x.key === key)) return toast('这个键已经有了')
         if (emoList.length >= 7) return toast('最多 7 项（3 条核心 + 7 条自定义 = 十维）')
@@ -19125,6 +19161,11 @@ window.__ModuleLoader__.load({
         try {
           const r = await saveCfg({ setup: { webuiPublicUrl: normalized } })
           if (r && r.ok === false) return toast(r.message || '没存上')
+          /**
+           * 后端会去掉尾斜杠；不同步 draft 的话它仍带 `/`，`dirty` 恒 true，
+           * 保存按钮永远亮着、再点一次只是重复提示。
+           */
+          setDraft(normalized)
           toast(value ? '面板链接已改用对外地址' : '已恢复本机地址')
           if (reload) await reload()
         } finally {

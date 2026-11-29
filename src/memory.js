@@ -1343,6 +1343,14 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
         if (other === f) continue;
         const om = metaMap[other];
         if (om?.until) continue; // 已经是历史了，不重复打
+        /**
+         * 时间护栏：只让「不早于对方」的说法顶替对方。
+         * 继承会原样带回来源的 at（面板明示「事发时间要跟着走」），
+         * 于是可能拿 60 天前的旧说法去顶替目标库里今天才记的新说法——
+         * until 被写成过去，新说法反而移出注入队列。旧 at 只作历史时间戳，
+         * 不赋予它「更晚」的效力；老数据没有 at（NaN）时不拦，保持原行为。
+         */
+        if (Number(om?.at) > t) continue;
         if (other.length < SUPERSEDE_MIN_LEN) continue;
         if (similarityOf(other, f) < SUPERSEDE_SIM) continue;
         if (conflicting(other, f)) continue; // 过敏 / 不过敏、3 栋 / 4 栋：不是改口，都留着
@@ -1930,6 +1938,12 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       }
 
       const h = hits[0];
+      /**
+       * 不在公开 supersede() 加时间护栏：这里的 `at` 常来自注入的时钟
+       * （consolidate 用 `now()`，测试固定成昨天），而旧事实的 at 是真实
+       * 落盘时刻，看起来「更新」——护栏会把正常的 update 全拦掉。
+       * 继承时间倒退的真问题已在 addInto() 内拦住，足够。
+       */
       /**
        * 跨级顶替护栏（和 `addInto` 里那条同一口径）。
        *

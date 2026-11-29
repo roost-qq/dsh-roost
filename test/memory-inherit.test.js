@@ -124,6 +124,35 @@ test('inheritInto 收到空数组直接返回，不读盘也不建文件', () =>
   assert.equal(existsSync(join(dir, 'memory.json')), false);
 });
 
+/* ---------------- 时间护栏（旧 at 不许顶替新事实） ---------------- */
+
+test('继承带回的旧 at 不能把目标库里更新的近似事实打进历史', () => {
+  // 2026-11-29 复核：继承原样带来源 at（面板明示「事发时间要跟着走」），
+  // 但 supersede 拿这个旧时间给目标新事实写 until，新事实反而移出注入队列。
+  const { mem } = fresh('old-at');
+  const dst = phys('g1', 'bob');
+  const nowAt = Date.now();
+  mem.add(dst, '主人住在杭州', 'chat', { w: 5, at: nowAt, status: 'fact' });
+
+  mem.inheritInto({
+    rows: [{ chatId: dst, text: '主人住在杭州市', opts: { at: 1000, w: 3, status: 'fact' } }],
+  });
+  const raw = readRaw();
+  const newer = raw.meta.chats[dst]['主人住在杭州'];
+  assert.equal(newer.until, undefined, '新的那条不能被 60 天前的旧说法顶掉');
+  assert.equal(newer.supersededBy, undefined);
+  assert.equal(raw.meta.chats[dst]['主人住在杭州市'].at, 1000, '继承项自己的事发时间照旧保留');
+});
+
+test('新 at 正常顶替旧事实，护栏不误伤日常改口', () => {
+  const { mem } = fresh('new-at');
+  const dst = phys('g1', 'bob');
+  mem.add(dst, '主人住在杭州', 'chat', { w: 5, at: 1000, status: 'fact' });
+  mem.add(dst, '主人住在杭州市', 'chat', { w: 5, at: Date.now(), status: 'fact' });
+  const raw = readRaw();
+  assert.ok(raw.meta.chats[dst]['主人住在杭州'].until > 0, '真正更晚的说法仍要顶掉旧的');
+});
+
 /* ---------------- 前置校验 ---------------- */
 
 test('inheritGuard：隔离没开 / 同一个人格 / 人格不存在都拒绝', () => {

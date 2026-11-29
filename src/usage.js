@@ -71,9 +71,18 @@ function sanitizeDays(days) {
     for (const [cid, v] of Object.entries(b.chats && typeof b.chats === 'object' && !Array.isArray(b.chats) ? b.chats : {})) {
       if (v && typeof v === 'object' && !Array.isArray(v)) chats[cid] = normalizeBucket(v);
     }
+    /**
+     * 4.5 人格分桶与 chats 同级：record() 在 day 桶上写 `personas`，
+     * 这里漏带等于「重启后第一次 save 就把人格用量洗成 0」。按 chats 同款归一。
+     */
+    const personas = {};
+    for (const [pid, v] of Object.entries(b.personas && typeof b.personas === 'object' && !Array.isArray(b.personas) ? b.personas : {})) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) personas[pid] = normalizeBucket(v);
+    }
     out[day] = {
       total: normalizeBucket(b.total),
       chats,
+      personas,
       /** 分模型分档：`costOfModels()` 自己会对畸形结构兜底，原样带过 */
       models: b.models && typeof b.models === 'object' && !Array.isArray(b.models) ? b.models : undefined,
     };

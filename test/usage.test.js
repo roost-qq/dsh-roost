@@ -180,3 +180,35 @@ test('正常数据不会产生备份文件', () => {
   const backups = fs.readdirSync(path.dirname(file)).filter((n) => n.includes('.corrupt-'));
   assert.equal(backups.length, 0);
 });
+
+test('人格分桶：重启后再次记账，personas 累计值不被清洗掉', () => {
+  // 2026-11-29 复核：sanitizeDays 重建天桶时漏带 personas，重启后第一次
+  // save 就把人格用量洗成「只剩这次增量」。这里盯磁盘上的累计值。
+  const { u, file } = fresh();
+  u.record({ chatId: 'g1', personaId: 'p1', usage: u1(100, 0, 0, 50) });
+  const again = createUsage({ file });
+  again.record({ chatId: 'g1', personaId: 'p1', usage: u1(150, 0, 0, 70) });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const day = Object.keys(saved.days)[0];
+  assert.deepEqual(saved.days[day].personas.p1,
+    { uncached: 150, cacheRead: 0, cacheWrite: 0, output: 70, turns: 2 },
+    '人格桶应是累计值，不是重启后的单次增量');
+});
+
+test('人格分桶：畸形 personas 项按 chats 同款清洗，不污染正常项', () => {
+  const day = localDay();
+  const { u, file } = withRaw({
+    days: { [day]: {
+      total: { uncached: 5, cacheRead: 0, cacheWrite: 0, output: 0, turns: 1 },
+      chats: {},
+      personas: { p1: { uncached: 9, turns: 1 }, bad: [1, 2, 3], nil: null },
+    } },
+  });
+  u.summary({ days: 1 }); // 触发 load + 写回
+  u.record({ chatId: 'g1', usage: u1(1) }); // 触发 save
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const ps = saved.days[day].personas;
+  assert.equal(ps.p1.uncached, 9, '正常人格桶保留');
+  assert.equal(ps.bad, undefined, '数组项被丢掉');
+  assert.equal(ps.nil, undefined, '空值项被丢掉');
+});

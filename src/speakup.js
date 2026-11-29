@@ -16,8 +16,96 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { codeRanges, parseDurationMs, parseOutboundActions } from './outbound-actions.js';
 
 const MINUTE = 60_000;
+
+/** 主动搭话分段：最多 5 段、单段间隔上限 60s（防刷屏 / 防长挂） */
+const MAX_SEGMENTS = 5;
+const MAX_SEGMENT_WAIT = 60_000;
+
+/**
+ * 按 `<<next: 3s>>` 把一段主动搭话正文切成多段，每段带「发之前要等多久」。
+ *
+ * 这是**主动搭话专属**的段间分隔：首段 waitMs 恒 0，后续段是「上一段发完 →
+ * 这一段发出」之间的等待。段内的 card / image / image-alone / voice / say 等
+ * 富文本标记**原样留着**——它们由下游 `outbound-actions.js` 各自解析成独立消息
+ * （正文 + 卡片 + 图 + 语音），`<<next:>>` 只负责「段与段」的节奏。
+ *
+ * 无标记时返回单段、行为逐字不变；空段（摘掉标记后既没正文也没有可执行动作）
+ * 直接丢弃，但「只有卡片 / 只有图」这种段靠 `parseOutboundActions().actions`
+ * 保住——不要把富文本段误判成空。
+ *
+ * @param {string} raw 已经摘过 silence / skip 的正文
+ * @param {{log?:Function}} [opts]
+ * @returns {Array<{text:string, waitMs:number}>}
+ */
+export function splitSegments(raw, opts = {}) {
+  const text = String(raw ?? '');
+  const re = /<<\s*next\s*[:：]\s*([^>]*)>>/gi;
+  /** 代码块里的 `<<next:>>` 是「写法示例」不是分隔符，和 outbound-actions 同一口径 */
+  const ranges = codeRanges(text);
+  const inCode = (at) => ranges.some(([a, b]) => at >= a && at < b);
+  /** 原始切块，先不判空：超上限时要把后面的文本并进最后一段，不能丢 */
+  const pieces = [];
+  let cursor = 0;
+  let waitMs = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    /** 围栏/行内代码里命中就跳过：模型讲解写法时不能把正文切碎 */
+    if (inCode(m.index)) continue;
+    pieces.push({ text: text.slice(cursor, m.index), waitMs });
+    /**
+     * `parseDurationMs` 只认 s/m/h/d，没有 ms；段间毫秒是常见写法（测试节奏、
+     * 短间隔），本地补一支，不改公共函数免得动到 `<<silence>>` 的口径。
+     */
+    const rawD = String(m[1] ?? '').trim();
+    const msHit = rawD.match(/^(\d+(?:\.\d+)?)\s*ms$/i);
+    let d = msHit ? Math.round(Number(msHit[1])) : parseDurationMs(rawD);
+    if (!d) d = 0;
+    if (d > MAX_SEGMENT_WAIT) {
+      opts.log?.(`主动搭话：段间间隔 ${m[1]} 超过 ${MAX_SEGMENT_WAIT / 1000}s，按上限发`);
+      d = MAX_SEGMENT_WAIT;
+    }
+    waitMs = d;
+    cursor = m.index + m[0].length;
+  }
+  pieces.push({ text: text.slice(cursor), waitMs });
+
+  /**
+   * 判空时把 next 标记摘掉（它们是分隔符，不是内容），但 card/image/voice 等
+   * 原样留给下游。空段（既没正文、也没可执行动作）连同它的间隔一起丢。
+   */
+  const kept = [];
+  for (const p of pieces) {
+    const nre = /<<\s*next\s*[:：]\s*[^>]*>>/gi;
+    const pRanges = codeRanges(p.text);
+    /** 段内残留的 next 也按代码块排除——模型在围栏里写的示例要原样保留 */
+    const clean = p.text.replace(nre, (mm, offset) => {
+      if (typeof offset === 'number' && pRanges.some(([a, b]) => offset >= a && offset < b)) return mm;
+      return '';
+    }).trim();
+    const parsed = parseOutboundActions(clean);
+    if (!parsed.text && !parsed.actions.length) continue;
+    kept.push({ text: clean, waitMs: p.waitMs });
+  }
+  if (!kept.length) return [];
+
+  /** 超上限：第 5 段之后的文本并进第 5 段，不丢内容也不刷屏 */
+  if (kept.length > MAX_SEGMENTS) {
+    const tail = kept.slice(MAX_SEGMENTS - 1);
+    opts.log?.(`主动搭话：分了 ${kept.length} 段，超过 ${MAX_SEGMENTS} 段，后面的并到最后一段`);
+    kept[MAX_SEGMENTS - 1] = {
+      text: tail.map((x) => x.text).filter(Boolean).join('\n'),
+      waitMs: kept[MAX_SEGMENTS - 1].waitMs,
+    };
+    kept.length = MAX_SEGMENTS;
+  }
+  return kept;
+}
+
+/** 段间等待：可被注入以便测试，不真的挂住进程 */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 默认配置 */
 export const DEFAULTS = {
@@ -302,13 +390,52 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
         return { ok: false, skipped: true, why: '去掉标记后没内容' };
       }
 
-      const r = await send({
-        scene: opts.scene === 'group' ? 'group' : 'c2c',
-        target: opts.target || cfg.chatId,
-        text, silenceMs,
-        /** 群主动的硬前置由通道层真算好再传，channel.send 的默认值是 true */
-        ...(opts.scene === 'group' ? { hasGroupAuthz: Boolean(opts.hasGroupAuthz) } : {}),
-      });
+      /**
+       * 按 `<<next: 3s>>` 切成多段，段间等待后依次发。**每段仍走同一条
+       * `send → sendOut → deliverBatch`**：card / image / voice 等富文本标记
+       * 原样留在段里，由下游各自拆成独立消息；这里只管「段与段」的节奏。
+       *
+       * 无标记 = 单段，下面的循环只跑一次，和改动前逐字一致。
+       */
+      const segments = splitSegments(text, { log });
+      /**
+       * 纯静默请求（只有 `<<silence: 30m>>`、没有正文）：切段后是空数组，
+       * 但「只要求安静」是合法结局——补一个空文本段走原发送路径，让下游
+       * 记下 silenceUntil；否则这里直接返回 skipped，下一分钟又问一遍模型。
+       */
+      if (!segments.length && silenceMs > 0) segments.push({ text: '', waitMs: 0 });
+      /**
+       * 首段结果定整轮的成败 / 记账 / 排期：一次主动搭话无论发几段，
+       * 都只算一次额度、一次 unanswered、一个 nextAt（否则分 3 段就吃掉
+       * 今天 3 次主动额度）。后续段失败只记日志，不回滚也不中断剩余段。
+       */
+      let r = null;
+      for (let i = 0; i < segments.length; i += 1) {
+        const seg = segments[i];
+        if (i > 0 && seg.waitMs > 0) await sleep(seg.waitMs);
+        const one = await send({
+          scene: opts.scene === 'group' ? 'group' : 'c2c',
+          target: opts.target || cfg.chatId,
+          /** silenceMs 是整轮状态，只挂首段；后续段不再重复设闸 */
+          text: seg.text, ...(i === 0 ? { silenceMs } : {}),
+          /** 群主动的硬前置由通道层真算好再传，channel.send 的默认值是 true */
+          ...(opts.scene === 'group' ? { hasGroupAuthz: Boolean(opts.hasGroupAuthz) } : {}),
+        });
+        if (i === 0) r = one;
+        else if (!one?.ok) log(`主动搭话第 ${i + 1} 段没发出去：${one?.message || '未知原因'}`);
+        /** 总开关在段间被关掉（sendOut 回 code:'disabled'）：停发后续段，不补发 */
+        if (one?.code === 'disabled') {
+          log('主动搭话：段间总开关被关，后续段不发了');
+          if (i === 0) r = one;
+          break;
+        }
+      }
+      /** 极端：切段后全被判空（如只有分隔符）→ 按「没内容」处理，别记成发过 */
+      if (!r) {
+        state.nextAt = scheduleNext(cfg);
+        save();
+        return { ok: false, skipped: true, why: '去掉标记后没内容' };
+      }
 
       /**
        * 只要求安静、没有要说的话：这不是「说了一次」，不能占今日额度，

@@ -11,17 +11,18 @@
  *
  * 边界（与 `ext-ui.js` 的声明式界面不同，这里**真的会执行扩展代码**）：
  *   · 只在扩展目录内找入口，`../` 一律拒；
- *   · 模块缓存按 mtime 失效，改完文件不需要重启宿主；
+ *   · 模块缓存按内容指纹失效，改完文件不需要重启宿主；
  *   · 动作超时兜底，避免一个死循环把面板请求挂住；
  *   · 模块跑在宿主进程里，能拿到 `process` / `fs` —— 这是形态本身的代价，
  *     靠上架审核兜，不是这里能「校验」掉的。
  */
 
-import { statSync } from 'node:fs';
+import { statSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { resolve, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-/** id -> { mtime, mod, actions, actionsMtime, ctx } */
+/** id -> { stamp, mod, actions, actionsStamp, ctx } */
 const cache = new Map();
 
 export function clearInProcessCache(id) {
@@ -32,7 +33,7 @@ export function clearInProcessCache(id) {
 /**
  * 每个扩展一份**活对象**：配置与密钥都写进同一个引用里。
  *
- * 为什么不能每次新建：`createActions()` 只在文件 mtime 变化时调用一次
+ * 为什么不能每次新建：`createActions()` 只在文件内容指纹变化时调用一次
  * （重建 api 客户端要重新握手，不能每点一次按钮就建一遍）。如果工厂
  * 拿的是「创建那一刻的 config」，面板上改了设置，按钮用的还是旧值——
  * 表现就是「设置改了没反应，得重启」。
@@ -44,7 +45,7 @@ export function clearInProcessCache(id) {
 function ctxOf(id) {
   let c = cache.get(id);
   if (!c) {
-    c = { mtime: 0, mod: null, actions: null, actionsMtime: 0, ctx: { config: {}, secrets: {}, env: {} } };
+    c = { stamp: '', mod: null, actions: null, actionsStamp: '', ctx: { config: {}, secrets: {}, env: {} } };
     cache.set(id, c);
   }
   return c;
@@ -63,24 +64,33 @@ function safeJoin(root, entry) {
 async function loadModule({ id, root, entry }) {
   const abs = safeJoin(root, entry);
   let st;
+  let bytes;
   try {
     st = statSync(abs);
-  } catch {
-    throw new Error(`读不到入口文件 ${entry}`);
+    if (!st.isFile()) throw new Error(`${entry} 不是文件`);
+    bytes = readFileSync(abs);
+  } catch (e) {
+    throw new Error(`读不到入口文件 ${entry}：${e?.message ?? e}`);
   }
-  if (!st.isFile()) throw new Error(`${entry} 不是文件`);
 
+  /**
+   * 版本指纹用**内容 hash 而不是 mtimeMs**：Windows 上同一毫秒内两次改写
+   * 会得到相同 mtime，旧缓存命中后 ESM 仍返回旧模块，免重启就成了空话。
+   * hash 同时驱动「要不要重 import」与「要不要重建 actions」，一处口径。
+   * 读盘和 stat 收口在同一个 try：EACCES/ENOENT 给统一错误，不漏原始异常。
+   */
+  const stamp = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
   const hit = cache.get(id);
-  if (hit && hit.mtime === st.mtimeMs) return { mod: hit.mod, mtime: st.mtimeMs, hit };
+  if (hit && hit.stamp === stamp) return { mod: hit.mod, stamp, hit };
   /**
    * **URL 上必须带版本号**，否则「改了文件不用重启」是假的。
    *
    * Node 的 ESM 缓存按 URL 认模块，同一个 `file://` 地址第二次 `import()`
    * 直接返回上次那个 module namespace —— 文件改了也不会重新求值。
-   * `mtime` 判断只决定「要不要再 import 一次」，可那次 import 拿回来的
+   * 指纹判断只决定「要不要再 import 一次」，可那次 import 拿回来的
    * 还是旧模块（2026-11-29 实测：改完文件，面板按钮仍是旧逻辑）。
    *
-   * 加上 `?v=<mtimeMs>`，文件一变 URL 就变，Node 才会重新求值。
+   * 加上 `?v=<内容hash>`，文件一变 URL 就变，Node 才会重新求值。
    *
    * 两点边界：
    *   · 只 bust 入口这一层。入口再 `import './lib/x.mjs'` 的相对导入仍按
@@ -93,8 +103,8 @@ async function loadModule({ id, root, entry }) {
    * `fileURLToPath()` 会忽略 search，扩展按 `import.meta.url` 算目录不受影响
    * （`new URL('..', import.meta.url)` 也会丢掉 query，已在 Node 22 实测）。
    */
-  const mod = await import(`${pathToFileURL(abs).href}?v=${st.mtimeMs}`);
-  return { mod, mtime: st.mtimeMs, hit };
+  const mod = await import(`${pathToFileURL(abs).href}?v=${stamp}`);
+  return { mod, stamp, hit };
 }
 
 /**
@@ -129,7 +139,7 @@ export async function runInProcessAction({
   systemTurn = null,
 } = {}) {
   if (!id || !root || !entry) return { handled: false, reason: '缺参数' };
-  const { mod, mtime } = await loadModule({ id, root, entry });
+  const { mod, stamp } = await loadModule({ id, root, entry });
   const factory = mod?.createActions ?? mod?.default?.createActions;
   if (typeof factory !== 'function') return { handled: false, reason: '入口没有导出 createActions' };
 
@@ -150,8 +160,8 @@ export async function runInProcessAction({
   for (const k of Object.keys(rec.ctx.env)) delete rec.ctx.env[k];
   Object.assign(rec.ctx.env, env || {});
 
-  /** actions 也按 mtime 缓存：每次点击都重建 api 客户端会重复握手 */
-  let actions = rec.actionsMtime === mtime ? rec.actions : null;
+  /** actions 也按内容指纹缓存：每次点击都重建 api 客户端会重复握手 */
+  let actions = rec.actionsStamp === stamp ? rec.actions : null;
   if (!actions) {
     actions = await factory({
       config: rec.ctx.config,
@@ -164,10 +174,10 @@ export async function runInProcessAction({
     });
     if (!actions || typeof actions !== 'object') return { handled: false, reason: 'createActions 没返回对象' };
   }
-  rec.mtime = mtime;
+  rec.stamp = stamp;
   rec.mod = mod;
   rec.actions = actions;
-  rec.actionsMtime = mtime;
+  rec.actionsStamp = stamp;
 
   const fn = actions[action];
   if (typeof fn !== 'function') return { handled: false };

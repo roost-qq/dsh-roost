@@ -4416,6 +4416,97 @@ test('触屏 Dropdown：点击改成底部弹窗，选项/筛选/遮罩关闭都
   assert.deepEqual(calls, ['g3'], '键盘开关不该改动值')
 })
 
+test('触屏 Dropdown：滚动锁与外部关闭监听真的挂上、关弹窗后真的撤掉', () => {
+  /**
+   * 上一条用例的假 React `useEffect:()=>{cursor++}` 从不执行 effect，
+   * 于是「打开弹窗锁滚动 / 挂 pointerdown 外部关闭 / vv 重定位」全没被测到。
+   * 这里给一个会跑 effect + 清理的替身，配一个最小 document，实打实验证。
+   */
+  const savedDoc = globalThis.document
+  const classes = new Set()
+  const body = { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) } }
+  const doc = {
+    querySelector: (sel) => (sel === '.roost-scroll-body' ? body : null),
+    _down: [], _scroll: [],
+    addEventListener: (type, fn) => {
+      if (type === 'pointerdown') doc._down.push(fn)
+      if (type === 'scroll') doc._scroll.push(fn)
+    },
+    removeEventListener: (type, fn) => {
+      const arr = type === 'pointerdown' ? doc._down : type === 'scroll' ? doc._scroll : []
+      const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1)
+    },
+  }
+  globalThis.document = doc
+  try {
+    const hooks = []
+    let cursor = 0
+    let effects = []
+    let cleanups = []
+    /** 上一轮每个 effect 槽位的 deps，跨轮保留：否则 changed 恒真、抓不到依赖漏写 */
+    const prevDeps = new Map()
+    const React = {
+      createElement: (type, props, ...children) => ({ type, props: { ...(props || {}), children } }),
+      useState: (init) => {
+        const k = cursor++
+        if (!(k in hooks)) hooks[k] = typeof init === 'function' ? init() : init
+        return [hooks[k], (v) => { hooks[k] = v }]
+      },
+      useEffect: (fn, deps) => {
+        const k = cursor++
+        effects.push({ k, fn, deps, prev: prevDeps.get(k) })
+      },
+      useCallback: (fn) => { cursor++; return fn },
+      useRef: (v) => { const k = cursor++; if (!(k in hooks)) hooks[k] = { current: v }; return hooks[k] },
+      Fragment: 'fragment',
+    }
+    const mod = loadClient(React, (win) => {
+      win.matchMedia = (q) => ({ matches: /pointer: coarse|hover: none/.test(String(q)) })
+    })
+    const props = {
+      value: 'g1', title: '选群',
+      onChange: () => {},
+      children: [{ type: 'option', props: { value: 'g1', children: ['斗罗群'] } },
+        { type: 'option', props: { value: 'g2', children: ['荷塘群'] } }],
+    }
+    /** 模拟一次 React commit：先跑上一轮 cleanup，再按依赖变化跑 effect */
+    const flush = () => {
+      for (const c of cleanups) c()
+      cleanups = []
+      for (const e of effects) {
+        const changed = !e.prev || !e.deps || e.deps.length !== e.prev.length
+          || e.deps.some((d, i) => d !== e.prev[i])
+        if (changed) {
+          const off = e.fn()
+          if (typeof off === 'function') cleanups.push(off)
+        }
+        prevDeps.set(e.k, e.deps)
+      }
+      effects = []
+    }
+    const render = () => { cursor = 0; const tree = mod.Dropdown(props); flush(); return tree }
+    render() // 未打开：不该锁滚动、不该挂监听
+    assert.equal(classes.has('is-locked'), false, '未打开不能锁滚动')
+    assert.equal(doc._down.length, 0, '未打开不该挂 pointerdown')
+
+    render().props.children[0].props.onClick() // 打开底部弹窗（改 state）
+    render() // 再提交一次：effect 才会按新的 sheet 状态执行
+    assert.equal(classes.has('is-locked'), true, '打开底部弹窗要锁住面板滚动')
+    /**
+     * 触屏分支靠遮罩 onClick 关闭，不走桌面的 document pointerdown/scroll
+     * 监听链（那条依赖 `open`，触屏打开的是 `sheet`）——两分支不串台。
+     */
+    assert.equal(doc._down.length, 0, '触屏弹窗不该挂桌面那套外部关闭监听')
+    assert.equal(doc._scroll.length, 0, '触屏弹窗不该挂桌面那套 scroll 重定位')
+
+    render().props.children[1].props.onClick() // 点遮罩关弹窗（改 state）
+    render() // 再提交一次：cleanup 才会执行
+    assert.equal(classes.has('is-locked'), false, '关闭弹窗要解锁')
+  } finally {
+    globalThis.document = savedDoc
+  }
+})
+
 test('移动端适配护栏：底部弹窗/触控口径/身份卡/图谱 pointer', () => {
   const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   for (const m of [
@@ -4436,4 +4527,20 @@ test('移动端适配护栏：底部弹窗/触控口径/身份卡/图谱 pointer
     '对外地址 UI 要用 URL 解析拒凭据，不能只靠正则')
   assert.ok(!src.includes("className: 'roost-sec pv-name-sec'"),
     '身份卡没有折叠开关，不能冒充可折叠分节')
+})
+
+test('未发版复核护栏：情绪保留键/列表刷新、地址归一、身份卡透明、拖拽卸载', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  for (const m of [
+    "'__proto__', 'constructor', 'prototype']",
+    'key.startsWith(\'__\') || EMO_RESERVED.includes(key)',
+    'if (reloadMood) await reloadMood()',
+    'const normalized = value ? value.replace(/\\/+$/, \'\') : \'\'',
+    'setDraft(normalized)',
+    '.roost-root.card-transparent .pv-name-sec{',
+    'const dragCleanup = useRef(null)',
+    'if (!ref.current) return detach()',
+  ]) {
+    assert.ok(src.includes(m), `未发版修复缺 ${m}`)
+  }
 })

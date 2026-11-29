@@ -11,7 +11,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, utimesSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -236,16 +236,20 @@ export function createActions() {
     assert.equal(first.result.message, 'v1');
 
     const file = join(ext.root, 'main.mjs');
-    writeFileSync(file, v2, 'utf8');
     /**
-     * 两段源码长度一样，写得太快可能落在同一毫秒里（Windows 上 mtime 精度
-     * 够，但不该靠它）。显式把修改时间往后推，模拟「过一会儿又改了一次」。
+     * 2026-11-29 复核：原用例用 utimesSync 把 mtime 往后推，掩盖了
+     * 「同一毫秒内两次改写 mtime 相同 → 缓存命中旧模块」的真 bug。
+     * 改为不碰 mtime、直接改内容：指纹按内容算，同毫秒也必须换模块。
      */
-    const later = new Date(Date.now() + 2000);
-    utimesSync(file, later, later);
+    writeFileSync(file, v2, 'utf8');
 
     const second = await runInProcessAction({ ...ext, action: 'v' });
     assert.equal(second.result.message, 'v2', '入口文件改了，下一次点击必须用新代码');
+
+    /** 再改回 v1（同样不碰 mtime）：指纹变化必须再次换模块，缓存不能单向卡住 */
+    writeFileSync(file, v1, 'utf8');
+    const third = await runInProcessAction({ ...ext, action: 'v' });
+    assert.equal(third.result.message, 'v1', '同毫秒改回旧内容也要重新求值');
   } finally {
     clearInProcessCache(ext.id);
     cleanup(ext.root);
