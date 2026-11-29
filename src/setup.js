@@ -19,6 +19,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync, 
 import { join, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createLease } from './lease.js';
+import { checkUrlSync } from './ssrf.js';
 import { Readable } from 'node:stream';
 import { tmpdir, homedir } from 'node:os';
 import { FW_REPO as REPO, GITEE_FW_REPO as GITEE_REPO } from './repo.js';
@@ -696,9 +697,32 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
   function baseUrl() {
     return `http://127.0.0.1:${activePort || portOf()}`;
   }
+  /**
+   * 人点的面板链接 base：配置里的对外地址只存站点根，key 在这里现拼。
+   * 校验只做「合法 http(s) + 无账号密码/query/hash」——它是主人自己填的
+   * 展示地址，不是模型给的可信 URL；真正决定能不能访问的是 DSH 宿主的
+   * Host/Origin 栅栏与反代认证，这里不冒充安全边界。
+   */
+  function publicWebBase() {
+    const raw = String(cfgOf().setup?.webuiPublicUrl || '').trim().replace(/\/+$/, '');
+    if (!raw) return '';
+    try {
+      const u = new URL(raw);
+      if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) return '';
+      checkUrlSync(raw, {
+        allowLoopback: true,
+        allowPrivate: true,
+        allowPorts: [Number(u.port) || (u.protocol === 'https:' ? 443 : 80)],
+      });
+      return raw;
+    } catch {
+      return '';
+    }
+  }
   function webuiUrl() {
     const k = keyOf();
-    return `${baseUrl()}/${k ? `?key=${encodeURIComponent(k)}` : ''}`;
+    const base = publicWebBase() || baseUrl();
+    return `${base}/${k ? `?key=${encodeURIComponent(k)}` : ''}`;
   }
 
   /** 带 key 请求 Roost 的面板 API */
@@ -1200,6 +1224,8 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
        * 默认 false，见 config.js 的 setup.frameworkAutoUpdate 说明。
        */
       frameworkAutoUpdate: cfgOf().setup?.frameworkAutoUpdate === true,
+      /** 面板对外地址（接入页输入框的初值）；空字符串 = 用本机回环 */
+      webuiPublicUrl: String(cfgOf().setup?.webuiPublicUrl || ''),
       busy,
     };
   }

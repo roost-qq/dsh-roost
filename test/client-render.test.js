@@ -43,7 +43,7 @@ function makeReact() {
 }
 
 /** 把 client.js 灌进当前上下文，返回它导出的模块 */
-function loadClient(react) {
+function loadClient(react, setupWin) {
   const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   let mod = null
   const win = {
@@ -53,6 +53,8 @@ function loadClient(react) {
       },
     },
   }
+  /** 触屏模拟要在 factory 执行前挂 matchMedia；视口测试则直接改这个 win */
+  if (typeof setupWin === 'function') setupWin(win)
   /** 暴露给需要模拟视口的测试；client.js 拿到的是这个 win，不是 globalThis.window */
   globalThis.__roostClientWindow = win
   // new Function 在全局作用域里跑，所以 localStorage / setInterval 从 globalThis 取
@@ -4323,4 +4325,87 @@ test('称呼（T4）：面板分「通用 / 这个群」两栏，且走 persona.
   assert.match(src, /const \{ address, addressScope, addressLocal, \.\.\.patch \} = editForm/,
     '称呼要从档案 patch 里摘出去（否则会被当成整段档案的 ownerFields）')
   assert.ok(src.includes('别人的叫法：'), '详情要展示别名，且标明那是别人的叫法')
+})
+
+test('触屏 Dropdown：点击改成底部弹窗，选项/筛选/遮罩关闭都可用', () => {
+  const hooks = []
+  let cursor = 0
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: { ...(props || {}), children } }),
+    useState: (init) => {
+      const k = cursor++
+      if (!(k in hooks)) hooks[k] = typeof init === 'function' ? init() : init
+      return [hooks[k], (v) => { hooks[k] = v }]
+    },
+    useEffect: () => { cursor++ },
+    useCallback: (fn) => { cursor++; return fn },
+    useRef: (v) => { const k = cursor++; if (!(k in hooks)) hooks[k] = { current: v }; return hooks[k] },
+    Fragment: 'fragment',
+  }
+  const calls = []
+  const opts = [
+    { value: '', label: '全部群' },
+    { value: 'g1', label: '斗罗群' },
+    { value: 'g2', label: '测试群（不可选）', disabled: true },
+    { value: 'g3', label: '荷塘群' },
+    { value: 'g4', label: '内测群' },
+    { value: 'g5', label: '工作群' },
+    { value: 'g6', label: '其他群' },
+  ]
+  const props = {
+    value: 'g1', title: '选群',
+    style: { flex: 1 }, wrapperStyle: { width: 132 },
+    onChange: (e) => calls.push(e.target.value),
+    children: opts.map((o) => ({ type: 'option', props: { value: o.value, disabled: o.disabled, children: [o.label] } })),
+  }
+  const mod = loadClient(React, (win) => {
+    win.matchMedia = (q) => ({ matches: /pointer: coarse|hover: none/.test(String(q)) })
+  })
+  const render = () => { cursor = 0; return mod.Dropdown(props) }
+  const shell = render()
+  assert.equal(shell.props.className, 'roost-dropdown')
+  const trigger = shell.props.children[0]
+  assert.equal(trigger.type, 'button', '触屏分支也要有可点的触发按钮')
+  assert.equal(trigger.props['aria-haspopup'], 'dialog')
+  assert.equal(trigger.props['aria-expanded'], 'false')
+  trigger.props.onClick()
+  const opened = render()
+  assert.equal(opened.props.children[0].props['aria-expanded'], 'true')
+  const modal = opened.props.children[1]
+  assert.equal(modal.props.className, 'cap-modal roost-sheet')
+  const body = modal.props.children[0]
+  assert.equal(body.props.className, 'roost-sheet-b')
+  const search = body.props.children[1]
+  assert.equal(search.props.className, 'roost-input roost-sheet-search')
+  const items = body.props.children[2].props.children.flat()
+  assert.equal(items.length, 7)
+  assert.match(items[1].props.className, /on/, '当前项要有选中态')
+  search.props.onChange({ target: { value: '荷塘' } })
+  const filtered = render().props.children[1].props.children[0].props.children[2].props.children.flat()
+  assert.equal(filtered.length, 1, '筛选后只剩匹配的群')
+  search.props.onChange({ target: { value: '' } })
+  const fresh = render().props.children[1].props.children[0].props.children[2].props.children.flat()
+  fresh[2].props.onClick()
+  assert.deepEqual(calls, [], '禁用项不该触发回调')
+  fresh[3].props.onClick()
+  assert.deepEqual(calls, ['g3'], '回调仍是 e.target.value 契约')
+  trigger.props.onClick()
+  const reopened = render().props.children[1]
+  assert.ok(reopened, '选中后仍能重新打开')
+  reopened.props.onClick()
+  assert.equal(render().props.children[1], null, '点遮罩关弹窗且不改值')
+  assert.deepEqual(calls, ['g3'])
+})
+
+test('移动端适配护栏：底部弹窗/触控口径/身份卡/图谱 pointer', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  for (const m of [
+    '.cap-modal.roost-sheet', 'env(safe-area-inset-bottom)', 'min-height:44px',
+    '@media (hover:none),(pointer:coarse)', 'font-size:16px', '.pv-name-sec{',
+    'onPointerDown:', "window.addEventListener('pointermove', mv)",
+  ]) {
+    assert.ok(src.includes(m), `移动端适配缺 ${m}`)
+  }
+  assert.ok(!src.includes("className: 'roost-sec pv-name-sec'"),
+    '身份卡没有折叠开关，不能冒充可折叠分节')
 })

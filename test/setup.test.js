@@ -892,3 +892,30 @@ test('启动竞态: 探活身份校验开启时也不会误报', async () => {
     },
   );
 });
+
+test('webuiUrl：对外地址只存站点根，key 现拼且不落配置；非法地址回退本机', () => {
+  const dir = makeRoost({ port: 15211 });
+  mkdirSync(join(dir, 'config'), { recursive: true });
+  writeFileSync(join(dir, 'config', 'bot.json'), JSON.stringify({ webui: { accessKey: 'SECRET' } }), 'utf8');
+
+  const cfg = {
+    server: { port: 17321 },
+    setup: { roostDir: dir, version: 'v0.8.6', webuiPublicUrl: 'https://panel.example.com/' },
+  };
+  const setup = createSetup({
+    cfgOf: () => cfg,
+    setCfg: () => {},
+    dataDir: () => dir,
+    log: () => {},
+  });
+
+  assert.equal(setup.webuiUrl(), 'https://panel.example.com/?key=SECRET');
+  assert.equal(cfg.setup.webuiPublicUrl, 'https://panel.example.com/', '配置里不许被写回 key');
+
+  for (const bad of ['javascript:alert(1)', 'https://panel.example.com/?key=x', 'https://u:p@panel.example.com']) {
+    cfg.setup.webuiPublicUrl = bad;
+    assert.equal(setup.webuiUrl(), 'http://127.0.0.1:15211/?key=SECRET', `非法对外地址要回退：${bad}`);
+  }
+  cfg.setup.webuiPublicUrl = '';
+  assert.equal(setup.webuiUrl(), 'http://127.0.0.1:15211/?key=SECRET', '留空保持桌面零退化');
+});
