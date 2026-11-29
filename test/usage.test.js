@@ -157,3 +157,26 @@ test('坏数据被清洗后重新落盘，文件里不再有数组天桶', () =>
   assert.equal(Array.isArray(saved.days[day]), false, '数组会被写回成干净对象');
   assert.equal(saved.days[day].total.uncached, 10);
 });
+
+test('丢弃畸形天桶之前，先把原文件备份一份', () => {
+  // 硬转口径不同的数据会把金额算错，所以不读；但直接扔掉就找不回来了。
+  // 留个 `.corrupt-<时间>` 副本，出事时能翻。
+  const day = localDay();
+  const { u, file } = withRaw({ days: { [day]: [{ at: Date.now(), module: '别的插件', in: 100 }] } });
+  const dir = path.dirname(file);
+  u.summary({ days: 1 }); // 触发 load
+  const backups = fs.readdirSync(dir).filter((n) => n.startsWith('usage.json.corrupt-'));
+  assert.equal(backups.length, 1, '应留一份原始副本');
+  const raw = JSON.parse(fs.readFileSync(path.join(dir, backups[0]), 'utf8'));
+  assert.ok(Array.isArray(raw.days[day]), '副本里是原始畸形数据，不能被清洗过');
+});
+
+test('正常数据不会产生备份文件', () => {
+  const day = localDay();
+  const { u, file } = withRaw({
+    days: { [day]: { total: { uncached: 5, cacheRead: 0, cacheWrite: 0, output: 0, turns: 1 }, chats: {} } },
+  });
+  u.summary({ days: 1 });
+  const backups = fs.readdirSync(path.dirname(file)).filter((n) => n.includes('.corrupt-'));
+  assert.equal(backups.length, 0);
+});

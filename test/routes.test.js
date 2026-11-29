@@ -3594,3 +3594,22 @@ test('路由：/status 逐块容错 —— 畸形 usage.json 不再让整条接�
     assert.ok(r.json.roost !== undefined, '其余字段必须照常返回');
   } finally { h.off?.(); }
 });
+
+test('路由：/status 的今日用量确实来自 data/usage.json', async () => {
+  // 文件名不改（现网历史数据都在这里）。这条锁住路径：谁把它挪走，
+  // 「读不到文件」和「读到空天」在 today.uncached === 0 上分不出来，
+  // 会静默失效。写 123 才能区分。
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const h = await bootHost();
+  try {
+    writeFileSync(join(h.dir, 'usage.json'), JSON.stringify({
+      days: { [day]: { total: { uncached: 123, cacheRead: 0, cacheWrite: 0, output: 0, turns: 1 }, chats: {} } },
+    }), 'utf8');
+    const r = await h.call('/status');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.today.uncached, 123, '记账文件路径不能变');
+    assert.deepEqual(r.json.statusErrors, [], '正常数据不该有任何降级');
+  } finally { h.off?.(); }
+});

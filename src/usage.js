@@ -123,6 +123,22 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
       const { days, dropped } = sanitizeDays(raw.days);
       if (dropped.length) {
         log(`用量记账：${dropped.length} 天的数据结构不认识，已跳过（${dropped.slice(0, 3).join('、')}${dropped.length > 3 ? '…' : ''}）`);
+        /**
+         * **丢弃之前先原样复制一份。**
+         *
+         * 那些天大概率是另一个插件按自己的口径写的（`{at, module, in, out}`
+         * 记录数组），硬转会把金额算错，所以不读它们；但直接扔掉就再也找
+         * 不回来了——留个副本几乎零成本，出事时能翻。
+         *
+         * `load()` 每个进程只跑一次，所以一个进程最多留一个副本，不会堆积。
+         * 文件名留在同目录（带 `.corrupt-` 后缀），便于和正常账本一起看。
+         */
+        try {
+          const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+          const backup = `${file}.corrupt-${stamp}`;
+          fs.copyFileSync(file, backup);
+          log(`用量记账：原始文件已备份为 ${backup}`);
+        } catch { /* 备份失败不影响主流程 */ }
       }
       cache = { ...raw, days };
       /**
