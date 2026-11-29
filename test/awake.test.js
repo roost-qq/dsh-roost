@@ -219,6 +219,16 @@ test('觉醒：提示词里必须给出「不说话的出口」', () => {
   assert.match(p, /可以不说/);
 });
 
+test('觉醒：分段引导是软建议，且不能盖过 <<skip>> 这条最后出口', () => {
+  const p = buildWakePrompt({ opp: { kind: 'miss', reason: '很久没聊' }, ctx: {} });
+  assert.match(p, /<<next: 3s>>/, '要教分段写法');
+  assert.match(p, /最多 5 段/, '要说清上限');
+  assert.match(p, /不需要就照旧一句话/, '不能压「一句话就够」的默认口径');
+  const nextAt = p.indexOf('<<next: 3s>>');
+  const skipAt = p.lastIndexOf('<<skip>>');
+  assert.ok(nextAt > 0 && skipAt > nextAt, '分段引导要在 skip 铁律之前，保住最后出口');
+});
+
 test('觉醒：群场景的提示词点明在哪说', () => {
   const p = buildWakePrompt({ opp: { reason: '冷场' }, ctx: {}, group: { name: '摸鱼群' } });
   assert.match(p, /摸鱼群/);

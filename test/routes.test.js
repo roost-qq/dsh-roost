@@ -3838,7 +3838,13 @@ test('路由：/status 逐块容错 —— 畸形 usage.json 不再让整条接�
     const r = await h.call('/status');
     assert.equal(r.status, 200, '单个子系统抛错不该拖垮整条响应');
     assert.equal(r.json.ok, true);
-    assert.ok(Array.isArray(r.json.statusErrors), '要让面板看到哪块没读到');
+    /**
+     * 2026-11-29 复核：原断言 `Array.isArray(statusErrors)` 是空转 ——
+     * 数组恒在，哪怕清洗后根本没抛错也过。现在 usage.sanitizeDays 会先把
+     * 畸形天桶洗干净，取值不再抛，所以这里应当**没有**报错项；若哪天
+     * 有人撤掉清洗让 TypeError 回来，这条会立刻失败（statusErrors 非空）。
+     */
+    assert.deepEqual(r.json.statusErrors, [], '清洗生效：没有子系统在取值时抛错');
     assert.equal(r.json.today.uncached, 0, '认不出的数据按 0 算');
     assert.ok(r.json.roost !== undefined, '其余字段必须照常返回');
   } finally { h.off?.(); }
