@@ -3637,6 +3637,18 @@ test('Dropdown：弹层能打开、选项回调 e.target.value、Esc 关闭', ()
       '靠右下角的按钮：弹层要向左收、翻到上方，不能被视口裁掉',
     )
   } finally { win.innerWidth = savedW; win.innerHeight = savedH }
+  const savedVV = win.visualViewport
+  win.visualViewport = { width: 320, height: 400, offsetLeft: 40, offsetTop: 60 }
+  try {
+    assert.deepEqual(
+      mod.dropdownPos({ left: 300, top: 370, bottom: 390, width: 60 }, {}),
+      { left: 242, top: 186, width: 60 },
+      'pinch-zoom 后 rect 是视觉视口坐标，fixed 弹层要补 visualViewport 偏移',
+    )
+  } finally {
+    if (savedVV === undefined) delete win.visualViewport
+    else win.visualViewport = savedVV
+  }
   const calls = []
   const props = {
     value: '', title: '类型',
@@ -4366,6 +4378,7 @@ test('触屏 Dropdown：点击改成底部弹窗，选项/筛选/遮罩关闭都
   assert.equal(shell.props.className, 'roost-dropdown')
   const trigger = shell.props.children[0]
   assert.equal(trigger.type, 'button', '触屏分支也要有可点的触发按钮')
+  assert.equal(typeof trigger.props.onKeyDown, 'function', '触屏分支要有键盘入口')
   assert.equal(trigger.props['aria-haspopup'], 'dialog')
   assert.equal(trigger.props['aria-expanded'], 'false')
   trigger.props.onClick()
@@ -4395,6 +4408,12 @@ test('触屏 Dropdown：点击改成底部弹窗，选项/筛选/遮罩关闭都
   reopened.props.onClick()
   assert.equal(render().props.children[1], null, '点遮罩关弹窗且不改值')
   assert.deepEqual(calls, ['g3'])
+  /** 键盘入口：Enter 开底部弹窗，Esc 关；取最新一帧的 trigger，闭包才有当前 sheet 状态 */
+  render().props.children[0].props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  assert.ok(render().props.children[1], '键盘 Enter 也能打开底部弹窗')
+  render().props.children[0].props.onKeyDown({ key: 'Escape', preventDefault() {} })
+  assert.equal(render().props.children[1], null, 'Esc 能关底部弹窗')
+  assert.deepEqual(calls, ['g3'], '键盘开关不该改动值')
 })
 
 test('移动端适配护栏：底部弹窗/触控口径/身份卡/图谱 pointer', () => {
@@ -4403,9 +4422,18 @@ test('移动端适配护栏：底部弹窗/触控口径/身份卡/图谱 pointer
     '.cap-modal.roost-sheet', 'env(safe-area-inset-bottom)', 'min-height:44px',
     '@media (hover:none),(pointer:coarse)', 'font-size:16px', '.pv-name-sec{',
     'onPointerDown:', "window.addEventListener('pointermove', mv)",
+    "document.addEventListener('pointerdown', onDown)", 'viewportMetrics()',
+    "vv.addEventListener('scroll', reposition)",
   ]) {
     assert.ok(src.includes(m), `移动端适配缺 ${m}`)
   }
+  assert.ok(!src.includes("document.addEventListener('mousedown', onDown)"),
+    '外部关闭已改 pointerdown，旧的 mousedown 监听要撤掉')
+  assert.ok(!src.includes('r.bottom < oy'),
+    'reposition 判定的是视觉视口坐标，不能再叠 layout offset')
+  assert.ok(src.includes('try { u = new URL(value) } catch')
+    && src.includes('u.username || u.password'),
+    '对外地址 UI 要用 URL 解析拒凭据，不能只靠正则')
   assert.ok(!src.includes("className: 'roost-sec pv-name-sec'"),
     '身份卡没有折叠开关，不能冒充可折叠分节')
 })
