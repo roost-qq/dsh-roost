@@ -31,6 +31,34 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { useState, useEffect, useCallback, useRef } = React
     const h = React.createElement
+    /**
+     * 触屏设备（dsh-go WebView / 手机浏览器）一律用底部弹窗做下拉。
+     *
+     * 自定义 Dropdown 靠 JS 算 fixed 坐标 + document.mousedown 关闭 + scroll
+     * 重定位；WebView 里布局视口与可视视口可能不一致，弹层会落到屏外，
+     * 用户看到的就是「点了没反应」（2026-11-29 dsh-go「正在看」下拉反馈）。
+     * 桌面仍保留自定义弹层与圆角设计。
+     */
+    const COARSE_POINTER = (() => {
+      const mm = typeof window !== 'undefined' ? window.matchMedia : null
+      if (typeof mm !== 'function') return false
+      try {
+        return Boolean(mm.call(window, '(pointer: coarse)').matches
+          || mm.call(window, '(hover: none)').matches)
+      } catch {
+        return false
+      }
+    })()
+    /** 底部弹窗滚动锁：引用计数，多个下拉不会互相解锁 */
+    let sheetLockCount = 0
+    function lockBodyScroll(on) {
+      if (typeof document === 'undefined') return
+      sheetLockCount = Math.max(0, sheetLockCount + (on ? 1 : -1))
+      const body = typeof document.querySelector === 'function' ? document.querySelector('.roost-scroll-body') : null
+      if (!body) return
+      if (sheetLockCount > 0) body.classList.add('is-locked')
+      else body.classList.remove('is-locked')
+    }
     const inject = ['slots']
     const PANEL_ID = 'roost'
     const API = '/roost/api'
@@ -751,6 +779,11 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-label-secondary,inherit)}
 .pv-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pv-name .roost-input{flex:1 1 180px;max-width:360px}
+/* 身份卡：与上下「记忆继承」「正在看」一样有内边距/卡片底，名字标签不再贴外沿。
+   刻意不复用 .roost-sec —— 它没有折叠开关，会被「分节数=折叠数」的测试抓到。 */
+.pv-name-sec{margin-top:0;padding:14px 16px;border:1px solid var(--line-soft);
+  border-radius:var(--radius-card);background:var(--roost-card-fill,var(--card-fill));box-shadow:var(--shadow-card)}
+.pv-name-sec .pv-hint{margin-top:4px}
 .pv-hint{font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-tertiary,inherit);
   margin-top:-7px}
 /* 当前生效：先给一个确定答案，再把两个作用域摆开 */
@@ -1025,7 +1058,8 @@ window.__ModuleLoader__.load({
 /* 悬停气泡：对应对方 .lc-hovertip / .lc-stat-tip。
    居中而非左对齐，最右一列格子 hover 时气泡不会整条甩到卡片外面被裁掉。 */
 .ov-tipbox{position:relative}
-.ov-tipbox[data-tip]:hover::after{content:attr(data-tip);position:absolute;left:50%;
+.ov-tipbox[data-tip]:hover::after,
+.ov-tipbox[data-tip][data-tip-open="1"]::after{content:attr(data-tip);position:absolute;left:50%;
   transform:translateX(-50%);bottom:calc(100% + 6px);z-index:40;
   max-width:min(180px,50vw);width:max-content;white-space:normal;
   padding:6px 9px;border-radius:6px;
@@ -1034,8 +1068,11 @@ window.__ModuleLoader__.load({
   box-shadow:0 6px 20px rgba(0,0,0,.28);pointer-events:none}
 /* 热力格首列与末列的气泡贴边展开，别居中甩出卡片被滚动容器裁掉 */
 .ov-heat i:nth-child(8n+1).ov-tipbox:hover::after,
-.ov-heat i:nth-child(8n+2).ov-tipbox:hover::after{left:0;transform:none}
-.ov-heat i:nth-child(8n).ov-tipbox:hover::after{left:auto;right:0;transform:none}
+.ov-heat i:nth-child(8n+2).ov-tipbox:hover::after,
+.ov-heat i:nth-child(8n+1).ov-tipbox[data-tip-open="1"]::after,
+.ov-heat i:nth-child(8n+2).ov-tipbox[data-tip-open="1"]::after{left:0;transform:none}
+.ov-heat i:nth-child(8n).ov-tipbox:hover::after,
+.ov-heat i:nth-child(8n).ov-tipbox[data-tip-open="1"]::after{left:auto;right:0;transform:none}
 @keyframes ov-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 .ov-first>*,.ov-stats>*,.ov-tiles>*,.ov-sessions>*{animation:ov-in .28s ease both}
 .ov-first>*:nth-child(2),.ov-stats>*:nth-child(2){animation-delay:.06s}
@@ -1395,7 +1432,8 @@ window.__ModuleLoader__.load({
 .roost-dropdown-val{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .roost-dropdown-caret{flex:none;width:0;height:0;border-left:4px solid transparent;
   border-right:4px solid transparent;border-top:5px solid currentColor;opacity:.6}
-.roost-dropdown-pop{position:fixed;z-index:80;max-height:240px;overflow:auto;
+.roost-dropdown-pop{position:fixed;z-index:80;max-height:240px;overflow:auto;box-sizing:border-box;
+  max-width:min(320px,calc(100vw - 32px));
   overscroll-behavior:contain;padding:4px;border:1px solid var(--line-soft);border-radius:10px;
   color:var(--dsw-alias-label-primary, var(--roost-pop-fg));
   /* 宿主没给 --dsw-alias-bg-l1 时退回系统配色对应的兜底，再叠一点文字色与自选色：
@@ -1409,6 +1447,24 @@ window.__ModuleLoader__.load({
 .roost-dropdown-opt:hover,.roost-dropdown-opt.active{background:var(--tone-foam)}
 .roost-dropdown-opt.on{color:var(--tone-deep);font-weight:600}
 .roost-dropdown-opt.disabled,.roost-dropdown-opt.disabled:hover{opacity:.42;cursor:not-allowed;background:transparent}
+/* 触屏下拉=底部弹窗：复用 cap-modal 的全屏遮罩（已在 dsh-go 验证），
+   内层贴底，选项每行 44px；不用 JS 算 fixed 坐标，避开 WebView 视口错位。 */
+.cap-modal.roost-sheet{display:flex;justify-content:center;align-items:flex-end;padding:0}
+.roost-sheet-b{width:100%;max-width:520px;max-height:72vh;box-sizing:border-box;
+  display:flex;flex-direction:column;border-radius:14px 14px 0 0;border:1px solid var(--line);border-bottom:0;
+  background:var(--dsw-alias-bg-l1,var(--dsw-alias-bg-base,#1c1d22));
+  box-shadow:0 -10px 40px rgba(0,0,0,.35);padding-bottom:env(safe-area-inset-bottom)}
+.roost-sheet-h{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line-soft)}
+.roost-sheet-h .t{flex:1;font-size:14px;font-weight:600}
+.roost-sheet-search{margin:10px 16px 4px;font-size:16px}
+.roost-sheet-list{overflow:auto;overscroll-behavior:contain;padding:4px 8px 12px}
+.roost-sheet-opt{display:flex;align-items:center;width:100%;box-sizing:border-box;min-height:44px;
+  padding:8px 12px;border:0;border-bottom:1px solid var(--line-soft);background:transparent;
+  color:inherit;font:inherit;font-size:14px;text-align:left;cursor:pointer}
+.roost-sheet-opt.on{color:var(--tone-deep);font-weight:600}
+.roost-sheet-opt:disabled{opacity:.42;cursor:not-allowed}
+.roost-sheet-empty{padding:18px 12px;text-align:center;font-size:12px;
+  color:var(--dsw-alias-label-tertiary,inherit)}
 .roost-people-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
 .roost-people-grid .roost-item{transition:border-color .15s,background .15s,transform .15s}
 .roost-people-grid .roost-item:hover{transform:translateY(-2px);box-shadow:var(--shadow-card)}
@@ -1417,6 +1473,25 @@ window.__ModuleLoader__.load({
   .roost-stat,.roost-btn,.roost-primary,.roost-tab,.roost-sec-fold,.roost-input,
   .roost-item,.roost-people-grid .roost-item{transition:none}
   .roost-stat:hover,.roost-primary:hover:not(:disabled),.roost-people-grid .roost-item:hover{transform:none}
+}
+/* 触屏（口径跟 DSH 宿主一致）：hover 才显的操作改常显；输入框 16px 防
+   iOS Safari 聚焦缩放；可点控件不低于 44px。 */
+@media (hover:none),(pointer:coarse){
+  .pv-acts .roost-btn:not(.pv-main):not(:disabled),.pv-acts .pv-del:not(:disabled),
+  .roost-fact-x{opacity:1}
+  .roost-btn,.roost-dropdown-btn,.roost-tab,.roost-grp,.ov-chip{min-height:44px}
+  .roost-input,.roost-sheet-search,input[type=text],input[type=search],textarea,select{font-size:16px}
+}
+@container (max-width:480px){
+  .acc-head{display:none}
+  .acc-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 8px;padding:10px 0}
+  .acc-key{grid-column:1/-1}
+  .acc-row>.acc-num:nth-of-type(2)::before{content:'事实 ';opacity:.6}
+  .acc-row>.acc-num:nth-of-type(3)::before{content:'日记 ';opacity:.6}
+  .acc-row>.acc-num:nth-of-type(4)::before{content:'关系 ';opacity:.6}
+  .acc-row .roost-dropdown,.acc-row input.acc-uin,.acc-row .roost-btn{grid-column:1/-1}
+  .cap-tool,.cap-tool-h{grid-template-columns:minmax(0,1fr)}
+  .cap-tiers{width:100%}
 }
 `
 
@@ -1542,6 +1617,8 @@ window.__ModuleLoader__.load({
 
     function Dropdown({ value, onChange, title, disabled, className, style, wrapperStyle, children, ...rest }) {
       const [open, setOpen] = useState(false)
+      const [sheet, setSheet] = useState(false)
+      const [filter, setFilter] = useState('')
       const [active, setActive] = useState(0)
       const [pos, setPos] = useState(null)
       const box = useRef(null)
@@ -1559,19 +1636,30 @@ window.__ModuleLoader__.load({
         }))
       const current = list.find((o) => String(o.value) === String(value)) || list[0]
       const emit = (v) => { if (typeof onChange === 'function') onChange({ target: { value: v } }) }
+      /** 当前值恰好落在 disabled 项上时，开局把 active 放到可选首项 */
+      const firstEnabled = () => {
+        const hit = list.findIndex((o) => !o.disabled && String(o.value) === String(value))
+        return hit >= 0 ? hit : Math.max(0, list.findIndex((o) => !o.disabled))
+      }
       const openIt = () => {
         if (disabled || !list.length) return
         const r = box.current?.getBoundingClientRect?.()
         anchor.current = r
         setPos(dropdownPos(r))
-        /** 当前值恰好落在 disabled 项上时，KB Enter 会打不中；开局就把 active 放到可选首项 */
-        const hit = list.findIndex((o) => !o.disabled && String(o.value) === String(value))
-        setActive(hit >= 0 ? hit : Math.max(0, list.findIndex((o) => !o.disabled)))
+        setActive(firstEnabled())
         setOpen(true)
       }
+      const openSheet = () => {
+        if (disabled || !list.length) return
+        setFilter('')
+        setActive(firstEnabled())
+        setSheet(true)
+      }
+      const closeSheet = () => { setFilter(''); setSheet(false) }
       const pick = (o) => {
         if (!o || o.disabled) return
         setOpen(false)
+        closeSheet()
         if (String(o.value) !== String(value)) emit(o.value)
       }
       /** 弹层挂载后用真实高度重定位一次：单选项弹层才 ~40px，别按 240 飘到半屏外 */
@@ -1616,10 +1704,19 @@ window.__ModuleLoader__.load({
           if (typeof window !== 'undefined') window.removeEventListener('resize', reposition)
         }
       }, [open])
+      /** 底部弹窗打开时锁住面板滚动，卸载/关闭时按计数解锁 */
+      useEffect(() => {
+        if (!COARSE_POINTER || !sheet) return
+        lockBodyScroll(true)
+        return () => lockBodyScroll(false)
+      }, [sheet])
+      const shown = filter.trim()
+        ? list.filter((o) => o.label.toLowerCase().includes(filter.trim().toLowerCase()))
+        : list
       const onKey = (e) => {
         if (disabled) return
         const k = e?.key
-        if (k === 'Escape') { setOpen(false); return }
+        if (k === 'Escape') { setOpen(false); if (sheet) closeSheet(); return }
         if (k === 'ArrowDown' || k === 'ArrowUp') {
           if (typeof e.preventDefault === 'function') e.preventDefault()
           if (!open) { openIt(); return }
@@ -1644,6 +1741,52 @@ window.__ModuleLoader__.load({
         }
       }
       const split = splitDropdownStyle(style)
+      /**
+       * 触屏分支：点击触发底部弹窗。原生 select 的 system picker 也能用，但选项
+       * 是「群名 + 会话名」这种长文本，系统列表会把它们压成一行；底部弹窗每行
+       * 44px、可搜索，选中态也看得见。
+       */
+      if (COARSE_POINTER) {
+        return h('div', { className: 'roost-dropdown', ref: box, style: { ...split.wrapper, ...wrapperStyle } },
+          h('button', {
+            ...rest,
+            style: split.button,
+            type: 'button',
+            className: 'roost-input roost-dropdown-btn' + (className ? ' ' + className : ''),
+            disabled: Boolean(disabled), title,
+            'aria-haspopup': 'dialog', 'aria-expanded': sheet ? 'true' : 'false',
+            onClick: openSheet,
+          },
+            h('span', { className: 'roost-dropdown-val' }, current ? current.label : ''),
+            h('span', { className: 'roost-dropdown-caret', 'aria-hidden': 'true' })),
+          sheet
+            ? h('div', { className: 'cap-modal roost-sheet', onClick: closeSheet },
+                h('div', { className: 'roost-sheet-b', onClick: (e) => e.stopPropagation() },
+                  h('div', { className: 'roost-sheet-h' },
+                    h('span', { className: 't' }, title || '请选择'),
+                    h('button', { type: 'button', className: 'roost-btn', onClick: closeSheet }, '关闭')),
+                  list.length > 6
+                    ? h('input', {
+                        className: 'roost-input roost-sheet-search', type: 'search',
+                        placeholder: '筛选…', value: filter,
+                        onChange: (e) => setFilter(String(e?.target?.value || '')),
+                      })
+                    : null,
+                  h('div', { className: 'roost-sheet-list' },
+                    shown.length
+                      ? shown.map((o, i) => h('button', {
+                          key: String(o.value), type: 'button', role: 'option',
+                          'aria-selected': String(o.value) === String(value) ? 'true' : 'false',
+                          className: 'roost-sheet-opt'
+                            + (o.disabled ? ' disabled' : '')
+                            + (String(o.value) === String(value) ? ' on' : ''),
+                          disabled: Boolean(o.disabled),
+                          onClick: () => pick(o),
+                        }, o.label))
+                      : h('div', { className: 'roost-sheet-empty' }, '没有匹配的选项'))))
+            : null,
+        )
+      }
       return h('div', { className: 'roost-dropdown', ref: box, style: { ...split.wrapper, ...wrapperStyle } },
         h('button', {
           ...rest,
@@ -3892,6 +4035,9 @@ window.__ModuleLoader__.load({
          */
         h(ProbeIdentityCard, { st: s, saveCfg, toast, reload }),
 
+        /** 面板对外地址：手机 / 反代场景才需要，紧跟接入链路 */
+        h(PublicUrlCard, { st: s, saveCfg, toast, reload }),
+
         /**
          * 2.7：工作区卡片从「设置」挪到这里（本体，控件一个没少）。
          * 不带编号徽标——这页的 1–6 是接入步骤的圆圈号，再排一个 01
@@ -4843,29 +4989,31 @@ window.__ModuleLoader__.load({
            * 而那句话本身是解释语义的，不是操作提示——放行尾只会添乱。
            * 「保存」在没有改动时禁用：避免点了得到一个"已更新"的空动作。
            */
-          h('div', { className: 'pv-name' },
-            h('span', { className: 'pv-k' }, '名字'),
-            h('input', {
-              className: 'roost-input', value: nameDraft, placeholder: '她的默认名字',
-              'aria-label': '她的名字',
-              onChange: (e) => { setNameDraft(e.target.value); setNameDirty(true) },
-            }),
-            h('button', {
-              type: 'button', className: 'roost-btn',
-              disabled: !nameDirty || !nameDraft.trim(),
-              title: nameDirty ? '保存这个名字' : '没有改动',
-              onClick: async () => {
-                const name = nameDraft.trim()
-                if (!name) return toast('名字不能为空')
-                const r = await save({ persona: { name } })
-                if (r.ok === false) return toast(r.message || '没存上')
-                setNameDirty(false)
-                toast('名字已更新')
-              },
-            }, '保存'),
+          h('div', { className: 'pv-name-sec' },
+            h('div', { className: 'pv-name' },
+              h('span', { className: 'pv-k' }, '名字'),
+              h('input', {
+                className: 'roost-input', value: nameDraft, placeholder: '她的默认名字',
+                'aria-label': '她的名字',
+                onChange: (e) => { setNameDraft(e.target.value); setNameDirty(true) },
+              }),
+              h('button', {
+                type: 'button', className: 'roost-btn',
+                disabled: !nameDirty || !nameDraft.trim(),
+                title: nameDirty ? '保存这个名字' : '没有改动',
+                onClick: async () => {
+                  const name = nameDraft.trim()
+                  if (!name) return toast('名字不能为空')
+                  const r = await save({ persona: { name } })
+                  if (r.ok === false) return toast(r.message || '没存上')
+                  setNameDirty(false)
+                  toast('名字已更新')
+                },
+              }, '保存'),
+            ),
+            h('div', { className: 'pv-hint' },
+              '这是账号身份，换人格不会改名；如果人格正文写了 selfName，她会自称那个名字而不是这里这个。'),
           ),
-          h('div', { className: 'pv-hint' },
-            '这是账号身份，换人格不会改名；如果人格正文写了 selfName，她会自称那个名字而不是这里这个。'),
 
           /**
            * 当前人格：**先回答「本群现在是谁」，再给两个作用域**。
@@ -8430,9 +8578,12 @@ window.__ModuleLoader__.load({
         h('canvas', {
           ref,
           title: is3d ? '拖拽转视角 · 滚轮缩放 · 点星看详情' : '拖拽平移 · 滚轮缩放 · 点星看详情',
-          style: { width: '100%', height: H, borderRadius: 10, border: '1px solid rgba(120,160,220,.28)', display: 'block', cursor: 'grab', touchAction: 'none', overscrollBehavior: 'contain' },
+          style: { width: '100%', height: H, borderRadius: 10, border: '1px solid rgba(120,160,220,.28)', display: 'block', cursor: 'grab', touchAction: is3d ? 'none' : 'pan-y', overscrollBehavior: 'contain' },
           /* wheel 由原生 passive:false 监听处理，这里不挂 onWheel */
-          onMouseDown: (ev) => {
+          /* pointer events 同时覆盖鼠标与触屏；2D 保留纵向滚页，3D 拖满两轴 */
+          onPointerDown: (ev) => {
+            if (ev.pointerType === 'mouse' && ev.button !== 0) return
+            if (typeof ev.currentTarget?.setPointerCapture === 'function') ev.currentTarget.setPointerCapture(ev.pointerId)
             const start = localOf(ev)
             const from = { pan: { ...pan }, yaw, pitch }
             let moved = false
@@ -8445,17 +8596,19 @@ window.__ModuleLoader__.load({
             }
             const up = (e2) => {
               if (typeof window !== 'undefined') {
-                window.removeEventListener('mousemove', mv)
-                window.removeEventListener('mouseup', up)
+                window.removeEventListener('pointermove', mv)
+                window.removeEventListener('pointerup', up)
+                window.removeEventListener('pointercancel', up)
               }
-              if (moved) return
+              if (moved || !e2) return
               const p = localOf(e2)
               const s = hitAt(p.x, p.y)
               setSel(s ? s.id : null)
             }
             if (typeof window !== 'undefined') {
-              window.addEventListener('mousemove', mv)
-              window.addEventListener('mouseup', up)
+              window.addEventListener('pointermove', mv)
+              window.addEventListener('pointerup', up)
+              window.addEventListener('pointercancel', up)
             }
           },
           onMouseMove: (ev) => {
@@ -17911,7 +18064,7 @@ window.__ModuleLoader__.load({
       ['workspace', '工作区', '机器人会话挂哪个工作区：dir 留空单开、__default__ 用默认'],
       ['server', '服务', '端口与密钥'],
       ['tts', '语音合成', '默认关闭；在「语音」页的「语音合成」卡里改（也可以在这里手改）'],
-      ['setup', '接入', '装在哪、用哪种接入方式'],
+      ['setup', '接入', '装在哪、用哪种接入方式；webuiPublicUrl 是面板对外的站点根（手机/反代用），只放链接不带 key'],
       ['update', '更新源', 'npm 源（registry）。留空跟随 pnpm 配置的源（国内常是镜像，同步有延迟）；'
         + '版本检查会同时问官方源、取较新者，装包仍优先走你配的源'],
       ['extensions', '用户扩展', 'enabled：扩展说明要不要进 QQ 会话提示词。关着时清单还在、/v1 与已发令牌照常，只是不挂 usage section'],
@@ -18908,6 +19061,56 @@ window.__ModuleLoader__.load({
           + '碰到就关掉：关掉只影响「是不是同一份」的判断，不影响能不能连上。'),
         h('div', { className: 'roost-note', style: { marginTop: 4 } },
           '存完立刻生效，不用重启：它只影响上面第 2 步「启动 Roost」判「起没起来」的口径。'),
+      )
+    }
+
+    /**
+     * 面板对外地址（手机 / 反代场景）。
+     *
+     * 这里只改「人点的跳转链接」：后端 `setup.webuiUrl()` 会把 127.0.0.1
+     * 换成这里填的站点根，再现拼 key；`api()` 仍走回环，接口行为不变。
+     * 配置里不存 key，避免 /v1/config 把访问密钥交给扩展。
+     */
+    function PublicUrlCard({ st, saveCfg, toast, reload }) {
+      const saved = String(st?.webuiPublicUrl || '')
+      const [draft, setDraft] = useState(saved)
+      const [busy, setBusy] = useState(false)
+      const dirty = draft.trim() !== saved
+      const save = async () => {
+        if (!saveCfg) return toast('配置不可写，没存上')
+        const value = draft.trim()
+        if (value && !/^https?:\/\//i.test(value)) return toast('要填完整地址，以 http:// 或 https:// 开头')
+        if (/[?#]/.test(value)) return toast('只填站点根，不要带 ?key= 或 #')
+        setBusy(true)
+        try {
+          const r = await saveCfg({ setup: { webuiPublicUrl: value } })
+          if (r && r.ok === false) return toast(r.message || '没存上')
+          toast(value ? '面板链接已改用对外地址' : '已恢复本机地址')
+          if (reload) await reload()
+        } finally {
+          setBusy(false)
+        }
+      }
+      return h(Sec, {
+        title: '面板对外地址',
+        right: h('span', { className: 'roost-note', style: { margin: 0 } },
+          saved ? '已设对外地址' : '默认本机地址'),
+      },
+        h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+          '手机 / 反向代理打开面板时填反代后的站点根（如 https://panel.example.com），'
+          + '留空则仍用 http://127.0.0.1:<端口>。只影响面板里的跳转链接，不影响接口调用。'),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          h('input', {
+            className: 'roost-input', value: draft, placeholder: 'https://panel.example.com',
+            'aria-label': '面板对外地址',
+            onChange: (e) => setDraft(String(e?.target?.value || '')),
+          }),
+          h('button', {
+            type: 'button', className: 'roost-btn', disabled: !dirty || busy, onClick: save,
+          }, busy ? '保存中…' : '保存')),
+        h('div', { className: 'roost-note', style: { marginTop: 8 } },
+          '⚠️ 这里只改链接。要让远端真能打开面板，还必须在 DSH 里配置 trustedHosts（Host/Origin 放行）、'
+          + '用 TLS，并在反向代理层加自己的认证（Basic Auth / OAuth）；本插件不替代这几件事。'),
       )
     }
 
@@ -27366,6 +27569,24 @@ window.__ModuleLoader__.load({
     function RoostPage() {
       useStyle()
       /**
+       * 触屏下 tooltip 只能点出来：事件委托覆盖运行时创建的 DOM，
+       * 同一时刻只留一个气泡展开，避免窄屏叠一屏说明。
+       */
+      useEffect(() => {
+        if (!COARSE_POINTER || typeof document === 'undefined') return
+        const onClick = (e) => {
+          const tip = typeof e.target?.closest === 'function' ? e.target.closest('[data-tip]') : null
+          const opened = typeof document.querySelectorAll === 'function'
+            ? document.querySelectorAll('[data-tip-open="1"]') : []
+          for (const el of opened) if (el !== tip) el.removeAttribute('data-tip-open')
+          if (!tip) return
+          if (tip.getAttribute('data-tip-open') === '1') tip.removeAttribute('data-tip-open')
+          else tip.setAttribute('data-tip-open', '1')
+        }
+        document.addEventListener('click', onClick)
+        return () => document.removeEventListener('click', onClick)
+      }, [])
+      /**
        * 页头开关的生效态（`features.get` 的 `on`，算过依赖）。
        *
        * **声明必须在这里、早于 `hiddenIds`**：导航显隐要读它，
@@ -28926,6 +29147,7 @@ window.__ModuleLoader__.load({
     exports.DepsBlock = DepsBlock
     /** 接入页那颗「探活身份校验」开关：渲染测试要直接看开 / 关两种文案 */
     exports.ProbeIdentityCard = ProbeIdentityCard
+    exports.PublicUrlCard = PublicUrlCard
     exports.SetupWizard = SetupWizard
     exports.HerTab = HerTab
     /** 5.2：排障页筛选的渲染测试要直接渲染它 */
