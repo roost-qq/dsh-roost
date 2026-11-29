@@ -72,7 +72,28 @@ async function loadModule({ id, root, entry }) {
 
   const hit = cache.get(id);
   if (hit && hit.mtime === st.mtimeMs) return { mod: hit.mod, mtime: st.mtimeMs, hit };
-  const mod = await import(pathToFileURL(abs).href);
+  /**
+   * **URL 上必须带版本号**，否则「改了文件不用重启」是假的。
+   *
+   * Node 的 ESM 缓存按 URL 认模块，同一个 `file://` 地址第二次 `import()`
+   * 直接返回上次那个 module namespace —— 文件改了也不会重新求值。
+   * `mtime` 判断只决定「要不要再 import 一次」，可那次 import 拿回来的
+   * 还是旧模块（2026-11-29 实测：改完文件，面板按钮仍是旧逻辑）。
+   *
+   * 加上 `?v=<mtimeMs>`，文件一变 URL 就变，Node 才会重新求值。
+   *
+   * 两点边界：
+   *   · 只 bust 入口这一层。入口再 `import './lib/x.mjs'` 的相对导入仍按
+   *     原 URL 走缓存 —— 改了依赖模块还是得重启宿主。彻底解决要自定义
+   *     loader 或镜像目录，代价远大于收益（镜像还会改掉 `import.meta.url`，
+   *     把扩展算出来的数据目录带偏）。
+   *   · 每次文件变化都会多留一份模块实例（ESM 无法卸载）。开发期改几十次
+   *     无所谓，不该在运行期反复重写入口文件。
+   *
+   * `fileURLToPath()` 会忽略 search，扩展按 `import.meta.url` 算目录不受影响
+   * （`new URL('..', import.meta.url)` 也会丢掉 query，已在 Node 22 实测）。
+   */
+  const mod = await import(`${pathToFileURL(abs).href}?v=${st.mtimeMs}`);
   return { mod, mtime: st.mtimeMs, hit };
 }
 

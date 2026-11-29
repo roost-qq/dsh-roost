@@ -157,6 +157,62 @@ test('读数据：顶层数组也收，updatedAt 退回文件 mtime', () => {
   } finally { cleanup(dir); }
 });
 
+/**
+ * 2026-11-29 抖音面板：`meta.state.history` 是数组、`meta.state.caps` 是对象，
+ * 以前第三层一律 `String(v)`，页面拿到的就是 `"[object Object],…"` ——
+ * `Array.isArray` 为假、`caps.like` 是 undefined，表现成「有动作但历史读不出来」
+ * 「额度全 0」。一个字符串化 bug，三个看起来无关的现象。
+ */
+test('读数据：meta 里的数组与嵌套对象原样带回，不字符串化', () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, 'ui-data.json'), JSON.stringify({
+      updatedAt: 1700000000000,
+      rows: [],
+      meta: {
+        state: {
+          watched: 5,
+          caps: { like: 15, comment: 1 },
+          history: [{ at: 1, title: 'A', kind: 'share' }, { at: 2, title: 'B' }],
+          owner: null,
+        },
+        lastAction: { name: 'run', ok: true, message: '看完一轮' },
+      },
+    }), 'utf8');
+    const r = readUiData({ dir, spec: normalizeUiSpec(okSpec).spec });
+    const s = r.meta.state;
+    assert.equal(Array.isArray(s.history), true, 'history 必须还是数组');
+    assert.equal(s.history.length, 2);
+    assert.equal(s.history[0].title, 'A');
+    assert.equal(s.caps.like, 15, 'caps 必须还是对象');
+    assert.equal(r.meta.lastAction.message, '看完一轮');
+    assert.equal(s.owner, null);
+  } finally { cleanup(dir); }
+});
+
+test('读数据：meta 的深度 / 长度上限生效（不是把整棵大树丢给前端）', () => {
+  const dir = tmp();
+  try {
+    /** 比上限多一条；每项多带一个额外字段 */
+    const history = Array.from({ length: 70 }, (_, i) => ({ at: i, title: `t${i}` }));
+    writeFileSync(join(dir, 'ui-data.json'), JSON.stringify({
+      rows: [],
+      meta: { state: { history, deep: { a: { b: { c: { d: { e: 1 } } } } } } },
+    }), 'utf8');
+    const r = readUiData({ dir, spec: normalizeUiSpec(okSpec).spec });
+    assert.equal(r.meta.state.history.length, 60, '数组按上限截断');
+    assert.equal(r.meta.state.history[0].title, 't0');
+    /**
+     * 深度上限的作用方式：`meta → state → deep → a → b` 之后（b 的值）
+     * 退化成字符串，但**外层结构保持不变** —— 页面拿到的还是对象，
+     * 不会因为某个更深的值把整段变成 `[object Object]`。
+     */
+    assert.equal(typeof r.meta.state.deep, 'object');
+    assert.equal(typeof r.meta.state.deep.a, 'object');
+    assert.equal(r.meta.state.deep.a.b, '[object Object]', '第五层退化成字符串，外层结构不受影响');
+  } finally { cleanup(dir); }
+});
+
 test('读数据：文件不存在 / 不是 JSON / 太大 / 越界 都给具体原因', () => {
   const dir = tmp();
   try {

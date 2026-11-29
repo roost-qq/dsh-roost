@@ -24,6 +24,63 @@ import { costOfModels } from './pricing.js';
 /** 一天一个桶，桶里按会话再分 */
 const EMPTY = () => ({ uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, turns: 0 });
 
+/** 计入的五个字段，`normalizeBucket()` 只认这些 */
+const BUCKET_FIELDS = ['uncached', 'cacheRead', 'cacheWrite', 'output', 'turns'];
+
+/**
+ * 桶形状归一：只留五个数值字段，非有限数一律归零。
+ *
+ * 不归一的话，文件里出现字符串（`"123"`）会让 `out.total[k] += b.total[k]`
+ * 变成**字符串拼接**——数字看起来变大几百倍，但没有任何报错。
+ */
+function normalizeBucket(b) {
+  const out = EMPTY();
+  for (const k of BUCKET_FIELDS) {
+    const v = Number(b?.[k]);
+    if (Number.isFinite(v) && v > 0) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * 天桶形状校验。
+ *
+ * 正常形状是 `days[日期] = { total: {五个字段}, chats: {会话: 五个字段}, models }`。
+ * `summary()` 的第二段循环直接取 `b.total[k]`，所以 `total` 缺失或不是对象
+ * **必然抛 TypeError** —— 而 `/status` 里这一行没有 try，整个面板接口 500。
+ *
+ * 现实里出现过另一种格式（2026-11-29 真机）：另一个插件把
+ * `days[日期]` 写成了**记录数组**（`[{at, module, in, out}]`）。那套计数口径
+ * 与本模块不同，硬转只会把金额算错，所以**整桶丢弃并 warn**：
+ * 少一段历史，好过整页「读不到宿主状态」。
+ *
+ * @returns {{days:object, dropped:string[]}}
+ */
+function sanitizeDays(days) {
+  const out = {};
+  const dropped = [];
+  for (const [day, b] of Object.entries(days || {})) {
+    /** 只认 `YYYY-MM-DD`：`last` 之类的兄弟键不属于天桶 */
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    if (!b || typeof b !== 'object' || Array.isArray(b)
+      || !b.total || typeof b.total !== 'object' || Array.isArray(b.total)) {
+      dropped.push(day);
+      continue;
+    }
+    const chats = {};
+    for (const [cid, v] of Object.entries(b.chats && typeof b.chats === 'object' && !Array.isArray(b.chats) ? b.chats : {})) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) chats[cid] = normalizeBucket(v);
+    }
+    out[day] = {
+      total: normalizeBucket(b.total),
+      chats,
+      /** 分模型分档：`costOfModels()` 自己会对畸形结构兜底，原样带过 */
+      models: b.models && typeof b.models === 'object' && !Array.isArray(b.models) ? b.models : undefined,
+    };
+  }
+  return { days: out, dropped };
+}
+
 
 
 function dayOf(at) {
@@ -55,7 +112,35 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
     if (cache) return cache;
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      cache = raw && typeof raw === 'object' && raw.days ? raw : { days: {}, last: {} };
+      if (!raw || typeof raw !== 'object' || !raw.days) {
+        cache = { days: {} };
+        return cache;
+      }
+      /**
+       * 形状校验放在读盘这一步，而不是在 `summary()` 里逐处兜底：
+       * 一份畸形文件会在每个调用点各崩一次，清洗一次就够了。
+       */
+      const { days, dropped } = sanitizeDays(raw.days);
+      if (dropped.length) {
+        log(`用量记账：${dropped.length} 天的数据结构不认识，已跳过（${dropped.slice(0, 3).join('、')}${dropped.length > 3 ? '…' : ''}）`);
+        /**
+         * **丢弃之前先原样复制一份。**
+         *
+         * 那些天大概率是另一个插件按自己的口径写的（`{at, module, in, out}`
+         * 记录数组），硬转会把金额算错，所以不读它们；但直接扔掉就再也找
+         * 不回来了——留个副本几乎零成本，出事时能翻。
+         *
+         * `load()` 每个进程只跑一次，所以一个进程最多留一个副本，不会堆积。
+         * 文件名留在同目录（带 `.corrupt-` 后缀），便于和正常账本一起看。
+         */
+        try {
+          const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+          const backup = `${file}.corrupt-${stamp}`;
+          fs.copyFileSync(file, backup);
+          log(`用量记账：原始文件已备份为 ${backup}`);
+        } catch { /* 备份失败不影响主流程 */ }
+      }
+      cache = { ...raw, days };
       /**
        * 把上次的读数恢复回来。
        *

@@ -11974,9 +11974,33 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       route('/asr/recent', (req, res) =>
         send(res, 200, { ok: true, items: asrRecent.list() })),
 
-      route('/status', (req, res) =>
-        send(res, 200, {
+      route('/status', (req, res) => {
+        /**
+         * 逐块容错（2026-11-29）。
+         *
+         * 这个接口把十来个子系统聚合成一条响应。以前任何一个子系统抛错都会让
+         * 整个 `/status` 变成 500 —— 前端拿不到任何字段，只能显示一句
+         * 「读不到宿主状态」，**真正出问题的那块反而被藏起来了**。
+         * 真机上就是 `usage.summary()` 读到一个畸形天桶抛 TypeError，
+         * 面板概览整页空白，查了半天才发现跟面板本身无关。
+         *
+         * 现在单块失败降级成兜底值，原因原话进 `statusErrors`：
+         * 面板照常渲染，同时把「哪块没读到」写在明面上。
+         */
+        const statusErrors = [];
+        const safe = (name, fn, fallback = null) => {
+          try {
+            return fn();
+          } catch (e) {
+            const why = `${name}: ${e?.message ?? e}`;
+            statusErrors.push(why);
+            log.warn(`/status 的 ${name} 取值失败：${e?.message ?? e}`);
+            return fallback;
+          }
+        };
+        return send(res, 200, {
           ok: true,
+          statusErrors,
           /**
            * 这里 `server` 是 createInboundServer 返回的**包装对象**，
            * 不是 net.Server——真正的 server 在 `server.server` 里。
@@ -11990,10 +12014,10 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
            * 「回环 Host + 同源」这道本地判定，**没有浏览器会话鉴权**。
            * 面板要据此显式提示，不能静默降级。
            */
-          fenceDegraded: Boolean(fence.isDegraded?.()),
+          fenceDegraded: safe('fence', () => Boolean(fence.isDegraded?.()), false),
           wantPort: cfg.server.port,
           // actualPort 是个函数，忘了加括号会得到「函数本身」（JSON 里直接消失）
-          actualPort: server?.actualPort?.() ?? 0,
+          actualPort: safe('actualPort', () => server?.actualPort?.() ?? 0, 0),
           port: cfg.server.port,
           tokenSet: Boolean(cfg.server.token),
           chats: sessions.size,
@@ -12001,13 +12025,20 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
            * 直连状态：消息进不进得来全看它，面板必须一眼可见。
            * 移除 ai-chat 后只有一个通道，`current` 恒为 roost。
            */
-          roost: roost.status(),
+          roost: safe('roost', () => roost.status(), null),
           channel: {
             current: 'roost',
-            active: channels.active()?.name || '',
+            active: safe('channel.active', () => channels.active()?.name || '', ''),
           },
           /** 向导状态：前端只认 needed 一个字段决定要不要盖全屏遮罩 */
-          wizard: wizard.state(),
+          /**
+           * 兜底必须是 `null`，不能是「未完成」的假状态。
+           *
+           * 前端用 `st?.wizard && !st.wizard.completed` 决定要不要显示
+           * 「重新走接入向导」；给一个 `completed:false` 会在取值失败时
+           * **凭空催用户重接一遍**，比不显示更糟。
+           */
+          wizard: safe('wizard', () => wizard.state(), null),
           waiting: turns.waiting,
           permissions: cfg.permissions,
           lastTurn,
@@ -12020,9 +12051,9 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
            */
           pathErrors: pathErrors.slice(-5),
           pathErrorCount: pathErrors.length,
-          mood: mood.get(),
+          mood: safe('mood', () => mood.get(), null),
           /** 3.6：概览「她现在」卡的数据，一次拿齐（免得概览再拉 /memory、/her、/speakup 三个接口） */
-          sheNow: {
+          sheNow: safe('sheNow', () => ({
             mood: mood.get(),
             journal: journalStat(),
             persona: {
@@ -12035,28 +12066,32 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
               enabled: cfg.memory?.enabled !== false,
               offCount: Array.isArray(cfg.memory?.offChats) ? cfg.memory.offChats.length : 0,
             },
-          },
+          }), null),
           /**
            * 概览页用：`turnQueue.stats()` 是排队层（pending / busy / lanes），
            * 和上面的 `waiting`（turn runner 里等 DSH 事件的轮次）不是一回事，
            * 两个都给，别拿其中一个冒充另一个。
            */
-          queue: turnQueue?.stats?.() ?? { busy: 0, pending: 0, lanes: 0 },
+          queue: safe('queue', () => turnQueue?.stats?.() ?? { busy: 0, pending: 0, lanes: 0 }, { busy: 0, pending: 0, lanes: 0 }),
           /** 今日用量。`summary()` 内部有内存缓存，面板 5 秒刷一次不会反复读盘 */
-          today: usage.summary({ days: 1 }).total,
+          today: safe('today', () => usage.summary({ days: 1 }).total, {
+            uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, turns: 0, cacheHit: null,
+          }),
           /** 工具挂没挂上：对应 `unknown tool` 那类问题，不用再翻 tool-state.json */
-          qqTools: qqToolRegistry.summary(),
+          qqTools: safe('qqTools', () => qqToolRegistry.summary(), {
+            ok: false, failedCount: 0, sessionCount: 0, names: [], reason: '', sessions: [],
+          }),
           /** 框架外接协议：拉到几个方法、其中几个是插件新工具、有没有刷新失败 */
-          roostCapabilities: {
+          roostCapabilities: safe('roostCapabilities', () => ({
             count: caps?.list?.().length ?? 0,
             pluginTools: caps?.dynamic?.().length ?? 0,
             signature: caps?.signature?.() ?? '',
             error: caps?.lastError?.() ?? '',
-          },
+          }), { count: 0, pluginTools: 0, signature: '', error: '' }),
           /** 能力策略接管后 `cfg.permissions` 不再是实际判据，面板要另作标注 */
-          capabilitiesEnabled: capStore.enabled(),
-        }),
-      ),
+          capabilitiesEnabled: safe('capabilitiesEnabled', () => capStore.enabled(), false),
+        });
+      }),
 
       /**
        * 心智状态调试接口。
