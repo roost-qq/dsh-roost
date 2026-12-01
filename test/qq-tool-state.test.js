@@ -76,6 +76,23 @@ test('提示词：想久了先发已想到的部分——默认不注入，开�
   assert.ok(on.includes('这还是同一轮'), '必须说清是同一轮，别让模型以为要等对方');
 });
 
+test('提示词：长程任务说明默认不注入，开关开才注入', () => {
+  const args = { mounted: MOUNTED, denied: null, registeredNames: ALL };
+  const off = buildOutputPrompt(args);
+  assert.doesNotMatch(off, /长程任务/, '默认关，不改老提示词');
+  const on = buildOutputPrompt({ ...args, longTaskHint: true });
+  const added = on.split('\n').filter((line) => line.includes('长程任务'));
+  assert.equal(added.length, 2, '只加两行长程说明');
+  for (const line of added) {
+    assert.doesNotMatch(line, /正文|我在想|等下一条消息/, '长程说明不得踩发言红线');
+  }
+  assert.ok(added.some((line) => line.includes('如果')), '软引导，不压正常短回复');
+  /** 时长必须跟着配置走，不能写死「5 分钟」 */
+  const on8 = buildOutputPrompt({ ...args, longTaskHint: true, longTaskIdleText: '8 分钟' });
+  assert.ok(on8.includes('每 8 分钟'), '提示词里的时长跟着面板配置');
+  assert.doesNotMatch(on8, /每 5 分钟/, '不再写死 5 分钟');
+});
+
 test('提示词：长时间思考引导是软建议，不压正常短回复', () => {
   const text = buildOutputPrompt({
     mounted: MOUNTED, denied: null, registeredNames: ALL, longThinkHint: true,

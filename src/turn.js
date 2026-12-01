@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { dataDir, loadConfig } from './config.js';
+import { dataDir, loadConfig, longTaskSettings, formatSpan } from './config.js';
 
 /**
  * 把 base64 图片存到本地，返回路径。
@@ -170,7 +170,7 @@ export function statusOf(reason) {
   return classifyReason(reason).status || 0;
 }
 
-export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstreamRetry = null, rescueEnabled = () => false }) {
+export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstreamRetry = null, rescueEnabled = () => false, longTask = null }) {
   /**
    * 一轮时限允许传函数：host 传的是「现读 cfg 的箭头函数」。
    * 面板把 `chat.turnTimeoutSec` 露出来之后，只在插件启动时读一次的话，
@@ -180,6 +180,12 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
     const n = Number(typeof timeoutSec === 'function' ? timeoutSec() : timeoutSec);
     return (Number.isFinite(n) && n > 0 ? n : 150) * 1000;
   };
+  /** 面板热读；传函数不传值，和 timeoutSec 一个口径 */
+  const longTaskOf = () => longTaskSettings(
+    typeof longTask === 'function'
+      ? longTask()
+      : (longTask ?? loadConfig().chat?.longTask)
+  );
   /**
    * 日志对象规整。
    *
@@ -203,11 +209,80 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
    */
   const waiters = new Map();
 
-  function finish(sid, ok, text, reason) {
-    const w = waiters.get(sid);
+  /** 长程任务提醒：不冒充用户新消息，不发空话，明确仍是同一轮；时长按实际配置说 */
+  const longTaskReminder = (idleSec) => [
+    '【长程任务提醒】这是系统提醒，不是新消息，仍然是同一轮。',
+    '请立刻用 `qq_send` 发一条已经想到的真实进度（不要只说「我在想」），然后继续。',
+    `长程任务每 ${formatSpan(idleSec)}至少要有一次成功发送，否则本轮会被截断。`,
+  ].join('');
+
+  /** 清掉一轮的所有计时器；finish 必须调，否则长程任务会留下幽灵提醒 */
+  function clearTurnTimers(w) {
     if (!w) return;
+    for (const k of ['timer', 'remindTimer', 'idleTimer', 'hardTimer']) {
+      if (w[k]) clearTimeout(w[k]);
+      w[k] = null;
+    }
+  }
+
+  /**
+   * 装「提醒 + 空闲截断」两个可重置计时器。
+   * 只有 noteActivity()（= qq_send 成功）会重装；提醒本身绝不重装，否则会自己续命。
+   */
+  function installActivityTimers(agent, sid, w) {
+    clearTimeout(w.remindTimer);
+    clearTimeout(w.idleTimer);
+    w.remindTimer = setTimeout(() => {
+      const cur = waiters.get(sid);
+      if (!cur || cur !== w || cur.finished || cur.reminded) return;
+      cur.reminded = true;
+      logger.info('长程任务提醒：已请求模型用 qq_send 汇报一次真实进度');
+      void steer(agent, longTaskReminder(cur.idleSec), {
+        chatId: cur.chatId || '',
+        source: { kind: 'roost-long-task-reminder' },
+      });
+    }, w.remindSec * 1000);
+    w.remindTimer.unref?.();
+
+    w.idleTimer = setTimeout(() => {
+      const cur = waiters.get(sid);
+      if (!cur || cur !== w || cur.finished) return;
+      logger.warn(`长程任务 ${cur.idleSec}s 内没有成功发送，截断本轮`);
+      finish(sid, false, '', { kind: 'timeout', longTask: 'idle' });
+    }, w.idleSec * 1000);
+    w.idleTimer.unref?.();
+  }
+
+  /** 硬上限从轮开始算，永不重置 */
+  function installHardTimer(sid, w) {
+    w.hardTimer = setTimeout(() => {
+      const cur = waiters.get(sid);
+      if (!cur || cur !== w || cur.finished) return;
+      logger.warn(`长程任务到 ${cur.hardCapSec}s 硬上限，截断本轮`);
+      finish(sid, false, '', { kind: 'timeout', longTask: 'hardCap' });
+    }, w.hardCapSec * 1000);
+    w.hardTimer.unref?.();
+  }
+
+  /** qq_send 成功后由宿主调用；失败不调用，所以失败不会重置窗口 */
+  function noteActivity(sid) {
+    const key = String(sid ?? '');
+    const w = waiters.get(key);
+    if (!w || !w.longTask || w.finished) return false;
+    w.reminded = false;
+    installActivityTimers(w.agent, key, w);
+    return true;
+  }
+
+  function finish(sid, ok, text, reason) {
+    /** 键统一成字符串：`noteActivity` / `steer` / `isWaiting` 都按 String 查，
+     *  session.id 万一是数字，不统一就会「qq_send 成功却重置不了窗口」。 */
+    sid = String(sid ?? '');
+    const w = waiters.get(sid);
+    if (!w || w.finished) return;
+    w.finished = true;
     waiters.delete(sid);
-    if (w.timer) clearTimeout(w.timer);
+    clearTurnTimers(w);
 
     if (!ok) {
       const cls = classifyReason(reason);
@@ -265,7 +340,7 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
      * 等待者，不往外抛。
      */
     try {
-      const sid = session?.id;
+      const sid = String(session?.id ?? '');
       if (!sid || !waiters.has(sid) || !event) return;
 
       if (event.type === 'assistant/message') {
@@ -351,11 +426,12 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
       }
     } catch (e) {
       logger.warn(`session/event 回调异常（已吞掉，不让它冒泡成 fatal）：${e?.message ?? e}`);
-      const sid = session?.id;
+      const sid = String(session?.id ?? '');
       const w = sid ? waiters.get(sid) : null;
       if (w) {
+        w.finished = true;
         waiters.delete(sid);
-        if (w.timer) clearTimeout(w.timer);
+        clearTurnTimers(w);
         try { w.reject(e); } catch { /* 已经解过就算了 */ }
       }
     }
@@ -380,7 +456,10 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
      * 传一个更小的值——**只查「剩余 31 秒」就放进去跑 150 秒，等于没查**。
      * 注意这是**每次 attempt** 的上限，重试仍按 `retryCfg` 走。
      */
-    const attemptMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : timeoutMsOf();
+    const lt = longTaskOf();
+    /** 显式传 timeoutMs 的调用方（自测等）保持老语义，不进长程模式 */
+    const useLong = lt.enabled && !(Number(timeoutMs) > 0);
+    const attemptMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : (useLong ? lt.idleSec * 1000 : timeoutMsOf());
     /**
      * 投一次，等它说完。
      *
@@ -389,7 +468,7 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
      * 光等着是等不到结果的。
      */
     async function attempt() {
-    const sid = agent?.session?.id ?? agent?.sessionId;
+    const sid = String(agent?.session?.id ?? agent?.sessionId ?? '');
     if (!sid) throw new Error('拿不到 DSH 会话 id，没法投递');
 
     if (waiters.has(sid)) {
@@ -398,14 +477,29 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
     }
 
     const promise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        finish(sid, false, '', { kind: 'timeout' });
-      }, attemptMs);
-      timer.unref?.();
-      waiters.set(sid, {
+      const w = {
         turn: -1, text: '', merged: '', sawToolCall: false,
-        afterToolCount: 0, afterToolText: '', thinking: '', resolve, reject, timer,
-      });
+        afterToolCount: 0, afterToolText: '', thinking: '', resolve, reject,
+        timer: null, remindTimer: null, idleTimer: null, hardTimer: null,
+        longTask: useLong,
+        agent,
+        chatId: String(source?.chatId ?? ''),
+        remindSec: lt.remindSec,
+        idleSec: lt.idleSec,
+        hardCapSec: lt.hardCapSec,
+        reminded: false,
+        finished: false,
+      };
+      waiters.set(sid, w);
+      if (!useLong) {
+        w.timer = setTimeout(() => {
+          finish(sid, false, '', { kind: 'timeout' });
+        }, attemptMs);
+        w.timer.unref?.();
+      } else {
+        installActivityTimers(agent, sid, w);
+        installHardTimer(sid, w);
+      }
     });
     /**
      * 2026-11-14：一轮失败的 rejection 在被 `await` 接住之前，DSH 会把它当
@@ -597,6 +691,7 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
   return {
     run,
     steer,
+    noteActivity,
     /**
      * 这个会话有没有一轮在跑。
      *
@@ -612,7 +707,8 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
     },
     dispose() {
       for (const [sid, w] of waiters) {
-        if (w.timer) clearTimeout(w.timer);
+        w.finished = true;
+        clearTurnTimers(w);
         w.reject(Object.assign(new Error('插件已卸载'), { kind: 'disposed' }));
         waiters.delete(sid);
       }
