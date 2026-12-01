@@ -16,6 +16,7 @@
  */
 
 import { decodeFaceTags } from './face-table.js';
+import { looksComplete } from './completeness.js';
 
 /** 一批消息里，附件要跨条合并——用户先发图、再补一句话，图不能凭空消失 */
 function batchOf(items) {
@@ -138,6 +139,9 @@ export function createMerger({
   maxSec = 6,
   groupWaitSec = null,
   groupMaxSec = null,
+  /** 去抖：明显没说完的话头/碎片，force 也多等一小会儿（默认关，老调用方行为不变） */
+  checkCompleteness = false,
+  incompleteWaitSec = 0.8,
   trackBusy = false,
   steerInGroup = false,
   steerMaxPerTurn = 8,
@@ -376,6 +380,32 @@ export function createMerger({
        * 各自入队把队列撑满——正是「一次发一堆还在想」的根因。
        */
       if (force) {
+        /**
+         * 去抖（opt-in）：明显还没说完的话头/碎片，force 也不立刻 flush，
+         * 给一个短延长窗口等下一句；命令（/xxx）在 looksComplete 里判完整，
+         * 仍立即回，保住被叫到的即时性。
+         *
+         * force 分支原本不设 maxTimer（空闲即放行，无需上限），延长后必须
+         * 补上——否则话头一条接一条，会绕开原有的 `maxSec` 硬上限无限等。
+         * 窗口到期照常 flush，期间再来消息由下面的 waitTimer 分支接管。
+         */
+        const checkOn = typeof checkCompleteness === 'function'
+          ? checkCompleteness() === true
+          : checkCompleteness === true;
+        if (checkOn && looksComplete(b.items).complete === false) {
+          const extra = secOf(incompleteWaitSec, 0.8) * 1000;
+          clearTimeout(b.waitTimer);
+          b.waitTimer = setTimeout(() => flush(chatId), Math.max(0, extra));
+          b.waitTimer.unref?.();
+          if (!b.maxTimer) {
+            /** maxSec 是硬上限：即使 extra 比它长，也按硬上限截断，不能无限等 */
+            const left = Math.max(0, maxMs(isGroup) - (now() - b.firstAt));
+            b.maxTimer = setTimeout(() => flush(chatId), left);
+            b.maxTimer.unref?.();
+          }
+          log(`${chatId.slice(0, 8)}：判定还没说完，多等 ${Math.round(extra)}ms`);
+          return;
+        }
         flush(chatId);
         return;
       }

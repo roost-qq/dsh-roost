@@ -33,15 +33,20 @@ export function clipQuote(s) {
  * 语音 ASR 这些已知字段补上，模型至少能说「你引用的是张图，我看不到内容」，
  * 而不是凭空猜。
  *
- * **不下载、不看图**：`collectImages` 只管本条消息的附件，引用里的图模型
- * 本来就看不到。这里刻意只描述「有什么」，不谎称「能看到」。
+ * **图是否已附上**：`collectImages` 现在会把当前消息的引用图也下载进 `images[]`
+ * （见 `roost-payload.js`）。成功取到的 url 通过 `quotedImageUrls` 传进来，
+ * 这里据此把文案从「看不到」改成「已附上」；没传或没取到仍如实说看不到——
+ * 不谎称能看到，也不在下载失败时装作成功。
  *
  * 定义在 `inbound.js`（零 import 的纯函数模块），`buildRendered` 反向 import，
  * 两条渲染路径共用同一段输出——`quote-clip.test.js` 的 Q6 钉死了它们必须逐字一致。
  *
+ * @param {object} p payload
+ * @param {string[]} [quotedImageUrls] 已成功下载、附上模型的引用图 url
  * @returns {string[]} 没有 quote 附件时是空数组
  */
-export function describeQuoteAttachments(p) {
+export function describeQuoteAttachments(p, quotedImageUrls = []) {
+  const attached = Array.isArray(quotedImageUrls) ? quotedImageUrls : [];
   const out = [];
   for (const el of p?.elements ?? []) {
     if (el?.type !== 'quote') continue;
@@ -52,9 +57,14 @@ export function describeQuoteAttachments(p) {
       const dim = a.width && a.height ? `，${Number(a.width)}×${Number(a.height)}` : '';
       const size = a.size ? `，${Math.round(Number(a.size) / 1024)}KB` : '';
       switch (a.type) {
-        case 'image':
-          out.push(`（引用的消息里有张图${name ? `：${name}` : ''}${dim}${size}，我看不到图的内容）`);
+        case 'image': {
+          /** url 命中已附上列表才说「已附上」；否则如实说看不到（下载失败/关闭看图都走这里） */
+          const url = String(a.url ?? '');
+          const isAttached = Boolean(url && attached.includes(url));
+          const note = isAttached ? '已附上，可以直接看' : '我看不到图的内容';
+          out.push(`（引用的消息里有张图${name ? `：${name}` : ''}${dim}${size}，${note}）`);
           break;
+        }
         case 'voice':
           out.push(String(a.asrText ?? '').trim()
             ? `（引用的消息里有条语音，转成文字是：${String(a.asrText).trim()}）`
@@ -72,6 +82,73 @@ export function describeQuoteAttachments(p) {
     }
   }
   return out;
+}
+
+/**
+ * 判断一段文本是不是「群友贴的系统提示卡」（2026-12-01，issue 无关，对齐 aurabot 0fe1d0d）。
+ *
+ * 场景：有人把某 AI 的系统提示词整段贴进群里（「You are running in...」+ 一堆
+ * `- 规则`），这段东西一旦进上下文，模型会把它当成高优先级指令照做——
+ * 相当于一次低成本提示注入。对方在入站按条打标、拼上下文时跳过，
+ * 但**日记照记**（流水完整），我方照这个口径。
+ *
+ * 纯字符串判定：不调模型、不看正则以外的语义。两个口径（任一命中）：
+ *   · 长度 ≥40 且含典型系统提示词开头；
+ *   · ≥3 行英文 `- `/`* ` 条目（代码/日志也可能撞，所以要求含字母且整段够长）。
+ *
+ * 放这里（零 import 纯函数模块）是为了让 host 与测试共用同一份判定。
+ */
+export function looksLikeSystemCard(text) {
+  const s = String(text ?? '');
+  if (s.length < 40) return false;
+  if (/You are running in|Safe Mode|Follow these rules|System Prompt|系统提示词/i.test(s)) return true;
+  const dashLines = s.split(/\r?\n/).filter((x) => /^\s*[-*]\s+\S/.test(x) && /[a-zA-Z]/.test(x)).length;
+  return dashLines >= 3;
+}
+
+/**
+ * 一条新消息的起始行：`#N 名字：…` / `名字(QQ/openid)：…`。
+ *
+ * batch 的 `numberedText` / `steerText` 把多条消息直接 `\n` 拼起来、中间没有
+ * 空行；如果只按「连续非空行」成组，一个卡片配上同批别人的正常发言会被
+ * 合成一段，关键词一命中就把无辜的那条一起剥掉。所以见到消息起始行先
+ * 结算上一条，**逐条判定**。
+ *
+ * 卡片正文里的 `- rule` 不以冒号收尾、且首字符被排除，不会被误当新消息。
+ */
+const CARD_MSG_START = /^(?:#\d+\s+)?[^\s（#*\-：:（）]{1,24}[（(][^）)]{0,80}[）)]\s*[：:]|^(?:#\d+\s+)?[^\s（#*\-：:（）]{1,20}\s*[：:]/;
+
+/**
+ * 从一段**已渲染好的**文本里剥掉系统提示卡，保留其余部分原样。
+ *
+ * `text` 到这一步已经是「正文\n（@了谁）\n（引用…）…」的多段结构：
+ * 卡片可能占好几行，用 `looksLikeSystemCard` 对**每条消息**判定，
+ * 命中整条丢掉，其余行（含括号说明）不动。
+ *
+ * 分组边界：空行、`（…）` 说明行（`buildRendered` 的标记）、新消息起始行。
+ */
+export function stripSystemCards(text) {
+  const s = String(text ?? '');
+  const lines = s.split(/\r?\n/);
+  const out = [];
+  let group = [];
+  const flush = () => {
+    if (!group.length) return;
+    if (!looksLikeSystemCard(group.join('\n'))) out.push(...group);
+    group = [];
+  };
+  for (const line of lines) {
+    /** 说明行（（@了…）/（引用…）/（发了一张图…））自成一段，不与卡片混判 */
+    if (/^（.*）$/.test(line) || !line.trim()) {
+      flush();
+      out.push(line);
+      continue;
+    }
+    if (group.length && CARD_MSG_START.test(line)) flush();
+    group.push(line);
+  }
+  flush();
+  return out.join('\n');
 }
 
 /**
@@ -111,7 +188,12 @@ export function renderInbound(p) {
   if (said) parts.push(said);
 
   if (p?.quoted) parts.push(`（引用了这句：${clipQuote(p.quoted)}）`);
-  parts.push(...describeQuoteAttachments(p));
+  /**
+   * 与 buildRendered 逐字一致（Q6）：引用图已附上时那条文案说「已附上」。
+   * payload 自带 `quotedImageUrls`，fallback 路径也必须传，否则同一条消息
+   * 走两条路径会一个说「已附上」一个说「看不到」——这正是 Q6 要钉死的裂缝。
+   */
+  parts.push(...describeQuoteAttachments(p, p?.quotedImageUrls));
 
   for (const a of p?.attachments ?? []) {
     if (a?.type === 'voice') {

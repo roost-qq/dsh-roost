@@ -31,10 +31,10 @@ import { createTurnRunner } from './turn.js';
 import { createTurnQueue } from './turnqueue.js';
 import { createInboundShell } from './inbound-shell.js';
 import { createInboundServer, postReply } from './server.js';
-import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivateKind, isChannelChat, isChannelEvent } from './inbound.js';
+import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivateKind, isChannelChat, isChannelEvent, stripSystemCards } from './inbound.js';
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
-import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender } from './permissions.js';
+import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore } from './capabilities.js';
 import { FEATURES, FEATURE_GROUPS, FEATURE_HOME, visibleFeatures, visibleGroups, readFeatures, readSettings, rawFeature, forcedDenyTools, patchForFeature, cannotEnable, featureDef, kindOf, normalizeSetting, isOff, isOn } from './features.js';
@@ -940,6 +940,54 @@ export function apply(ctx) {
     } catch (e) {
       return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）` };
     }
+  }
+
+  /**
+   * 群聊 steer 插话：按插话者身份把**当前 owner 轮**的工具整层收紧。
+   *
+   * 只在 `shouldSteerTighten`（owner 轮 + 插话者非 owner/admin）为真时动手；
+   * 收紧句柄存进 `steerTightens`，由 handleTurn 的 finally 恢复。
+   * 身份查不到（`unknown`）按 fail-closed 处理——宁可少给工具，不漏本机能力。
+   *
+   * @returns {Promise<boolean>} 是否做了收紧
+   */
+  async function tightenForSteer(agent, chatId, steererEvt) {
+    /** 方案范围是群聊 ownerTools：私聊连发本就是一对一，不做多人插话的整层降权 */
+    if (isPrivateKind(String(steererEvt?.chat?.kind ?? ''))) return false;
+    const sid = agent?.session?.id ?? agent?.sessionId ?? '';
+    /** 当前轮触发者档位；拿不到（异常轮）就不猜，按非 owner 处理 = 不额外收 */
+    const turnBucket = speaker.get(sid)?.bucket ?? '';
+    if (turnBucket !== 'owner') return false;
+
+    const userId = String(steererEvt?.sender?.openid ?? '').trim();
+    let steererBucket = 'unknown';
+    if (userId) {
+      try {
+        const kind = String(steererEvt?.chat?.kind ?? 'group');
+        const v = await roost.rpc('roles.resolve', {
+          userId, kind,
+          chatId: String(steererEvt?.chat?.chatId ?? chatId ?? ''),
+          groupId: String(steererEvt?.chat?.groupId ?? steererEvt?.chat?.chatId ?? ''),
+          guildId: String(steererEvt?.chat?.guildId ?? ''),
+          channelId: String(steererEvt?.chat?.channelId ?? ''),
+        });
+        if (v?.bucket) steererBucket = String(v.bucket);
+      } catch (e) {
+        log.warn(`插话者身份查询失败（按未知身份收紧）：${e?.message ?? e}`);
+      }
+    }
+
+    if (!shouldSteerTighten(turnBucket, steererBucket)) return false;
+    const cut = restrictTurnTools(agent, { mode: 'chat', bucket: steererBucket, chatId });
+    if (!cut.ok) {
+      if (!cut.nothing) log.warn(`插话收紧工具失败：${cut.reason}。这一轮可能保留 owner 级工具`);
+      return false;
+    }
+    const list = steerTightens.get(chatId) ?? [];
+    list.push(cut.off);
+    steerTightens.set(chatId, list);
+    log.info(`owner 轮有 ${steererBucket} 插话，已整层收紧本机工具（轮末恢复）`);
+    return true;
   }
 
   /**
@@ -3995,6 +4043,18 @@ export function apply(ctx) {
   const turnBucket = new Map();
 
   /**
+   * 群聊 steer 插话导致的**本轮工具收紧**恢复句柄：chatId → off[]。
+   *
+   * 主人触发的一轮里群友插话时，话被塞进正在跑的 owner 轮，工具权限不会
+   * 自动跟着降——这里是补上的那道闸。收紧是整层的（`restrictTurnTools` 的
+   * 白名单差集），不列固定名字，MCP / 团队工具一样收。
+   *
+   * handleTurn 的 finally 里按 LIFO 逐个恢复（先收紧的后解），且一轮结束后
+   * 必须清空——否则被降过的权限会泄漏到下一轮。
+   */
+  const steerTightens = new Map();
+
+  /**
    * 面板换人格后的一次性提示。
    *
    * DSH 在 system prompt 变化时可能**追加**一条新 system message，旧的还在历史里；
@@ -4624,6 +4684,14 @@ export function apply(ctx) {
     memory,
     self,
     aliasesOf,
+    /**
+     * 私聊判据（记忆巩固排序用）：把主人私聊提到 todo 前面，别被大群挤到
+     * 第二天。现读 ownerId（面板改了立刻生效）；判不到就中性，不臆测。
+     */
+    isPrivateChatId: (cid) => {
+      const owner = ownerId();
+      return Boolean(owner && String(cid || '') === owner);
+    },
     /** D7：实例常驻，开关实时读 cfg（能力页改了不用重启） */
     profiles,
     profilesEnabled: () => cfg.profiles?.enabled === true,
@@ -5652,6 +5720,9 @@ export function apply(ctx) {
     maxSec: () => Number(cfg.roostHost?.merge?.maxSec) || 6,
     groupWaitSec: () => Number(cfg.roostHost?.merge?.groupWaitSec) || 5,
     groupMaxSec: () => Number(cfg.roostHost?.merge?.groupMaxSec) || 15,
+    /** 去抖开关现读：面板关掉下一批就生效，不用重启 DSH */
+    checkCompleteness: () => cfg.roostHost?.merge?.checkCompleteness !== false,
+    incompleteWaitSec: () => Number(cfg.roostHost?.merge?.incompleteWaitSec) || 0.8,
     /**
      * 照 aurabot：她正忙时不再逐条回「上一条还在想」，而是攒着等这一轮
      * 结束（handleTurn 的 finally 调 release）；私聊 steer 插话，群聊
@@ -5688,11 +5759,24 @@ export function apply(ctx) {
        * 突发第二条消息常常先到。给 2 秒轮询窗口等这一轮真正在跑再插话，
        * 远小于一轮生成耗时，也不会让「攒批」无谓降级。
        */
-      return turns.steer(agent, text, {
+      const steered = await turns.steer(agent, text, {
         chatId,
         source: { kind: 'roost', chatId },
         waitReadyMs: 2000,
       });
+      /**
+       * 插话已经进了正在跑的轮——此时按插话者身份补一道工具收紧。
+       * 必须在 steer 成功之后：失败回退攒批时那条消息没进当前轮，权限不该变。
+       * 收紧失败不影响插话本身（best-effort 加固）。
+       */
+      if (steered) {
+        try {
+          await tightenForSteer(agent, chatId, batch?.msg);
+        } catch (e) {
+          log.warn(`插话工具收紧出错（不影响这一轮）：${e?.message ?? e}`);
+        }
+      }
+      return steered;
     },
     onFlush: (_chatId, batch) => {
       deliverBatch(batch).catch((e) => notePathError('处理消息', e));
@@ -5954,7 +6038,10 @@ export function apply(ctx) {
        * 模型看的是 `rendered`，不是 `text`：序号只加在这里，`text` 照旧进
        * 日记/检索/记忆抽取，免得 `#1` 这种内部记号污染长期记忆。
        */
-      payload.rendered = buildRendered(merged, batch.numberedText || batch.text, { images: payload.images });
+      payload.rendered = buildRendered(merged, batch.numberedText || batch.text, {
+        images: payload.images,
+        quotedImageUrls: payload.quotedImageUrls ?? [],
+      });
       /** 多条批次里每条已经自带 `名字(openid)：`，上层不要再套统一标签 */
       payload.batch = { count: batch.count, multi: batch.multi, refs: batch.refs };
       /**
@@ -8713,6 +8800,9 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
                 ? '机器人总开关关着，先让主人打开再说话。'
                 : '换一句短一点的再试，或者稍后再说。';
             log.warn(`分段发送失败（${sent.message || sent.code || '未知原因'}${sent.network ? ' / 网络不确定' : ''}）`);
+            /** 失败段计入本轮回执；network:true（不确定）也算没确认，按失败汇总提醒不重发 */
+            const stFail = qqTurn.get(c.sid);
+            if (stFail && Array.isArray(stFail.failedTypes)) stFail.failedTypes.push('text');
             return { ok: false, message: `这句没发出去：${sent.message || '通道异常'}。${hint}` };
           }
           /**
@@ -8725,6 +8815,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
           if (st2) {
             st2.parts += 1;
             st2.texts.push(text);
+            /** 结构化回执：记成功段类型，供最后一段的 qq_send 汇总（有失败时才回给模型） */
+            if (Array.isArray(st2.sentTypes)) st2.sentTypes.push('text');
           }
           return { ok: true, note: at.note };
         },
@@ -9983,6 +10075,28 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       const said = text;
 
       /**
+       * 系统提示卡：群友贴的一整段「You are running in...」类文本不喂模型。
+       *
+       * **只改 `text`、不动 `said`**：`said` 是紧上面那份原话副本，日记、
+       * 检索、记忆抽取全从它派生——流水必须照记，否则「群里说过这句话」
+       * 这件事就永久丢了。`text` 才是投给模型的上下文，卡片混进来等于
+       * 一次低成本提示注入（模型会把别人的「规则」当高优先级指令）。
+       *
+       * 这是唯一干净的分叉点：`renderInbound()` 优先返回 `payload.rendered`，
+       * 日记和模型原本同源，不能改 `buildRendered`/`lineOf`/`textOf`
+       * （那样会连日记和检索一起污染）。
+       */
+      const cleaned = stripSystemCards(text);
+      if (cleaned !== text) {
+        log.info(`这一轮剥掉了 ${text.length - cleaned.length} 字的系统提示卡文本（日记照记）`);
+        /**
+         * 整条都是卡片时留一句占位：空串投给 DSH 会被判 `empty` 收尾，
+         * 模型一个字没说就完事；留个说明它才知道「有人发了但被挡了」。
+         */
+        text = cleaned.trim() ? cleaned : '（这条消息是一整段系统提示词，已按下不表）';
+      }
+
+      /**
        * C3：主人私聊回复按态度调主动权重（正/负 ±0.05，中性只算「有回音」）。
        * 群里的发言不参与——反馈闭环等的是主人本人。
        */
@@ -10219,6 +10333,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         qqTurn.set(sidTurn, {
           id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
           parts: 0, texts: [], closed: false, files: 0, fileNames: [],
+          /** 结构化回执：本轮各类型成功/失败段计数（只给最后一段的 qq_send 汇总用） */
+          sentTypes: [], failedTypes: [],
         });
       }
 
@@ -10554,6 +10670,17 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       try {
         restore?.();
       } catch {}
+      /**
+       * 群友 steer 插话做的收紧按 LIFO 恢复：它们在基础 restrict 之后叠加，
+       * 要先解掉再解基础的，且一轮结束必须清空——否则降过的权限会泄漏到下一轮。
+       */
+      const tightens = steerTightens.get(chat.chatId);
+      if (tightens?.length) {
+        steerTightens.delete(chat.chatId);
+        for (let i = tightens.length - 1; i >= 0; i--) {
+          try { tightens[i]?.(); } catch {}
+        }
+      }
       if (sid) speaker.delete(sid);
       /** 切人格提示只活一轮：下一句普通聊天不能再带着它 */
       keywordNote.delete(chat.chatId);

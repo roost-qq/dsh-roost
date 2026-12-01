@@ -579,6 +579,14 @@ export function buildSelfPrompt({ day, said = [], corrected = [] } = {}) {
  */
 export function createConsolidate({ journal, graph, memory, self = null, generate = null, aliasesOf = () => [], log = () => {}, now = () => Date.now(), profiles = null, profilesEnabled = false, linksEnabled = false, semanticEnabled = false,
   /**
+   * 私聊判据（可选）：chatId → 是否私聊。
+   *
+   * 用来给 `todo` 排序：一天里会话数超过 `MAX_CHATS_PER_RUN` 时，先整理私聊
+   * （通常是主人），别让它被按首发言时间排在大群后面、推迟数小时。
+   * 判不到就按中性处理——不臆测，保持原顺序。不传时行为完全不变。
+   */
+  isPrivateChatId = () => false,
+  /**
    * 补算日记向量用（可选）。不传 = 不补（纯关键词）。
    * 之前这里只报 `stats.needVec` 数、注释说"由宿主填充"，但宿主从没调过——
    * 结果 journal.vec 永远是 NULL，语义检索的向量路实际是死的。
@@ -774,10 +782,43 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
         groups.get(k).push(r);
       }
 
-      const todo = [...groups.entries()].filter(([cid]) => !done(target, cid)).slice(0, MAX_CHATS_PER_RUN);
+      /**
+       * 私聊优先排序（2026-12-01）：原来按 groups 插入顺序（=各会话当天首发言
+       * 时间）截前 5 个，私聊发得晚就被截掉、推迟到第二天。先把认识的私聊
+       * （主人）提到前面，其余维持原顺序，截断语义与预算都不变。
+       * 稳定排序：同档位保持原有先后，避免无谓抖动。
+       */
+      const pending = [...groups.entries()].filter(([cid]) => !done(target, cid));
+      /** 判据只调一次：出错就整批按中性处理，不让排序半途抛错打断巩固 */
+      const privFlags = new Map();
+      let privateCount = 0;
+      try {
+        for (const [cid] of pending) {
+          const p = isPrivateChatId(cid) === true;
+          privFlags.set(cid, p);
+          if (p) privateCount += 1;
+        }
+      } catch (e) {
+        privFlags.clear();
+        privateCount = 0;
+        log(`私聊判据出错（按中性排序）：${e?.message ?? e}`);
+      }
+      if (privateCount > 0) {
+        /** 稳定排序：私聊优先，同档位按原插入顺序（首发言时间），不抖动 */
+        const order = new Map(pending.map(([cid], i) => [cid, i]));
+        pending.sort((a, b) => {
+          const pa = privFlags.get(a[0]) ? 0 : 1;
+          const pb = privFlags.get(b[0]) ? 0 : 1;
+          return pa - pb || order.get(a[0]) - order.get(b[0]);
+        });
+        log(`今天 ${pending.length} 个待整理会话里 ${privateCount} 个私聊，已优先整理`);
+      }
+      const todo = pending.slice(0, MAX_CHATS_PER_RUN);
       stats.skipped = [...groups.keys()].filter((cid) => done(target, cid));
       if (groups.size > MAX_CHATS_PER_RUN) {
-        stats.truncated = [...groups.keys()].slice(MAX_CHATS_PER_RUN);
+        /** truncated 按实际 todo 反查，排序后报的是真正被推迟的那些 */
+        const todoIds = new Set(todo.map(([cid]) => cid));
+        stats.truncated = [...groups.keys()].filter((cid) => !done(target, cid) && !todoIds.has(cid));
         log(`今天有 ${groups.size} 个会话，先处理 ${MAX_CHATS_PER_RUN} 个，其余留到明天`);
       }
 

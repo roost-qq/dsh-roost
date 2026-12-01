@@ -48,6 +48,25 @@ test('Q6 两条渲染路径的截图口径一致（都走 clipQuote）', () => {
   assert.equal(viaFallback, viaRendered, '两条路径输出应完全一致');
 });
 
+test('Q6b 引用图已附上时两条路径逐字一致（含 quotedImageUrls）', () => {
+  const url = 'http://img.example.com/quoted.png';
+  const evt = {
+    text: '在吗',
+    elements: [{ type: 'quote', attachments: [{ type: 'image', url, width: 100, height: 80 }] }],
+    quotedImageUrls: [url],
+  };
+  const viaFallback = renderInbound(evt);
+  const viaRendered = buildRendered(evt, '在吗', { quotedImageUrls: [url] });
+  for (const [name, out] of [
+    ['renderInbound', viaFallback],
+    ['buildRendered', viaRendered],
+  ]) {
+    assert.match(out, /引用的消息里有张图/, `${name} 要描述引用图`);
+    assert.match(out, /已附上，可以直接看/, `${name} 附上后要说已附上，别再说看不到`);
+  }
+  assert.equal(viaFallback, viaRendered, '已附上场景两条路径输出必须逐字一致');
+});
+
 test('Q7 500 字左右的长引用现在完整保留（老实现会截掉后半句）', () => {
   const s = `${'甲'.repeat(600)}`;
   assert.equal(clipQuote(s), s, '600 字不该再被截');
