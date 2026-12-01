@@ -268,7 +268,7 @@ export function describeMentions(evt) {
  * 顺序有讲究：先说用户打的字，再补上下文（引用、附件、卡片）。
  * 反过来的话模型容易把「（发来一张图）」当成用户说的话。
  */
-export function buildRendered(evt, text, { images = null } = {}) {
+export function buildRendered(evt, text, { images = null, quotedImageUrls = [] } = {}) {
   const parts = [];
   const said = String(text ?? '').trim();
   if (said) parts.push(said);
@@ -276,7 +276,7 @@ export function buildRendered(evt, text, { images = null } = {}) {
   parts.push(...describeMentions(evt));
   if (evt?.quoted) parts.push(`（引用了这句：${clipQuote(evt.quoted)}）`);
   /** 与 renderInbound 共用同一段输出，两条路径必须逐字一致（quote-clip Q6） */
-  parts.push(...describeQuoteAttachments(evt));
+  parts.push(...describeQuoteAttachments(evt, quotedImageUrls));
   parts.push(...describeAttachments(evt, images));
   parts.push(...describeElements(evt));
   parts.push(...describeArk(evt));
@@ -422,8 +422,28 @@ export function createPayloadBuilder({
      * 主动关掉的行为说成抓取失败。
      */
     if (!wantMaxImages()) return 'off';
-    const urls = (evt?.attachments ?? []).filter(isImageAttachment).map((a) => String(a.url)).slice(0, wantMaxImages());
-    if (!urls.length) return [];
+    /**
+     * 候选图 = 本条顶层附件 + 当前消息引用里的图。
+     *
+     * 引用图排在前面（用户「引用这张图问这是啥」时最想要的就是它）；
+     * self 图保留原 index（0,1,2…按 attachments 顺序），`describeAttachments`
+     * 靠这个 index 配对文案，不能让引用图把它挤错位。引用图用「self 数量之后」
+     * 的独立 index，既不撞 self，也不会被 describeAttachments 误认成 self 图。
+     */
+    const selfCands = (evt?.attachments ?? [])
+      .filter(isImageAttachment)
+      .map((a, i) => ({ url: String(a.url), from: 'self', index: i }));
+    const quoteCands = [];
+    for (const el of evt?.elements ?? []) {
+      if (el?.type !== 'quote') continue;
+      for (const a of (Array.isArray(el.attachments) ? el.attachments : [])) {
+        if (isImageAttachment(a)) {
+          quoteCands.push({ url: String(a.url), from: 'quote', index: selfCands.length + quoteCands.length });
+        }
+      }
+    }
+    const cands = [...quoteCands, ...selfCands].slice(0, wantMaxImages());
+    if (!cands.length) return [];
 
     try {
       mkdirSync(imgDir, { recursive: true });
@@ -437,7 +457,9 @@ export function createPayloadBuilder({
     const cap = wantMaxBytes();
     const capKB = Math.round(cap / 1024);
     let failed = 0;
-    for (let i = 0; i < urls.length; i++) {
+    for (let i = 0; i < cands.length; i++) {
+      const cand = cands[i];
+      const url = cand.url;
       let saved = false;
       for (let attempt = 1; attempt <= IMAGE_TRIES && !saved; attempt += 1) {
         const again = () => attempt < IMAGE_TRIES;
@@ -448,7 +470,7 @@ export function createPayloadBuilder({
           return Number(ms) > 0 ? new Promise((r) => setTimeout(r, Number(ms))) : Promise.resolve();
         };
         try {
-          const res = await fetchImpl(urls[i], {
+          const res = await fetchImpl(url, {
             signal: AbortSignal.timeout(IMAGE_ATTEMPT_TIMEOUT_MS),
           });
           if (!res.ok) {
@@ -487,7 +509,7 @@ export function createPayloadBuilder({
             } else {
               /** 确定性失败：不重试，但要留一条带原因的占位给面板说明，模型才知道是「太大」不是「没发」 */
               log(`图片太大（${sizeKB}KB，上限 ${capKB}KB），跳过${typeof shrinkImage === 'function' ? '（压缩没成功）' : '（没装图片压缩能力）'}`);
-              out.push({ index: i, failed: true, reason: 'too-large', sizeKB, limitKB: capKB });
+              out.push({ index: cand.index, from: cand.from, url, failed: true, reason: 'too-large', sizeKB, limitKB: capKB });
               break;
             }
           }
@@ -522,7 +544,7 @@ export function createPayloadBuilder({
               log(`BMP 落盘失败（${e?.message ?? e}），这一轮只给文字说明`);
               path = '';
             }
-            out.push({ data: '', mediaType: 'image/bmp', name, path, index: i, unsupported: true });
+            out.push({ data: '', mediaType: 'image/bmp', name, path, index: cand.index, from: cand.from, url, unsupported: true });
             log('发来一张 BMP：模型看不了这个格式，已落盘并请对方转 PNG/JPG 重发');
             saved = true;
             break;
@@ -542,7 +564,7 @@ export function createPayloadBuilder({
             log(`图片落盘失败（${e?.message ?? e}），这一轮只走内存`);
             path = '';
           }
-          out.push({ data: buf.toString('base64'), mediaType: mime, name, path, index: i });
+          out.push({ data: buf.toString('base64'), mediaType: mime, name, path, index: cand.index, from: cand.from, url });
           /**
            * 落盘成功 → 告诉宿主「有这么一张图」。
            *
@@ -574,7 +596,7 @@ export function createPayloadBuilder({
       /** 超限是确定性失败、一次都没重试；别在日志里把它算进「已重试 3 次」 */
       const retried = failed - tooLarge.length;
       const reasons = tooLarge.map((x) => `第 ${x.index + 1} 张 ${x.sizeKB}KB 超限（上限 ${x.limitKB}KB）`);
-      log(`这一轮 ${failed}/${urls.length} 张图没取到`
+      log(`这一轮 ${failed}/${cands.length} 张图没取到`
         + (retried > 0 ? `（其中 ${retried} 张已重试 ${IMAGE_TRIES} 次）` : '')
         + '，模型只看到文字提示'
         + (reasons.length ? `：${reasons.join('、')}（超限是确定性失败，不重试）` : ''));
@@ -601,6 +623,10 @@ export function createPayloadBuilder({
     const perm = await permissionOf(evt);
     const images = await collectImages(evt);
     const id = String(evt?.eventId || evt?.msgId || '');
+    /** 已成功下载的引用图 url：文案据此说「已附上」；BMP/超限/失败仍说看不到 */
+    const quotedUrls = (Array.isArray(images) ? images : [])
+      .filter((x) => x?.from === 'quote' && x?.data && !x?.failed && !x?.unsupported)
+      .map((x) => x.url);
 
     return {
       /**
@@ -664,7 +690,8 @@ export function createPayloadBuilder({
       text,
       /** 只透传：账本用它判断「（@某人）」，出站不还原 */
       mentions: Array.isArray(evt?.mentions) ? evt.mentions : [],
-      rendered: buildRendered(evt, text, { images }),
+      quotedImageUrls: quotedUrls,
+      rendered: buildRendered(evt, text, { images, quotedImageUrls: quotedUrls }),
       quoted: String(evt?.quoted ?? ''),
       images: Array.isArray(images) ? images : [],
       attachments: Array.isArray(evt?.attachments) ? evt.attachments : [],

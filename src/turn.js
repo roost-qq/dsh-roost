@@ -418,33 +418,29 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
     // 先挂上等待，再投递——反过来的话可能「AI 秒回」而我们还没开始等
     try {
       /**
-       * 文字在前、图片在后。
-       *
-       * **图片默认存盘，不内联 base64。**
+       * **图片一律存盘，绝不内联 base64。**
        *
        * 一张 QQ 图 base64 出来 32 万字符（约 320KB），整段塞进请求体，
        * 实测会导致 `DeepSeek Messages transport failed`（重试 5 次全挂）。
        * 存成本地文件、把路径写进文本，DSH 是编码代理，有读文件的工具，
        * 需要看图时自己读就行——请求体也就几百字节。
        *
-       * `images.mode` 可调：
-       *   'file'  存盘 + 文本给路径（默认）
-       *   'block' 老做法，直接塞 base64 块
-       *   'both'  两个都要
+       * 2026-12-01（issue #124）：这里曾留过 `images.mode = 'block'|'both'`
+       * 的裸 base64 分支，已从代码里删掉。原因不只是请求体大：
+       * DSH 模型适配层（`dsh-llm-deepseek/src/serialize.ts:70`、
+       * `dsh-llm-pi-ai/src/context.ts:82`）对 image 块一律读
+       * `block.attachment.attachmentId`，裸 `{type:'image', data}` 没有
+       * `.attachment`，会抛 `Cannot read properties of undefined`；
+       * 块写进历史后**每一轮回放都炸**，整个会话报废。
+       * 要走内联必须先经 `attachments.admitPromptContent()` 换成引用
+       * （见 `ext-llm.js:99`、`host.js:9055`），那是另一条路，别在这里复活裸块。
        */
-      const cfg = loadConfig();
-      // 默认不发图片块：实测带图的那一轮会被 DSH 判成 requires_action（blocked），
-      // 不带图的都正常。先保证对话能通，块格式以后再单独试。
-      const mode = String(cfg?.images?.mode || 'file');
       const content = [{ type: 'text', text }];
       const saved = [];
       for (const img of images ?? []) {
         if (!img?.data) continue;
         const file = saveImage(img.data, img.mediaType);
         if (file) saved.push(file);
-        if (mode === 'block' || mode === 'both') {
-          content.push({ type: 'image', data: img.data, mediaType: img.mediaType, name: img.name || 'qq-image' });
-        }
       }
       if (saved.length) {
         /**

@@ -107,6 +107,30 @@ export function shouldRegisterQqTools({ cfg, kind } = {}) {
  * 属性里，模型只要塞一个引号进来就能把标签拆坏，往群里吐半截 HTML。
  * 长度下限 8 是为了挡掉「@小明」这种把昵称当 id 传上来的情况。
  */
+/**
+ * 本轮分段发送的结构化回执（对齐 aurabot 的部分成功统计）。
+ *
+ * 我方每段 `qq_send` 是同步回执、当场就知道成败，但**一轮里发多段时，模型
+ * 在最后一段看不到「前面有没有失败过」**——它可能在正文里宣称「都发给你了」。
+ * 这里把本轮累计的 `sentTypes` / `failedTypes` 汇总成一句回执，只在**有失败时**
+ * 回给模型，提醒它如实说明、不要自动重发整条消息。
+ *
+ * 纯函数、零依赖，便于单测；成功段不打扰（返回空串）。
+ *
+ * @param {{sentTypes?:string[], failedTypes?:string[]}} state 本轮累计
+ * @returns {string} 有失败时的回执文案，其余空串
+ */
+export function deliveryReceiptNote(state = {}) {
+  const failed = Array.isArray(state.failedTypes) ? state.failedTypes : [];
+  if (!failed.length) return '';
+  const sent = Array.isArray(state.sentTypes) ? state.sentTypes : [];
+  const uniq = (a) => [...new Set(a)];
+  const failText = uniq(failed).join('、');
+  const sentText = uniq(sent).join('、');
+  return `本轮有 ${failed.length} 段没发出去（${failText}）${sentText ? `，另有 ${sent.length} 段已发出（${sentText}）` : ''}`
+    + '。如实告诉对方部分内容没送达，不要宣称全部成功；也别自动重发整条消息，要补就只补没到的部分。';
+}
+
 export const AT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 /**
@@ -563,10 +587,12 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
          * 这种情况不能只说「发出去了」——模型会以为 @ 到了，
          * 下一句继续用同样的方式，错到底。
          */
+        const receipt = deliveryReceiptNote(st);
         return {
           ok: true,
           part: st.parts + 1,
-          note: r.note || '发出去了，正文不用再写一遍',
+          /** 有失败段时把本轮汇总附在 note 后，模型据此如实说明，别宣称全部成功 */
+          note: [r.note || '发出去了，正文不用再写一遍', receipt].filter(Boolean).join(' '),
         };
       } catch (e) {
         return { ok: false, message: `发送失败：${e?.message ?? e}` };

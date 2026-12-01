@@ -402,6 +402,30 @@ export function isOwnerSender({ senderId = '', bucket = '', kind = '', ownerId =
 }
 
 /**
+ * 群聊 steer 插话时，是否要把当前轮的工具**整层收紧**。
+ *
+ * 背景（2026-12-01，对齐 aurabot ownerTools）：普通群友自己触发的一轮，
+ * 工具已被 `restrictTurnTools` 按触发者 bucket 收过；唯一的风险窗口是
+ * **主人触发的一轮里，群友 steer 插话**——那句话被塞进正在跑的 owner 轮，
+ * 不重判 bucket、不重跑 restrict，于是本机工具仍是 owner 级。
+ *
+ * 判据（fail-closed）：
+ *   · 当前轮不是 owner 档 → 本来就按触发者收过，不用再收；
+ *   · 插话者是 owner / admin（主人配置的可信身份）→ 放行；
+ *   · 其余（member / helper / manager / unknown / 空）→ 收紧。
+ *     身份查不到一律按 unknown 收——宁可少给工具，不可漏出本机能力。
+ *
+ * @param {string} turnBucket  当前轮触发者的 bucket（`speaker.bucket`）
+ * @param {string} steererBucket 插话者的 bucket
+ * @returns {boolean}
+ */
+export function shouldSteerTighten(turnBucket, steererBucket) {
+  if (turnBucket !== 'owner') return false;
+  if (steererBucket === 'owner' || steererBucket === 'admin') return false;
+  return true;
+}
+
+/**
  * 这一档能不能用本地工具。
  *
  * @param {string} bucket

@@ -14877,6 +14877,14 @@ window.__ModuleLoader__.load({
           h(GRow, { label: '群里最多等多久', hint: '从这一段第一条算，一直有人发也最多等这么久' },
             h(GNum, { value: merge.groupMaxSec ?? 15, min: 3, max: 60, unit: '秒', disabled: busy,
               onSave: (v) => setMerge('groupMaxSec', v) })),
+          h(GRow, { label: '等一句话说完', hint: '「哦对了」「然后」这类没说完的话头，被 @ 也先多等一小会儿，别把一句话劈成两轮；完整句和命令照常立刻回' },
+            h(Switch, {
+              on: merge.checkCompleteness !== false, label: '等说完', disabled: busy,
+              onToggle: (v) => setMerge('checkCompleteness', v),
+            })),
+          h(GRow, { label: '没说完时多等等', hint: '识别到话头或连着发短句时，额外等这么久看还有没有下文' },
+            h(GNum, { value: merge.incompleteWaitSec ?? 0.8, min: 0.2, max: 5, step: 0.2, unit: '秒', disabled: busy,
+              onSave: (v) => setMerge('incompleteWaitSec', v) })),
         ),
 
         /**
