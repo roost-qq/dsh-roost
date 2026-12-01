@@ -318,6 +318,19 @@ export const DEFAULTS = {
     /** 一轮最多等多久（秒）：留余量给回话，别让用户干等 */
     turnTimeoutSec: 150,
     /**
+     * 长程任务活动窗口（默认关，老行为不变）。
+     *
+     * 开启后不再按绝对 150s 截断，而是「idleSec 内没有成功 qq_send 才截断」；
+     * remindSec 到点先用 steer 提醒汇报真实进度。hardCapSec 不可重置，防无限续期。
+     * 面板约束 remindSec < idleSec <= hardCapSec；手改配置由 longTaskSettings() 兜底。
+     */
+    longTask: {
+      enabled: false,
+      idleSec: 300,
+      remindSec: 240,
+      hardCapSec: 1800,
+    },
+    /**
      * 整轮一段正文都没吐、但思考里其实写了定稿时，从思考里把那段捞出来发。
      *
      * 默认关：捞取只认「定稿 / 最终回复 / 最后 N 行」这类标记，没有标记就
@@ -2031,6 +2044,38 @@ function normalizeChatGroup(group) {
   group.activeWindowSec = Math.round(clamp(group.activeWindowSec, 30, 3600, 300));
 }
 
+/**
+ * 归一化长程任务参数：非法值一律回落，不让手改配置绕过 remind < idle <= hardCap。
+ * 只裁值不裁键；键的裁剪由 saveConfig 的 pruneTo(DEFAULTS) 负责。
+ */
+export function longTaskSettings(value) {
+  const raw = value && typeof value === 'object' ? value : {};
+  const positive = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+  const idleSec = clamp(positive(raw.idleSec, 300), 60, 3600);
+  const remindSec = clamp(positive(raw.remindSec, 240), 30, idleSec - 30);
+  const hardCapSec = clamp(positive(raw.hardCapSec, 1800), idleSec, 14400);
+  /**
+   * 手改配置常把布尔写成字符串。面板存的是真布尔，这里额外认 `'true'`，
+   * 和 `speakUp` 的 bool 口径一致；其余一律按关处理（fail-closed）。
+   */
+  const enabled = raw.enabled === true || raw.enabled === 'true';
+  return { enabled, idleSec, remindSec, hardCapSec };
+}
+
+/**
+ * 把秒数说成人话：>=120 用分钟，否则用秒。
+ * 提醒文案与提示词共用，避免把「5 分钟」写死而 `idleSec` 已改成别的值。
+ */
+export function formatSpan(sec) {
+  const n = Math.max(0, Math.round(Number(sec) || 0));
+  if (n >= 120) return `${Math.round(n / 60)} 分钟`;
+  return `${n} 秒`;
+}
+
 export function loadConfig() {
   /**
    * 读配置要重试。
@@ -2090,6 +2135,11 @@ export function loadConfig() {
     su.nudge = bool(su.nudge, true);
     su.reminderLimit = num(su.reminderLimit, 5, 1, 10);
   }
+  /**
+   * 长程任务：读盘也归一化。`pruneTo` 只裁键不裁值，手改 `idleSec: 99999`
+   * 会原样留在内存里；不归一化的话面板显示 99999、运行时按 3600，对不上。
+   */
+  cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
   return cfg;
 }
 
@@ -2240,6 +2290,8 @@ export function saveConfig(next) {
   const safeNext = restoreMaskedSecrets(next, readRawConfig() || {});
   const merged = merge(structuredClone(DEFAULTS), safeNext);
   const cfg = coerceSecrets(pruneTo(DEFAULTS, merged));
+  /** 存盘也归一化：非法值不落盘，面板下次读到的就是运行时的真实值 */
+  cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
   normalizeChatGroup(cfg.group);
   normalizeChatCommandsCfg(cfg.commands);
   /** 自定义情绪项：读盘兜底（面板存过、手改过都要过一遍） */

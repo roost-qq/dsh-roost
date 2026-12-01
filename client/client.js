@@ -14546,6 +14546,7 @@ window.__ModuleLoader__.load({
       const setDecide = (k, v) => put({ roostHost: { decide: { [k]: v } } })
       const setMerge = (k, v) => put({ roostHost: { merge: { [k]: v } } })
       const setChat = (k, v) => put({ chat: { [k]: v } })
+      const setLongTask = (k, v) => put({ chat: { longTask: { ...(chat.longTask || {}), [k]: v } } })
       const setGroup = (k, v) => put({ group: { [k]: v } })
 
       const ov = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) }
@@ -14915,6 +14916,20 @@ window.__ModuleLoader__.load({
           h(GRow, { label: '一轮最多等多久', hint: '从这一轮开始算；太短会打断正常的长回复' },
             h(GNum, { value: chat.turnTimeoutSec ?? 150, min: 10, max: 900, unit: '秒', disabled: busy,
               onSave: (v) => setChat('turnTimeoutSec', v) })),
+          h(GRow, { label: '长程任务活动窗口', hint: '默认关：打开后不再按绝对时限截断；5 分钟内成功发过一次 qq_send 就顺延，硬上限到时收口' },
+            h(Switch, {
+              on: chat.longTask?.enabled === true, label: '开启', disabled: busy,
+              onToggle: (v) => setLongTask('enabled', v),
+            })),
+          h(GRow, { label: '多久没发送就截断', hint: '从上次成功发送重新计时；到时前会先提醒汇报进度' },
+            h(GNum, { value: chat.longTask?.idleSec ?? 300, min: 60, max: 3600, unit: '秒', disabled: busy,
+              onSave: (v) => setLongTask('idleSec', Math.round(v)) })),
+          h(GRow, { label: '提前多久提醒', hint: '必须小于上面的时长；提醒不打断当前思考，只请求用 qq_send 发真实进度' },
+            h(GNum, { value: chat.longTask?.remindSec ?? 240, min: 30, max: Math.max(30, (chat.longTask?.idleSec ?? 300) - 30), unit: '秒', disabled: busy,
+              onSave: (v) => setLongTask('remindSec', Math.round(v)) })),
+          h(GRow, { label: '整轮硬上限', hint: '不可重置，防止一直发送把一轮无限续下去；到点强制收口' },
+            h(GNum, { value: chat.longTask?.hardCapSec ?? 1800, min: Math.max(60, chat.longTask?.idleSec ?? 300), max: 14400, unit: '秒', disabled: busy,
+              onSave: (v) => setLongTask('hardCapSec', Math.round(v)) })),
           h(GRow, {
             label: '空正文时从思考里捞定稿',
             hint: '整轮没吐正文、但思考里写了「定稿 / 最后 N 行」时，把那段发出去；没有这个标记就不发。默认关',

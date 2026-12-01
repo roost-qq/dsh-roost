@@ -16,7 +16,7 @@
 import { basename, dirname, join, resolve, extname, relative, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
-import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, DEFAULTS } from './config.js';
+import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, DEFAULTS, longTaskSettings, formatSpan } from './config.js';
 import { redactText, redactValue, addSecretProvider } from './redact.js';
 import { configBundleNote } from './support-config.js';
 import { resetDshSettings, clearDataPlan, backupStamp } from './support-reset.js';
@@ -1296,7 +1296,19 @@ export function apply(ctx) {
     timeoutSec: () => Number(cfg.chat?.turnTimeoutSec) || 150,
     /** 现读开关：面板改了立刻生效，不用重启 */
     rescueEnabled: () => cfg.chat?.rescueFromThinking === true,
+    /** 长程任务活动窗口：同样热读，关着时完全走老的 150s 路径 */
+    longTask: () => cfg.chat?.longTask,
   });
+  /**
+   * 一轮/看门狗上限。长程任务开时按 hardCap 放宽——若还按 idleSec+60，
+   * 每次 qq_send 重置的窗口会被排队层在 6 分钟处硬杀，长程任务根本跑不起来。
+   */
+  const turnWindowCapMs = () => {
+    const lt = longTaskSettings(cfg.chat?.longTask);
+    return lt.enabled
+      ? lt.hardCapSec * 1000 + 60_000
+      : (Number(cfg.chat?.turnTimeoutSec) || 150) * 1000 + 60_000;
+  };
   /**
    * 同会话排队。**先声明后赋值**：主动搭话/觉醒的回调在文件里位置更靠前，
    * 但它们要等 apply() 跑完才可能触发，那时这里已经赋好值了。
@@ -5733,7 +5745,7 @@ export function apply(ctx) {
     /** 一轮最多插 8 次、最多插 60s，防高频群把一轮吊到看门狗才强放 */
     steerMaxPerTurn: 8,
     steerMaxMs: 60_000,
-    busyMaxMs: () => (Number(cfg.chat?.turnTimeoutSec) || 150) * 1000 + 60_000,
+    busyMaxMs: turnWindowCapMs,
     onSteer: async (chatId, batch) => {
       /** 会话的活 agent。拿不到（会话还没建/已销毁）就退回攒批，不硬建 */
       const sid = sessions.get(chatId);
@@ -8818,6 +8830,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             /** 结构化回执：记成功段类型，供最后一段的 qq_send 汇总（有失败时才回给模型） */
             if (Array.isArray(st2.sentTypes)) st2.sentTypes.push('text');
           }
+          /** 长程任务：只有成功发送才重置窗口；失败分支在上面已经返回 */
+          try { turns.noteActivity?.(c.sid); } catch {}
           return { ok: true, note: at.note };
         },
         /**
@@ -9361,6 +9375,9 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             ttsEnabled: cfg.tts?.enabled === true,
             /** 想久了先用 qq_send 说一句：跟群聊插话同一个开关，热读；走 isOff 认字符串 "false" */
             longThinkHint: !isOff(cfg.roostHost?.merge?.steerInGroup),
+            /** 长程任务提示词只在开关打开时注入，默认关不影响老行为；时长跟着面板配置走 */
+            longTaskHint: cfg.chat?.longTask?.enabled === true,
+            longTaskIdleText: formatSpan(longTaskSettings(cfg.chat?.longTask).idleSec),
             /**
              * 能不能写记忆：`tools.js` 的 `canWrite()` 按 bucket 硬判，
              * 这里只是别在群里教它调一个必然被拒的工具。现读，不烤快照。
@@ -10725,7 +10742,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
      */
     minBudgetMs: () => (normalizeSetting(featureDef('queueMinBudgetSec'), cfg.chat?.queueMinBudgetSec) ?? 30) * 1000,
     /** 看门狗比 turns 自己的超时再宽 60 秒，防的是超时之前的前段卡死 */
-    capMs: () => (Number(cfg.chat?.turnTimeoutSec) || 150) * 1000 + 60_000,
+    capMs: turnWindowCapMs,
     /** 有 sessionId 就用它（和 `turn.js` 的锁同一把），没有才退回 chatId */
     resolveKey: (chatId) => sessions.get(chatId) || chatId,
     log: (m) => log.info(m),

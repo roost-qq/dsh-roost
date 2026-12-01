@@ -57,6 +57,8 @@ export function registeredToolNames(agent) {
  * @param {Set<string>|null} [opts.registeredNames] schemas() 报的注册清单
  * @param {boolean} [opts.ttsEnabled] 语音是否开启
  * @param {boolean} [opts.longThinkHint] 是否注入「想久了先用 qq_send 说一句」
+ * @param {boolean} [opts.longTaskHint] 是否注入长程任务活动窗口说明
+ * @param {string} [opts.longTaskIdleText] 空闲窗口的人话时长（如「5 分钟」），不传就不写死数字
  * @param {boolean} [opts.memoryWrite] 这一轮能不能写记忆（只有主人档为真）
  * @returns {string}
  */
@@ -66,6 +68,8 @@ export function buildOutputPrompt({
   registeredNames = null,
   ttsEnabled = false,
   longThinkHint = false,
+  longTaskHint = false,
+  longTaskIdleText = '',
   memoryWrite = false,
 } = {}) {
   if (!mounted?.ok) return '';
@@ -111,6 +115,16 @@ export function buildOutputPrompt({
            */
           '· 如果这件事要想比较久（比如要翻记忆、查资料、算东西），可以先把已经想到的部分调一次 `qq_send` 发出去，再接着想——这还是同一轮，不用等对方回话。想好了再调一次 `qq_send` 把剩下的说出来。',
           '· 轮次中间确实收到需要回应的新消息时，也可以先用 `qq_send` 把能答的部分先答了，再接着想完——仍然是同一轮。',
+        ]
+      : []),
+    ...(longTaskHint
+      ? [
+          /**
+           * 时长必须跟着配置走：`idleSec` 可被面板改成 60～3600 秒，
+           * 写死「5 分钟」会让模型按错节奏汇报——设成 120 秒时会直接被截断。
+           */
+          `· 如果是长程任务，可以分多次 \`qq_send\` 持续汇报，不必一次想完；${longTaskIdleText ? `每 ${longTaskIdleText}` : '每个活动窗口内'}至少成功发送一次真实进度，系统会在到时前提醒你。`,
+          '· 收到「长程任务提醒」时，先用 `qq_send` 把已经想到的真实内容发出去，再接着做，仍然是同一轮。',
         ]
       : []),
     /**
