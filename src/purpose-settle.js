@@ -339,9 +339,21 @@ export function applyPurposeOutcome(state, {
 
   const retry = state.lastOutcome !== 'sent' && state.lastOutcome !== 'silent'
     && Number(state.attempts) < Number(config.maxAttempts);
+  /**
+   * 沉默轮**不叠加星期位移**。
+   *
+   * `silent` 是「这轮没话可说」，本身就意味着刚错过一个窗口；再按历史分布
+   * 往后挪一两天，就变成「她连续好几天都不出声」。小时位移保留——那管的是
+   * 「几点说」，不是「哪天说」。
+   */
+  const silent = state.lastOutcome === 'silent';
   state.nextFireAt = retry
     ? now + Math.max(MINUTE, Number(config.retryMs) || DEFAULT_PURPOSE_CONFIG.retryMs)
-    : planNextFire({ now, config, lastRunAt: now, countToday: state.countToday, replyHours: state.replyHours, replyWeekday: state.replyWeekday, random });
+    : planNextFire({
+      now, config, lastRunAt: now, countToday: state.countToday, replyHours: state.replyHours,
+      replyWeekday: silent ? [] : state.replyWeekday,
+      random,
+    });
   prunePurposeState(state, { now, config });
   return state;
 }

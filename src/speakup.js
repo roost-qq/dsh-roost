@@ -17,6 +17,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { codeRanges, parseDurationMs, parseOutboundActions } from './outbound-actions.js';
+import { isOff } from './toggle.js';
 
 const MINUTE = 60_000;
 
@@ -153,7 +154,7 @@ export function inAwakeWindow(hour, from, to) {
  * @returns {{fire:boolean, why:string}}
  */
 export function shouldFire(state, cfg, now) {
-  if (!cfg.enabled) return { fire: false, why: '没开' };
+  if (isOff(cfg.enabled)) return { fire: false, why: '没开' };
   if (!cfg.chatId) return { fire: false, why: '没配 chatId' };
 
   const hour = new Date(now).getHours();
@@ -541,7 +542,7 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
   async function tick(now = Date.now()) {
     const cfg = cfgNow();
     // 「没开」和「没配 chatId」是两件事，报同一个 why 会让人查错方向
-    if (!cfg.enabled) return { ok: false, why: '没开' };
+    if (isOff(cfg.enabled)) return { ok: false, why: '没开' };
     if (!cfg.chatId) return { ok: false, why: '不知道该发给谁：Roost 没配主人（owners），DSH 也没填 chatId' };
 
     // 第一次只排期，不触发——不能让 DSH 一启动就发一句「在吗」

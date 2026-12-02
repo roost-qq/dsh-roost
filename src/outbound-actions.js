@@ -191,7 +191,15 @@ export function codeRanges(text) {
   return ranges;
 }
 
-const inCode = (at, ranges) => ranges.some(([a, b]) => at >= a && at < b);
+/**
+ * 某个下标是否落在代码里（围栏块或行内代码）。
+ *
+ * 导出是给 `outbound-clean.js` 用的：注入块截断也要跳过代码里的 `【…】`，
+ * 否则她在演示「我刚收到的提示长这样」时会被截断。两处必须同一口径，
+ * 不复制第二份实现——`codeRanges` 对围栏的识别规则（>=3 个反引号、
+ * 闭合行必须独占一行）改一次就要两处同时变。
+ */
+export const inCode = (at, ranges) => ranges.some(([a, b]) => at >= a && at < b);
 
 /** 值像不像真能拿去的地址（模型举例时会写「图片路径」这种占位词） */
 export function looksLikeSource(p) {

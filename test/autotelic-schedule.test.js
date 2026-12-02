@@ -164,3 +164,16 @@ test('额度（P1）：run 成功才计次', async () => {
     assert.equal(sch.view().countToday, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('scheduleConfig：enabled 认字符串 "false"，默认仍是开', () => {
+  /**
+   * 以前是 `s.enabled !== false`：手写成字符串 `"false"` 时是真值 → 判成开，
+   * 面板显示关着、实际还在自己醒来琢磨事（与 UX-01 同一类 bug）。
+   * 默认值必须保持**开**——升级上来的老配置没写过这个键，不能因此停掉自驱。
+   */
+  assert.equal(scheduleConfig({}).enabled, true, '没写这个键 = 开');
+  assert.equal(scheduleConfig({ enabled: 'false' }).enabled, false);
+  assert.equal(scheduleConfig({ enabled: ' FALSE ' }).enabled, false);
+  assert.equal(scheduleConfig({ enabled: 'true' }).enabled, true);
+  assert.equal(scheduleConfig({ enabled: false }).enabled, false);
+});

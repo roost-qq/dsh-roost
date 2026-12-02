@@ -17,6 +17,16 @@
  *   · 清洗后如果什么都不剩，返回空串，由调用方决定是否拒发。
  */
 
+import { INJECT_STRONG, INJECT_LINE, ALL_HEADS } from './inject-heads.js';
+import { codeRanges, inCode } from './outbound-actions.js';
+
+/**
+ * 正则转义：标题目前都是中文，但作者以后可能写 `·`、`#`、括号这类字符进来，
+ * 不转义就会变成量词/分组，把整条规则改坏。转义只覆盖半角元字符——
+ * 全角 `（）` 在正则里本来就不是元字符。
+ */
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** 显式包裹的思考块：【思考】…【/思考】、[analysis]…[/analysis] 这类 */
 const THINK_BLOCK_RE = /(?:【|\[)\s*(?:思考|分析|推理|内心|思路|thinking|analysis|reasoning)\s*(?:】|\])[\s\S]*?(?:【|\[)\s*\/\s*(?:思考|分析|推理|内心|思路|thinking|analysis|reasoning)\s*(?:】|\])/gi;
 
@@ -56,11 +66,75 @@ const FINAL_PREFIX_RE = /(?:用户|对方|提问者|需要|让我|首先|接下�
  */
 const SPEAKER_TAG_RE = /\[[^\]\n]{1,40}\s*\(\s*[A-Za-z0-9_-]{8,64}\s*\)\]/g;
 
+/**
+ * 结构性注入标记：**登记表在 `inject-heads.js`**，这里只负责编译成正则。
+ *
+ * 以前这里写死三条，只认 `【系统提醒…】` / `【你在自己家里…】` / 行首 `# 场景`，
+ * 而宿主实际注入的记忆块叫 `【你记得的事（通用）】`、开口素材叫
+ * `【答应过还没做的】`——模型复述时一个都不认识，原样发到群里。
+ *
+ * 只在**行首**或**文首**取 `# 场景` 这类；正文里出现的 `#` 不算。
+ */
 const INJECT_HEADS = [
-  /【系统提醒[^】\n]*】/,
-  /【你在自己家里[^】\n]*】/,
+  new RegExp(`【(?:${INJECT_STRONG.map(escRe).join('|')})[^】\\n]*】`),
+  new RegExp(`(?:^|\\n)[ \\t]*【(?:${INJECT_LINE.map(escRe).join('|')})[^】\\n]*】`),
   /(?:^|\n)[ \t]*#\s*(?:场景|输出协议|输出（当轮）|输出\(当轮\))/,
 ];
+
+/**
+ * 同一条规则的**全局**版本，给「跳过代码块、继续往后找」用。
+ *
+ * 单独编译而不是在函数里 `new RegExp`：注入判定每条消息都要跑，
+ * 且 `exec` 会改 `lastIndex`，共用一个带 `g` 的实例会串味。
+ */
+const INJECT_SCAN = INJECT_HEADS.map((re) => new RegExp(re.source, 'g'));
+
+/**
+ * 第一处注入标记的位置；没有返回 -1。
+ *
+ * 三种来源取**最早**的那个：任意位置命中（strong）、行首命中（line）、
+ * 以及**末尾的残片**。残片只在一种情形下出现：输出被长度截断，正好切在
+ * 标题中间（`【系统提醒` 没有右括号）。它一定在文本末尾，所以只要最后
+ * 一行还挂着一个未闭合的 `【`、且里面的字能对上某个已知标题的前缀，就删。
+ *
+ * **代码块内不算**：`【…】` 出现在围栏块或行内代码里时，是她在讲代码
+ * （「你刚才发的是 \`【系统提醒】\` 这四个字」），不是在复述注入块。登记表
+ * 从 2 条扩到三十余条后，误伤面跟着变大——以前只有 `系统提醒` 会撞上，
+ * 现在 `【这几天】`、`【关系】` 这类普通词也可能出现在她写的示例里。
+ * 围栏识别与 `outbound-actions` 的 `<<image>>` 解析同一口径（`codeRanges`），
+ * 不另写一套：两份实现迟早会漂移。
+ */
+function injectCutIndex(t) {
+  const ranges = codeRanges(t);
+  let idx = -1;
+  const take = (at) => {
+    if (at < 0 || inCode(at, ranges)) return;
+    if (idx === -1 || at < idx) idx = at;
+  };
+  for (const scan of INJECT_SCAN) {
+    /**
+     * 同一形状可能在代码块里先命中一次、正文里再命中一次，
+     * 只看第一次匹配是不够的——那样围栏里那一处会把正文里的挡掉。
+     */
+    scan.lastIndex = 0;
+    let m;
+    while ((m = scan.exec(t))) {
+      // 行首标记的 index 含前导换行，别把换行一起留成空行
+      const at = m[0].startsWith('\n') ? m.index + 1 : m.index;
+      if (inCode(at, ranges)) continue;
+      take(at);
+      break;
+    }
+  }
+  const frag = /【([^】\n]*)$/.exec(t);
+  if (frag) {
+    const body = frag[1].trim();
+    /** 空 = 只截到一个 `【`；非空 = 前缀能对上已知标题才算残片 */
+    const known = body === '' || ALL_HEADS.some((h) => h.startsWith(body));
+    if (known) take(frag.index);
+  }
+  return idx;
+}
 
 /**
  * 清洗一段要发出去的话。
@@ -84,19 +158,9 @@ export function cleanOutbound(raw, opts = {}) {
 
   // 1) 注入块：从这里截断。先做这一步，后面的清理才有意义——
   //    否则「# 输出协议」后面的整段规则会被当成正文保留下来。
-  for (const re of INJECT_HEADS) {
-    const m = re.exec(t);
-    if (m && m.index !== undefined) {
-      // 行首标记的 index 含前导换行，别把换行一起留成空行
-      const cut = m[0].startsWith('\n') ? m.index + 1 : m.index;
-      if (cut > 0) {
-        t = t.slice(0, cut);
-        break;
-      }
-      // 出现在最开头 = 整段都是注入内容
-      return '';
-    }
-  }
+  const cut = injectCutIndex(t);
+  if (cut === 0) return '';        // 出现在最开头 = 整段都是注入内容
+  if (cut > 0) t = t.slice(0, cut);
 
   // 2) 消息头回显（带 openid 的那种）
   t = t.replace(SPEAKER_TAG_RE, '').replace(/^[ \t]+/gm, '');

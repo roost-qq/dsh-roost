@@ -31,6 +31,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeFileAtomic } from './atomic.js';
+/**
+ * 四个布尔项都用统一口径。这个模块的输入是**用户手改过的 JSON**：写成
+ * `"false"` 时 `!== false` 判成开 —— 对 `dryRun` 意味着面板显示「真发」
+ * 却仍在试运行，对 `enabled` 意味着关了还在发。
+ */
+import { isOff, isExplicitOn } from './toggle.js';
 
 /* ------------------------------------------------------------------ *
  * 配置
@@ -156,7 +162,7 @@ export function normalizePostCfg(raw) {
   const minChars = clamp(r.minChars, 20, 1000, POST_DEFAULTS.minChars);
   const maxChars = Math.max(minChars, clamp(r.maxChars, 20, 2000, POST_DEFAULTS.maxChars));
   return {
-    enabled: r.enabled === true,
+    enabled: isExplicitOn(r.enabled),
     guildId: /^\d{1,20}$/.test(String(r.guildId || '').trim()) ? String(r.guildId).trim() : '',
     channelId: /^\d{1,20}$/.test(String(r.channelId || '').trim()) ? String(r.channelId).trim() : '',
     timesPerDay: clamp(r.timesPerDay, 0, 24, POST_DEFAULTS.timesPerDay),
@@ -166,9 +172,9 @@ export function normalizePostCfg(raw) {
     minChars,
     maxChars,
     format: Number(r.format) === 1 ? 1 : 3,
-    dryRun: r.dryRun !== false,
-    allowTools: r.allowTools === true,
-    askFirst: r.askFirst !== false,
+    dryRun: !isOff(r.dryRun),
+    allowTools: isExplicitOn(r.allowTools),
+    askFirst: !isOff(r.askFirst),
     verifiedAt: Math.max(0, Number(r.verifiedAt) || 0),
   };
 }

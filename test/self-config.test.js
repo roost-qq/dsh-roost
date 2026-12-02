@@ -68,7 +68,13 @@ test('白名单里的方法在框架 QQApi 上都真的存在', (t) => {
   }
   const src = readFileSync(FRAMEWORK_API, 'utf8');
   for (const name of SELF_CONFIG_METHODS.keys()) {
-    assert.match(src, new RegExp(`\\n  ${name}\\(`), `框架 api.js 缺 ${name}()`);
+    /**
+     * 缩进不写死：框架的 `src/api.js` 是 `ts-src` 的编译产物，格式化后
+     * 方法可能落在 2 / 4 空格，甚至同一行前面有修饰符。写死 `\n  name(`
+     * 会在每次格式化后假报「框架缺这个方法」——2026-12-02 就是这样误报了
+     * `getMe`（`src/api.js:578` 明明在）。
+     */
+    assert.match(src, new RegExp(`\\n[ \\t]+${name}\\s*\\(`), `框架 api.js 缺 ${name}()`);
   }
 });
 

@@ -26,6 +26,12 @@
  * 直接把工具收走，它从一开始就知道没这回事。
  */
 
+/**
+ * 开关口径从 `toggle.js` 引入：面板、调度器、nudge 必须用同一份判定，
+ * 否则手写成字符串 `"false"` 的配置会被三处判成三种结果。
+ */
+import { isOff, isOn } from './toggle.js';
+
 /** 空数组 = 不依赖别的功能 */
 const NONE = [];
 
@@ -636,24 +642,16 @@ function pick(obj, path) {
  * 传的是没经过 `loadConfig()` 补默认值的裸 cfg，面板也不会显示「开着却没生效」。
  */
 /**
- * toggle 的「关」判据。配置可能来自手改的 JSON，写成字符串 `"false"` 时
- * 旧口径会判成开（面板显示开着、实际却收走了工具），所以字符串也要认。
- * 只服务布尔项：`pick()` 还被 `readSettings()` 和非布尔项复用，不动它。
+ * toggle 的「关 / 开」判据：**实现搬到了 `toggle.js`**，这里只做转出。
  *
- * **导出给宿主复用**：`host.js` 的 `masterOff()`（总开关）与
- * `channel-post.js` 的总开关判据都调它。口径只在这一处定义——别在别处
- * 再写一遍 `=== false`，那样手改成字符串 `"false"` 就漏了。
- */
-export const isOff = (v) => v === false || (typeof v === 'string' && v.trim().toLowerCase() === 'false');
-
-/**
- * 「开」判据，**不是 `isOff` 取反**。
+ * 搬家的原因：口径以前有三份——这里一份、`speakup.js` 用 `!cfg.enabled`、
+ * `host.js` 的 nudge 闸用 `=== true`。手改过的配置写成字符串 `"false"` 时，
+ * 三处分别判成「关 / 开 / 关」，于是「面板显示关着，她还在主动发消息」。
  *
- * `undefined`（老配置没写过这个键）必须算关：`dryRun` 的默认值是 `false`，
- * 取反会把 undefined 变成「开」，面板显示开着、实际在真发。
- * 所以只有 `default: false` 的项才用它。
+ * **导出名保持不变**：`host.js` 的 `masterOff()`、`channel-post.js` 的总开关、
+ * `features.js` 自己的 `readFeatures` / `rawFeature` 都继续用这两个名字。
  */
-export const isOn = (v) => (v === undefined ? false : !isOff(v));
+export { isOff, isOn };
 
 export function readFeatures(cfg = {}, store = {}) {
   const out = {};

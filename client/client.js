@@ -63,6 +63,30 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'roost'
     const API = '/roost/api'
     /**
+     * 密钥路径 → 人话。
+     *
+     * 后端 `droppedSecrets` 回的是点分路径（`tts.apiKey`），直接摆给用户看
+     * 等于让 TA 去认代码字段。这张表的键必须和后端 `SECRET_IDENTITY`
+     * 的 `secret` 路径一致（`test/client-render.test.js` 钉住）；认不出的原样显示。
+     */
+    const SECRET_LABELS = {
+      'tts.apiKey': '语音密钥',
+      'tts.gptSovits.apiKey': 'GPT-SoVITS 密钥',
+      'tts.mimo.apiKey': 'MiMo 密钥',
+      'tts.minimax.apiKey': 'MiniMax 密钥',
+      'tts.breeze.key': 'Breeze 密钥',
+      /** 这两项当前没有可换的目标（固定端点），配着是给以后加守卫时不留窟窿 */
+      'tts.volcano.apiKey': '豆包语音密钥',
+      'tts.fishApiKey': 'Fish 密钥',
+      'memory.embedding.apiKey': '向量模型密钥',
+      'backup.remote.gitee.token': 'Gitee 令牌',
+      'backup.remote.webdav.pass': 'WebDAV 口令',
+      'backup.remote.passphrase': '备份加密口令',
+    }
+    /** 把路径列表翻成人话；空/非数组回空串，调用方按 `if (s)` 判 */
+    const secretNames = (list) =>
+      (Array.isArray(list) ? list : []).map((p) => SECRET_LABELS[p] || p).join('、')
+    /**
      * 超过这个大小才走「缩略图」那条路。
      *
      * 小图直接给浏览器，省一次 fetch + 重编码；大图（壁纸、长截图）一屏铺
@@ -9572,7 +9596,13 @@ window.__ModuleLoader__.load({
       const putBackup = async (patch) => {
         if (!saveCfg) return
         const r = await saveCfg({ backup: patch })
-        toast(r?.ok === false ? (r.message || '没存上') : '已保存')
+        /** 换备份仓库（owner/repo、WebDAV 地址）后旧令牌会被清空，提示要讲明白 */
+        const dropped = Array.isArray(r?.droppedSecrets) ? r.droppedSecrets : []
+        toast(r?.ok === false
+          ? (r.message || '没存上')
+          : dropped.length
+            ? `已保存，但 ${secretNames(dropped)} 因目标地址变更被清空，请重新填写`
+            : '已保存')
         setBkDraft(null)
       }
       const runNow = async () => {
@@ -19452,6 +19482,39 @@ window.__ModuleLoader__.load({
         return '已启用，状态未知'
       })()
 
+      /** 相对时间：只给「多久之前」用，不引第三方库 */
+      const relAgo = (at) => {
+        const t = Number(at) || 0
+        if (!t) return '未知时间'
+        const diff = Math.max(0, Date.now() - t)
+        if (diff < 60000) return '刚刚'
+        if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+        if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+        return `${Math.floor(diff / 86400000)} 天前`
+      }
+
+      /**
+       * 最近一次调用失败了？单独摆一行。
+       *
+       * 「已启用，配置齐全」是**配置层**的判断：地址和 Key 都填了。但服务挂了
+       * （GPT-SoVITS 没启动、Key 过期、余额用完）它照样是绿的，用户只能翻日志。
+       * 后端在 /tts-status 里回了 `lastCall`，这里直接摊开：错在哪、多久之前。
+       *
+       * 只在失败时出现——成功不打扰，省得每次打开面板都多一行噪音。
+       */
+      const lastCall = st?.lastCall || null
+      const lastCallLine = lastCall && lastCall.ok !== true
+        ? h('div', {
+            className: 'roost-note',
+            style: { marginTop: 6, color: 'var(--warn, #d97706)' },
+            title: lastCall.code || '',
+          },
+            '最近一次调用失败：',
+            lastCall.code ? `${lastCall.code} · ` : '',
+            relAgo(lastCall.at),
+            lastCall.message ? `（${lastCall.message}）` : '')
+        : null
+
       /**
        * 「一键配好」：启用 + 切到微软朗读 + 填默认音色，一次保存。
        *
@@ -19898,7 +19961,16 @@ window.__ModuleLoader__.load({
           const r = await saveCfg({ tts: next })
           if (r?.ok === false) return toast(r.message || '没存上')
           setDirty(false)
-          toast(r?.message || '语音设置已保存（下一轮生效）')
+          /**
+           * 换了接口地址时后端会清空旧 Key（`droppedSecrets`），必须单独说出来：
+           * 只报「已保存」，用户以为 Key 还在，下一轮语音失败又要排查。
+           */
+          const dropped = Array.isArray(r?.droppedSecrets) ? r.droppedSecrets : []
+          if (dropped.length) {
+            toast(`语音设置已保存，但 ${secretNames(dropped)} 因接口地址变更被清空，请重新填写`)
+          } else {
+            toast(r?.message || '语音设置已保存（下一轮生效）')
+          }
           await loadStatus()
           reload?.()
         } finally {
@@ -19960,6 +20032,7 @@ window.__ModuleLoader__.load({
           }, busy ? '保存中…' : '保存'),
         ),
       },
+        lastCallLine,
         h('div', { className: 'roost-note', style: { marginTop: 2 } },
           '默认关闭。开启后，模型可以用 <voice>要念的内容</voice> 让这句话变成语音条；'
           + '合成、按人限次在这里做，转成 QQ 要的 silk 和发送由框架外接协议完成（失败会自动改发文字）。'),

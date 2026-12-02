@@ -15,6 +15,7 @@
 
 import { audit as auditDefault } from './audit.js';
 import { createClientStore } from './ext-registry.js';
+import { isOff } from './toggle.js';
 
 /** §七 端点表实际列出的 scope（文字写「7 个」，表格是 9 个，按表格为准）。 */
 export const V1_SCOPES = [
@@ -387,7 +388,7 @@ export function createApiV1({
 
     const token = bearerOf(req);
     const client = token ? store.verify(token) : null;
-    if (!client || client.enabled === false) {
+    if (!client || isOff(client.enabled)) {
       /**
        * 缺值 / 失效：不是静默失联，审计里留一条，面板据此显示「扩展鉴权失败」。
        *

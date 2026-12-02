@@ -16,7 +16,8 @@
 import { basename, dirname, join, resolve, extname, relative, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
-import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, DEFAULTS, longTaskSettings, formatSpan } from './config.js';
+import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, formatSpan } from './config.js';
+import { callStatus } from './provider-health.js';
 import { redactText, redactValue, addSecretProvider } from './redact.js';
 import { configBundleNote } from './support-config.js';
 import { resetDshSettings, clearDataPlan, backupStamp } from './support-reset.js';
@@ -2026,7 +2027,14 @@ export function apply(ctx) {
    * 这里只在老引擎关着时启用（对方 P1 后也是 purpose 取代 speakup 的口径）。
    */
   timers.every(() => {
-    if (paused() || cfg.speakUp?.enabled === true || cfg.speakUp?.nudge === false) return;
+    /**
+     * 「老引擎开着就不跑」的判据必须和调度器、面板同一口径。
+     *
+     * 以前写的是 `=== true`：配置里是字符串 `"false"` 时它判成「关」，
+     * 于是老引擎（`speakup.js` 判成「开」）和 nudge **两条链同时跑**，
+     * 主人会收到两套主动消息。`isOn()` 把字符串也认进来，三处才对得上。
+     */
+    if (paused() || isOn(cfg.speakUp?.enabled) || cfg.speakUp?.nudge === false) return;
     const owner = ownerId();
     if (!owner) return;
     const st = speakUp.state?.() || {};
@@ -3677,6 +3685,13 @@ export function apply(ctx) {
       url: String(cfg.roostHost?.url ?? ''),
       token: String(cfg.roostHost?.token ?? ''),
     };
+    /**
+     * 目标换了、旧密钥不再适用：**必须在这里算**。
+     *
+     * `saveConfig` 一落盘，磁盘上就没有「旧地址」可比了，之后再问只能得到空。
+     * 只用于回给面板提示「请重新填写」，真正的清空在 `restoreMaskedSecrets` 里做。
+     */
+    const droppedSecrets = invalidatedSecrets(body, readRawConfig() || {});
     cfg = fullSave ? saveConfig(body) : patchConfig(body);
     if (cfg.persona.current !== beforeCurrent) {
       const hit = personas.list().find((p) => p.id === cfg.persona.current);
@@ -3716,6 +3731,11 @@ export function apply(ctx) {
         message: restarted ? '已保存，服务已重载' : '已保存',
         /** 成功也要回新版本号，否则客户端下次拿空串、冲突检测只生效一次 */
         revision: configRevision(),
+        /**
+         * 因「目标变了」而被清空的密钥路径。面板据此提示重填，
+         * 而不是只报一句「已保存」让人以为 Key 还在。
+         */
+        droppedSecrets,
       },
     };
   }
@@ -17358,6 +17378,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         return send(res, 200, {
           ok: true,
           ...status,
+          /**
+           * 「最近一次调用」：status 里的 configured 只说明**配置填了**，不说明服务在。
+           * 面板据此在卡片上显示状态点和失败原因，用户不用翻日志猜。
+           */
+          lastCall: callStatus('tts'),
           install: ttsInstaller.status(),
           usage: ttsInstaller.usage(model),
           /** 微软朗读的依赖装好没有（面板据此显示安装按钮） */

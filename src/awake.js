@@ -24,6 +24,12 @@ import { join, dirname } from 'node:path';
 import { NEUTRAL } from './mood.js';
 // 跨天排期和私聊共用一份实现，两边的「额度用完推到明天」不能算出两个时间
 import { scheduleNextDay, silenceMsOf } from './speakup.js';
+/**
+ * 群白名单的 `enabled` 也走统一口径：`config.json` 里的 `awake.groups` 是
+ * 可手改的数组，写成 `"false"` 时 `=== false` 判不出来 —— 群主动是最容易被踢
+ * 的一项，判错的代价比别处大。
+ */
+import { isOff } from './toggle.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -540,7 +546,7 @@ export function groupCandidates({ groups = [], authzOf, stateOf, cfg = {}, now =
     const st = stateOf?.(chatId) || {};
     const rec = { chatId, name: g.name || chatId.slice(0, 8) };
 
-    if (g.enabled === false) {
+    if (isOff(g.enabled)) {
       out.push({ ...rec, ok: false, why: '这个群没开主动' });
       continue;
     }
