@@ -22,6 +22,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
 import { dataDir } from './config.js';
+/**
+ * 令牌的启停同走统一口径：`clients.json` 是可手改的文件，写成字符串
+ * `"false"` 时 `!== false` 判成「仍然有效」，等于关掉了一个还能用的令牌。
+ */
+import { isOff } from './toggle.js';
 import { writeJsonAtomic as writeJsonAtomicShared } from './atomic.js';
 import { BUCKETS, resolvePolicy } from './capabilities.js';
 import { V1_SCOPES } from './api-v1.js';
@@ -473,7 +478,7 @@ export function createExtPanel({
       name: String(c.name ?? ''),
       extId: c.extId ? String(c.extId) : '',
       scopes: Array.isArray(c.scopes) ? [...c.scopes] : [],
-      enabled: c.enabled !== false,
+      enabled: !isOff(c.enabled),
       createdAt: Number(c.createdAt) || 0,
       kind: c.extId ? 'ext' : 'panel',
     }));
@@ -639,7 +644,7 @@ export function createExtPanel({
     const noteParts = String(lastFail?.note ?? '').split('|');
     const failWho = (noteParts.length > 1 ? noteParts[noteParts.length - 1] : '').trim();
     const disabledClients = (clientStore.list?.() ?? [])
-      .filter((c) => c.enabled === false && c.extId)
+      .filter((c) => isOff(c.enabled) && c.extId)
       .map((c) => String(c.extId));
     /**
      * 「已经恢复」的判据要**分人**。

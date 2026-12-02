@@ -73,8 +73,22 @@ export function reasoningOf(message) {
  * → 3 lines: 定稿」，只有最后那版才是过完自检、准备说出口的。**没有标记就
  * 返回空**：宁可这一轮不发，也不能把草稿或内心独白当成她的话发到群里。
  */
-const FINAL_MARK_RE = /(?:^|\n)[ \t]*(?:最终(?:回复)?|定稿|Final|(?:[0-9０-９]+|[一二三四五六七八九十两]+)[ \t]*(?:lines?|行))[ \t]*[:：]/gi;
+const FINAL_MARK_RE = /(?:^|\n)[ \t]*(?:最终(?:回复|答复)?|定稿|正文|直接回(?:复)?|回答|答复|就说|照这个说|Final|(?:[0-9０-９]+|[一二三四五六七八九十两]+)[ \t]*(?:lines?|行))[ \t]*[:：]/gi;
 const TRAILING_RE = /\n[ \t]*(?:Careful|Note|Watch|Beware|自检|注意)[ \t]*[:：]/i;
+
+/**
+ * 整段都是列表项、且没有一句成句的话 = 提纲，不是要说的话。
+ *
+ * 为什么只在**救援**路径上用它：模型正常输出时列表是合法答复（「三个选项：
+ * - A … - B …」）。但走救援的前提是「这一轮一段正文都没有」，此时思考里
+ * 列出来的 `- 要点1 / - 要点2` 几乎必然是给自己列的提纲，发出去就是
+ * 「她把草稿发给我了」。宁可这一轮不发。
+ */
+const outlineOnly = (s) => {
+  const lines = String(s || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return true;
+  return lines.every((l) => /^(?:[-*•·]|\d+[.、)])\s+\S/.test(l)) && !/[。！？!?]/.test(s);
+};
 
 export function rescueFromThinking(thinking) {
   const s = String(thinking || '').trim();
@@ -86,7 +100,8 @@ export function rescueFromThinking(thinking) {
   const body = s.slice(last.index + last[0].length);
   /** 定稿后面又跟了一段自检/旁白时截掉：那不是要说的话 */
   const cut = body.search(TRAILING_RE);
-  return (cut >= 0 ? body.slice(0, cut) : body).trim();
+  const out = (cut >= 0 ? body.slice(0, cut) : body).trim();
+  return outlineOnly(out) ? '' : out;
 }
 
 /**

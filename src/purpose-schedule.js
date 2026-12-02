@@ -166,11 +166,19 @@ export function bestReplyHourShift(at, replyHours = [], { maxShiftMs = 3 * HOUR 
 }
 
 /**
- * 星期分桶：今天不是主人常回话的日子，就往未来 7 天里第一个高回流日挪。
+ * 星期分桶：今天不是主人常回话的日子，就往未来几天里第一个高回流日挪。
  * 样本 <7 条不偏置；今天已是高回流日（≥最佳日 50%）不动；
  * 非零桶 <2 也不偏置（样本全挤在某一天不代表「只在那天回话」）。
+ *
+ * **位移必须有上限**（2026-12-02 补）。以前能一路找到第 7 天：主人只在周末
+ * 回话的账号，从周三算起会被推到周六——`gap` 本来只有 3–8 小时，结果下一次
+ * 主动搭话在 3 天后，用户感知就是「她三天后才来找我」。小时位移早就有
+ * `maxShiftMs = 3h` 的闸，天级反而敞着，是漏的。
+ *
+ * `maxShiftDays` 默认 1（最多挪到明天），面板可调。挪不过去就不挪——
+ * 宁可今天说，也不要把节奏推到两三天开外。
  */
-export function bestReplyWeekdayShift(at, replyWeekday = [], { minSamples = 7 } = {}) {
+export function bestReplyWeekdayShift(at, replyWeekday = [], { minSamples = 7, maxShiftDays = 1 } = {}) {
   const hist = normalizeCounts(replyWeekday, 7);
   const total = hist.reduce((s, v) => s + v, 0);
   if (total < minSamples) return 0;
@@ -180,7 +188,8 @@ export function bestReplyWeekdayShift(at, replyWeekday = [], { minSamples = 7 } 
   if (best <= 0) return 0;
   const cur = hist[new Date(at).getDay()];
   if (cur >= best * 0.5) return 0;
-  for (let add = 1; add <= 7; add += 1) {
+  const cap = Math.min(7, Math.max(1, Math.round(Number(maxShiftDays) || 1)));
+  for (let add = 1; add <= cap; add += 1) {
     const t = new Date(at);
     t.setDate(t.getDate() + add);
     if (hist[t.getDay()] >= best * 0.8) return t.getTime() - at;
@@ -193,7 +202,7 @@ export function bestReplyWeekdayShift(at, replyWeekday = [], { minSamples = 7 } 
  * · 距上次「真正完成」至少 gapMin~gapMax；
  * · 停机很久后只补一枪（2 分钟后），不连着补；
  * · 有回复时段直方图时，向主人更可能在线的小时轻推（最多 3 小时）；
- * · 星期分桶再往主人常回话的日子轻推（最多 7 天）；
+ * · 星期分桶再往主人常回话的日子轻推（最多 `weekdayMaxShiftDays` 天，默认 1）；
  * · 算出来落在安静时段就推到安静结束 + 0~20 分钟抖动。
  */
 export function planNextFire({
@@ -219,7 +228,8 @@ export function planNextFire({
   }
   const shift = bestReplyHourShift(at, replyHours);
   if (shift > 0) at += shift;
-  const dayShift = bestReplyWeekdayShift(at, replyWeekday);
+  /** 上限从配置读：`weekdayMaxShiftDays` 缺省 1（`DEFAULT_PURPOSE_CONFIG` 里写着） */
+  const dayShift = bestReplyWeekdayShift(at, replyWeekday, { maxShiftDays: config.weekdayMaxShiftDays });
   if (dayShift > 0) at += dayShift;
   if (inQuietHours(at, config)) at = quietEndAfter(at, config) + Math.round(random() * 20 * MINUTE);
   return at;

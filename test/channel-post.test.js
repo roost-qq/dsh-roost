@@ -945,3 +945,25 @@ test('tick：忙的时候不写重试记录、不占重试档位', async () => {
   assert.ok(retryAt > 0, '找不到写 retry 的位置');
   assert.ok(busyAt < retryAt, 'BUSY 必须在写 retry 之前 return');
 });
+
+test('normalizePostCfg：字符串布尔按真实值判（手改 JSON 不该骗过面板）', () => {
+  /**
+   * 四个开关以前各写各的：`enabled === true`、`dryRun !== false`。
+   * 手写成字符串后，`"false"` 的 `enabled` 判成开（关不掉），
+   * `"false"` 的 `dryRun` 判成开（面板显示试运行、其实还是在算）。
+   */
+  assert.equal(normalizePostCfg({ enabled: 'false' }).enabled, false);
+  assert.equal(normalizePostCfg({ enabled: 'true' }).enabled, true);
+  /** 默认关的项不 fail-open：1 / 'yes' 这些都当关，别把「没明确打开」当成打开 */
+  assert.equal(normalizePostCfg({ enabled: 1 }).enabled, false);
+  assert.equal(normalizePostCfg({ enabled: 'yes' }).enabled, false);
+  assert.equal(normalizePostCfg({ allowTools: 1 }).allowTools, false);
+  assert.equal(normalizePostCfg({}).enabled, false, '默认关');
+
+  assert.equal(normalizePostCfg({ dryRun: 'false' }).dryRun, false);
+  assert.equal(normalizePostCfg({ dryRun: 'true' }).dryRun, true);
+  assert.equal(normalizePostCfg({}).dryRun, true, '默认试运行');
+
+  assert.equal(normalizePostCfg({ askFirst: 'false' }).askFirst, false);
+  assert.equal(normalizePostCfg({ allowTools: 'true' }).allowTools, true);
+});

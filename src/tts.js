@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { applyWeights } from './gpt-sovits.js';
 import { EXTRA_PROVIDERS, extraSpeech, extraConfigured } from './tts-providers.js';
+import { recordCall } from './provider-health.js';
 
 const AUDIO_TYPES = new Set([
   'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/wave',
@@ -692,6 +693,7 @@ export function createTts({
       else throw new TtsError('unsupported_provider', '未支持这个语音 provider', 400);
       /** 成功一次就把冷却清掉，服务恢复了不用等满一分钟 */
       lastFail = { at: 0, provider: '', code: '' };
+      recordCall('tts', { ok: true, code: provider });
       return result;
     } catch (error) {
       const safe = publicError(error);
@@ -706,6 +708,7 @@ export function createTts({
       ].includes(safe.code)) {
         lastFail = { at: Date.now(), provider, code: safe.code };
       }
+      recordCall('tts', { ok: false, code: safe.code, message: safe.message || `TTS ${provider} 失败` });
       log(`TTS ${provider} 失败：${safe.code}`);
       throw safe;
     }

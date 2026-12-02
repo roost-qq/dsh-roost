@@ -25,6 +25,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { writeJsonAtomic } from './atomic.js';
+/** 扩展主动的开关也来自可手改的配置，字符串 `"false"` 必须真的算关 */
+import { isOff } from './toggle.js';
 
 export const LIMITS = Object.freeze({
   MAX_TEXT: 2000,
@@ -174,10 +176,10 @@ export function createProactiveQueue({ dir = '', cfgOf = () => ({}), now = () =>
   function cfg() {
     const c = cfgOf()?.extProactive ?? cfgOf() ?? {};
     return {
-      enabled: c.enabled !== false,
+      enabled: !isOff(c.enabled),
       maxPerDay: Math.max(1, Math.min(500, Math.round(Number(c.maxPerDay) || LIMITS.MAX_PER_DAY))),
       approval: Boolean(c.approval),
-      allowGroup: c.allowGroup !== false,
+      allowGroup: !isOff(c.allowGroup),
     };
   }
 

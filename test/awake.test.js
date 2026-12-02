@@ -885,3 +885,30 @@ test('觉醒：compose 把 material 透传进提示词', async () => {
   await a.compose({ kind: 'c2c', material: '刚刷到《猫猫》' });
   assert.match(seen, /刚刷到《猫猫》/);
 });
+
+test('群主动：手改成字符串 "false" 的群也必须算关（同一类口径 bug）', () => {
+  /**
+   * `awake.groups` 是 `config.json` 里可手改的数组。以前判的是 `=== false`，
+   * 写成 `"false"` 时判不出来 —— 群主动是最容易被踢的一项，判错代价最大。
+   */
+  for (const bad of ['false', ' FALSE ', 'False']) {
+    const r = groupCandidates({
+      groups: [{ chatId: 'g1', enabled: bad }],
+      authzOf: () => true,
+      stateOf: () => ({ lastUserAt: 0 }),
+      cfg: GROUP_CFG,
+      now: noon(),
+    });
+    assert.equal(r[0].ok, false, `enabled=${JSON.stringify(bad)} 必须当关`);
+    assert.match(r[0].why, /没开主动/);
+  }
+  /** 没写这个键的老白名单仍然算开（默认值是开） */
+  const r2 = groupCandidates({
+    groups: [{ chatId: 'g2' }],
+    authzOf: () => true,
+    stateOf: () => ({ lastUserAt: 0 }),
+    cfg: GROUP_CFG,
+    now: noon(),
+  });
+  assert.notEqual(r2[0].why, '这个群没开主动');
+});

@@ -25,6 +25,7 @@ import {
   createExtRegistry,
   createClientStore,
   createExtSecrets,
+  CLIENTS_FILE,
   extEnabledOf,
   extensionsDir,
   secretsDir,
@@ -526,4 +527,26 @@ test('extEnabledOf：停用 / 吊销 / 未知一律不算数，重新启用才�
   assert.equal(enabled(''), false);
   assert.equal(enabled(null), false);
   assert.equal(extEnabledOf(null)('bili'), false, '没有 store 时保守回 false');
+});
+
+test('verify：手改成字符串 "false" 的令牌也必须失效（鉴权路径）', (t) => {
+  /**
+   * `api-clients.json` 可手改。以前判的是 `c.enabled === false`，写成 `"false"`
+   * 时会跳过这条判定 —— 面板上停用了扩展，DSH 里那个进程的令牌却照样能用。
+   * 这是鉴权路径，判错的后果是「停不掉」。
+   */
+  const home = tmpHome(t);
+  const store = createClientStore({ dir: home });
+  const secrets = createExtSecrets({ dir: home });
+  const issued = secrets.issue('bili', store, { scopes: ['message:write'] });
+  assert.ok(issued.token, '前提：令牌已签发');
+  assert.ok(store.verify(issued.token), '前提：正常状态下能验过');
+
+  const file = join(home, CLIENTS_FILE);
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  raw.clients = raw.clients.map((c) => ({ ...c, enabled: 'false' }));
+  fs.writeFileSync(file, JSON.stringify(raw), 'utf8');
+
+  assert.equal(store.verify(issued.token), null, '字符串 "false" 必须当停用');
+  assert.equal(extEnabledOf(store)('bili'), false, '提示词注入那边同一口径');
 });

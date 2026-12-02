@@ -92,6 +92,22 @@ test('bestReplyWeekdayShift：样本不足或只挤一天都不偏置', () => {
   assert.equal(bestReplyWeekdayShift(at(12), [20, 0, 0, 0, 0, 0, 0]), 0, '非零桶 <2');
 });
 
+test('bestReplyWeekdayShift：位移有上限（默认 1 天）', () => {
+  /**
+   * 2026-12-02 复核用的真实分布：只有周六回得多（索引 6），周二零星一条。
+   * 基准周三 20:00 —— 改前会一路找到周六（+3 天），gap 只有 3–8 小时，
+   * 用户感知就是「她三天后才来找我」。
+   */
+  const base = new Date(2026, 11, 2, 20, 0, 0, 0).getTime();
+  const hist = [0, 0, 1, 0, 0, 0, 10];
+  assert.equal(bestReplyWeekdayShift(base, hist), 0, '默认上限 1 天：周四不是高回流日 → 不挪');
+  assert.equal(bestReplyWeekdayShift(base, hist, { maxShiftDays: 2 }), 0, '周五也不是 → 仍不挪');
+  const three = bestReplyWeekdayShift(base, hist, { maxShiftDays: 3 });
+  assert.equal(Math.round(three / 86400000), 3, '放宽到 3 天才落到周六（与改前一致）');
+  /** 默认配置里必须有这个键，否则 planNextFire 传进去是 undefined */
+  assert.equal(CFG.weekdayMaxShiftDays, 1);
+});
+
 test('evaluatePurposeTick：闸门顺序与 nextFireAt', () => {
   const now = at(12);
   const base = { day: localDateKey(now), countToday: 0, nextFireAt: 0 };

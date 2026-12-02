@@ -46,6 +46,14 @@ export const DEFAULT_PURPOSE_CONFIG = Object.freeze({
   minMaterials: 2,
   retryMs: 15 * 60 * 1000,
   maxAttempts: 3,
+  /**
+   * 星期位移上限（天）。1 = 最多挪到明天；2 = 可以跳到后天。
+   *
+   * 以前没有这个键、也没有上限，`bestReplyWeekdayShift` 会一路找到第 7 天：
+   * 只在周末回话的账号，周三算出来的下一次主动搭话在**周六**。用户感知是
+   * 「她三天后才来找我」。挪不过去就不挪，好过把节奏推到三天开外。
+   */
+  weekdayMaxShiftDays: 1,
   historyLimit: 60,
   pendingTtlDays: 14,
   maxCandidates: 6,

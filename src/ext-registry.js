@@ -21,6 +21,12 @@ import { basename, join, resolve } from 'node:path';
 import { dataDir } from './config.js';
 import { normalizeUiSpec } from './ext-ui.js';
 import { normalizeConfigSpec } from './ext-config.js';
+/**
+ * 令牌与扩展的启停判据统一走 `toggle.js`：`api-clients.json` 可手改，
+ * 写成字符串 `"false"` 时 `=== false` 判不出来 —— 这里是**鉴权**路径，
+ * 判错等于「面板上停用了，令牌还能用」。
+ */
+import { isOff } from './toggle.js';
 
 /** 与方案 §3.1 一致：小写开头、2–32 字符、只含小写字母数字与短横线。 */
 export const EXT_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
@@ -797,7 +803,7 @@ export function createClientStore({ dir = dataDir(), log = () => {} } = {}) {
       if (typeof token !== 'string' || !token) return null;
       const hb = Buffer.from(sha256(token), 'utf8');
       for (const c of readAll()) {
-        if (c.enabled === false) continue;
+        if (isOff(c.enabled)) continue;
         const cb = Buffer.from(String(c.hash ?? ''), 'utf8');
         if (cb.length === hb.length && timingSafeEqual(cb, hb)) return c;
       }
@@ -921,7 +927,7 @@ export function createExtSecrets({ dir = dataDir(), log = () => {} } = {}) {
 /**
  * 「这个扩展现在还算数吗」——给需要**每轮现问**的模块用（提示词注入）。
  *
- * 判据与 `verify()` 一致：记录存在且 `enabled !== false`。记录不存在也算不算数
+ * 判据与 `verify()` 一致：记录存在且没有判关。记录不存在也算不算数
  * ——吊销、卸载、从没发过令牌，三种情况对注入来说都一样：**不知道是谁塞进来的
  * 规则，比没有这条规则更糟**。
  *
@@ -937,6 +943,6 @@ export function extEnabledOf(clientStore) {
     const id = String(extId ?? '').trim();
     if (!id) return false;
     const rec = clientStore?.get?.(`ext:${id}`);
-    return Boolean(rec) && rec.enabled !== false;
+    return Boolean(rec) && !isOff(rec.enabled);
   };
 }

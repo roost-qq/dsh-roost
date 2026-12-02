@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import {
   inQuietHours, quietEndAfter, nextDayStartAfter, bestReplyHourShift,
 } from './purpose-schedule.js';
+import { isOff } from './toggle.js';
 
 const MINUTE = 60 * 1000;
 
@@ -24,7 +25,14 @@ const clampInt = (v, dflt, min, max) => {
 /** 配置归一化：醒着窗口/间隔/每日轮次/点火冷却。 */
 export function scheduleConfig(s = {}) {
   return {
-    enabled: s.enabled !== false,
+    /**
+     * 默认**开**（老配置没写过这个键也算开），所以用 `!isOff` 而不是 `isOn`：
+     * 后者把 `undefined` 判成关，会让升级上来的用户自驱直接停掉。
+     *
+     * 以前写的是 `s.enabled !== false`，手改成字符串 `"false"` 时是真值 → 判成开，
+     * 面板显示关着、实际还在自己醒来琢磨事（与 UX-01 同一类 bug）。
+     */
+    enabled: !isOff(s.enabled),
     awakeFrom: clampInt(s.awakeFrom, 8, 0, 24),
     awakeTo: clampInt(s.awakeTo, 23, 0, 24),
     minIntervalMinutes: clampInt(s.minIntervalMinutes, 90, 5, 2880),

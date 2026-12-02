@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
  * 这里只展开一次。该模块不 import 本文件，不会形成循环依赖。
  */
 import { POST_DEFAULTS } from './channel-post.js';
+import { isOff, isExplicitOn } from './toggle.js';
 
 /** 数据目录：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖 */
 export function dataDir() {
@@ -1892,7 +1893,7 @@ function sleepSync(ms) {
  */
 function normalizeChatCommandsCfg(cmds) {
   if (!cmds || typeof cmds !== 'object' || Array.isArray(cmds)) return;
-  cmds.enabled = cmds.enabled !== false;
+  cmds.enabled = !isOff(cmds.enabled);
   const out = [];
   for (const x of Array.isArray(cmds.disabled) ? cmds.disabled : []) {
     const name = String(x ?? '').trim().toLowerCase();
@@ -2060,9 +2061,10 @@ export function longTaskSettings(value) {
   const hardCapSec = clamp(positive(raw.hardCapSec, 1800), idleSec, 14400);
   /**
    * 手改配置常把布尔写成字符串。面板存的是真布尔，这里额外认 `'true'`，
-   * 和 `speakUp` 的 bool 口径一致；其余一律按关处理（fail-closed）。
+   * 与 `toggle.js` 的 `isExplicitOn` 同一口径（含大小写与空白）；
+   * 其余一律按关处理（fail-closed）。
    */
-  const enabled = raw.enabled === true || raw.enabled === 'true';
+  const enabled = isExplicitOn(raw.enabled);
   return { enabled, idleSec, remindSec, hardCapSec };
 }
 
@@ -2125,7 +2127,19 @@ export function loadConfig() {
    */
   if (cfg.speakUp) {
     const su = cfg.speakUp;
-    const bool = (v, d) => (typeof v === 'boolean' ? v : (v === 'false' ? false : (v === 'true' ? true : d)));
+    const bool = (v, d) => {
+      if (typeof v === 'boolean') return v;
+      /**
+       * 字符串要**先去空白、再折大小写**：面板用 `isOff()` 判 `' FALSE '` 为关，
+       * 这里若只认全小写的 `'false'`，同一个值会得到「面板关、实际开」——
+       * 正是这一批要消灭的那种分裂。认不出的值仍回退到各自的默认值。
+       */
+      if (typeof v !== 'string') return d;
+      const s = v.trim().toLowerCase();
+      if (s === 'false') return false;
+      if (s === 'true') return true;
+      return d;
+    };
     const num = (v, d, min, max) => {
       const n = Number(v);
       return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : d;
@@ -2134,6 +2148,18 @@ export function loadConfig() {
     su.reminderRetry = bool(su.reminderRetry, true);
     su.nudge = bool(su.nudge, true);
     su.reminderLimit = num(su.reminderLimit, 5, 1, 10);
+    /**
+     * `enabled` 必须是这一批里**第一个**被归一化的，别漏（2026-12-02 补）。
+     *
+     * 它过去不在这张单子里，于是小闹钟 / nudge 都被归一化了、总开关没有：
+     * 手写成 `"false"` 时，调度器 `speakup.js` 用 `!cfg.enabled` 判成**开**，
+     * 面板用 `isOff()` 判成**关**，两边永远不会对上。
+     *
+     * 兜底值取 `false`，与 `DEFAULTS.speakUp.enabled` 一致（默认关）。
+     * **不能写 `true`**：`bool()` 的第二个参数是「认不出的值」的兜底，
+     * 传 `true` 会把 `1` / `'yes'` 这类也 fail-open 成开，正好反了。
+     */
+    su.enabled = bool(su.enabled, false);
   }
   /**
    * 长程任务：读盘也归一化。`pruneTo` 只裁键不裁值，手改 `idleSec: 99999`
@@ -2198,6 +2224,102 @@ function valueAt(root, path) {
 }
 
 /**
+ * 密钥的「身份键」：承载这把密钥的**目标**。
+ *
+ * 为什么需要它：`restoreMaskedSecrets` 只认「值是 `******`」，不认「目标换没换」。
+ * 于是「面板上把 TTS 接口地址改成另一家、Key 那栏不动就保存」这条最常见的
+ * 换服务商路径，会把**上一家的真 Key** 填进去发给新端点 —— 用户看到鉴权失败，
+ * 反复重填反复失败，而旧凭据已经泄露给了第三方。
+ *
+ * 表只列「同一密钥路径下可能指向不同服务商」的字段：
+ * 换 `provider` 时密钥路径本来就不同（`tts.apiKey` vs `tts.minimax.apiKey`），
+ * 天然不会串，不需要额外拦。
+ */
+const SECRET_IDENTITY = [
+  /** `on`：普通标识，逐字比较；`urls`：服务地址，只比主机（见 normTarget） */
+  { secret: ['tts', 'apiKey'], on: [['tts', 'provider']], urls: [['tts', 'baseUrl']] },
+  { secret: ['tts', 'gptSovits', 'apiKey'], on: [], urls: [['tts', 'gptSovits', 'baseUrl']] },
+  { secret: ['tts', 'mimo', 'apiKey'], on: [], urls: [['tts', 'mimo', 'baseUrl']] },
+  { secret: ['tts', 'minimax', 'apiKey'], on: [], urls: [['tts', 'minimax', 'baseUrl']] },
+  { secret: ['tts', 'breeze', 'key'], on: [['tts', 'breeze', 'mode']], urls: [['tts', 'breeze', 'url']] },
+  /** 豆包 / Fish 是固定端点，没有可换的目标，列出来只为让「哪些密钥有身份键」一目了然 */
+  { secret: ['tts', 'volcano', 'apiKey'], on: [], urls: [] },
+  { secret: ['tts', 'fishApiKey'], on: [], urls: [] },
+  { secret: ['memory', 'embedding', 'apiKey'], on: [['memory', 'embedding', 'model']], urls: [['memory', 'embedding', 'baseUrl']] },
+  { secret: ['backup', 'remote', 'gitee', 'token'], on: [['backup', 'remote', 'gitee', 'owner'], ['backup', 'remote', 'gitee', 'repo']], urls: [] },
+  /**
+   * WebDAV **整个地址**都算身份：同一个服务商的 `/dav/张三` 与 `/dav/李四`
+   * 是两个账号，口令不能通用。所以放 `on` 而不是 `urls`。
+   */
+  { secret: ['backup', 'remote', 'webdav', 'pass'], on: [['backup', 'remote', 'webdav', 'url'], ['backup', 'remote', 'webdav', 'user']], urls: [] },
+  /** 加密口令与目标无关：换仓库照样能用同一句口令解旧备份 */
+  { secret: ['backup', 'remote', 'passphrase'], on: [], urls: [] },
+];
+
+/**
+ * 比较「目标」前先归一化。
+ *
+ * - 普通标识：折大小写、去尾斜杠后逐字比。
+ * - 服务地址（`urls`）：**只比主机 + 端口**。
+ *
+ * 为什么地址不比全路径：同一台服务上换路径（`/v1` → `/v1/audio/speech`、
+ * 网关换渠道、加个 `/compatible-mode`）时 Key 通常仍然有效，而清掉它的后果是
+ * 用户的语音/记忆**当场断掉**，还得回去翻当初那串 Key。真正需要重填的是
+ * 「换了一台服务」，那一定换主机。
+ *
+ * 也不比协议：`http://` 改 `https://` 是同一个服务升了加密，Key 照旧可用。
+ *
+ * 反过来的风险（同主机不同渠道、口令其实不同）是可恢复的：请求会带回
+ * 明确的鉴权失败，面板的「服务状态」会把原因和时间显示出来（见 UX-10）。
+ */
+function normTarget(v, kind = 'label') {
+  if (typeof v !== 'string') return v;
+  const s = v.trim().replace(/\/+$/, '');
+  if (kind !== 'url') return s.toLowerCase();
+  try {
+    return new URL(s).host.toLowerCase();
+  } catch {
+    /** 不是合法 URL（内网名、`${host}` 占位）→ 退回逐字比，宁可多清一次 */
+    return s.toLowerCase();
+  }
+}
+
+/**
+ * 哪些密钥「因为目标变了」不能再用。
+ *
+ * @param {object} next 提交的配置（可能只是 patch，缺的键视为不改）
+ * @param {object} stored 磁盘上的旧配置
+ * @returns {string[]} 密钥路径（点分），供保存接口回给面板提示重填
+ */
+export function invalidatedSecrets(next, stored) {
+  const src = next && typeof next === 'object' ? next : {};
+  const old = stored && typeof stored === 'object' ? stored : {};
+  const out = [];
+  for (const row of SECRET_IDENTITY) {
+    if (valueAt(src, row.secret) !== SECRET_MASK) continue;
+    const guards = [
+      ...(row.on || []).map((p) => [p, 'label']),
+      ...(row.urls || []).map((p) => [p, 'url']),
+    ];
+    for (const [guard, kind] of guards) {
+      const a = valueAt(src, guard);
+      /**
+       * patch 里没有这一项 = 用户没动它，**不能**当成「目标被清空」。
+       * （面板的 TTS 表单每次都提交整份 `tts`，所以正常路径不会走到这里。）
+       */
+      if (a === undefined) continue;
+      const b = valueAt(old, guard);
+      if (b === undefined) continue;          // 老配置没写过 → 没得比
+      if (normTarget(a, kind) !== normTarget(b, kind)) {
+        out.push(row.secret.join('.'));
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * E7：把配置里已知的密钥交给日志脱敏器（`redact.js` 的 `setSecretProvider`）。
  * 和上面的 `SECRET_PATHS` **共用一份名单**，别在别处再抄一遍路径；
  * 掩码值（`******`）和空串不算密钥。
@@ -2229,8 +2351,15 @@ function putAt(root, path, value) {
  */
 export function restoreMaskedSecrets(next, stored) {
   const out = structuredClone(next && typeof next === 'object' ? next : {});
+  /**
+   * 目标换了的密钥不还原，直接清空 —— 让用户重填，而不是把上一家的 Key
+   * 发到新端点上（那既失败又泄密）。面板会拿 `invalidatedSecrets()` 的
+   * 结果提示「请重新填写」。
+   */
+  const dead = new Set(invalidatedSecrets(out, stored));
   for (const path of SECRET_PATHS) {
     if (valueAt(out, path) !== SECRET_MASK) continue;
+    if (dead.has(path.join('.'))) { putAt(out, path, ''); continue; }
     const previous = valueAt(stored, path);
     putAt(out, path, typeof previous === 'string' ? previous : '');
   }

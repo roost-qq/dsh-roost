@@ -4544,3 +4544,19 @@ test('未发版复核护栏：情绪保留键/列表刷新、地址归一、身�
     assert.ok(src.includes(m), `未发版修复缺 ${m}`)
   }
 })
+
+test('密钥路径在面板上都有中文名（后端回的是 tts.apiKey 这种字段）', () => {
+  /**
+   * `droppedSecrets` 回的是点分路径，直接显示等于让用户去认代码字段。
+   * 面板里那张 `SECRET_LABELS` 必须覆盖后端 `SECRET_IDENTITY` 的每一条 ——
+   * 以后新增一个密钥路径，忘了配中文名就会退化成 `xxx.yyy`，这条测试会红。
+   */
+  const cfg = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8')
+  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const paths = [...cfg.matchAll(/secret: \[([^\]]+?)\]/g)]
+    .map((m) => m[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')).join('.'))
+  assert.ok(paths.length >= 8, '没解析到 SECRET_IDENTITY，正则可能失效')
+  for (const p of paths) {
+    assert.ok(client.includes(`'${p}':`), `面板缺「${p}」的中文名`);
+  }
+})

@@ -64,6 +64,23 @@ test('rescueFromThinking：只认定稿标记，取最后一个，截掉后面�
   assert.equal(rescueFromThinking('定稿：\n第一版\n定稿：\n第二版'), '第二版', '改过几版取最后一个');
 });
 
+test('中文定稿头：正文 / 直接回 / 回答 都认（2026-12-02 补）', () => {
+  assert.equal(rescueFromThinking('正文：好的呀'), '好的呀');
+  assert.equal(rescueFromThinking('直接回：我在呢'), '我在呢');
+  assert.equal(rescueFromThinking('回答：\n我七点到'), '我七点到');
+  /** 前面有草稿时取最后一个标记之后 */
+  assert.equal(rescueFromThinking('最终：草稿\n正文：定稿'), '定稿');
+  /** 引导词必须在行首 + 冒号，句子中间的不算 */
+  assert.equal(rescueFromThinking('我想想正文：这句不算标记'), '', '正文不在行首 → 没有定稿标记');
+});
+
+test('纯提纲不投递：整段是列表且没有成句的话', () => {
+  assert.equal(rescueFromThinking('正文：\n- 先问她吃了没\n- 再提猫'), '', '提纲不发');
+  assert.equal(rescueFromThinking('正文：\n1. 问她吃没吃\n2. 提一句猫'), '');
+  /** 带句末标点的列表是正常答复，不能当提纲杀掉 */
+  assert.equal(rescueFromThinking('正文：\n- 今天好热。\n- 记得喝水。'), '- 今天好热。\n- 记得喝水。');
+});
+
 test('思考兜底：开关关着时，空正文仍按 empty 收尾', async () => {
   const { runner, agent, emit } = makeRunner();
   const p = runner.run(agent, '你好').catch((e) => e);
