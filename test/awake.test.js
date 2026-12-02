@@ -912,3 +912,27 @@ test('群主动：手改成字符串 "false" 的群也必须算关（同一类�
   });
   assert.notEqual(r2[0].why, '这个群没开主动');
 });
+
+test('觉醒：主动开口前必须点明「没有人在叫你」（防把她引回去回答旧消息）', () => {
+  /**
+   * 2026-12-03 用户反馈：主动开口时回了主人早些时候的一句话，用的是回答
+   * 问题的口吻。根因是主动搭话跑在目标会话里，提示词作为一条 user 消息进去，
+   * 模型看到的上下文末尾就是他以前说的话——不给定位，默认行为就是
+   * 「接着最后一条 user 消息回答」。
+   */
+  const p = buildWakePrompt({ opp: { kind: 'miss', reason: '很久没聊' }, ctx: {} });
+  assert.match(p, /没有人在叫你/, '缺这句定位，模型会把历史里的旧话当成待回的消息');
+  assert.ok(p.indexOf('没有人在叫你') < p.lastIndexOf('<<skip>>'), '定位要排在 skip 铁律之前');
+
+  /** 给了「上次聊到这儿」时，必须同时说明「这不是对方又问了一遍」 */
+  const q = buildWakePrompt({
+    opp: { kind: 'miss' },
+    ctx: { closing: { point: '主人问你是不是没联网' } },
+  });
+  assert.match(q, /不要当成对方刚刚又问了一遍/, '只说「接着聊」等于邀请它去回答');
+  assert.match(q, /回答问题的口吻/, '要明确禁止用回答问题的口吻');
+
+  /** 「心里还惦记着」同理：没回就是没回 */
+  const r = buildWakePrompt({ opp: { kind: 'miss' }, ctx: { pending: '今天体检结果出来了吗' } });
+  assert.match(r, /别把那句话当成他刚发来的新消息/);
+});

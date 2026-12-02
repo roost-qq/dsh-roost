@@ -390,6 +390,17 @@ export function buildWakePrompt({ opp, ctx = {}, group = null, extra = '', mater
   const where = group ? `你在 QQ 群「${group.name || group.idShort || ''}」里` : '你在和主人私聊';
   const lines = [
     `${where}。现在 ${ctx.hour ?? ''} 点，${opp?.reason || '没什么特别的事'}。`,
+    /**
+     * 定位：**这不是在接谁的话**（2026-12-03 补）。
+     *
+     * 主动搭话跑在目标会话里（`sessionKey` 就是主人那个会话），提示词作为一条
+     * user 消息 followup 进去，模型看到的历史末尾往往正是他以前说过的话。
+     * 不给这句定位，模型的默认行为是「接着最后一条 user 消息回答」——用户收到的
+     * 就是「她莫名其妙回了我前几天说的话」，还会以回答问题的口吻展开。
+     *
+     * 也适用于群：那里的历史同样是别人的旧话，不是等着她回的消息。
+     */
+    '（现在没有人在叫你，你也不在回复谁——这不是在接任何人的话。）',
     ctx.moodText ? `你现在的心情：${ctx.moodText}` : '',
     /**
      * 开场白（SillyTavern 的 `first_mes`）。
@@ -412,7 +423,8 @@ export function buildWakePrompt({ opp, ctx = {}, group = null, extra = '', mater
     ctx.closing?.point
       ? `【上次聊到这儿】\n收在：${ctx.closing.point}`
         + (ctx.closing.resume ? `\n你本来打算下次这么接：${ctx.closing.resume}` : '')
-        + '\n（可以从这儿接着聊，也可以就着这件事起个头；别装作没发生过。）'
+        + '\n（可以从这儿接着聊，也可以就着这件事起个头；别装作没发生过。'
+        + '\n但这是过去的事，不要当成对方刚刚又问了一遍，也不要用回答问题的口吻。）'
       : '',
     /**
      * C2：上次主动问出去、对方没回的话。
@@ -421,7 +433,9 @@ export function buildWakePrompt({ opp, ctx = {}, group = null, extra = '', mater
      */
     ctx.pending
       ? `【心里还惦记着】\n上次你主动问了「${String(ctx.pending).slice(0, 60)}」，对方没回。`
-        + '\n（可以自然地接着聊那件事，别追问「怎么不回我」；没什么想说的就输出 <<skip>>。）'
+        + '\n（可以自然地接着聊那件事，别追问「怎么不回我」；'
+        + '\n也别把那句话当成他刚发来的新消息——他没回就是没回，不是又问了。'
+        + '\n没什么想说的就输出 <<skip>>。）'
       : '',
     ctx.recent?.length ? `【最近说过的话】\n${ctx.recent.map((r) => `· ${r}`).join('\n')}` : '',
     /**
