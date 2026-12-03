@@ -15920,6 +15920,105 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         }));
       }),
 
+      /* ---------------- 群管（2026-12-03 补齐） ---------------- */
+
+      route('/group/mute_status', async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost');
+        return send(res, 200, await groupAdmin.muteStatus(url.searchParams.get('groupId') || ''));
+      }),
+
+      route('/group/members', async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost');
+        return send(res, 200, await groupAdmin.members({
+          groupId: url.searchParams.get('groupId') || '',
+          startIndex: Number(url.searchParams.get('startIndex')) || 0,
+          limit: Number(url.searchParams.get('limit')) || 30,
+        }));
+      }),
+
+      route('/group/retract', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const body = await readBody(req);
+        /** 撤回不可恢复，和其他写动作一样要服务端强确认 */
+        if (body?.confirm !== true) {
+          return send(res, 200, { ok: false, reason: 'need_confirm', message: '撤回消息需要显式确认' });
+        }
+        return send(res, 200, await groupAdmin.retract({
+          groupId: body?.groupId,
+          msgId: body?.msgId,
+          note: body?.note,
+        }));
+      }),
+
+      route('/group/ban_all', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const body = await readBody(req);
+        /** 一次压住全群发言：确认交给服务端，前端弹窗挡不住脚本 */
+        if (String(body?.mode || '') === 'always' && body?.confirm !== true) {
+          return send(res, 200, { ok: false, reason: 'need_confirm', message: '开启全员禁言需要显式确认' });
+        }
+        return send(res, 200, await groupAdmin.banAll({
+          groupId: body?.groupId,
+          mode: body?.mode,
+          confirm: body?.confirm === true,
+        }));
+      }),
+
+      route('/group/blacklist', async (req, res) => {
+        if (req.method !== 'POST') {
+          const url = new URL(req.url || '/', 'http://localhost');
+          return send(res, 200, await groupAdmin.blacklist({
+            groupId: url.searchParams.get('groupId') || '',
+            action: 'list',
+          }));
+        }
+        const body = await readBody(req);
+        /** 拉黑可逆（能移出），不要求强确认；加黑名单时审计会记一行 */
+        return send(res, 200, await groupAdmin.blacklist({
+          groupId: body?.groupId,
+          action: body?.action,
+          targets: body?.targets,
+        }));
+      }),
+
+      route('/group/strategies', async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost');
+        return send(res, 200, await groupAdmin.strategies({
+          groupId: url.searchParams.get('groupId') || '',
+        }));
+      }),
+
+      route('/group/strategy', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const body = await readBody(req);
+        /**
+         * 策略会作用于此后的每一条入群申请，改前要确认；
+         * 但查询走 /group/strategies，不在这条路径上。
+         */
+        if (body?.confirm !== true) {
+          return send(res, 200, { ok: false, reason: 'need_confirm', message: '改动自动审批策略需要显式确认' });
+        }
+        return send(res, 200, await groupAdmin.strategyAdmin({
+          action: body?.action,
+          strategyId: body?.strategyId,
+          patch: body?.patch && typeof body.patch === 'object' ? body.patch : {},
+        }));
+      }),
+
+      /**
+       * 群管操作记录：这一屏只关心 `group.` 前缀的动作，
+       * 用 `opPrefix` 收口，免得每加一个群管动作就要在面板枚举一次。
+       */
+      route('/group/audit', (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost');
+        const r = queryAudit({
+          opPrefix: 'group.',
+          chatId: url.searchParams.get('groupId') || '',
+          limit: Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 200),
+        });
+        return send(res, 200, { ok: true, ...r });
+      }),
+
       /**
        * 决策链（2.2b）：最近每条群消息「为什么回 / 为什么没回」。
        *
