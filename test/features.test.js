@@ -26,7 +26,7 @@ const ALL_ON = {
   sendFile: { enabled: true },
   stickers: { enabled: true },
   tts: { enabled: true },
-  compact: { enabled: true },
+  compact: { autoSwap: true },
   persona: { command: { enabled: true } },
 };
 
