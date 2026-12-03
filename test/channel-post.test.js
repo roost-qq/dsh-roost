@@ -763,6 +763,26 @@ test('nextTime：逻辑分钟要转回钟表时间', async () => {
   assert.equal(h.post.nextTime(), '22:00', '逻辑 1080 + 换日点 04:00 = 22:00');
 });
 
+test('state/nextTime：换日点改过而表还没重排时不回旧排期', async () => {
+  /**
+   * 旧表里的分钟是**按旧换日点算的逻辑分钟**。面板若拿新 `dayStart` 去转钟表，
+   * 会整体错位（630 → 14:30 而不是 10:30）。这类「说了但是错的」比空更难查，
+   * 所以换日点对不上时一律回空，等下一次 tick 重建。
+   */
+  const h = makePost({ cfg: { dayStart: '04:00', timesPerDay: 1, windowStart: '10:00', windowEnd: '12:00' } });
+  h.setClock(new Date(2026, 11, 4, 11, 0).getTime());
+  writePlan(h.dir, { version: 2, day: '2026-12-04', dayStart: '00:00', times: [630], done: [], retry: {} });
+  assert.deepEqual(h.post.state().plan.times, [], '换日点不一致 → 面板不该看到旧表');
+  assert.equal(h.post.nextTime(), '', '也不能回一个换算错的时刻');
+});
+
+test('state：旧版本 plan（没有 version）同样只回空', async () => {
+  const h = makePost();
+  h.setClock(new Date(2026, 11, 4, 11, 0).getTime());
+  writePlan(h.dir, { day: '2026-12-04', times: [630], done: [], retry: {} });
+  assert.deepEqual(h.post.state().plan.times, [], '升级前的表口径未知，等 tick 重建');
+});
+
 test('sync：按标题 + 时间窗认领成 live；时间差超过 10 分钟不认领', async () => {
   const at0 = at(12, 0);
   const iso = (ms) => new Date(ms).toISOString();

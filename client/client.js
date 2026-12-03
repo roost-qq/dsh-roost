@@ -16864,7 +16864,7 @@ window.__ModuleLoader__.load({
          * 必须问一句：`tick` 不是"只读检查"，今天有错过的档位时它会**立刻真发一篇**。
          * 原本文案叫「现在检查一次」，用户点下去可能凭空多出一篇帖子。
          */
-        if (!window.confirm('检查今天的排期。如果有错过的档位，会立刻发一篇（受「试运行」开关约束）。继续？')) return
+        if (!window.confirm('检查本日记日的排期。如果有错过的档位，会立刻发一篇（受「试运行」开关约束）。继续？')) return
         setBusy(true)
         try {
           const r = await post('/channel/post/tick', { confirm: true })
@@ -22166,9 +22166,15 @@ window.__ModuleLoader__.load({
               h('input', {
                 type: 'checkbox', checked: config?.compact?.autoSwap === true,
                 disabled: !saveCfg,
-                onChange: (e) => saveCfg({
-                  compact: { ...(config?.compact || {}), autoSwap: Boolean(e.target.checked) },
-                }),
+                /**
+                 * 失败要吭一声：`saveCfg` 成功才会回写 `config`，失败时勾选框
+                 * 会被下一帧弹回原样——不提示的话用户只会觉得「点了没反应」。
+                 */
+                onChange: async (e) => {
+                  const on = Boolean(e.target.checked)
+                  const r = await saveCfg({ compact: { ...(config?.compact || {}), autoSwap: on } })
+                  if (r && r.ok === false) toast(r.message || '没存上')
+                },
               }), '占用到阈值时自动换会话（默认关，日常交给引擎摘要）'),
             h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
               advNum('compact', 'keepRecentUser', '开场带用户原话', 0, 30, '条'),

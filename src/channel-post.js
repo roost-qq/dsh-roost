@@ -1337,7 +1337,15 @@ export function createChannelPost({
     const cfg = cfgOfPost();
     const s = store.read();
     const d = new Date(now());
-    const m = s.plan.day === logicalDayKey(d, cfg.dayStart)
+    /**
+     * 和 `state()` 一样要求「版本与换日点都对得上」：表里的分钟是按当时的
+     * 换日点算的，跨了换日点或刚改过 `dayStart` 就还没重排，此时算出来的
+     * 钟表时间是错的，宁可回空（面板会显示「本日记日没有待发的了」）。
+     */
+    const fresh = s.plan.version === 2
+      && s.plan.dayStart === cfg.dayStart
+      && s.plan.day === logicalDayKey(d, cfg.dayStart);
+    const m = fresh
       ? s.plan.times.find((x) => !s.plan.done.includes(x) && x >= logicalMinute(d, cfg.dayStart))
       : undefined;
     return m === undefined ? '' : clockLabel(m, cfg.dayStart);
@@ -1415,13 +1423,22 @@ export function createChannelPost({
         today: dayCount(s.history, now(), cfg.dayStart),
         next: nextTime(),
         /**
-         * 只回**当前日记日**的排期。
+         * 只回**当前日记日、且用当前换日点排的**那张表。
          *
-         * 跨过换日点后 `plan` 里还是上一个日记日那张表 —— 直接回给面板，
-         * 界面会显示「今天的排期：昨天那些时刻」，用户以为今天已经排过了。
-         * 真正的重排发生在下一次 `tick()`，这之前面板应该显示空。
+         * 三种情况都要回空，等下一次 `tick()` 重排：
+         *   ① 跨过换日点 —— `plan` 里还是上一个日记日那张表，直接回给面板，
+         *      界面会显示「今天的排期：昨天那些时刻」，用户以为今天已经排过了；
+         *   ② 用户刚改了 `dayStart` —— 表里的分钟是**按旧换日点算的逻辑分钟**，
+         *      面板拿新 `dayStart` 去转钟表会整体错位（10:00 显示成 14:00），
+         *      直到 tick 判 `legacy` 重建为止；
+         *   ③ 升级前的旧 plan（`version !== 2`）—— 同上，口径可能不同。
+         *
+         * 这三种在 `tick()` 里都由同一个 `legacy` 条件覆盖，这里必须保持同源，
+         * 否则面板与真实排期会短暂不一致。
          */
-        plan: s.plan.day === logicalDayKey(new Date(now()), cfg.dayStart)
+        plan: s.plan.version === 2
+          && s.plan.dayStart === cfg.dayStart
+          && s.plan.day === logicalDayKey(new Date(now()), cfg.dayStart)
           ? s.plan
           : { version: 2, day: logicalDayKey(new Date(now()), cfg.dayStart), dayStart: cfg.dayStart, times: [], done: [], retry: {} },
         lastError,
