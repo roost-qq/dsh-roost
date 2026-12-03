@@ -58,6 +58,17 @@ export const POST_DEFAULTS = Object.freeze({
   timesPerDay: 2,
   windowStart: '10:00',
   windowEnd: '23:30',
+  /**
+   * 日记日从几点开始（`HH:MM`）。
+   *
+   * `00:00` = 自然日，与旧行为完全一致。设成 `04:00` 时，凌晨 4 点前的
+   * 发帖与聊天仍算**前一天**——否则跨零点窗口（22:00–02:00）会在 0 点被
+   * 硬切成两天：额度重置、取材只剩凌晨两小时，22:00 那档失败后也不再重试。
+   *
+   * 只允许 `00:00`–`06:00`（见 `dayStartOf`）：下午换日不符合「熬夜的人
+   * 的一天」这个直觉，也容易和统计口径打架。
+   */
+  dayStart: '00:00',
   /** 两篇之间至少隔多久，防"挤在同一分钟" */
   minGapMinutes: 180,
   minChars: 80,
@@ -118,9 +129,19 @@ const toMin = (str) => {
  *   · `from === to` 视为全天（与 proactive-policy 口径一致）；
  *   · 200 次随机都排不开就均分兜底，绝不返回少于 n 个（否则当天会少发）。
  */
-export function planDiaryTimes({ timesPerDay, windowStart, windowEnd, minGapMinutes }, rand = Math.random) {
-  const a = toMin(windowStart);
-  const b = toMin(windowEnd);
+export function planDiaryTimes({ timesPerDay, windowStart, windowEnd, minGapMinutes, dayStart = '00:00' }, rand = Math.random) {
+  /**
+   * 先把窗口旋转到「以换日点为 0」的逻辑分钟坐标上再排。
+   *
+   * 不旋转的话，跨零点窗口的 `times` 是 `[30, 90, 1320, 1410]` 这种
+   * 「先清晨、后深夜」的乱序，后面按分钟比较时凌晨的档永远匹配不上
+   * 22:00 那档（详见 `tick`）。旋转后单调递增，比较恢复正确。
+   *
+   * `dayStart` 缺省 `00:00` → `base = 0`，输出与旧实现逐字节一致。
+   */
+  const base = toMin(dayStart);
+  const a = mod(toMin(windowStart) - base, DAY_MINUTES);
+  const b = mod(toMin(windowEnd) - base, DAY_MINUTES);
   const n = Math.max(0, Math.round(timesPerDay));
   const span = windowMinutes(a, b);
   if (n === 0 || span <= 0) return [];
@@ -140,6 +161,40 @@ export function planDiaryTimes({ timesPerDay, windowStart, windowEnd, minGapMinu
 export const asHHMM = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
 
 /* ------------------------------------------------------------------ *
+ * 日记日：逻辑日 / 逻辑分钟
+ *
+ * 排期、额度、下次时间必须用同一把尺子量「今天」。`dayStart` 不是 00:00 时，
+ * 钟表上的 00:30 与 23:30 属于同一个日记日；直接把钟表分钟拿去比较，
+ * 跨零点窗口里 22:00 那档失败后永远等不到重试。
+ * ------------------------------------------------------------------ */
+
+/**
+ * 某个时刻属于哪个**日记日**。
+ *
+ * `dayStart` 传 `'00:00'` 时与 `dayKey` 完全一致。
+ */
+export function logicalDayKey(at = new Date(), dayStart = '00:00') {
+  const d = new Date(at);
+  const start = toMin(dayStart);
+  if (d.getHours() * 60 + d.getMinutes() < start) d.setDate(d.getDate() - 1);
+  return dayKey(d);
+}
+
+/**
+ * 某个时刻在日记日内的**逻辑分钟**：换日点 = 0，到下一次换日 = 1439。
+ *
+ * 例：`dayStart='04:00'` 时，凌晨 03:30 → 1410（等于前一天 23:30 的位置）。
+ */
+export const logicalMinute = (at, dayStart = '00:00') => {
+  const d = new Date(at);
+  return mod(d.getHours() * 60 + d.getMinutes() - toMin(dayStart), DAY_MINUTES);
+};
+
+/** 逻辑分钟 → 钟表 `HH:MM`，**只用于展示**（日志、面板、nextTime）。 */
+export const clockLabel = (m, dayStart = '00:00') =>
+  asHHMM(mod(asNum(m, 0) + toMin(dayStart), DAY_MINUTES));
+
+/* ------------------------------------------------------------------ *
  * 配置归一化
  * ------------------------------------------------------------------ */
 
@@ -150,6 +205,19 @@ const clamp = (v, min, max, fallback) => {
 };
 
 const hhmmOf = (v, fallback) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '').trim()) ? String(v).trim() : fallback);
+
+/**
+ * 换日点只收 `00:00`–`06:00`。
+ *
+ * 超出范围一律回落 `00:00`（自然日），而不是夹到 06:00：用户写 `07:00`
+ * 多半是想要「早上换日」，但他真正该改的是时间窗；悄悄夹到 6 点会让
+ * 排期与额度在他没预期的地方错开。回落至少行为可预测，面板也显示真实值。
+ */
+const dayStartOf = (v) => {
+  const s = hhmmOf(v, POST_DEFAULTS.dayStart);
+  const m = toMin(s);
+  return m >= 0 && m <= 360 ? s : POST_DEFAULTS.dayStart;
+};
 
 /**
  * 把面板/旧配置写进来的值夹到合法范围。
@@ -168,6 +236,7 @@ export function normalizePostCfg(raw) {
     timesPerDay: clamp(r.timesPerDay, 0, 24, POST_DEFAULTS.timesPerDay),
     windowStart: hhmmOf(r.windowStart, POST_DEFAULTS.windowStart),
     windowEnd: hhmmOf(r.windowEnd, POST_DEFAULTS.windowEnd),
+    dayStart: dayStartOf(r.dayStart),
     minGapMinutes: clamp(r.minGapMinutes, 0, 1440, POST_DEFAULTS.minGapMinutes),
     minChars,
     maxChars,
@@ -628,14 +697,20 @@ export function createPostStore({ dirOf, now = () => Date.now(), log = () => {} 
   const fileOf = () => join(dirOf(), 'channel-posts.json');
 
   function read() {
-    const empty = { plan: { day: '', times: [], done: [], retry: {} }, history: [] };
+    const empty = { plan: { version: 2, day: '', dayStart: '00:00', times: [], done: [], retry: {} }, history: [] };
     try {
       const f = fileOf();
       if (!existsSync(f)) return empty;
       const raw = JSON.parse(readFileSync(f, 'utf8'));
       return {
         plan: {
+          /**
+           * 旧文件的 plan 没有 `version`，按 1 处理；`tick` 见到 1 会重建一次
+           * 并把当天已过的档标 done，避免升级瞬间把当天排过的档全补一遍。
+           */
+          version: Number(raw?.plan?.version) === 2 ? 2 : 1,
           day: String(raw?.plan?.day ?? ''),
+          dayStart: String(raw?.plan?.dayStart ?? '00:00'),
           times: Array.isArray(raw?.plan?.times) ? raw.plan.times.filter((x) => Number.isFinite(Number(x))) : [],
           done: Array.isArray(raw?.plan?.done) ? raw.plan.done : [],
           retry: raw?.plan?.retry && typeof raw.plan.retry === 'object' ? raw.plan.retry : {},
@@ -693,7 +768,7 @@ export function createChannelPost({
   let chanCache = { at: 0, guildId: '', list: null };
 
   /**
-   * 今天真发了几篇。
+   * 这个**日记日**真发了几篇。
    *
    * 只数**真的提交成功过**的：`pending`（已受理等审核）/ `live`（已上线）/ `stale`（没看到）。
    * 其余一律不算：
@@ -701,12 +776,15 @@ export function createChannelPost({
    *   · `dryRun` —— 试运行只记账；
    *   · `failed` —— **没发出去**（这条踩过：失败的记录占了额度，
    *     于是失败后的重试被"今天已经发满"直接跳过，等于一次失败就吞掉当天那一篇）。
+   *
+   * 日界按 `dayStart` 算：`dayStart='04:00'` 时，凌晨 3 点发的那篇算前一天，
+   * 0 点不会突然腾出新的两篇额度（否则跨零点窗口一天能发双倍）。
    */
   const POSTED_STATES = new Set(['pending', 'live', 'stale']);
-  const dayCount = (history, at = now()) => {
-    const day = dayKey(new Date(at));
+  const dayCount = (history, at = now(), dayStart = POST_DEFAULTS.dayStart) => {
+    const day = logicalDayKey(new Date(at), dayStart);
     return (history || []).filter((r) => r
-      && dayKey(new Date(Number(r.at) || 0)) === day
+      && logicalDayKey(new Date(Number(r.at) || 0), dayStart) === day
       && POSTED_STATES.has(String(r.state || ''))
       && r.dryRun !== true).length;
   };
@@ -1173,14 +1251,29 @@ export function createChannelPost({
     const cfg = cfgOfPost();
     if (!cfg.enabled || !cfg.channelId || cfg.timesPerDay === 0) return;
     const s = store.read();
-    const today = dayKey(new Date(now()));
-    if (s.plan.day !== today) {
-      s.plan = { day: today, times: planDiaryTimes(cfg), done: [], retry: {} };
-      store.save(s);
-      log(`今天的发帖时间：${s.plan.times.map(asHHMM).join('、') || '（不写）'}`);
-    }
     const d = new Date(now());
-    const nowMin = d.getHours() * 60 + d.getMinutes();
+    /**
+     * 日界与分钟都走「逻辑」口径：`dayStart='04:00'` 时，凌晨 3 点仍属前一个
+     * 日记日、逻辑分钟接着往下数，跨零点窗口才不会在 0 点被切成两段。
+     *
+     * `legacy` 包含两种需要重排的情况：旧文件的 plan 没有 `version: 2`，
+     * 以及用户刚改了 `dayStart`（同一张排期表不能跨换日点继续用）。
+     */
+    const day = logicalDayKey(d, cfg.dayStart);
+    const nowMin = logicalMinute(d, cfg.dayStart);
+    const legacy = s.plan.version !== 2 || s.plan.dayStart !== cfg.dayStart;
+    if (s.plan.day !== day || legacy) {
+      const times = planDiaryTimes(cfg);
+      /**
+       * 迁移（升级/改换日点）**不补发今天已经过去的档**：
+       * 中午升级不能把上午那两档立刻连发。当天真发过几篇另由 `dayCount`
+       * 兜住，所以这里只标记、不依赖它防超发。
+       */
+      const done = legacy ? times.filter((m) => m <= nowMin) : [];
+      s.plan = { version: 2, day, dayStart: cfg.dayStart, times, done, retry: {} };
+      store.save(s);
+      log(`这个日记日的发帖时间：${times.map((m) => clockLabel(m, cfg.dayStart)).join('、') || '（不写）'}`);
+    }
     const due = s.plan.times.find((m) => m <= nowMin && !s.plan.done.includes(m));
     if (due === undefined) return;
     /**
@@ -1191,7 +1284,7 @@ export function createChannelPost({
      * + 她自己发 2 篇 = 一天 4 篇，用户设的"2"形同虚设。
      * 已经发满就把这一档直接标 done，不再补，也不排重试。
      */
-    if (dayCount(s.history) >= cfg.timesPerDay) {
+    if (dayCount(s.history, now(), cfg.dayStart) >= cfg.timesPerDay) {
       s.plan.done.push(due);
       store.save(s);
       log(`今天已经发满 ${cfg.timesPerDay} 篇，这一档跳过`);
@@ -1239,15 +1332,23 @@ export function createChannelPost({
     log(`发帖失败，${delayMin} 分钟后再试（${(r && r.message) || '未知错误'}）`);
   }
 
-  /** 下一次发帖时刻 `HH:MM`（面板显示用；空串 = 今天没有了） */
+  /** 下一次发帖时刻 `HH:MM`（面板显示用；空串 = 这个日记日没有了） */
   function nextTime() {
+    const cfg = cfgOfPost();
     const s = store.read();
     const d = new Date(now());
-    const nowMin = d.getHours() * 60 + d.getMinutes();
-    const m = s.plan.day === dayKey(d)
-      ? s.plan.times.find((x) => !s.plan.done.includes(x) && x >= nowMin)
+    /**
+     * 和 `state()` 一样要求「版本与换日点都对得上」：表里的分钟是按当时的
+     * 换日点算的，跨了换日点或刚改过 `dayStart` 就还没重排，此时算出来的
+     * 钟表时间是错的，宁可回空（面板会显示「本日记日没有待发的了」）。
+     */
+    const fresh = s.plan.version === 2
+      && s.plan.dayStart === cfg.dayStart
+      && s.plan.day === logicalDayKey(d, cfg.dayStart);
+    const m = fresh
+      ? s.plan.times.find((x) => !s.plan.done.includes(x) && x >= logicalMinute(d, cfg.dayStart))
       : undefined;
-    return m === undefined ? '' : asHHMM(m);
+    return m === undefined ? '' : clockLabel(m, cfg.dayStart);
   }
 
   /* ---------------- 体检 ---------------- */
@@ -1319,16 +1420,27 @@ export function createChannelPost({
         : null;
       return {
         cfg,
-        today: dayCount(s.history),
+        today: dayCount(s.history, now(), cfg.dayStart),
         next: nextTime(),
         /**
-         * 只回**今天**的排期。
+         * 只回**当前日记日、且用当前换日点排的**那张表。
          *
-         * 跨零点后 `plan` 里还是昨天那张表 —— 直接回给面板，界面会显示
-         * 「今天的排期：昨天那些时刻」，用户以为今天已经排过了。真正的
-         * 重排发生在下一次 `tick()`，这之前面板应该显示空。
+         * 三种情况都要回空，等下一次 `tick()` 重排：
+         *   ① 跨过换日点 —— `plan` 里还是上一个日记日那张表，直接回给面板，
+         *      界面会显示「今天的排期：昨天那些时刻」，用户以为今天已经排过了；
+         *   ② 用户刚改了 `dayStart` —— 表里的分钟是**按旧换日点算的逻辑分钟**，
+         *      面板拿新 `dayStart` 去转钟表会整体错位（10:00 显示成 14:00），
+         *      直到 tick 判 `legacy` 重建为止；
+         *   ③ 升级前的旧 plan（`version !== 2`）—— 同上，口径可能不同。
+         *
+         * 这三种在 `tick()` 里都由同一个 `legacy` 条件覆盖，这里必须保持同源，
+         * 否则面板与真实排期会短暂不一致。
          */
-        plan: s.plan.day === dayKey(new Date(now())) ? s.plan : { day: dayKey(new Date(now())), times: [], done: [], retry: {} },
+        plan: s.plan.version === 2
+          && s.plan.dayStart === cfg.dayStart
+          && s.plan.day === logicalDayKey(new Date(now()), cfg.dayStart)
+          ? s.plan
+          : { version: 2, day: logicalDayKey(new Date(now()), cfg.dayStart), dayStart: cfg.dayStart, times: [], done: [], retry: {} },
         lastError,
         history: s.history.slice(0, 50),
       };

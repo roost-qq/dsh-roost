@@ -53,6 +53,16 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                # 同会话摘要续聊：最旧那段换成摘要、会话继续，缓存只从替换点起失效。
+                # 默认 0.8 太晚——长窗口模型要长到八成满才压一次，之前每轮都在
+                # 重发几十万 token 的历史。0.3 是腾讯云那篇实践文的值，
+                # 比 aurabot 的 0.25 略保守（少一次摘要调用）。
+                # retainRatio 用 DSH 默认 0.16 而不是 aurabot 的 0.05：
+                # 聊天场景最近几轮的原话比省那点 token 重要，0.05 太激进。
+                # ⚠️ 改完要重启 DSH 才生效（压缩插件只在加载 patch 时读配置）。
+                config:
+                  thresholdRatio: 0.3
+                  retainRatio: 0.16
               - id: tool-result-pruner
                 name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
                 config:
@@ -94,6 +104,16 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                # 同会话摘要续聊：最旧那段换成摘要、会话继续，缓存只从替换点起失效。
+                # 默认 0.8 太晚——长窗口模型要长到八成满才压一次，之前每轮都在
+                # 重发几十万 token 的历史。0.3 是腾讯云那篇实践文的值，
+                # 比 aurabot 的 0.25 略保守（少一次摘要调用）。
+                # retainRatio 用 DSH 默认 0.16 而不是 aurabot 的 0.05：
+                # 聊天场景最近几轮的原话比省那点 token 重要，0.05 太激进。
+                # ⚠️ 改完要重启 DSH 才生效（压缩插件只在加载 patch 时读配置）。
+                config:
+                  thresholdRatio: 0.3
+                  retainRatio: 0.16
               - id: tool-result-pruner
                 name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
                 config:

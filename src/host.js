@@ -10536,7 +10536,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       }
 
       /**
-       * 上下文压缩（第 6 期）：到阈值就开新会话 + 摘要开场。
+       * 上下文压缩：`autoSwap` 打开时到阈值开新会话 + 摘要开场。
+       *
+       * 2026-12-03 起默认关（日常由 DSH 的 `compaction-basic` 摘要续聊负责），
+       * 但 `maybe()` 仍要每轮调用——它同时负责回报占用与用量记账，
+       * 关掉的是换会话，不是记账。
        *
        * **放在回话之后**：压缩会改 `chatId → sessionId` 映射，
        * 边回边说等于把话说进一个刚被换掉的窗口。回完再换，下一句才进新窗口。

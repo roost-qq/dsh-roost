@@ -31,6 +31,9 @@ import {
   createChannelPost,
   asHHMM,
   dayKey,
+  logicalDayKey,
+  logicalMinute,
+  clockLabel,
 } from '../src/channel-post.js';
 import { DEFAULTS } from '../src/config.js';
 
@@ -82,6 +85,65 @@ test('planDiaryTimes：随机数恒定也会被均分兜底补满（绝不返回
   );
   assert.equal(times.length, 2, '排不开也必须给满，否则当天会少发一篇');
   assert.ok(times[1] - times[0] >= 180);
+});
+
+/* ---------------- 日记日：换日点与逻辑分钟 ---------------- */
+
+test('normalizePostCfg：dayStart 只收 00:00–06:00，其余回落 00:00', () => {
+  assert.equal(normalizePostCfg({ dayStart: '04:00' }).dayStart, '04:00');
+  assert.equal(normalizePostCfg({ dayStart: '00:00' }).dayStart, '00:00');
+  assert.equal(normalizePostCfg({}).dayStart, '00:00', '缺省 = 自然日，与旧行为一致');
+  // 下午换日不符合「熬夜的人的一天」，也不该悄悄夹到 06:00——回落更可预测
+  assert.equal(normalizePostCfg({ dayStart: '07:00' }).dayStart, '00:00');
+  assert.equal(normalizePostCfg({ dayStart: '99:99' }).dayStart, '00:00');
+  assert.equal(normalizePostCfg({ dayStart: '' }).dayStart, '00:00');
+});
+
+test('logicalDayKey：凌晨换日点之前算前一天', () => {
+  // 用本地时间构造，避免 UTC 偏移把边界测偏
+  const at = (h, m) => new Date(2026, 11, 4, h, m, 0, 0); // 2026-12-04
+  assert.equal(logicalDayKey(at(3, 59), '04:00'), '2026-12-03');
+  assert.equal(logicalDayKey(at(4, 0), '04:00'), '2026-12-04');
+  assert.equal(logicalDayKey(at(0, 30), '04:00'), '2026-12-03');
+  assert.equal(logicalDayKey(at(23, 30), '04:00'), '2026-12-04');
+  // 默认 00:00 与 dayKey 完全一致
+  assert.equal(logicalDayKey(at(0, 0)), dayKey(at(0, 0)));
+  assert.equal(logicalDayKey(at(23, 59)), dayKey(at(23, 59)));
+});
+
+test('logicalMinute / clockLabel：换日点映射成 0，展示再转回钟表', () => {
+  const at = (h, m) => new Date(2026, 11, 4, h, m, 0, 0);
+  assert.equal(logicalMinute(at(4, 0), '04:00'), 0);
+  assert.equal(logicalMinute(at(3, 30), '04:00'), 1410, '03:30 等于前一天 23:30 的位置');
+  assert.equal(logicalMinute(at(23, 30), '04:00'), 1170);
+  assert.equal(clockLabel(1410, '04:00'), '03:30');
+  assert.equal(clockLabel(1080, '04:00'), '22:00');
+  assert.equal(clockLabel(0, '04:00'), '04:00');
+  assert.equal(clockLabel(120), '02:00', 'dayStart 缺省时就是钟表分钟');
+});
+
+test('planDiaryTimes：跨零点窗口按换日点旋转成单调逻辑分钟', () => {
+  // 22:00–02:00、04:00 换日 → 逻辑坐标 [1080, 1320]，单调递增
+  const times = planDiaryTimes(
+    { timesPerDay: 2, windowStart: '22:00', windowEnd: '02:00', minGapMinutes: 60, dayStart: '04:00' },
+    () => 0.5,
+  );
+  assert.equal(times.length, 2);
+  assert.ok(times.every((m) => m >= 1080 && m <= 1320), `排到窗口外：${times.join(',')}`);
+  assert.ok(times[1] > times[0], '逻辑分钟必须单调，否则 tick 的 m <= nowMin 会判错');
+  // 展示回钟表仍在 22:00–02:00 之内
+  for (const m of times) {
+    const hhmm = clockLabel(m, '04:00');
+    assert.ok(hhmm >= '22:00' || hhmm < '02:00', `钟表时刻跑出窗口：${hhmm}`);
+  }
+});
+
+test('planDiaryTimes：不传 dayStart 与传 00:00 输出完全一致', () => {
+  const seq = [0.1, 0.4, 0.7, 0.2, 0.9, 0.5];
+  const mk = () => { let i = 0; return () => seq[i++ % seq.length]; };
+  const a = planDiaryTimes({ timesPerDay: 2, windowStart: '10:00', windowEnd: '23:30', minGapMinutes: 120 }, mk());
+  const b = planDiaryTimes({ timesPerDay: 2, windowStart: '10:00', windowEnd: '23:30', minGapMinutes: 120, dayStart: '00:00' }, mk());
+  assert.deepEqual(a, b);
 });
 
 test('cleanDraft：去分隔符、去标签、去引号、去 Markdown 标题前缀', () => {
@@ -646,6 +708,79 @@ test('tick：连续失败 3 次后放弃这一档（第 4 次不再排重试）'
   const plan = h.post.state().plan;
   assert.equal(plan.done.length, 1, '放弃时把这一档标 done');
   assert.deepEqual(plan.retry, {});
+});
+
+/* ---------------- 日记日：迁移与额度 ---------------- */
+
+const writePlan = (dir, plan, history = []) => writeFileSync(
+  join(dir, 'channel-posts.json'),
+  JSON.stringify({ plan, history }, null, 2),
+);
+
+test('tick：旧 plan（无 version）升级时把已过档标 done，不补发', async () => {
+  const h = makePost({ cfg: { timesPerDay: 1, windowStart: '00:00', windowEnd: '23:59' } });
+  h.setClock(at(12, 0));
+  // 老格式：没有 version / dayStart
+  writePlan(h.dir, { day: dayKey(new Date(at(12, 0))), times: [0], done: [], retry: {} });
+  await h.post.tick();
+  assert.equal(h.calls.filter((c) => c[0] === 'putThread').length, 0, '升级瞬间不能补发当天已过的档');
+  const plan = h.post.state().plan;
+  assert.equal(plan.version, 2, '重建后要写成新版本，否则每分钟都会重排一次');
+  for (const m of plan.times) {
+    if (m <= 720) assert.ok(plan.done.includes(m), `${asHHMM(m)} 已过却没标 done`);
+  }
+});
+
+test('tick：改了 dayStart 后同一天重排，但不重复发、不超额度', async () => {
+  const h = makePost({
+    cfg: { dayStart: '04:00', timesPerDay: 1, windowStart: '10:00', windowEnd: '12:00' },
+  });
+  h.setClock(at(11, 0));
+  // 旧计划是自然日口径，今天 10:30 已经发过一篇
+  writePlan(h.dir, { version: 2, day: dayKey(new Date(at(11, 0))), dayStart: '00:00', times: [630], done: [630], retry: {} },
+    [{ at: at(10, 30), state: 'live', title: '已经发过' }]);
+  await h.post.tick();
+  assert.equal(h.calls.filter((c) => c[0] === 'putThread').length, 0, '当天额度已满，重排不能又发一篇');
+  const plan = h.post.state().plan;
+  assert.equal(plan.dayStart, '04:00', '计划要跟着新换日点走');
+  assert.equal(plan.version, 2);
+});
+
+test('state：凌晨过了 0 点但没到换日点，已发额度仍算前一天', async () => {
+  const h = makePost({ cfg: { dayStart: '04:00', timesPerDay: 2, windowStart: '22:00', windowEnd: '02:00' } });
+  // 12-04 01:00 —— 逻辑上仍属 12-03
+  h.setClock(new Date(2026, 11, 4, 1, 0).getTime());
+  writePlan(h.dir, { version: 2, day: '2026-12-03', dayStart: '04:00', times: [], done: [], retry: {} },
+    [{ at: new Date(2026, 11, 3, 23, 30).getTime(), state: 'live' }]);
+  assert.equal(h.post.state().today, 1, '23:30 那篇属于同一个日记日，0 点不能清零');
+});
+
+test('nextTime：逻辑分钟要转回钟表时间', async () => {
+  const h = makePost({ cfg: { dayStart: '04:00', timesPerDay: 1, windowStart: '22:00', windowEnd: '02:00' } });
+  // 12-04 21:00 → 逻辑日 12-04、逻辑分钟 1020
+  h.setClock(new Date(2026, 11, 4, 21, 0).getTime());
+  writePlan(h.dir, { version: 2, day: '2026-12-04', dayStart: '04:00', times: [1080], done: [], retry: {} });
+  assert.equal(h.post.nextTime(), '22:00', '逻辑 1080 + 换日点 04:00 = 22:00');
+});
+
+test('state/nextTime：换日点改过而表还没重排时不回旧排期', async () => {
+  /**
+   * 旧表里的分钟是**按旧换日点算的逻辑分钟**。面板若拿新 `dayStart` 去转钟表，
+   * 会整体错位（630 → 14:30 而不是 10:30）。这类「说了但是错的」比空更难查，
+   * 所以换日点对不上时一律回空，等下一次 tick 重建。
+   */
+  const h = makePost({ cfg: { dayStart: '04:00', timesPerDay: 1, windowStart: '10:00', windowEnd: '12:00' } });
+  h.setClock(new Date(2026, 11, 4, 11, 0).getTime());
+  writePlan(h.dir, { version: 2, day: '2026-12-04', dayStart: '00:00', times: [630], done: [], retry: {} });
+  assert.deepEqual(h.post.state().plan.times, [], '换日点不一致 → 面板不该看到旧表');
+  assert.equal(h.post.nextTime(), '', '也不能回一个换算错的时刻');
+});
+
+test('state：旧版本 plan（没有 version）同样只回空', async () => {
+  const h = makePost();
+  h.setClock(new Date(2026, 11, 4, 11, 0).getTime());
+  writePlan(h.dir, { day: '2026-12-04', times: [630], done: [], retry: {} });
+  assert.deepEqual(h.post.state().plan.times, [], '升级前的表口径未知，等 tick 重建');
 });
 
 test('sync：按标题 + 时间窗认领成 live；时间差超过 10 分钟不认领', async () => {

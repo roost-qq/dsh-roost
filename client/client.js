@@ -11958,9 +11958,19 @@ window.__ModuleLoader__.load({
                   `已用 ${(p.projected || p.tokens || 0).toLocaleString()} / ${(p.window || 0).toLocaleString()} tokens`),
               ),
           h('div', { className: 'roost-note' },
-            `群聊到 ${th.atPercentGroup ?? 85}%、私聊到 ${th.atPercentC2C ?? 75}% 就换新会话。` +
-            '原来定的 60/40 压得太勤：每换一次会话，prompt 缓存就整段失效，' +
-            '省下的 token 赔不回变慢的那几步。真正的数字看下一节的「缓存命中」。'),
+            /**
+             * 2026-12-03 起日常压缩改成 DSH 摘要续聊，换会话退为手动/误归档兜底。
+             * 文案必须跟着分支走：还写「到 85% 就换新会话」会让用户以为它在自动换，
+             * 实际根本不动——「说了不动」比「没说」更难查。
+             *
+             * 下面那个「约 30%」是写死的：面板读不到 `cordis.patch.yml`。
+             * 改 yml 的 `thresholdRatio` 时必须同步这一句，否则用户看到的数是旧的。
+             */
+            th.autoSwap === true
+              ? `自动换会话已打开：群聊到 ${th.atPercentGroup ?? 85}%、私聊到 ${th.atPercentC2C ?? 75}% 就换新会话。`
+                + '换一次会话 prompt 缓存整段失效，只有在摘要续聊不够用时才建议开。'
+              : '日常压缩交给引擎：会话用到约 30% 就把最旧那段换成摘要、接着聊，缓存只从替换点起失效。'
+                + '这里不再自动换会话（那会打掉整个缓存），需要时用下面「现在就压一次」手动换。'),
         ),
 
         h(Sec, { n: numbered ? '02' : null, title: '压缩' },
@@ -16706,6 +16716,19 @@ window.__ModuleLoader__.load({
         } finally { setBusy(false) }
       }
 
+      /**
+       * 逻辑分钟 → 面板上的 `HH:MM`。
+       *
+       * 排期按日记日存（换日点为 0），显示必须转回钟表时间；否则设了
+       * `dayStart='04:00'`、窗口 22:00–02:00 时，面板会显示「排期：18:00」。
+       */
+      const clockOf = (m) => {
+        const [h, mm] = String(cfg.dayStart || '00:00').split(':').map(Number)
+        const base = (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(mm) ? mm : 0)
+        const v = (((Number(m) || 0) + base) % 1440 + 1440) % 1440
+        return `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`
+      }
+
       const runDiag = async () => {
         setBusy(true)
         try {
@@ -16841,11 +16864,11 @@ window.__ModuleLoader__.load({
          * 必须问一句：`tick` 不是"只读检查"，今天有错过的档位时它会**立刻真发一篇**。
          * 原本文案叫「现在检查一次」，用户点下去可能凭空多出一篇帖子。
          */
-        if (!window.confirm('检查今天的排期。如果有错过的档位，会立刻发一篇（受「试运行」开关约束）。继续？')) return
+        if (!window.confirm('检查本日记日的排期。如果有错过的档位，会立刻发一篇（受「试运行」开关约束）。继续？')) return
         setBusy(true)
         try {
           const r = await post('/channel/post/tick', { confirm: true })
-          toast(r?.ok ? (r.next ? `下次 ${r.next}` : '今天没有待发的了') : (r?.message || '检查失败'))
+          toast(r?.ok ? (r.next ? `下次 ${r.next}` : '本日记日没有待发的了') : (r?.message || '检查失败'))
           await load()
         } catch (e) { toast('检查失败：' + String(e?.message || e)) } finally { setBusy(false) }
       }
@@ -17032,20 +17055,26 @@ window.__ModuleLoader__.load({
                 type: 'time', className: 'roost-g-num', value: cfg.windowEnd || '23:30', disabled: busy,
                 onChange: (e) => save({ windowEnd: e.target.value }),
               }))),
+          h(GRow, { label: '日记换日', hint: '凌晨这个点前的发帖与聊天算前一天；00:00 = 自然日（最多设到 06:00）' },
+            h('input', {
+              type: 'time', className: 'roost-g-num', value: cfg.dayStart || '00:00', disabled: busy,
+              min: '00:00', max: '06:00',
+              onChange: (e) => save({ dayStart: e.target.value }),
+            })),
           h(GRow, { label: '两篇至少隔', hint: '排不开时会自动放宽到能塞下为止' },
             h(GNum, {
               value: cfg.minGapMinutes ?? 180, min: 0, max: 1440, step: 30, unit: '分钟', disabled: busy,
               onSave: (v) => save({ minGapMinutes: v }),
             })),
           h('div', { className: 'roost-g-note' },
-            st?.next ? `下一次：今天 ${st.next}` : '今天没有待发的了',
+            st?.next ? `下一次：${st.next}` : '本日记日没有待发的了',
             st?.plan?.times?.length
-              ? `　今天的排期：${st.plan.times.map((m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`).join('、')}`
+              ? `　排期：${st.plan.times.map(clockOf).join('、')}`
               : '',
-            st?.today ? `　今天已发 ${st.today} 篇` : ''),
+            st?.today ? `　本日记日已发 ${st.today} 篇` : ''),
           h('div', { className: 'roost-g-ov' },
             h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: doTick }, '补发错过的那一篇'),
-            h('span', { className: 'roost-g-unit' }, '平时每分钟自动检查；这个按钮只在今天有错过档位时才会真发')),
+            h('span', { className: 'roost-g-unit' }, '平时每分钟自动检查；这个按钮只在本日记日有错过档位时才会真发')),
         ),
 
         /** ---------- 02 写什么 ---------- */
@@ -18108,7 +18137,7 @@ window.__ModuleLoader__.load({
       ['backup', '备份', 'schedule：每天到点自动导 zip（hour 时刻、keep 留几份）；remote：先 AES-GCM 加密再推 Gitee 私有仓（推前硬校验 private）或 WebDAV，passphrase 没配拒推不推明文；maxBytes 是推送体积上限（备份页 05 有控件）'],
       ['events', '经历', 'enabled：记不记她主动做过的事（找过人、发过文件）。24 小时自动过期，只给主人私聊当素材；关着也能在「记忆」页查看和清空已有的'],
       ['profiles', '人物档案', 'enabled：要不要把对熟人的印象攒成一小段，聊天时带上。每天凌晨巩固时提炼、跨群共用，同一天里提示词不变；关着也能在「记忆」页查看和清空已有的'],
-      ['compact', '上下文压缩', '两个场景的阈值、开场带几条原话'],
+      ['compact', '上下文压缩', '自动换会话（默认关，日常交给引擎摘要）、开场带几条原话'],
       ['awake', '主动说话', '清醒时段、机会分门槛、群白名单（开着时 speakUp.prompt 会当额外要求一起给）'],
       ['wakeup', '互动召回', 'enabled 默认关。官方口径：用户主动说过话之后 30 天内，当天 / 1–3 天 / 3–7 天 / 7–30 天四个窗口各 1 条（共 4 条），超 30 天没额度；idleHours 是「多久没说话才召回」的额外门槛，默认 72 小时所以实际只命中后两档。和 speakUp 是两本账'],
       ['speakUp', '私聊排期', '主人 openid、间隔/免打扰/每日上限、followUps（说几次没回就不再追）'],
@@ -22128,6 +22157,25 @@ window.__ModuleLoader__.load({
 
           h('div', { className: 'roost-at-block' },
             h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 5 } }, '上下文压缩'),
+            /**
+             * 自动换会话开关默认关：日常压缩由 DSH 摘要续聊负责（见上面 01 节文案）。
+             * 留这个开关是给「摘要续聊不够用、想整段重开」的人一个出口，
+             * 不必去改配置全文。
+             */
+            h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, marginBottom: 6 } },
+              h('input', {
+                type: 'checkbox', checked: config?.compact?.autoSwap === true,
+                disabled: !saveCfg,
+                /**
+                 * 失败要吭一声：`saveCfg` 成功才会回写 `config`，失败时勾选框
+                 * 会被下一帧弹回原样——不提示的话用户只会觉得「点了没反应」。
+                 */
+                onChange: async (e) => {
+                  const on = Boolean(e.target.checked)
+                  const r = await saveCfg({ compact: { ...(config?.compact || {}), autoSwap: on } })
+                  if (r && r.ok === false) toast(r.message || '没存上')
+                },
+              }), '占用到阈值时自动换会话（默认关，日常交给引擎摘要）'),
             h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
               advNum('compact', 'keepRecentUser', '开场带用户原话', 0, 30, '条'),
               advNum('compact', 'keepRecentBot', '开场带她自己原话', 0, 30, '条'))),
@@ -22383,6 +22431,17 @@ window.__ModuleLoader__.load({
       const [cfgData, setCfgData] = useState(null)
       const [cfgDraft, setCfgDraft] = useState({})
       const [cfgSecrets, setCfgSecrets] = useState({})
+      /**
+       * 密钥输入的「显示明文」状态：`{ [key]: true }`。
+       *
+       * **只作用于本次输入**，不回读后端：`secret` 类字段的明文从不下发
+       * （`API.md` 的硬契约，`secretSet` 只报「有没有设过」）。所以这里能做的
+       * 只是把用户刚敲进去的那串切到 `type=text`，用来核对有没有打错；
+       * 保存完成、`cfgSecrets` 清空后，这个状态也就不再有内容可露。
+       *
+       * 不照搬「聚焦即请求明文回显」的做法——那等于给 `secret` 开一个读取口子。
+       */
+      const [cfgShown, setCfgShown] = useState({})
       const [cfgErr, setCfgErr] = useState('')
       const [cfgBusy, setCfgBusy] = useState(false)
       /** 扩展索要敏感权限时先弹窗，绝不自动带 confirmScopes 重试 */
@@ -22678,6 +22737,8 @@ window.__ModuleLoader__.load({
           setCfgData(fresh)
           setCfgDraft(fresh.values || {})
           setCfgSecrets({})
+          /** 存完把「显示明文」也收回：输入框已清空，留着明文状态没有意义 */
+          setCfgShown({})
         } finally { setCfgBusy(false) }
       }
       const labelStyle = { display: 'block', fontSize: 11, opacity: 0.7, marginBottom: 2 }
@@ -22688,17 +22749,30 @@ window.__ModuleLoader__.load({
         if (f.secret) {
           const typed = cfgSecrets[f.key]
           const isSet = Boolean(cfgData?.secretSet?.[f.key])
+          const shown = cfgShown[f.key] === true
           const state = typed === undefined ? (isSet ? '已设置（留空不改）' : '未设置')
             : typed === '' ? '保存后清除' : '保存后覆盖'
           return h('div', { key: k, style: fieldBox },
             h('span', { style: labelStyle }, `${f.label}${f.required ? ' *' : ''}`),
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
               h('input', {
-                className: 'roost-input', type: 'password', autoComplete: 'new-password',
+                className: 'roost-input', type: shown ? 'text' : 'password', autoComplete: 'new-password',
                 placeholder: isSet ? '已设置，留空不改' : '未设置',
                 value: typed === undefined ? '' : typed,
                 onChange: (e) => setCfgSecrets({ ...cfgSecrets, [f.key]: e.target.value }),
               }),
+              /**
+               * 显隐只切 `type`，不动值、不发请求。
+               *
+               * 留着按钮而不是默认明文：cookie / token 这类东西在面板上
+               * 明文常驻，旁边站个人就看见了；但完全不给看，打错一个字符
+               * 只能整串重填——两种都难受，所以做成「要看的时候才看」。
+               */
+              h('button', {
+                type: 'button', className: 'roost-btn',
+                title: shown ? '隐藏这次输入的内容' : '显示这次输入的内容（只影响本机这次输入）',
+                onClick: () => setCfgShown({ ...cfgShown, [f.key]: !shown }),
+              }, shown ? '隐藏' : '显示'),
               isSet && typed === undefined
                 ? h('button', {
                     type: 'button', className: 'roost-btn',

@@ -20,6 +20,15 @@ import {
 
 const HOUR = 3_600_000;
 
+/**
+ * 「开关打开」的配置。
+ *
+ * 2026-12-03 起 `autoSwap` 默认关（日常压缩交给 DSH 摘要续聊），
+ * 而 `shouldCompact` 自带开关闸门，所以测阈值时必须显式打开——
+ * 否则每条都返回「没开」，看着断言通过、其实一条阈值都没验到。
+ */
+const ON = { ...DEFAULTS, autoSwap: true };
+
 /* ---------------- 占用读取 ---------------- */
 
 test('压缩：能从投影里找到 contextPressure（按字段名找，不写死路径）', () => {
@@ -117,14 +126,14 @@ test('压缩：压力和用量在同一次扫描里各取各的（不互相串�
 
 test('压缩：群聊与私聊用不同阈值（不再一刀切 25%）', () => {
   // 私聊 75%
-  assert.equal(shouldCompact({ percent: 75, scene: 'c2c', cfg: DEFAULTS }).compact, true);
-  assert.equal(shouldCompact({ percent: 74.9, scene: 'c2c', cfg: DEFAULTS }).compact, false);
+  assert.equal(shouldCompact({ percent: 75, scene: 'c2c', cfg: ON }).compact, true);
+  assert.equal(shouldCompact({ percent: 74.9, scene: 'c2c', cfg: ON }).compact, false);
   // 群聊 85%
-  assert.equal(shouldCompact({ percent: 85, scene: 'group', cfg: DEFAULTS }).compact, true);
-  assert.equal(shouldCompact({ percent: 84, scene: 'group', cfg: DEFAULTS }).compact, false);
+  assert.equal(shouldCompact({ percent: 85, scene: 'group', cfg: ON }).compact, true);
+  assert.equal(shouldCompact({ percent: 84, scene: 'group', cfg: ON }).compact, false);
   // 同一个占用值在两种场景下结论不同——这正是拆档的意义
-  assert.equal(shouldCompact({ percent: 80, scene: 'c2c', cfg: DEFAULTS }).compact, true);
-  assert.equal(shouldCompact({ percent: 80, scene: 'group', cfg: DEFAULTS }).compact, false);
+  assert.equal(shouldCompact({ percent: 80, scene: 'c2c', cfg: ON }).compact, true);
+  assert.equal(shouldCompact({ percent: 80, scene: 'group', cfg: ON }).compact, false);
 });
 
 /**
@@ -137,8 +146,8 @@ test('压缩：群聊与私聊用不同阈值（不再一刀切 25%）', () => {
 test('压缩：阈值抬到 85/75，不再刚过半就换会话', () => {
   assert.equal(thresholdFor({}, 'group'), 85);
   assert.equal(thresholdFor({}, 'c2c'), 75);
-  assert.equal(shouldCompact({ percent: 50, scene: 'c2c', cfg: DEFAULTS }).compact, false);
-  assert.equal(shouldCompact({ percent: 60, scene: 'group', cfg: DEFAULTS }).compact, false);
+  assert.equal(shouldCompact({ percent: 50, scene: 'c2c', cfg: ON }).compact, false);
+  assert.equal(shouldCompact({ percent: 60, scene: 'group', cfg: ON }).compact, false);
 });
 
 /**
@@ -150,7 +159,7 @@ test('压缩：阈值抬到 85/75，不再刚过半就换会话', () => {
 test('压缩：阈值写成 0.75 要按 75% 理解（不能变成 0.75%）', () => {
   assert.equal(thresholdFor({ atPercentC2C: 0.75 }, 'c2c'), 75);
   assert.equal(thresholdFor({ atPercentGroup: 0.8 }, 'group'), 80);
-  assert.equal(shouldCompact({ percent: 12, scene: 'c2c', cfg: { atPercentC2C: 0.75 } }).compact, false);
+  assert.equal(shouldCompact({ percent: 12, scene: 'c2c', cfg: { ...ON, atPercentC2C: 0.75 } }).compact, false);
 });
 
 test('压缩：阈值被夹在 [10, 95]（太低等于不停换会话，太高来不及）', () => {
@@ -162,22 +171,33 @@ test('压缩：阈值被夹在 [10, 95]（太低等于不停换会话，太高�
 
 test('压缩：旧配置里写了 atPercent 就以它为准（不破坏已有部署）', () => {
   assert.equal(thresholdFor({ atPercent: 25 }, 'group'), 25);
-  assert.equal(shouldCompact({ percent: 25, scene: 'group', cfg: { atPercent: 25 } }).compact, true);
+  assert.equal(shouldCompact({ percent: 25, scene: 'group', cfg: { ...ON, atPercent: 25 } }).compact, true);
 });
 
 test('压缩：阈值 25% 这条老线不再触发（避免刚聊两句就换会话）', () => {
-  assert.equal(shouldCompact({ percent: 25, scene: 'c2c', cfg: DEFAULTS }).compact, false);
+  assert.equal(shouldCompact({ percent: 25, scene: 'c2c', cfg: ON }).compact, false);
 });
 
 test('压缩：拿不到用量时按轮数兜底（没上报不等于没涨）', () => {
-  assert.equal(shouldCompact({ percent: null, turnsSince: 40, cfg: DEFAULTS }).compact, true);
-  assert.equal(shouldCompact({ percent: null, turnsSince: 39, cfg: DEFAULTS }).compact, false);
+  assert.equal(shouldCompact({ percent: null, turnsSince: 40, cfg: ON }).compact, true);
+  assert.equal(shouldCompact({ percent: null, turnsSince: 39, cfg: ON }).compact, false);
   // 有百分比时轮数不参与
-  assert.equal(shouldCompact({ percent: 5, turnsSince: 999, cfg: DEFAULTS }).compact, false);
+  assert.equal(shouldCompact({ percent: 5, turnsSince: 999, cfg: ON }).compact, false);
 });
 
 test('压缩：关掉就完全不压', () => {
-  assert.equal(shouldCompact({ percent: 99, cfg: { enabled: false } }).compact, false);
+  assert.equal(shouldCompact({ percent: 99, cfg: { autoSwap: false } }).compact, false);
+});
+
+/**
+ * 旧键 `enabled` 已并入 `autoSwap`（2026-12-03）。
+ *
+ * 留这条是因为两种写法容易悄悄回来：先写 `enabled: true` 以为打开了、
+ * 或者能力页开关指回 `enabled`。两个布尔 AND 在一起时，用户开了一个、
+ * 另一个还关着，表现为「开关是开的，就是不换会话」——静默、极难查。
+ */
+test('压缩：只认 autoSwap，旧键 enabled 不再开门', () => {
+  assert.equal(shouldCompact({ percent: 99, cfg: { enabled: true } }).compact, false);
 });
 
 /* ---------------- 开场 ---------------- */
@@ -215,7 +235,15 @@ test('开场：什么数据都没有也能给出可用的一段（不能是空�
 
 /* ---------------- 换会话 ---------------- */
 
-function fakeRig({ failCreate = false, percent = 80, usage = null, applyModelOf } = {}) {
+/**
+ * @param {object} [o]
+ * @param {boolean} [o.autoSwap] 覆盖 `compact.autoSwap`。
+ *
+ * 默认取 `DEFAULTS`——也就是**关**（2026-12-03 起日常压缩交给 DSH 摘要续聊）。
+ * 要验「到阈值会压」那条老路径，必须显式传 `autoSwap: true`，
+ * 否则测的其实是「关着所以不压」，看着绿、实际什么都没验。
+ */
+function fakeRig({ failCreate = false, percent = 80, usage = null, applyModelOf, autoSwap } = {}) {
   const map = new Map([['g1', 'old-sid']]);
   const made = [];
   const openings = [];
@@ -277,7 +305,7 @@ function fakeRig({ failCreate = false, percent = 80, usage = null, applyModelOf 
       if (applyModelOf) await applyModelOf(sid);
     },
     log: () => {},
-    cfgOf: () => ({ compact: DEFAULTS }),
+    cfgOf: () => ({ compact: autoSwap === undefined ? DEFAULTS : { ...DEFAULTS, autoSwap } }),
     now: () => Date.now(),
   });
   return { compact, map, made, openings, modelCalls, renamed, meta };
@@ -310,7 +338,8 @@ test('压缩：没有 DSH 会话时不压', async () => {
 });
 
 test('压缩：到阈值时 maybe 会自动压，没到就不动', async () => {
-  const { compact, map } = fakeRig();
+  /** 自动换会话默认关，这里显式打开，测的是「开了之后阈值判定还对」 */
+  const { compact, map } = fakeRig({ autoSwap: true });
   const c1 = await compact.maybe('g1', { preset: 'roost-social' });
   assert.equal(c1.compacted, true, '80% ≥ 75%（私聊）应该压');
   assert.equal(map.get('g1'), 'new-1');
@@ -322,11 +351,39 @@ test('压缩：到阈值时 maybe 会自动压，没到就不动', async () => {
 });
 
 test('压缩：同一个占用值，群里不压、私聊压', async () => {
-  const { compact } = fakeRig();
+  const { compact } = fakeRig({ autoSwap: true });
   const c2c = await compact.maybe('g1', { kind: 'c2c' });
   assert.equal(c2c.compacted, true, '80% ≥ 75%');
   const g = await compact.maybe('g1', { kind: 'group' });
   assert.equal(g.compacted, false, '80% < 85%，群里还能再撑一会儿');
+});
+
+/**
+ * 2026-12-03：日常压缩改由 DSH 的 `compaction-basic` 摘要续聊负责
+ * （`cordis.patch.yml` 配 `thresholdRatio: 0.3`），本模块自动换会话默认关。
+ *
+ * 这条钉两件事：① 默认配置下到阈值也**不**换会话；
+ * ② **用量照旧回报**——以前 `!enabled` 直接 return，导致「关掉压缩 = 用量统计
+ * 静默失效」，面板永远是空的还没有报错。关的是换会话，不是记账。
+ */
+test('压缩：默认不自动换会话，但仍回报用量（关的是换会话，不是记账）', async () => {
+  const { compact, map } = fakeRig();
+  assert.equal(DEFAULTS.autoSwap, false, '默认必须是关：日常交给 DSH 摘要续聊');
+  const r = await compact.maybe('g1', { kind: 'c2c' });
+  assert.equal(r.compacted, false, '默认配置下不该换会话');
+  assert.equal(map.get('g1'), 'old-sid', '映射一点都不能动');
+  assert.match(r.why, /摘要/, '理由要说清是「交给 DSH 摘要」，不能只说「没开」');
+  assert.equal(Math.round(r.percent), 80, '占用要照旧回报');
+  assert.ok(r.usage && typeof r.usage === 'object', 'usage 必须带出去给记账用');
+  assert.equal(Math.round(r.cacheHit ?? r.usage.cacheHit), 70, '命中率也要照旧');
+});
+
+/** 手动「现在就压一次」不受 autoSwap 影响——开关管的是自动，不是能力 */
+test('压缩：autoSwap 关着也能手动压（面板按钮那条路）', async () => {
+  const { compact, map } = fakeRig();
+  const r = await compact.compact('g1', { preset: 'roost-social' });
+  assert.equal(r.ok, true, '手动压不该被 autoSwap 挡住');
+  assert.equal(map.get('g1'), 'new-1');
 });
 
 /**
@@ -338,6 +395,7 @@ test('压缩：同一个占用值，群里不压、私聊压', async () => {
  */
 test('压缩：记下压之前的缓存命中率（调阈值的唯一依据）', async () => {
   const { compact } = fakeRig({
+    autoSwap: true,
     usage: { uncachedInputTokens: 200, cacheReadTokens: 700, cacheWriteTokens: 100, outputTokens: 50 },
   });
   const r = await compact.maybe('g1', {});

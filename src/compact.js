@@ -1,6 +1,12 @@
 /**
  * 上下文压缩：**开新会话 + 摘要开场**，旧会话不删。
  *
+ * ── 2026-12-03：日常压缩交给 DSH，这里改手动 ──
+ * `cordis.patch.yml` 里 `compaction-basic` 现在配 `thresholdRatio: 0.3`，
+ * 由它做**同会话摘要续聊**（只从替换点起丢缓存）。本模块的自动换会话
+ * 默认关（`autoSwap: false`），只在两种场景走：面板「现在就压一次」，
+ * 以及会话被归档后的自动恢复（`host.js` 那条 blocked 分支）。
+ *
  * ── 为什么不用 `session/fork`（设计稿 P1 的结论要修） ──
  * 前置验证 P1 写的是「能指定精确事件边界 → 等于从第 N 个事件处截断，开新会话」，
  * 于是 C5 设计成「fork(boundary=最近 16% 之前)」。
@@ -24,7 +30,7 @@
  * 不依赖 DSH 生成，可控。代价：摘要那一条是我们拼的，不是模型写的——
  * 但日记里的每日摘要是巩固时模型写的，等于间接用上了模型。
  *
- * ── 什么时候压 ──
+ * ── 什么时候压（仅 `autoSwap: true` 时；默认关） ──
  * DSH 的 `session/projections` 里有 `contextPressure`：
  *   pressureTokens   最近一次请求的 prompt 大小（服务商回报的实数）
  *   projectedTokens  下一次请求预计要多少
@@ -37,7 +43,20 @@ import { dayOf } from './journal.js';
 import { sessionTitle, withContinued } from './chat-name.js';
 
 export const DEFAULTS = {
-  enabled: true,
+  /**
+   * 占用到阈值时**自动**换会话。默认关（2026-12-03 起）。
+   *
+   * 日常压缩改由 DSH 的 `compaction-basic` 摘要续聊接管（`cordis.patch.yml`
+   * 配 `thresholdRatio: 0.3`）：摘要只从替换点起丢缓存，换会话是整段丢。
+   * 本模块退为手动「现在就压一次」+ 误归档恢复（`host.js` 那条 blocked 分支）。
+   *
+   * **这是本模块唯一的开关**。原来的 `enabled` 已并入这里（2026-12-03）：
+   * 两个布尔 AND 在一起时，用户在能力页把「上下文压缩」打开、却在设置页
+   * 看到另一个开关还关着，开了也不动——正是最难查的那种「说了不动」。
+   * 老配置里残留的 `compact.enabled` 不再读取；它关着的部署行为不变
+   * （`autoSwap` 缺省就是 false），打开开关会直接写 `autoSwap`。
+   */
+  autoSwap: false,
   /**
    * 触发阈值**按场景分开**。
    *
@@ -228,7 +247,14 @@ export function thresholdFor(cfg = {}, scene = 'c2c') {
  */
 export function shouldCompact({ percent = null, turnsSince = 0, cfg = {}, scene = 'c2c' } = {}) {
   const c = { ...DEFAULTS, ...(cfg || {}) };
-  if (!c.enabled) return { compact: false, why: '没开', threshold: thresholdFor(c, scene) };
+  /**
+   * 开关判据只看 `autoSwap`（2026-12-03 起）。
+   *
+   * 这里保留闸门而不是交给调用方，是为了让 `shouldCompact` 单独使用时
+   * 也满足「没开就绝不压」；但**不再看旧的 `enabled`**——两个开关 AND 在
+   * 一起会出现「开了一个、另一个还关着」的静默失效。
+   */
+  if (!c.autoSwap) return { compact: false, why: '自动换会话没开', threshold: thresholdFor(c, scene) };
   const at = thresholdFor(c, scene);
   if (percent != null && percent >= at) {
     return { compact: true, why: `占用 ${percent.toFixed(1)}% ≥ ${at}%`, threshold: at };
@@ -521,17 +547,21 @@ export function createCompact({
   async function maybe(chatId, chat = {}) {
     const c = cfg();
     /**
-     * 压缩关了**也要量一次用量**。
+     * 只量不压：`autoSwap` 没开（默认，日常压缩交给 DSH 摘要）。
      *
-     * 以前这里直接 return，于是「关掉压缩」等于「用量统计静默失效」——
-     * 面板上永远是空的，而且没有任何报错。关的是压缩，不是记账。
+     * **量用量这件事不能被开关带走**：以前 `!c.enabled` 直接 return，
+     * 于是「关掉压缩」等于「用量统计静默失效」——面板上永远是空的，还没有报错。
+     * 关的是换会话，不是记账。
      *
-     * 代价是每轮多一次投影调用；只有主动关压缩的人才会走到这条分支。
+     * `autoSwap` 是 2026-12-03 加的：DSH 的 `compaction-basic` 配了
+     * `thresholdRatio: 0.3` 同会话摘要续聊之后，本模块的自动换会话就该退场
+     * （换会话会把 prompt 缓存整段打掉，比摘要贵得多）。手动「现在就压一次」
+     * 和误归档恢复都还走 `compact()`，不受这个开关影响。
      */
-    if (!c.enabled) {
+    if (!c.autoSwap) {
       const p = await pressure(chatId);
       return {
-        compacted: false, why: '没开',
+        compacted: false, why: '自动换会话已关（日常压缩交给 DSH 摘要）',
         percent: p.percent, cacheHit: p.usage.cacheHit, usage: p.usage,
       };
     }
