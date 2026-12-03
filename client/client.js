@@ -17255,14 +17255,16 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 群管页（2026-12-03 重排为六块）
+     * 群管页（2026-12-03 重排为七块）
      *
      * 改动的原因很具体：以前禁言、踢人都要手填 32 位 openid，而 openid 只有在
      * 消息事件里才看得到——功能是通的，路是断的。现在**成员从列表里点选**，
      * textarea 保留作手填补充；名单优先取官方接口，没开内邀就退回账本里
      * 说过话的人，并且**必须标出来**，否则会被当成全群名单。
      *
-     * 六块的顺序按「先看后动」排：状态 → 成员 → 禁言 → 踢人 → 审批 → 记录。
+     * 七块的顺序按「先看后动」排：状态 → 成员 → 禁言 → 最近消息 → 踢人 → 审批 → 记录。
+     * 「最近消息」单列一块，是因为撤回要选中**某一条消息**，按人摆按钮摆不进去；
+     * 消息 ID 只有账本里有，所以这块直接读账本，老库缺列时如实说「撤回不了」。
      */
     function GroupAdminTab({ chats, toast }) {
       const groups = (chats || []).filter((c) => c.kind === 'group')
@@ -17279,6 +17281,7 @@ window.__ModuleLoader__.load({
       const [mem, setMem] = useState(null)
       const [muteSt, setMuteSt] = useState(null)
       const [stg, setStg] = useState(null)
+      const [rc, setRc] = useState(null)
       const [auditRows, setAuditRows] = useState(null)
       const [note, setNote] = useState('')
 
@@ -17294,7 +17297,7 @@ window.__ModuleLoader__.load({
 
       const load = useCallback(async (id) => {
         if (!id) {
-          setInfo(null); setReqs(null); setMem(null); setMuteSt(null); setStg(null); setAuditRows(null)
+          setInfo(null); setReqs(null); setMem(null); setMuteSt(null); setStg(null); setRc(null); setAuditRows(null)
           return
         }
         setBusy(true)
@@ -17304,6 +17307,7 @@ window.__ModuleLoader__.load({
           /** 只读的几块不看 canManage：状态与成员就算管不了也该能看见 */
           setMem(await get('/group/members?groupId=' + enc(id)))
           setMuteSt(await get('/group/mute_status?groupId=' + enc(id)))
+          setRc(await get('/group/recent?groupId=' + enc(id) + '&limit=20'))
           setAuditRows(await get('/group/audit?groupId=' + enc(id) + '&limit=50'))
           if (r && r.ok && r.canManage) {
             const j = await post('/group/join', { groupId: id, action: 'list' })
@@ -17584,7 +17588,43 @@ window.__ModuleLoader__.load({
           ),
         ),
 
-        h(Sec, { n: '04', title: '踢人' },
+        h(Sec, { n: '04', title: '最近消息（撤回）', right: h('button', { type: 'button', className: 'roost-btn', onClick: () => load(pick) }, '刷新') },
+          /** 撤回要有官方消息 ID，而 ID 只有账本里有——所以这一块读账本，不另存一份 */
+          rc === null
+            ? h('div', { className: 'roost-empty' }, '读着…')
+            : !rc.ok
+              ? h('div', { className: 'roost-empty' }, rc.message || '读不到最近消息')
+              : !(rc.items || []).length
+                ? h('div', { className: 'roost-empty' }, '账本里还没有这个群的消息。')
+                : h('div', null,
+                    !rc.withMsgId
+                      ? h('div', { className: 'roost-note' }, '账本没记消息 ID（老库），这一块只能看不能撤。')
+                      : null,
+                    h('div', { className: 'roost-list roost-scroll' },
+                      rc.items.map((m, i) => h('div', { key: m.seq || i, className: 'roost-item' },
+                        h('span', { className: 't' }, (m.self ? '它自己' : m.who || '（未知）') + '：'
+                          + String(m.text || '').slice(0, 60),
+                        h('span', { className: 'd' }, ' · ' + (m.time || ''))),
+                        m.self
+                          ? h('span', { className: 'd' }, '自己发的')
+                          : !m.msgId
+                            ? h('span', { className: 'd' }, '撤回不了（账本没记消息 ID）')
+                            : h(ConfirmLink, {
+                              label: '撤回',
+                              confirmLabel: '确认撤回',
+                              disabled: busy,
+                              onConfirm: () => act('/group/retract', {
+                                groupId: pick, msgId: m.msgId, confirm: true,
+                              }, '已撤回'),
+                            }),
+                      )),
+                    ),
+                    h('div', { className: 'roost-note' },
+                      '官方只允许撤「普通成员 2 分钟内」的消息；超时或对方是管理员会直接报错误码。'),
+                  ),
+        ),
+
+        h(Sec, { n: '05', title: '踢人' },
           !info || !info.invited
             ? h('div', null,
                 h('div', { className: 'roost-empty' }, '踢人需要「群管内邀」白名单，现在没开。'),
@@ -17608,7 +17648,7 @@ window.__ModuleLoader__.load({
               ),
         ),
 
-        h(Sec, { n: '05', title: '入群申请', right: h('button', { type: 'button', className: 'roost-btn', onClick: () => load(pick) }, '刷新') },
+        h(Sec, { n: '06', title: '入群申请', right: h('button', { type: 'button', className: 'roost-btn', onClick: () => load(pick) }, '刷新') },
           reqs === null
             ? h('div', { className: 'roost-empty' }, info && info.canManage ? '读着…' : '机器人不是管理员时没有审批入口')
             : !reqs.length
@@ -17706,7 +17746,7 @@ window.__ModuleLoader__.load({
           ),
         ),
 
-        h(Sec, { n: '06', title: '操作记录', right: h('button', { type: 'button', className: 'roost-btn', onClick: () => load(pick) }, '刷新') },
+        h(Sec, { n: '07', title: '操作记录', right: h('button', { type: 'button', className: 'roost-btn', onClick: () => load(pick) }, '刷新') },
           !auditRows
             ? h('div', { className: 'roost-empty' }, '读着…')
             : !auditRows.ok

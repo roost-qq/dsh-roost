@@ -15936,6 +15936,27 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         }));
       }),
 
+      /**
+       * 最近消息：撤回要先「看得见消息 ID」。
+       *
+       * 面板不自己存消息，直接从账本读——账本里 `msg_id` 就是官方下发的消息 ID。
+       * 老库没有这一列时 `recent()` 整组不带 `msgId`，这里如实带 `withMsgId:false`
+       * 回去，让面板说「这条撤回不了」，而不是给一个点了没反应的按钮。
+       */
+      route('/group/recent', async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost');
+        const gid = url.searchParams.get('groupId') || '';
+        if (!gid) return send(res, 200, { ok: false, message: '要指定群' });
+        const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20));
+        /** 账本给的是正序（老的在前），面板要从新往旧看 */
+        const items = ledgerRead.recent({ chatId: gid, limit }).reverse();
+        return send(res, 200, {
+          ok: true,
+          items,
+          withMsgId: items.length ? Object.prototype.hasOwnProperty.call(items[0], 'msgId') : false,
+        });
+      }),
+
       route('/group/retract', async (req, res) => {
         if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
         const body = await readBody(req);

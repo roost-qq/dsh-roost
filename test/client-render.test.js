@@ -4566,14 +4566,14 @@ test('密钥路径在面板上都有中文名（后端回的是 tts.apiKey 这�
   }
 })
 
-test('群管页：六块齐全，写入都带确认，成员来源要说清', () => {
+test('群管页：七块齐全，写入都带确认，成员来源要说清', () => {
   const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const start = src.indexOf('function GroupAdminTab(')
   const body = src.slice(start, src.indexOf('function ChatsTab(', start))
 
-  /* 六块按「先看后动」排：状态 → 成员 → 禁言 → 踢人 → 审批 → 记录 */
+  /* 七块按「先看后动」排：状态 → 成员 → 禁言 → 最近消息 → 踢人 → 审批 → 记录 */
   for (const [n, title] of [['01', '这个群现在什么状态'], ['02', '成员'], ['03', '禁言 / 解禁'],
-    ['04', '踢人'], ['05', '入群申请'], ['06', '操作记录']]) {
+    ['04', '最近消息（撤回）'], ['05', '踢人'], ['06', '入群申请'], ['07', '操作记录']]) {
     assert.ok(body.includes(`n: '${n}', title: '${title}'`), `群管页缺第 ${n} 块「${title}」`)
   }
 
@@ -4594,6 +4594,11 @@ test('群管页：六块齐全，写入都带确认，成员来源要说清', ()
 
   /* 操作记录按前缀取，不枚举动作名 */
   assert.ok(body.includes("/group/audit?groupId="), '缺操作记录入口')
+
+  /* 撤回要选具体一条消息：消息 ID 来自账本，拿不到就不给按钮 */
+  assert.ok(body.includes('/group/recent?groupId='), '撤回要有最近消息入口')
+  assert.ok(body.includes("'/group/retract'"), '缺撤回入口')
+  assert.ok(body.includes('账本没记消息 ID'), '缺列时要如实说撤回不了，别给点了没反应的按钮')
 
   /* 换群必须清掉上一群的勾选，否则会把 A 群的人名带到 B 群执行 */
   assert.ok(body.includes('setSel([])'), '换群要清空选中')
