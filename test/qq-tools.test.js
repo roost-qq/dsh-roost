@@ -224,8 +224,8 @@ test('工具：都有 parameters 和 execute', () => {
  */
 test('工具：全量参数表里绝不出现 required:false（否则整组注册失败）', () => {
   const defs = makeAll();
-  /** 18 = qq-tools 14 + group-tools 4；少一个说明新工具的回调没接上，护栏会漏扫 */
-  assert.equal(defs.length, 18, '全量 fixture 应覆盖 18 个工具，新增能力要同步接上回调');
+  /** 22 = qq-tools 14 + group-tools 8；少一个说明新工具的回调没接上，护栏会漏扫 */
+  assert.equal(defs.length, 22, '全量 fixture 应覆盖 22 个工具，新增能力要同步接上回调');
   assert.ok(
     defs.some((d) => d.name === 'autotelic_propose_say'),
     'issue #81 出事的工具必须在护栏范围内',

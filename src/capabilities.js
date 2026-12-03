@@ -190,11 +190,18 @@ export function defaultStore() {
     /**
      * 危险级：关掉就是整层收走，不是逐次提示。
      *
-     * 群管两件（`qq_mute` / `qq_join_request`）和发文件同级——它们都会对**别人**
-     * 产生后果，且模型是自己在群里决定用，没有一个"主人按下确认"的时刻。
-     * `qq_group_info` 不在里面：只读，谁问都不改变什么。
+     * 群管四件（`qq_mute` / `qq_join_request` / `qq_retract_other` / `qq_ban_all`）
+     * 和发文件同级——它们都会对**别人**产生后果，且模型是自己在群里决定用，
+     * 没有一个"主人按下确认"的时刻。其中 `qq_ban_all` 影响面最大（全群），
+     * `qq_retract_other` 不可恢复（撤了就没了）。
+     * `qq_group_info` / `qq_group_members` / `qq_mute_status` 不在里面：
+     * 只读，谁问都不改变什么。
      */
-    danger: ['edit', 'write', 'pwsh', 'ops_bash', 'qq_send_file', 'qq_mute', 'qq_join_request', 'mcp__*__*_exec', 'mcp__*__*_edit'],
+    danger: [
+      'edit', 'write', 'pwsh', 'ops_bash', 'qq_send_file',
+      'qq_mute', 'qq_join_request', 'qq_retract_other', 'qq_ban_all',
+      'mcp__*__*_exec', 'mcp__*__*_edit',
+    ],
     /** 上次看到的 pool，用来算「新增 / 失效」 */
     seen: { tools: {}, skills: {}, lastScan: 0 },
     /**
