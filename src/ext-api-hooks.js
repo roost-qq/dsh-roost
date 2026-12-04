@@ -21,11 +21,15 @@
  *     `postReply` 收的是 `payload.reply.url` 的 HTTP 地址，外部可控就是 SSRF 面。
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { extname, join, resolve, sep } from 'node:path';
+import {
+  existsSync, realpathSync, statSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync,
+  openSync, readSync, closeSync,
+} from 'node:fs';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { shouldFire } from './speakup.js';
 import { chatOf, normalizeKind } from './inbound.js';
+import { EXT_ID_RE } from './ext-registry.js';
 import { tuwenProblem } from './tuwen.js';
 import {
   classifyRoostCall, resolveExtTarget, narrowMsgSend,
@@ -59,6 +63,30 @@ const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const DENY_EXT = new Set([
   '.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.pif', '.vbs', '.vbe',
   '.js', '.jse', '.wsf', '.wsh', '.ps1', '.psm1', '.jar', '.dll', '.sh', '.app',
+]);
+
+/**
+ * 扩展数据目录（`extension-data/<id>/`）的三个数。
+ *
+ * 和上面「发文件」那套**故意不同**，别合并：
+ *   · 发文件是往用户群里投递，宁可严（20MB、黑名单）；
+ *   · 存数据是自己那一格，要够用（配置、索引元信息、小文档）。
+ * 所以这里用**白名单**而不是黑名单：数据目录里根本不该出现可执行文件，
+ * 而 `.sqlite` / `.bin` 这类黑名单想不全的东西又必须放行。
+ *
+ * **512KB 不是随手定的**：`/v1` 的 HTTP 层有 `MAX_BODY_BYTES = 1MB` 的硬限制
+ * （`api-v1.js`），base64 还会膨胀 4/3。写成 8MB 是自欺欺人——2026-12-04 对抗
+ * 测试实测：text 到 1MB 就 413，base64 1.2MB 直接 ECONNRESET。
+ * 真要传大文件，扩展已经拿到绝对路径（`ext.data.path`），自己 `fs` 写就行，
+ * 那条路不受这个限制。
+ */
+const DATA_MAX_BYTES = 512 * 1024;
+/** 一次读回多少：和写上限对齐，写进去的一定能完整读回来 */
+const DATA_READ_MAX = 512 * 1024;
+const DATA_ALLOW_EXT = new Set([
+  '.json', '.jsonl', '.md', '.txt', '.log', '.csv', '.tsv',
+  '.html', '.htm', '.yaml', '.yml',
+  '.sqlite', '.sqlite3', '.db', '.bin', '.vec', '.npy',
 ]);
 
 const str = (v, max = MAX_TEXT) => String(v ?? '').slice(0, max);
@@ -185,6 +213,111 @@ export function createExtApiHooks({
       return { ok: false, reason: `不许发可执行文件（${extname(real)}）` };
     }
     return { ok: true, file: real, bytes: st.size };
+  };
+
+  /** 解真实路径；解不开（不存在 / 没权限）返回空串，由调用方决定怎么办 */
+  const realpathOr = (p) => {
+    try { return realpathSync(p); } catch { return ''; }
+  };
+
+  /**
+   * 扩展**自己那一格**数据目录：`<dataDir>/extension-data/<id>/`。
+   *
+   * 和上面 `checkExtFile` 用的 `<dataDir>/extensions/<id>/` 是两个地方，别混：
+   *   · `extensions/<id>/` 是**安装目录**，市场更新时整目录 rename 替换；
+   *   · `extension-data/<id>/` 是**用户数据**，更新不动它，备份会带上它
+   *     （`backup.js` 的 SKIP 里没有 `extension-data`）。
+   * 往里写用户文档的扩展必须用后者。
+   */
+  const extDataRootOf = (extId, { create = true } = {}) => {
+    const base = String(dataDirOf() || '').trim();
+    if (!base) return { ok: false, reason: '宿主数据目录不可用', internal: true };
+    /**
+     * **extId 也要校验**：它会被拼进路径。正常路径上 `store.verify()` 读到的记录
+     * 已经由 `EXT_ID_RE` 把关过，但这里是拼路径的最后一站，不该假设上游永远正确
+     * —— 2026-12-04 第二轮对抗测试实测：把令牌记录里的 extId 改成 `..\..\evil`，
+     * 文件就写到 dataDir 外面去了。
+     */
+    if (!EXT_ID_RE.test(String(extId ?? ''))) {
+      return { ok: false, reason: `扩展 id 不合法：${extId || '(空)'}` };
+    }
+    const dir = join(base, 'extension-data', extId);
+    /** 提前建出来：下面的真实路径校验要拿它的 realpath，不存在就无从判断 */
+    if (create) { try { mkdirSync(dir, { recursive: true }); } catch { /* 建不了留给后面报错 */ } }
+    return { ok: true, dir };
+  };
+
+  /**
+   * 把扩展传的相对路径收窄到它自己那一格。
+   *
+   * **这是本模块唯一的安全边界**，2026-12-04 对抗测试打穿过两轮，写法别简化：
+   *
+   * 1. **入口拒绝对路径**。`relative()` 在「两个不同 root」之间返回的是
+   *    **绝对路径**，而 Windows 上 `\\?\C:\x` 和 UNC `\\server\share\x` 算出来
+   *    既不以 `..` 开头也不带盘符 —— 只靠出口判断会漏。实测：
+   *    `{"path":"\\\\?\\C:\\Windows\\win.ini"}` 读到了任意文件，
+   *    `{"path":"\\\\?\\C:\\…\\data\\api-clients.json"}` 更是能改令牌表自提权。
+   * 2. **出口用 `isAbsolute` 兜**（不是正则）：它认盘符、UNC、`\\?\` 三种。
+   *3. **再核一次真实路径**。目录 junction（`mklink /J`）不需要管理员权限，
+   *    指向外面之后 `relative` 依然算得进来 —— 实测能读写外部文件。
+   *
+   * @param {boolean} [forWrite] 写的时候目标文件可能还不存在，只能核最近的
+   *   存在的父目录；读的时候直接核文件本身。
+   */
+  const resolveDataPath = (extId, rel, { forWrite = false } = {}) => {
+    const r = extDataRootOf(extId);
+    if (!r.ok) return r;
+    const raw = String(rel ?? '').trim();
+    if (!raw) return { ok: false, reason: '缺 path（相对数据目录的路径）' };
+    if (raw.includes('\0')) return { ok: false, reason: 'path 里有非法字符' };
+
+    /** ① 入口拒绝一切绝对形式：`/x`、`\x`、`\\?\…`、`C:x`、`~` */
+    if (raw.startsWith('/') || raw.startsWith('\\') || raw.startsWith('~') || /^[a-zA-Z]:/.test(raw)) {
+      return { ok: false, reason: '只能传相对数据目录的路径' };
+    }
+
+    const abs = resolve(r.dir, raw);
+    const back = relative(r.dir, abs);
+    /** ② 出口：`..` 用全等而不是 startsWith —— 否则 `.hidden.json` 这种合法名字被误伤 */
+    if (!back || back === '..' || back.startsWith(`..${sep}`) || isAbsolute(back)) {
+      return { ok: false, reason: '只能读写自己数据目录里的文件' };
+    }
+
+    /**
+     * ③ 真实路径：解掉 junction / 符号链接之后必须仍在**锚点**下。
+     *
+     * 锚点必须是 `realpath(<dataDir>/extension-data) + extId`，**不能**用
+     * `realpath(r.dir)` 自己跟自己比 —— 那样在「extId 目录本身被换成 junction」
+     * 时，把「外部」定义成了「内部」，检查恒真。2026-12-04 第二轮对抗测试实测：
+     * 把 `extension-data/kb` 换成指向外部的 junction 后，读写全部 200，
+     * 外部文件被覆盖成 "PWNED"。
+     */
+    const rootReal = realpathOr(r.dir);
+    if (!rootReal) return { ok: false, reason: '数据目录不可用', internal: true };
+    const anchor = realpathOr(join(String(dataDirOf() || '').trim(), 'extension-data'));
+    if (anchor) {
+      const expect = join(anchor, String(extId));
+      if (rootReal.toLowerCase() !== expect.toLowerCase()) {
+        return { ok: false, reason: '数据目录指向了别处，拒绝读写' };
+      }
+    }
+
+    let probe = forWrite ? dirname(abs) : abs;
+    let real = realpathOr(probe);
+    /** 目标（或它的父目录）还不存在是正常的：一路退到最近的存在的祖先 */
+    while (!real && probe !== dirname(probe)) {
+      probe = dirname(probe);
+      real = realpathOr(probe);
+    }
+    if (real) {
+      const lowRoot = rootReal.toLowerCase();
+      const lowReal = real.toLowerCase();
+      if (lowReal !== lowRoot && !lowReal.startsWith(lowRoot.endsWith(sep) ? lowRoot : lowRoot + sep)) {
+        return { ok: false, reason: '只能读写自己数据目录里的文件（检测到目录指向外部）' };
+      }
+    }
+
+    return { ok: true, dir: r.dir, abs, rel: back.split(sep).join('/') };
   };
 
   const memory = () => {
@@ -827,6 +960,152 @@ export function createExtApiHooks({
       if (!waitMs) return { status: 200, body: first };
       await q.wait(extId, waitMs);
       return { status: 200, body: q.take(extId) };
+    },
+
+    /**
+     * 只读：拿到自己那一格数据目录的绝对路径 + 共享依赖目录。
+     *
+     * 首次调用会建目录——扩展取路径就是为了往里写，第一次不存在很正常，
+     * 让它自己 `mkdir` 反而多一步且容易漏。
+     */
+    async 'ext.data.path'({ client }) {
+      const extId = String(client?.extId ?? '').trim();
+      if (!extId) return bad('这个令牌没有绑定扩展，拿不到数据目录', 403, 'forbidden');
+      const r = extDataRootOf(extId);
+      if (!r.ok) return bad(r.reason, 500, 'internal');
+      try { mkdirSync(r.dir, { recursive: true }); }
+      catch (e) { return bad(`建不了数据目录：${e?.message ?? e}`, 500, 'internal'); }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          id: extId,
+          dir: r.dir,
+          /** 共享依赖目录：原生二进制（vec0.dll 之类）从这里 loadExtension */
+          depsDir: join(String(dataDirOf() || '').trim(), 'deps'),
+          note: '这是你自己那一格：市场更新扩展不会动它，备份会带上它',
+        },
+      };
+    },
+
+    /**
+     * 只读：读自己目录里的一个文件。
+     *
+     * 返回 `text` 而不是字节：调这个端点的场景（读配置、读索引元信息）都是文本；
+     * 真要读二进制，扩展已经拿到了绝对路径，自己 `fs` 更直接。
+     * 超过 512KB 截断并标 `truncated`——不截的话扩展一次拉回 8MB 塞进模型上下文。
+     */
+    async 'ext.data.read'({ body, client }) {
+      const extId = String(client?.extId ?? '').trim();
+      if (!extId) return bad('这个令牌没有绑定扩展，读不到数据目录', 403, 'forbidden');
+      const p = resolveDataPath(extId, body?.path);
+      if (!p.ok) return bad(p.reason, p.internal ? 500 : 400, p.internal ? 'internal' : 'bad_request');
+      if (!existsSync(p.abs)) return bad(`文件不存在：${p.rel}`, 404, 'not_found');
+
+      let st;
+      try { st = statSync(p.abs); } catch (e) { return bad(`读不到文件信息：${e?.message ?? e}`, 500, 'internal'); }
+      if (!st.isFile()) return bad('只能读文件，不能读目录');
+
+      /**
+       * 只读前 512KB：以前是 `readFileSync` 整份读回来再截断，
+       * 一个 8MB 的文件会整份进内存——读接口不该有这种放大。
+       *
+       * `bytes` 报的是**这次真读到多少**，不是 `stat` 时的大小：扩展自己就在写
+       * 这个目录，读的瞬间文件可能被截短/重写，拿旧 stat 当结论会出现
+       * 「bytes=307200 但 text 只有 100 字节、truncated=false」这种自相矛盾
+       * （2026-12-04 第二轮对抗测试实测 784 次读里 125 次不一致）。
+       */
+      let text = '';
+      let truncated = false;
+      let readBytes = 0;
+      try {
+        const fd = openSync(p.abs, 'r');
+        try {
+          const want = Math.min(st.size, DATA_READ_MAX);
+          const buf = Buffer.allocUnsafe(Math.max(want, 1));
+          readBytes = readSync(fd, buf, 0, want, 0);
+          text = buf.subarray(0, readBytes).toString('utf8');
+          truncated = st.size > readBytes || readBytes >= DATA_READ_MAX;
+        } finally { closeSync(fd); }
+      } catch (e) {
+        return bad(`读取失败：${e?.message ?? e}`, 500, 'internal');
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          path: p.rel,
+          bytes: readBytes,
+          sizeAtStat: st.size,
+          truncated,
+          text,
+        },
+      };
+    },
+
+    /**
+     * 写：写自己目录里的一个文件（白名单后缀、≤512KB、tmp→rename 原子替换）。
+     *
+     * `text` 与 `base64` 二选一：文本用前者，sqlite / 向量表用后者。
+     * 原子替换不是洁癖——写到一半崩了会留下半个 JSON，下次读就是解析失败，
+     * 而扩展通常只在启动时读一次，表现成「数据莫名其妙没了」。
+     */
+    async 'ext.data.write'({ body, client }) {
+      const extId = String(client?.extId ?? '').trim();
+      if (!extId) return bad('这个令牌没有绑定扩展，写不了数据目录', 403, 'forbidden');
+      const p = resolveDataPath(extId, body?.path, { forWrite: true });
+      if (!p.ok) return bad(p.reason, p.internal ? 500 : 400, p.internal ? 'internal' : 'bad_request');
+
+      const ext = extname(p.abs).toLowerCase();
+      if (!DATA_ALLOW_EXT.has(ext)) {
+        return bad(`不许写 ${ext || '无后缀'} 文件（只允许数据类后缀：json/md/txt/sqlite 等）`);
+      }
+
+      let buf;
+      if (typeof body?.text === 'string') {
+        buf = Buffer.from(body.text, 'utf8');
+      } else if (typeof body?.base64 === 'string') {
+        /**
+         * 同时接受标准 base64 与 base64url：Node 生态里 token / 哈希普遍用
+         * base64url（`-` `_`、可能没有 `=` 填充），只认标准形式会把
+         * `Buffer.toString('base64url')` 的输出全拒掉。
+         * 但**不能像 `Buffer.from(s,'base64')` 那样静默丢非法字符**——
+         * `"!!!abc!!!"` 能解出 3 个字节并写成功，扩展拿到垃圾文件却以为存好了。
+         */
+        const b64 = body.base64.replace(/\s+/g, '');
+        if (!/^[A-Za-z0-9+/\-_]*={0,2}$/.test(b64) || b64.length % 4 === 1) {
+          return bad('base64 格式不合法（只允许 A-Za-z0-9+/ 或 base64url 的 -_，可带 = 填充）');
+        }
+        buf = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+      } else {
+        return bad('缺 text 或 base64（二选一）');
+      }
+      if (buf.length > DATA_MAX_BYTES) {
+        /** 报实际字节数：`Math.round(x/1024)` 会把 512KB+1 舍成 512KB，提示自相矛盾 */
+        return bad(`内容太大（${buf.length} 字节，上限 ${DATA_MAX_BYTES} 字节 = ${DATA_MAX_BYTES / 1024}KB）`);
+      }
+
+      const tmp = `${p.abs}.${process.pid}.tmp`;
+      try {
+        mkdirSync(dirname(p.abs), { recursive: true });
+        writeFileSync(tmp, buf);
+        renameSync(tmp, p.abs);
+      } catch (e) {
+        /** 清掉半成品：留着的 .tmp 会被下次写入覆盖，但目录里多一个垃圾 */
+        try { rmSync(tmp, { force: true }); } catch { /* 清不掉就算了 */ }
+        /**
+         * 文件名过长 / NTFS 备用数据流这类是**参数问题**（400），不是宿主故障。
+         * 报 500 会让扩展以为宿主坏了、不敢重试正确写法。
+         */
+        const code = String(e?.code ?? '');
+        const isParam = code === 'EINVAL' || code === 'ENAMETOOLONG' || code === 'ENOENT' || code === 'EEXIST';
+        return bad(
+          `写入失败：${e?.message ?? e}`,
+          isParam ? 400 : 500,
+          isParam ? 'bad_request' : 'internal',
+        );
+      }
+      return { status: 200, body: { ok: true, path: p.rel, bytes: buf.length } };
     },
 
     async 'proactive.submit'({ body, client }) {

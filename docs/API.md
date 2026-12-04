@@ -103,6 +103,7 @@
 - `say:write`（**敏感**：面板发放要二次确认）
 - `state:read`
 - `context:read`
+- `state:write`（**敏感**：面板发放要二次确认）
 - `memory:read`
 - `memory:write`
 - `proactive:write`（**敏感**：面板发放要二次确认）
@@ -136,6 +137,9 @@
 | POST | `/v1/config` | `config:write` | ✅ 可用 | 局部修改程序配置，`{ "patch": { … } }`；**只能合并不能整份替换**，端口 / 面板密钥 / 外接凭证 / 权限策略 / 安全开关 / 扩展总闸 / 升级源 / 人格与模型不开放。响应 `changed` 是真实生效的路径，空数组说明键名没对上 |
 | GET | `/v1/context` | `context:read` | ✅ 可用 | 读当前会话的上下文摘要（条数、窗口占用） |
 | GET | `/v1/ext-ui/actions` | `state:read` | ✅ 可用 | 取走面板上点过的按钮动作（读即消费，只返回本扩展的） |
+| GET | `/v1/ext.data.path` | `state:read` | ✅ 可用 | 拿到**你自己**的数据目录绝对路径（`<dataDir>/extension-data/<id>/`，首次调用会建出来）和共享依赖目录 `depsDir`。市场更新扩展不会动这个目录，备份会带上它 |
+| POST | `/v1/ext.data.read` | `state:read` | ✅ 可用 | 读自己数据目录里的一个文件（`{ path }`，相对路径）；超过 512KB 截断并标 `truncated` |
+| POST | `/v1/ext.data.write` | `state:write` | ✅ 可用 | 写自己数据目录里的一个文件（`{ path, text }` 或 `{ path, base64 }`）；后缀限数据类（json/md/txt/sqlite 等）、单文件 ≤512KB（受 `/v1` 的 1MB 请求体上限约束，大文件请用 `ext.data.path` 拿到的路径自己写）、原子替换 |
 | GET | `/v1/group/info` | `state:read` | ✅ 可用 | 群基本信息（人数、管理员、机器人权限）：`?groupId=` |
 | POST | `/v1/group/kick` | `group:write` | ✅ 可用 | 移出群成员：`{ groupId, targets:[openid], addToBlacklist?, confirm:true }`；主人自己在本地就被挡住 |
 | POST | `/v1/group/mute` | `group:write` | ✅ 可用 | 禁言：`{ groupId, targets:[openid], seconds, confirm:true }`；`seconds:0` 是解除 |
@@ -181,7 +185,7 @@
 
 - 请求体带 `requestId`（或头 `x-request-id`）→ **24 小时**内重复投递不重复执行（内存 LRU 500 条），直接回首次结果；
 - 每客户端 **120 次/60 秒**滑动窗口，超了回 `429` + `retry-after`；
-- 请求体上限 **1 MB**，超过回 `413`；
+- 请求体上限 **2 MB**，超过回 `413`；
 - 幂等短路在限频之前：重复投递不再消耗配额。
 
 ## 7. 扩展记忆

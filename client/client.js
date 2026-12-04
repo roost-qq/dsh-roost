@@ -12641,11 +12641,14 @@ window.__ModuleLoader__.load({
     /** /v1 的 scope 名同样是英文，给一句中文；不认识的留空 */
     const SCOPE_LABEL = {
       'message:write': '发消息', 'say:write': '代她发言',
-      'state:read': '读状态', 'context:read': '读上下文',
+      'state:read': '读状态', 'state:write': '存自己的数据', 'context:read': '读上下文',
       'memory:read': '读记忆', 'memory:write': '写记忆',
       'proactive:write': '主动发言', 'session:write': '写会话',
       'prompt:write': '写提示词', 'agent:write': '开独立会话',
       'config:write': '改配置', 'group:write': '管群', 'core:write': '接管内置功能',
+      'rule:write': '加长期规则', 'groups:read': '读群清单',
+      'model:write': '改模型与配额', 'host:maintenance': '动程序本体',
+      'memory:purge': '彻底删记忆', 'ext:manage': '管其它扩展',
     }
     const scopeNote = (s) => (SCOPE_LABEL[s] ? `（${SCOPE_LABEL[s]}）` : '')
     const scopesText = (arr) => (arr || []).map((s) => s + scopeNote(s)).join('、')

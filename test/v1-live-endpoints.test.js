@@ -52,6 +52,11 @@ test('全部端点：已实现的不是 501，未实现/不开放的才是 501',
 
   // 全套假依赖：这条测试验的是「接线 + 鉴权 + 状态码」，不是宿主内部逻辑。
   const hooks = createExtApiHooks({
+    /**
+     * `ext.data.*` 三条要一个真目录，否则 `ext.data.path` 会回 500
+     * （「宿主数据目录不可用」）—— 那不算 501，但也不是「真的能用」。
+     */
+    dataDirOf: () => dir,
     cfgOf: () => ({ speakUp: { enabled: false, chatId: 'u1' } }),
     /** `prompt.context` 要一个真 store，否则探针会拿到 501（那是「没接线」的信号） */
     promptContextsOf: () => createExtPromptContexts({ log: () => {} }),
@@ -198,4 +203,85 @@ test('全部端点：已实现的不是 501，未实现/不开放的才是 501',
    */
   const implemented = Object.keys(V1_ROUTES).filter((k) => isRouteImplemented(k)).length;
   assert.equal(not501.length, implemented, `非 501 的端点数应等于已实现数 ${implemented}，实际 ${not501.length}`);
+});
+
+/**
+ * 数据目录三端点的**全链路**：拿路径 → 写 → 读 → 越界拒 → 缺 scope 拒。
+ *
+ * 为什么单开一条：上面那条只验「不是 501」，验不了「拿到的路径真能写、
+ * 写进去真能读回来、越界真的被拒、缺 scope 真的 403」。而这三条端点的
+ * 全部价值就在这几步 —— 单测直调 hook 绕过了 HTTP 层，探不到
+ * 请求体上限、鉴权、错误码这些只有真链路才有的东西。
+ */
+test('ext.data.* 全链路：拿路径 → 写 → 读 → 越界拒 → 缺 scope 拒', async (t) => {
+  const dir = tmpHome();
+  t.after(() => {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* 忽略 */ }
+  });
+
+  const store = createClientStore({ dir });
+  const token = 'ext-data-live-token-1234567890';
+  store.add({
+    /** 记录形状和 `extSecrets.issue()` 生成的一致：id 带 `ext:` 前缀，extId 是裸 id */
+    id: 'ext:kb', extId: 'kb', name: '知识库',
+    hash: createHash('sha256').update(token).digest('hex'),
+    scopes: ['state:read', 'state:write'], enabled: true,
+  });
+
+  const hooks = createExtApiHooks({ dataDirOf: () => dir, log: () => {} });
+  const api = createApiV1({ dir, clientStore: store, auditFn: () => {}, hooks });
+
+  const port = 36000 + Math.floor(Math.random() * 2000);
+  const inst = createInboundServer({
+    port, ports: [port, port + 1, port + 2], token: '',
+    onInbound: () => {}, onV1: (req, res, url, h) => api.handle(req, res, url, h), log: () => {},
+  });
+  t.after(() => { try { inst.server.close(); } catch { /* 已关 */ } });
+  await new Promise((r) => { if (inst.server.listening) return r(); inst.server.once('listening', r); });
+  const at = inst.actualPort();
+
+  const call = async (tk, method, path, body) => {
+    const res = await fetch(`http://127.0.0.1:${at}${path}`, {
+      method,
+      headers: method === 'POST'
+        ? { authorization: `Bearer ${tk}`, 'content-type': 'application/json' }
+        : { authorization: `Bearer ${tk}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+
+  // ① 拿路径
+  const p = await call(token, 'GET', '/v1/ext.data.path');
+  assert.equal(p.status, 200, `拿路径失败：${p.status} ${p.body?.message ?? ''}`);
+  assert.equal(p.body.dir, join(dir, 'extension-data', 'kb'));
+  assert.equal(p.body.depsDir, join(dir, 'deps'), 'depsDir 要一起给：原生二进制靠它 loadExtension');
+
+  // ② 写 → 读
+  const w = await call(token, 'POST', '/v1/ext.data.write', { path: 'docs/a.md', text: '# 退款流程' });
+  assert.equal(w.status, 200, `写失败：${w.status} ${w.body?.message ?? ''}`);
+  const r = await call(token, 'POST', '/v1/ext.data.read', { path: 'docs/a.md' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.text, '# 退款流程');
+
+  // ③ 越界拒（走真实 HTTP，不是直调 hook）
+  for (const bad of ['../../x.json', '\\\\?\\C://Windows//win.ini', '//server/share/x.json']) {
+    const rr = await call(token, 'POST', '/v1/ext.data.read', { path: bad });
+    assert.equal(rr.status, 400, `${bad} 应被拒，实际 ${rr.status}`);
+    assert.equal(rr.body.text, undefined, `${bad} 不能带出内容`);
+  }
+
+  // ④ 只声明 state:read 的令牌写不了
+  const token2 = 'ext-data-readonly-token-123456';
+  store.add({
+    id: 'ext:ro', extId: 'ro', name: '只读',
+    hash: createHash('sha256').update(token2).digest('hex'),
+    scopes: ['state:read'], enabled: true,
+  });
+  const ro = await call(token2, 'POST', '/v1/ext.data.write', { path: 'x.json', text: '{}' });
+  assert.equal(ro.status, 403, `缺 state:write 应 403，实际 ${ro.status}`);
+
+  // ⑤ 跨扩展隔离：只读令牌读别人目录里的东西
+  const cross = await call(token2, 'POST', '/v1/ext.data.read', { path: '../kb/docs/a.md' });
+  assert.equal(cross.status, 400, '不能读别的扩展那一格');
 });
