@@ -30,6 +30,36 @@ const makeAdmin = (over = {}) => {
         calls.push(['join', a]);
         return over.join ?? { ok: true, requests: [{ member_openid: 'u1', join_request_id: 'r1' }] };
       },
+      async members(a) {
+        calls.push(['members', a]);
+        return over.members ?? {
+          ok: true,
+          from: 'official',
+          members: [
+            { openid: 'u1', name: '唐三' },
+            { openid: 'u2', name: '小舞' },
+            { openid: 'u3', name: '张三' },
+          ],
+          nextIndex: 0,
+        };
+      },
+      async muteStatus(gid) {
+        calls.push(['muteStatus', gid]);
+        return over.muteStatus ?? {
+          ok: true,
+          supported: true,
+          globalRule: { mode: 'none', scheduleRules: [], recurringRules: [] },
+          members: [],
+        };
+      },
+      async retract(a) {
+        calls.push(['retract', a]);
+        return over.retract ?? { ok: true, msgId: a.msgId };
+      },
+      async banAll(a) {
+        calls.push(['banAll', a]);
+        return over.banAll ?? { ok: true, mode: a.mode, before: 'none', after: a.mode, verified: true };
+      },
     },
   };
 };
@@ -43,8 +73,12 @@ const defs = (ctx) => buildGroupToolDefs({
 });
 const tool = (ctx, name) => defs(ctx).find((d) => d.name === name);
 
-const owner = { bucket: 'owner', chatId: 'g1', kind: 'group' };
-const member = { bucket: 'member', chatId: 'g1', kind: 'group' };
+/**
+ * `senderId` 不能省：主人判定要 `bucket === 'owner'` **且**这一轮有真实发送者。
+ * 主动搭话轮被宿主塞了 `bucket:'owner'` 却没有发送者，只看 bucket 会放行。
+ */
+const owner = { bucket: 'owner', senderId: 'U_OWNER', chatId: 'g1', kind: 'group' };
+const member = { bucket: 'member', senderId: 'U_MEMBER', chatId: 'g1', kind: 'group' };
 
 /** 账本夹具：recent 是正序（老在前），和 ledger-read.js 一致 */
 const makeLedger = (rows = []) => ({
@@ -52,15 +86,19 @@ const makeLedger = (rows = []) => ({
   recent: ({ limit }) => rows.slice(-limit),
 });
 const groupSession = (id) => ({ chatId: id, kind: 'group', title: 'QQ · 斗罗内测' });
-const ownerPrivate = { bucket: 'owner', chatId: 'U_OWNER', kind: 'c2c' };
+const ownerPrivate = { bucket: 'owner', senderId: 'U_OWNER', chatId: 'U_OWNER', kind: 'c2c' };
 
-test('只给四个工具，且**没有踢人**（不可逆，只留面板）', () => {
+test('工具清单：原有四个都在，新增四个只读/应急，**仍然没有踢人**', () => {
   const { admin } = makeAdmin();
-  const names = buildGroupToolDefs({ groupOf: () => admin, callerOf: () => owner }).map((d) => d.name);
-  assert.deepEqual(names.sort(), ['qq_group_brief', 'qq_group_info', 'qq_join_request', 'qq_mute']);
+  const names = buildGroupToolDefs({ groupOf: () => admin, callerOf: () => owner }).map((d) => d.name).sort();
+  assert.deepEqual(names, [
+    'qq_ban_all', 'qq_group_brief', 'qq_group_info', 'qq_group_members',
+    'qq_join_request', 'qq_mute', 'qq_mute_status', 'qq_retract_other',
+  ]);
   assert.ok(!names.includes('qq_kick'), '踢人不能出现在模型手里');
-  assert.ok(names.includes('qq_group_info') && names.includes('qq_mute') && names.includes('qq_join_request'),
-    '2.2b 只增不减：原三个工具一个都不能丢');
+  for (const n of ['qq_group_info', 'qq_mute', 'qq_join_request', 'qq_group_brief']) {
+    assert.ok(names.includes(n), `原有工具不能丢：${n}`);
+  }
 });
 
 test('qq_group_info：没连上框架时说清原因，不抛错', async () => {
@@ -223,4 +261,148 @@ test('qq_group_brief：账本空时给出空态提示，不抛错', async () => 
   assert.equal(r.count, 0);
   assert.deepEqual(r.people, []);
   assert.match(r.hint, /没有记录/);
+});
+
+/* ---------------- 权限判定与目标解析 ---------------- */
+
+test('主人判定：没有真实发送者的轮次一律不是主人（bucket 被塞 owner 也挡）', async () => {
+  const ctx = makeAdmin();
+  const t = tool({ admin: ctx.admin, caller: { bucket: 'owner', chatId: 'g1', kind: 'group' } }, 'qq_mute');
+  const r = await t.execute({ memberOpenids: 'u1', seconds: 60 });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /只有主人/);
+  assert.equal(ctx.calls.length, 0, '这道门要在调后端之前就拦下');
+});
+
+test('qq_mute：给昵称也能落到人（昵称 → openid 在服务端解析）', async () => {
+  const ctx = makeAdmin();
+  const t = tool({ admin: ctx.admin, caller: owner }, 'qq_mute');
+  const r = await t.execute({ who: '张三', seconds: 600 });
+  assert.equal(r.ok, true);
+  assert.deepEqual(ctx.calls.find((c) => c[0] === 'mute')[1].targets, ['u3']);
+});
+
+test('qq_mute：昵称对上多人时不猜，回候选清单并指名道姓', async () => {
+  const ctx = makeAdmin({
+    members: {
+      ok: true,
+      from: 'official',
+      members: [
+        { openid: 'u1', name: '张三' },
+        { openid: 'u2', name: '张三丰' },
+      ],
+      nextIndex: 0,
+    },
+  });
+  const t = tool({ admin: ctx.admin, caller: owner }, 'qq_mute');
+  /** 用「张」：完整昵称对不上任何人，只能走包含匹配，于是两个都命中 */
+  const r = await t.execute({ who: '张', seconds: 60 });
+  assert.equal(r.ok, false);
+  assert.equal(r.ambiguous, true);
+  assert.match(r.message, /张三丰/);
+  assert.equal(ctx.calls.filter((c) => c[0] === 'mute').length, 0, '歧义时一次都不许写');
+});
+
+test('qq_mute：群里不回 openid，主人私聊里才带', async () => {
+  const ctx = makeAdmin();
+  const inGroup = await tool({ admin: ctx.admin, caller: owner }, 'qq_mute')
+    .execute({ memberOpenids: 'u1', seconds: 60 });
+  assert.equal(inGroup.targets, undefined);
+
+  const priv = { bucket: 'owner', senderId: 'U_OWNER', chatId: 'U_OWNER', kind: 'c2c' };
+  const inDm = await tool({ admin: ctx.admin, caller: priv }, 'qq_mute')
+    .execute({ memberOpenids: 'u1', seconds: 60, groupId: 'g1' });
+  assert.deepEqual(inDm.targets, ['u1']);
+});
+
+/* ---------------- 新增只读与应急工具 ---------------- */
+
+test('qq_group_members：群里只给昵称与序号，私聊才给 openid', async () => {
+  const ctx = makeAdmin();
+  const g = await tool({ admin: ctx.admin, caller: member }, 'qq_group_members').execute({});
+  assert.equal(g.ok, true);
+  assert.equal(g.members.length, 3);
+  assert.equal(g.members[0].name, '唐三');
+  assert.equal(g.members[0].openid, undefined, '群里念 openid 等于当众公开身份');
+
+  const priv = { bucket: 'owner', senderId: 'U_OWNER', chatId: 'U_OWNER', kind: 'c2c' };
+  const d = await tool({ admin: ctx.admin, caller: priv }, 'qq_group_members').execute({ groupId: 'g1' });
+  assert.equal(d.members[0].openid, 'u1');
+});
+
+test('qq_group_members：走账本兜底时要说明「只有说过话的人」', async () => {
+  const ctx = makeAdmin({
+    members: { ok: true, from: 'ledger', members: [{ openid: 'u1', name: '唐三' }], note: '官方要内邀' },
+  });
+  const r = await tool({ admin: ctx.admin, caller: member }, 'qq_group_members').execute({});
+  assert.equal(r.from, 'ledger');
+  assert.match(r.note, /只有最近说过话的人/);
+});
+
+test('qq_mute_status：给出全员禁言文案与在禁名单，群里不带 openid', async () => {
+  const ctx = makeAdmin({
+    muteStatus: {
+      ok: true,
+      supported: true,
+      globalRule: { mode: 'always', scheduleRules: [], recurringRules: [] },
+      members: [{ memberOpenid: 'u9', username: '发广告的', expireAt: '2026-12-04T10:00:00+08:00' }],
+    },
+  });
+  const r = await tool({ admin: ctx.admin, caller: member }, 'qq_mute_status').execute({});
+  assert.equal(r.ok, true);
+  assert.equal(r.globalRule.text, '全员禁言中');
+  assert.equal(r.mutedCount, 1);
+  assert.equal(r.muted[0].name, '发广告的');
+  assert.equal(r.muted[0].openid, undefined);
+});
+
+test('qq_retract_other：按「最近第几条别人的消息」定位，撤完说清撤了谁的', async () => {
+  const rows = [
+    { seq: 1, time: '10:01', who: '唐三', text: '正常聊天', self: false, msgId: 'M1' },
+    { seq: 2, time: '10:02', who: '广告号', text: '加微信', self: false, msgId: 'M2' },
+    { seq: 3, time: '10:03', who: '（我）', text: '别发广告', self: true, msgId: 'M3' },
+  ];
+  const ctx = makeAdmin();
+  const r = await tool({ admin: ctx.admin, caller: owner, ledger: makeLedger(rows) }, 'qq_retract_other')
+    .execute({ index: 1 });
+  assert.equal(r.ok, true);
+  assert.equal(r.who, '广告号', '倒数第一条别人的消息要跳过她自己发的那条');
+  assert.equal(ctx.calls.find((c) => c[0] === 'retract')[1].msgId, 'M2');
+});
+
+test('qq_retract_other：账本没有消息 ID 时直接说撤不了，不发请求', async () => {
+  const rows = [{ seq: 1, time: '10:02', who: '广告号', text: '加微信', self: false }];
+  const ctx = makeAdmin();
+  const r = await tool({ admin: ctx.admin, caller: owner, ledger: makeLedger(rows) }, 'qq_retract_other')
+    .execute({});
+  assert.equal(r.ok, false);
+  assert.match(r.message, /没有官方消息 ID/);
+  assert.equal(ctx.calls.filter((c) => c[0] === 'retract').length, 0);
+});
+
+test('qq_retract_other：非主人被拒', async () => {
+  const ctx = makeAdmin();
+  const r = await tool({ admin: ctx.admin, caller: member, ledger: makeLedger([]) }, 'qq_retract_other')
+    .execute({});
+  assert.equal(r.ok, false);
+  assert.match(r.message, /只有主人/);
+});
+
+test('qq_ban_all：把 confirm 原样交给下层；官方未开放写入时如实说去群设置', async () => {
+  const ctx = makeAdmin();
+  const ok = await tool({ admin: ctx.admin, caller: owner }, 'qq_ban_all').execute({ mode: 'always', confirm: true });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.verified, true);
+  assert.equal(ctx.calls.find((c) => c[0] === 'banAll')[1].confirm, true, 'confirm 必须传给下层，由它统一判');
+
+  /** 下层（group-admin）会拦：这里只验模型侧把这句提醒转达清楚 */
+  const blocked = makeAdmin({ banAll: { ok: false, reason: 'need_confirm', message: '要先确认' } });
+  const nc = await tool({ admin: blocked.admin, caller: owner }, 'qq_ban_all').execute({ mode: 'always' });
+  assert.equal(nc.ok, false);
+  assert.match(nc.message, /确认/);
+
+  const grey = makeAdmin({ banAll: { ok: false, reason: 'unsupported', before: 'none', after: 'none', message: 'x' } });
+  const r = await tool({ admin: grey.admin, caller: owner }, 'qq_ban_all').execute({ mode: 'always', confirm: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /QQ 群设置/);
 });

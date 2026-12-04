@@ -5,27 +5,57 @@
  * 和面板共用 `src/group-admin.js`（参数收窄、原因翻译、审计、日上限都一样），
  * 差别只在**谁在调**：面板是主人亲手点，这里是模型自己在群里说话时决定用。
  *
- * 四条克制：
- *   1. `qq_group_info` 只读，谁都能问——她得能回答「我在这个群算不算管理员」。
- *   2. `qq_mute` / `qq_join_request` **只有主人**能用，且都是可逆动作。
+ * 五条克制：
+ *   1. 只读工具（`qq_group_info` / `qq_group_members` / `qq_mute_status`）
+ *      谁都能问——她得能回答「我在这个群算不算管理员」「谁被禁了」。
+ *   2. `qq_mute` / `qq_join_request` / `qq_retract_other` **只有主人**能用，
+ *      且都是可逆动作。
  *   3. **踢人不给模型**。不可逆、错一次就是事故，面板里有人看着才做。
  *      模型真需要踢人时，让它说一句「这个得你去面板点一下」——比给它权限安全。
  *   4. `qq_group_brief`（2.2b / C5-1）**只在主人私聊里**能查，且目标只能是群。
  *      它读的是消息账本（全量入站，含没叫她的那些话），所以「主人不在群里
  *      也知道发生了什么」——正因如此，群里的回复是所有人看得见的，
  *      群里一律不给，连「主人在群里问」也不给，避免把别群的话当众说出来。
+ *   5. **openid 不在群里念**。它是跨群稳定的用户标识，念出来等于当众公开；
+ *      群里只给昵称与序号，主人私聊里才带 openid。
  *
- * 为什么不在这里做「QQ 里回确认」：那套流程是给不可逆动作准备的，
- * 现在模型手上没有不可逆动作，加一层确认只会让正常禁言变慢。
+ * 为什么不在这里做「QQ 里回确认」：那套流程是给不可逆动作准备的。
+ * 全员禁言属于「影响全群但可逆」，用的是工具参数里的 `confirm` 一句话确认；
+ * 真正不可逆的踢人则根本不给模型。
  */
+
+import { resolveTargets } from './member-resolve.js';
 
 /** 主人档：其余档位直接拒，不往下走 */
 const OWNER_ONLY = '只有主人能让你做这个。别人问起就说不方便。';
 
+/** 参数里的「多人」：逗号 / 顿号 / 分号 / 空白都算分隔 */
+const splitList = (v) =>
+  String(v ?? '')
+    .split(/[\s,，、;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
 export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, sessionOf = null, cfgOf = null }) {
   const caller = () => callerOf?.() || {};
   const admin = () => groupOf?.() || null;
-  const isOwner = () => String(caller().bucket || '') === 'owner';
+  /**
+   * 主人判定要两道：`bucket === 'owner'` **且**这一轮有真实发送者。
+   *
+   * 只看 bucket 会放行主动搭话轮——宿主给那些轮次硬塞了 `bucket:'owner'`
+   * （`host.js` 里 `profile-tool` 也因此改用 `senderId`）。群管是权限动作，
+   * 不能靠「概率上不会发生」。
+   */
+  const isOwner = () => {
+    const c = caller();
+    if (!String(c.senderId || '').trim()) return false;
+    return String(c.bucket || '') === 'owner';
+  };
+  /** 群聊里回话是所有人看得见的：默认不回 openid，只有主人私聊才带 */
+  const canShowOpenid = () => {
+    const c = caller();
+    return isOwner() && String(c.kind || '') !== 'group';
+  };
   /**
    * 目标群：只有**群聊**才拿当前会话兜底。
    * 私聊的 `chatId` 是用户的 openid，当成群号会打到完全不相干的地方，
@@ -75,32 +105,71 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
     },
   };
 
+  /**
+   * 目标解析的小工具：把「张三 / @张三 / EC58…」换成 openid。
+   *
+   * 数据先走官方成员列表（内邀）；没开就由 `group-admin` 退回账本里说过话的人。
+   * 命中多个时**不猜**，把候选交回去让模型问一句——禁错人不会报错。
+   */
+  const resolveWho = async (gid, who) => {
+    const adm = admin();
+    const list = splitList(who);
+    if (!list.length) return { ok: true, targets: [] };
+    const mem = await adm.members({ groupId: gid, limit: 30 });
+    const pool = (Array.isArray(mem?.members) ? mem.members : []).filter((m) => m?.openid);
+    const targets = [];
+    for (const one of list) {
+      const r = resolveTargets({ text: one, members: pool });
+      if (!r.ok) {
+        const names = r.candidates.map((m) => m.name).filter(Boolean);
+        return {
+          ok: false,
+          ambiguous: r.ambiguous === true,
+          message: r.ambiguous
+            ? `「${one}」对得上好几个人：${names.join('、')}。说清是哪一个。`
+            : `${r.message}。${pool.length ? `这个群里查到 ${pool.length} 个人，可以先用 qq_group_members 看一眼。` : '先查一次这个群有哪些人。'}`,
+        };
+      }
+      targets.push(r.hits[0].openid);
+    }
+    return { ok: true, targets };
+  };
+
   const mute = {
     name: 'qq_mute',
     description:
       '禁言或解禁群里的人（需要你是群管理员）。'
       + '`seconds` 是时长秒数，0 表示解禁；单个最多 30 天。'
       + '**只在主人明确要求时用**，别自己决定去禁言谁。'
-      + '禁言对象要写对方的 openid（消息里带的那串），拿不准就问一句，不要猜。',
+      + '`who` 可以填昵称、@某人，或者 openid；拿不准就先调 qq_group_members 看名单，别猜。',
     parameters: {
-      memberOpenids: { type: 'string', required: true, description: '要处理的 openid，多个用逗号分开（一次最多 20 人）' },
+      who: { type: 'string', description: '要处理的昵称 / @某人 / openid，多个用逗号分开（一次最多 20 人）' },
       seconds: { type: 'number', required: true, description: '禁言多少秒；0 = 解禁；上限 2592000（30 天）' },
       groupId: { type: 'string', description: '群 openid；不填就是当前群' },
+      memberOpenids: { type: 'string', description: '（旧参数）直接给 openid，多个用逗号分开' },
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ memberOpenids, seconds, groupId } = {}) {
+    async execute({ memberOpenids, who, seconds, groupId } = {}) {
       if (!isOwner()) return { ok: false, message: OWNER_ONLY };
       const adm = admin();
       if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
       const gid = gidOf(groupId);
       if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-      const list = String(memberOpenids || '')
-        .split(/[\s,，、;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+
+      const byId = splitList(memberOpenids);
+      const byName = splitList(who);
+      let list = [...byId];
+      if (byName.length) {
+        const r = await resolveWho(gid, byName.join(','));
+        if (!r.ok) return { ok: false, message: r.message, ambiguous: r.ambiguous === true };
+        list = list.concat(r.targets);
+      }
+      list = [...new Set(list)];
+      if (!list.length) return { ok: false, message: '没说清是谁：给昵称、@ 或 openid' };
+
       const r = await adm.mute({ groupId: gid, targets: list, seconds });
       if (!r.ok) return { ok: false, message: r.message || '没成功', reason: r.reason };
       const sec = Number(r.seconds) || 0;
@@ -108,7 +177,184 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
         ok: true,
         note: sec ? `已禁言 ${r.targets.length} 人，${sec} 秒` : `已解禁 ${r.targets.length} 人`,
         seconds: sec,
-        targets: r.targets,
+        targets: canShowOpenid() ? r.targets : undefined,
+      };
+    },
+  };
+
+  /** 群成员名单。群里只给昵称与序号；主人私聊才带 openid */
+  const membersTool = {
+    name: 'qq_group_members',
+    description:
+      '列出群里的人（昵称、序号、最近说过话的时间）。'
+      + '被问到「群里都有谁」「张三的 openid 是什么」，或者要禁言 / 踢人前先确认是谁时用它。'
+      + '官方成员列表需要「群管内邀」白名单；没开时只能列出最近说过话的人，会明确说明。',
+    parameters: {
+      groupId: { type: 'string', description: '群 openid；不填就是当前群' },
+      limit: { type: 'number', description: '最多列几个，默认 30' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+    },
+    async execute({ groupId, limit } = {}) {
+      const adm = admin();
+      if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
+      const gid = gidOf(groupId);
+      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+      const r = await adm.members({ groupId: gid, limit: Math.min(Number(limit) || 30, 30) });
+      if (!r.ok) return { ok: false, message: r.message || '查不到成员名单', reason: r.reason };
+      const show = canShowOpenid();
+      return {
+        ok: true,
+        from: r.from,
+        count: r.members.length,
+        members: r.members.map((m, i) => (show
+          ? { index: i + 1, name: m.name || '（无昵称）', openid: m.openid }
+          : { index: i + 1, name: m.name || '（无昵称）' })),
+        note: r.from === 'ledger'
+          ? '只有最近说过话的人，不是全部成员：官方成员列表要「群管内邀」白名单。'
+          : (show ? '' : '群里不回 openid；主人在私聊里问才给。'),
+      };
+    },
+  };
+
+  /** 禁言状态：全员禁言规则 + 在禁名单 */
+  const muteStatusTool = {
+    name: 'qq_mute_status',
+    description:
+      '查这个群的禁言状态：是不是全员禁言（含定时规则）、当前谁被禁言、各自什么时候解禁。'
+      + '被问到「怎么没人说话」「是不是被禁言了」「谁被我禁了」时用它。',
+    parameters: {
+      groupId: { type: 'string', description: '群 openid；不填就是当前群' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+    },
+    async execute({ groupId } = {}) {
+      const adm = admin();
+      if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
+      const gid = gidOf(groupId);
+      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+      const r = await adm.muteStatus(gid);
+      if (!r.ok) return { ok: false, message: r.message || '查不到禁言状态', reason: r.reason };
+      const show = canShowOpenid();
+      const mode = r.globalRule?.mode || 'none';
+      return {
+        ok: true,
+        supported: r.supported,
+        globalRule: {
+          mode,
+          text: mode === 'always' ? '全员禁言中'
+            : mode === 'schedule' ? '按定时规则禁言'
+              : '未开启全员禁言',
+          scheduleRules: r.globalRule?.scheduleRules ?? [],
+          recurringRules: r.globalRule?.recurringRules ?? [],
+        },
+        mutedCount: r.members.length,
+        muted: r.members.map((m) => (show
+          ? { name: m.username || '（无昵称）', openid: m.memberOpenid, expireAt: m.expireAt }
+          : { name: m.username || '（无昵称）', expireAt: m.expireAt })),
+        note: r.supported ? '' : '官方这次没返回全员禁言规则，只能确认在禁名单。',
+      };
+    },
+  };
+
+  /** 撤回他人消息 */
+  const retractOther = {
+    name: 'qq_retract_other',
+    description:
+      '撤回**别人**刚发的一条消息（你是群管理员才做得到）。'
+      + '官方限 2 分钟内、且不能撤群主与管理员的消息。'
+      + '`index` 是「最近第几条别人的消息」，1 = 最近一条（默认）。'
+      + '撤不掉时原样说明原因，别反复重试。',
+    parameters: {
+      index: { type: 'number', description: '最近第几条别人的消息，默认 1' },
+      groupId: { type: 'string', description: '群 openid；不填就是当前群' },
+      why: { type: 'string', description: '为什么撤，一句话（只记日志，不会发出去）' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+    },
+    async execute({ index, groupId, why } = {}) {
+      if (!isOwner()) return { ok: false, message: OWNER_ONLY };
+      const adm = admin();
+      if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
+      const gid = gidOf(groupId);
+      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+      const src = ledgerOf?.();
+      if (!src?.available?.()) return { ok: false, message: '账本没开（或没找到库），定位不到那条消息' };
+
+      const idx = Math.min(Math.max(Number(index) || 1, 1), 10);
+      let rows = [];
+      try {
+        rows = src.recent({ chatId: gid, limit: 20 }) || [];
+      } catch (e) {
+        return { ok: false, message: `读账本失败：${e?.message ?? e}` };
+      }
+      /** 只撤别人的：`self` 是她自己发的，走 qq_retract 那条路 */
+      const usable = rows.filter((r) => !r.self && r.msgId);
+      if (!usable.length) {
+        return {
+          ok: false,
+          message: rows.length
+            ? '账本里这些消息没有官方消息 ID（老库没记），撤不了。'
+            : '这个群最近没有可撤的消息。',
+        };
+      }
+      const target = usable[usable.length - idx];
+      if (!target) return { ok: false, message: `最近只有 ${usable.length} 条别人的消息，没有第 ${idx} 条。` };
+
+      const r = await adm.retract({ groupId: gid, msgId: target.msgId, note: String(why ?? '').trim() });
+      if (!r.ok) return { ok: false, message: r.message || '撤回失败', reason: r.reason };
+      return {
+        ok: true,
+        note: `撤回了 ${target.who} 的一条消息（${target.time}）`,
+        who: target.who,
+        text: String(target.text ?? '').slice(0, 60),
+      };
+    },
+  };
+
+  /** 全员禁言开关 */
+  const banAll = {
+    name: 'qq_ban_all',
+    description:
+      '打开或关闭全员禁言（需要你是群管理员）。打开会让全群暂时不能发言。'
+      + '只在主人明确说要「全体禁言」「先让大家安静一下」时用，且必须带 `confirm: true`。'
+      + '官方可能没开放这条写入：那种情况下会如实说「请求没生效，得去 QQ 群设置里操作」，不要反复重试。',
+    parameters: {
+      mode: { type: 'string', enum: ['always', 'none'], required: true, description: 'always 开启 / none 关闭' },
+      confirm: { type: 'boolean', description: '开启时必须为 true：这是你知道它会影响全群的确认' },
+      groupId: { type: 'string', description: '群 openid；不填就是当前群' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+    },
+    async execute({ mode, confirm, groupId } = {}) {
+      if (!isOwner()) return { ok: false, message: OWNER_ONLY };
+      const adm = admin();
+      if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
+      const gid = gidOf(groupId);
+      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+      const r = await adm.banAll({ groupId: gid, mode, confirm: confirm === true });
+      if (!r.ok) {
+        const why = r.reason === 'unsupported'
+          ? '请求被接受但状态没变：官方没开放全员禁言写入，得你在 QQ 群设置里操作。'
+          : r.reason === 'need_confirm'
+            ? '要开启全员禁言，得先确认一次（confirm: true）。'
+            : (r.detail || r.message || '没成功');
+        return { ok: false, message: why, reason: r.reason, before: r.before, after: r.after };
+      }
+      return {
+        ok: true,
+        note: r.mode === 'always' ? '已打开全员禁言' : '已关闭全员禁言',
+        mode: r.mode,
+        before: r.before,
+        verified: r.verified === true,
       };
     },
   };
@@ -238,5 +484,5 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
     },
   };
 
-  return [info, mute, join, brief];
+  return [info, mute, join, brief, membersTool, muteStatusTool, retractOther, banAll];
 }

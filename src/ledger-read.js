@@ -307,6 +307,15 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {
    * `null` = 还没判；判过就缓存（每轮都 PRAGMA 不值当）。
    */
   let linkCols = null;
+  /**
+   * `msg_id`（官方消息 ID）判一次缓存住。
+   *
+   * 撤回要用它，但**只有真的存在才能拼进 SELECT**：`recent()` 有些调用方跑在
+   * 「极简假库」上（`revocation.test.js` 只建了读正文必需的列），多查一列就是
+   * `no such column`，会被下面的 catch 吞成空数组——表现为 `chat_look` 突然
+   * 什么都查不到。`null` = 还没判。
+   */
+  let msgIdCol = null;
   /** 命令前缀，`open()` 时从框架配置读一次（默认 `/`） */
   let prefix = '/';
 
@@ -338,6 +347,23 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {
    * 老库退回「`user_name` 为空即出站」——`outbound.js` 写死
    * `userId:''`、`userName:''`，这条退路对老数据同样成立。
    */
+  /**
+   * `msg_id` 有没有这一列。撤回（`msg.retract`）要的是官方消息 ID，
+   * 而 `recent()` 的调用方里有一部分跑在「极简假库」上，所以不能无条件拼。
+   */
+  function hasMsgIdCol() {
+    const d = open();
+    if (!d) return false;
+    if (msgIdCol !== null) return msgIdCol;
+    try {
+      const cols = new Set(d.prepare('PRAGMA table_info(events)').all().map((c) => c.name));
+      msgIdCol = cols.has('msg_id');
+    } catch {
+      msgIdCol = false;
+    }
+    return msgIdCol;
+  }
+
   function hasOutCols() {
     const d = open();
     if (!d) return { plugin: false, source: false };
@@ -426,24 +452,26 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {
     const out = hasOutCols();
     const withRefs = hasRefCols();
     const withLink = hasLinkCols();
-    if (!d || !chatId || (withBot && !botId)) return { rows: [], withRefs, out, withLink };
+    const withMsgId = hasMsgIdCol();
+    if (!d || !chatId || (withBot && !botId)) return { rows: [], withRefs, out, withLink, withMsgId };
     const lim = Math.min(Math.max(Number(limit) || 20, 1), withBot ? 100 : 50);
     const cols = 'seq, kind, chat_id, user_name, content, payload, at, time_basis'
       + (withRefs ? ', quoted, ref_msg_idx' : '')
       + (out.plugin ? ', plugin' : '')
       + (out.source ? ', source' : '');
     /**
-     * `msg_id` 两种场合要：精确命令剔除拿它跟别家出站的 `reply_to` 配对。
-     * **别无条件加**：`recent()` 的调用方有些跑在「极简假库」上
-     * （`revocation.test.js` 只建了读正文必需的列），多查一列就是
-     * `no such column`，被 catch 吞成空数组。
+     * `msg_id` 两种场合要：精确命令剔除拿它跟别家出站的 `reply_to` 配对；
+     * 撤回要拿它当官方消息 ID。**别无条件加**：`recent()` 的调用方有些跑在
+     * 「极简假库」上（`revocation.test.js` 只建了读正文必需的列），多查一列就是
+     * `no such column`，被 catch 吞成空数组。所以非 `withBot` / `withLink`
+     * 的路径按 `hasMsgIdCol()` 探测后再拼。
      *
      * `id` 只有 `gap()` 要（`withBot`），而且必须带着——见下面的说明。
      */
     const extra = withBot ? 'seq, id, msg_id,' : 'seq, msg_id,';
     const selectCols = (withBot || withLink)
       ? cols.replace('seq,', extra).concat(withLink ? ', reply_to' : '')
-      : cols;
+      : (withMsgId ? cols.concat(', msg_id') : cols);
     const scope = withBot ? 'bot_id = ? AND chat_id = ?' : 'chat_id = ?';
     let before = Number(beforeSeq) || 0;
     /** 正序（老的在前）：命令剔除要看「紧邻的下一条」，必须按时间顺序排 */
@@ -476,10 +504,10 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {
         /** 没取满 = 账本没有更早的了 */
         if (rows.length < batch) break;
       }
-      return { rows: pickContextRows(all, out, prefix, withLink).slice(-lim), withRefs, out, withLink };
+      return { rows: pickContextRows(all, out, prefix, withLink).slice(-lim), withRefs, out, withLink, withMsgId };
     } catch (e) {
       log(`账本查询失败：${e.message}`);
-      return { rows: [], withRefs, out, withLink };
+      return { rows: [], withRefs, out, withLink, withMsgId };
     }
   }
 
@@ -500,7 +528,7 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {
      * 回复安到群友头上。
      */
     recent({ chatId, limit = 20, beforeSeq = 0 } = {}) {
-      const { rows, withRefs, out } = readContext({ chatId, limit, beforeSeq });
+      const { rows, withRefs, out, withMsgId } = readContext({ chatId, limit, beforeSeq });
       return rows.map((r) => ({
         seq: Number(r.seq),
         at: Number(r.at),
@@ -514,6 +542,11 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {
          * 就是一行「（未知）：…」，模型会把自己刚说的话当成群友说的。
          */
         self: Boolean(out.plugin && String(r.plugin ?? '') === 'host'),
+        /**
+         * 官方消息 ID：撤回要用它。老库没这一列时整组不出现，
+         * 调用方据此说明「这条撤回不了」，别给一个点了没反应的按钮。
+         */
+        ...(withMsgId ? { msgId: String(r.msg_id ?? '') } : {}),
         /** L1 引用精确作废要用的两个字段；老库缺列时整组不出现，别塞 undefined */
         ...(withRefs ? {
           quoted: String(r.quoted ?? ''),
@@ -571,6 +604,47 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {
           } : {}),
         };
       });
+    },
+
+    /**
+     * 某个群「说过话的人」：openid + 最近的昵称 + 最后发言时间。
+     *
+     * 用途：官方成员列表要「群管内邀」白名单（`11253`），没开的时候
+     * 这是唯一能给出可操作名单的来源——`events.user_id` 存的就是成员
+     * openid（与 `union_openid` 同值），所以「禁言 / 踢人」要的标识在这里。
+     *
+     * 口径与 `recent()` 一致：`time_basis != 'unknown'`、排除出站
+     * （`user_id` 为空的是机器人自己发的）。**这不是全群名单**，
+     * 调用方必须把「只有说过话的人」讲清楚，别让主人以为群里就这么几个人。
+     */
+    members({ chatId, limit = 200 } = {}) {
+      const d = open();
+      if (!d || !chatId) return [];
+      const lim = Math.min(Math.max(Number(limit) || 200, 1), 500);
+      try {
+        return d
+          .prepare(
+            `SELECT user_id, user_name, COUNT(*) n, MAX(at) last_at
+               FROM events
+              WHERE chat_id = ? AND time_basis != 'unknown'
+                AND user_id IS NOT NULL AND user_id != ''
+              GROUP BY user_id
+              ORDER BY last_at DESC
+              LIMIT ?`,
+          )
+          .all(String(chatId), lim)
+          .map((r) => ({
+            openid: String(r.user_id ?? ''),
+            name: String(r.user_name ?? '') || '（无昵称）',
+            count: Number(r.n) || 0,
+            lastAt: Number(r.last_at) || 0,
+          }))
+          .filter((m) => m.openid);
+      } catch (e) {
+        /** 极简假库可能没有 user_id / user_name 列：当作没有名单，不抛 */
+        log(`账本成员查询失败：${e.message}`);
+        return [];
+      }
     },
 
     /**

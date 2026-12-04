@@ -5227,6 +5227,11 @@ export function apply(ctx) {
     log: (m) => log.warn(m),
     /** 本地先拦：主人不能被这个面板禁言 / 踢出，不用等官方回 protected */
     protectedTargets: () => [ownerId()].filter(Boolean),
+    /**
+     * 官方成员列表要内邀；没开时退回账本里「说过话的人」。
+     * 必须在返回值里带上来源，否则面板会把这份不全的名单当成全群——见 group-admin 的 note。
+     */
+    fallbackMembers: (gid) => ledgerRead.members({ chatId: gid, limit: 200 }),
   });
 
   /**
@@ -8459,7 +8464,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       qqToolRegistry.setReady(agent, registerQqTools({
         agent,
         /**
-         * 群管工具（`qq_group_info` / `qq_mute` / `qq_join_request`）。
+         * 群管工具（`qq_group_info` / `qq_mute` / `qq_join_request` / `qq_group_members` /
+         * `qq_mute_status` / `qq_retract_other` / `qq_ban_all`）。
          * 传函数而不是实例：`groupAdmin` 依赖外接协议，可能这一刻还没连上，
          * 工具内部每次现取，连上之后同一套工具立刻可用，不用重注册。
          */
