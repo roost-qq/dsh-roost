@@ -33,6 +33,11 @@ export const SELF_ONLY_OPS = Object.freeze([
 const EXT_MANAGE_OPS = Object.freeze([
   'extensions.market.list', 'extensions.market.progress', 'extensions.market.install',
   'extensions.market.remove', 'extensions.market.updates', 'extensions.market.revoke',
+  /**
+   * 全部更新：语义上是「一次装好几个」，比 `install` 覆盖面更大（会改多个扩展目录），
+   * 所以和 `install` 同一道闸门，不能因为「只是点一次」就降到只读档。
+   */
+  'extensions.market.updateAll',
   'extensions.market.source',
   'extensions.clients.list', 'extensions.clients.create', 'extensions.clients.revoke',
 ]);

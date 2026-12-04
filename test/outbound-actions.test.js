@@ -20,6 +20,24 @@ import {
 
 /* ---------------- 解析 ---------------- */
 
+test('动作解析：模型抄来的双反斜杠路径会被折回来，UNC 不动', () => {
+  /**
+   * 工具结果里的 `abs` 是 JSON 字符串，模型常把 `\\` 原样抄进正文
+   * （`C:\\Users\\…`）。那不是合法路径，上传必失败，而失败只留一行日志
+   * —— 用户看到的只是「图没发出来」。
+   */
+  const win = 'C:\\\\Users\\\\q9079\\\\a.jpg';
+  const r = parseOutboundActions(`看图 <<image: ${win}>>`);
+  assert.equal(r.actions.length, 1);
+  assert.equal(r.actions[0].type, 'inlineImage');
+  assert.equal(r.actions[0].value, 'C:\\Users\\q9079\\a.jpg');
+
+  /** UNC 以两个反斜杠开头，那是**真的**双斜杠，折了就打不开 */
+  const unc = '\\\\server\\share\\a.jpg';
+  const u = parseOutboundActions(`看图 <<image: ${unc}>>`);
+  assert.equal(u.actions[0].value, '\\\\server\\share\\a.jpg');
+});
+
 test('动作解析：六类标记全摘干净，正文不残留本地路径', () => {
   const raw = '给你看图 <<image: C:/pic/a.png>>，还有 <<image-alone: D:/b.jpg>>'
     + ' <<voice: E:/c.silk>> <<say: 你好呀>> <<button: 再来|/again>>'
@@ -156,6 +174,21 @@ test('执行：上传失败只删占位符，不把本地路径发出去', async
   await run({ text: '看 <<image: C:/pic/a.png>> 这张', target: 'g1' });
   const p = ch.calls.find((c) => c[0] === 'send')[1];
   assert.doesNotMatch(p.text, /C:\/pic|<<image/);
+});
+
+test('执行：同一路径发两次只上传一次（省官方素材配额）', async () => {
+  /**
+   * 历史图重发走的就是「按路径发」这条路。`retain` 的那份素材不会被孤儿
+   * 回收，所以**每发一次就多占一格**（100 张、机器人级共享）；几十次之后
+   * 上传开始报「配额不足」，表现是图静默发不出来。
+   */
+  const ch = fakeChannel();
+  const run = createActionRunner({ channel: () => ch });
+  await run({ text: '看 <<image: C:/pic/a.png>> 这张', target: 'g1' });
+  await run({ text: '再看 <<image: C:/pic/a.png>> 一次', target: 'g1' });
+
+  assert.equal(ch.calls.filter((c) => c[0] === 'upload').length, 1, '第二次必须复用线上副本');
+  assert.equal(ch.calls.filter((c) => c[0] === 'send').length, 2, '两条消息都要发出去');
 });
 
 test('执行：整轮媒体合计不超 MAX_MEDIA，超出的占位符删干净', async () => {

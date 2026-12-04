@@ -96,7 +96,13 @@ test('一键：由服务端生成密钥、开监听，并把地址写回自己�
   const put = setup.calls.find((c) => c[0] === '/api/host' && c[1] === 'PUT');
   assert.equal(put[2].enabled, true);
   assert.equal(put[2].token, 'auto', '只说「给我一个」，明文不经过客户端的请求体');
-  assert.deepEqual(put[2].scopes, ['read', 'message'], '默认能收能发，但不给改配置的权限');
+  /**
+   * 2026-12-04 起默认带 `manage`：面板要能开「账本图片留档」（`config.set`
+   * 带 `ledger` 键），那是改机器人配置。框架那边还有 `allowManage` 总闸
+   * 与 scope 白名单两层，放开这一档不等于放开任意写。
+   */
+  assert.deepEqual(put[2].scopes, ['read', 'message', 'manage'], '默认能收能发，并能改运行时设置');
+  assert.equal(put[2].allowManage, true, 'manage 总闸也要一起开，否则 scopes 里有也不生效');
   assert.equal(put[2].port, 0, '端口交给框架按 botId 分配');
 
   assert.equal(saved.roostHost.url, 'http://127.0.0.1:6801');

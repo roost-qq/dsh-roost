@@ -114,7 +114,7 @@ globalThis.localStorage = {
 }
 
 /* 与 client.js 的 TABS 同序：频道 7 页收成 4 页 + 新增「资料」「自身设置」「设置总览」「聊天」等页签 */
-const TABS = ['overview', 'summary', 'personalize', 'her', 'talk', 'profile', 'mood', 'awake', 'memory', 'people', 'caps', 'express', 'stickers', 'ch-post', 'model', 'ext', 'ext-market', 'ext-api', 'groupchat', 'groupadmin', 'ch-home', 'ch-policy', 'ch-api', 'ch-diag', 'connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'about']
+const TABS = ['overview', 'summary', 'personalize', 'her', 'talk', 'profile', 'mood', 'awake', 'memory', 'people', 'caps', 'express', 'stickers', 'memes', 'ch-post', 'model', 'ext', 'ext-market', 'ext-api', 'groupchat', 'groupadmin', 'ch-home', 'ch-policy', 'ch-api', 'ch-diag', 'connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'about']
 /* 隐藏页：老 localStorage 存着时仍要能正常渲染（chats / account 已提升为正式页） */
 const HIDDEN_TABS = ['context', 'setup']
 
@@ -135,7 +135,7 @@ const NAV = {
   /* 2026-11-16：人设组新增「资料」（她长什么样、能不能自己改） */
   /* 2026-11-26：人设组新增「聊天」（说话方式 / 排队与插话，从权限页搬来的开关） */
   self: { label: '人设', tabs: ['her', 'talk', 'profile', 'mood', 'awake', 'memory', 'people'] },
-  express: { label: '表达', tabs: ['express', 'stickers', 'ch-post'] },
+  express: { label: '表达', tabs: ['express', 'stickers', 'memes', 'ch-post'] },
   /**
    * 2026-11-16：**群聊并入「群与频道」**（一级 8 → 7）。两页回答同一个问题
    * 「在这个渠道里怎么说话」，配置层 `roostHost.decide/merge` 本来就是共用的。
@@ -148,7 +148,7 @@ const NAV = {
 }
 const TAB_LABEL = {
   overview: '概览', summary: '设置总览', personalize: '个性化', her: '人格', talk: '聊天', mood: '心情', awake: '主动搭话', memory: '记忆', people: '人物',
-  caps: '权限', express: '语音', stickers: '图库', 'ch-post': '发帖', model: '模型', profile: '资料',
+  caps: '权限', express: '语音', stickers: '图库', memes: '用词', 'ch-post': '发帖', model: '模型', profile: '资料',
   ext: '已安装', 'ext-market': '市场', 'ext-api': '接口',
   groupchat: '群聊策略', groupadmin: '群管',
   'ch-home': '频道总览', 'ch-policy': '频道策略', 'ch-api': '频道接口', 'ch-diag': '频道排障',
@@ -2979,8 +2979,8 @@ test('A7：一级组群聊并入「群与频道」，且老 id 留了别名', ()
    * 发帖 2026-11-17 移到「表达」：它是她的表达出口（代替 QQ 空间），不是频道运维。
    * 混在频道组里会让人以为「得先搞懂频道才能用」。
    */
-  assert.match(src, /tabs: \['express', 'stickers', 'ch-post'\]/,
-    '发帖要归「表达」（语音 / 表情包 / 发帖 都是"她怎么出声"）')
+  assert.match(src, /tabs: \['express', 'stickers', 'memes', 'ch-post'\]/,
+    '发帖要归「表达」（语音 / 表情包 / 梗库 / 发帖 都是"她怎么出声、怎么听懂"）')
   assert.match(src, /const GROUP_ALIAS = [{] group: 'channel' [}]/,
     '老组 id 必须留别名——已发布扩展的 ui.nav.group 还写着 group，删了页面会从导航里消失')
 })

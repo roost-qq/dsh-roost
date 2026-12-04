@@ -159,10 +159,15 @@ export function createPairing({ setup, cfgOf, setCfg, log = () => {}, ensureWs =
    *
    * @param {object} [o]
    * @param {boolean} [o.rotate] 强制换一个新 token（怀疑泄漏时用）
-   * @param {string[]} [o.scopes] 默认 read + message（能收能发，但不能改配置）
-   * @param {boolean} [o.allowManage] manage 总闸，默认关
+   * @param {string[]} [o.scopes] 默认 read + message + manage
+   * @param {boolean} [o.allowManage] manage 总闸，默认开
+   *
+   * 为什么现在要 manage（2026-12-04）：面板要能开「账本图片留档」
+   * （`config.set` 带 `ledger` 键）——它属于改机器人配置，是 manage。
+   * 「一键直连」本来就是用户在本机主动点的操作，而且框架那边还有
+   * `allowManage` 总闸与 scope 白名单两层，放开这一档不等于放开任意写。
    */
-  async function enable({ rotate = false, scopes = ['read', 'message'], allowManage = false } = {}) {
+  async function enable({ rotate = false, scopes = ['read', 'message', 'manage'], allowManage = true } = {}) {
     const d = await setup.detect();
     if (!d?.installed) throw Object.assign(new Error('还没装 Roost，先去第 1 步'), { step: 'no-roost' });
     if (!d?.running) throw Object.assign(new Error('Roost 没在跑，先去第 2 步启动'), { step: 'no-run' });
@@ -230,7 +235,7 @@ export function createPairing({ setup, cfgOf, setCfg, log = () => {}, ensureWs =
         body: JSON.stringify({
           enabled: true,
           token: useOwn ? own : 'auto',
-          scopes: Array.isArray(scopes) ? scopes : ['read', 'message'],
+          scopes: Array.isArray(scopes) ? scopes : ['read', 'message', 'manage'],
           allowManage: Boolean(allowManage),
           port: Number(cur?.cfg?.port) || 0,
         }),
