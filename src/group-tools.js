@@ -106,19 +106,61 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
   };
 
   /**
+   * @ 优先：平台在 `payload.mentions` 里直接给了被 @ 的人的 openid。
+   * 拿昵称去名单里猜会碰上同名、改名、以及「不在前 30 人里」三种情况；
+   * mention 是当轮消息自带的，能直取就别猜。
+   */
+  const mentionOpenid = (one) => {
+    const mentions = caller()?.payload?.mentions;
+    if (!Array.isArray(mentions) || !mentions.length) return '';
+    const want = String(one ?? '').replace(/^[@＠]/, '').trim();
+    if (!want) return '';
+    const hit = mentions.find((m) => {
+      const name = String(m?.username ?? m?.name ?? '').trim();
+      const id = String(m?.member_openid ?? m?.id ?? '').trim();
+      return (name && name === want) || (id && id === want);
+    });
+    return String(hit?.member_openid ?? hit?.id ?? '').trim();
+  };
+
+  /**
    * 目标解析的小工具：把「张三 / @张三 / EC58…」换成 openid。
    *
    * 数据先走官方成员列表（内邀）；没开就由 `group-admin` 退回账本里说过话的人。
+   * 官方每页 30 人，这里最多翻 3 页（90 人）：只查第一页的话，大群里
+   * 「把张三禁言」会因为人名单里没有他而答「查不到」，比多打两次接口更糟。
    * 命中多个时**不猜**，把候选交回去让模型问一句——禁错人不会报错。
    */
-  const resolveWho = async (gid, who) => {
+  const memberPool = async (gid) => {
     const adm = admin();
+    const pool = [];
+    let startIndex = 0;
+    for (let page = 0; page < 3; page += 1) {
+      const r = await adm.members({ groupId: gid, startIndex, limit: 30 });
+      if (r?.ok === false) return { ok: false, failure: r, pool };
+      const rows = (Array.isArray(r?.members) ? r.members : []).filter((m) => m?.openid);
+      pool.push(...rows);
+      if (r?.from === 'ledger') break;
+      const next = Number(r?.nextIndex) || 0;
+      if (!next || next <= startIndex || !rows.length) break;
+      startIndex = next;
+    }
+    return { ok: true, pool };
+  };
+
+  const resolveWho = async (gid, who) => {
     const list = splitList(who);
     if (!list.length) return { ok: true, targets: [] };
-    const mem = await adm.members({ groupId: gid, limit: 30 });
-    const pool = (Array.isArray(mem?.members) ? mem.members : []).filter((m) => m?.openid);
+    const { ok, failure, pool } = await memberPool(gid);
+    if (!ok) return { ok: false, message: failure?.message || '成员名单读不到', reason: failure?.reason };
     const targets = [];
     for (const one of list) {
+      /** @ 的人不问名单，直接用当轮 mention 里的 openid */
+      const mentioned = mentionOpenid(one);
+      if (mentioned) {
+        targets.push(mentioned);
+        continue;
+      }
       const r = resolveTargets({ text: one, members: pool });
       if (!r.ok) {
         const names = r.candidates.map((m) => m.name).filter(Boolean);
@@ -306,6 +348,21 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       }
       const target = usable[usable.length - idx];
       if (!target) return { ok: false, message: `最近只有 ${usable.length} 条别人的消息，没有第 ${idx} 条。` };
+
+      /**
+       * 官方只允许撤「两分钟内」的消息。先在本地拦一次：
+       * 超时的话再打接口也只会回错误码，白烧一次调用，还让模型以为可以重试。
+       * `at` 是毫秒；为 0 表示账本没记时间，这时不拦，交给官方判。
+       */
+      const at = Number(target.at) || 0;
+      const ageSec = at ? Math.round((Date.now() - at) / 1000) : 0;
+      if (at && ageSec > 120) {
+        return {
+          ok: false,
+          message: `这条是 ${ageSec} 秒前发的，超过官方的两分钟上限，撤不了。`,
+          tooLate: true,
+        };
+      }
 
       const r = await adm.retract({ groupId: gid, msgId: target.msgId, note: String(why ?? '').trim() });
       if (!r.ok) return { ok: false, message: r.message || '撤回失败', reason: r.reason };

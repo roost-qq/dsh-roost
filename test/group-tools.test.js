@@ -303,6 +303,37 @@ test('qq_mute：昵称对上多人时不猜，回候选清单并指名道姓', a
   assert.equal(ctx.calls.filter((c) => c[0] === 'mute').length, 0, '歧义时一次都不许写');
 });
 
+test('qq_mute：@ 的人直接用当轮 mention 的 openid，不拿同名去猜', async () => {
+  const ctx = makeAdmin({
+    members: {
+      ok: true, from: 'official', nextIndex: 0,
+      members: [{ openid: 'u1', name: '张三' }, { openid: 'u2', name: '张三丰' }],
+    },
+  });
+  const caller = {
+    ...owner,
+    payload: { mentions: [{ username: '张三', member_openid: 'U_MENTIONED' }] },
+  };
+  const r = await tool({ admin: ctx.admin, caller }, 'qq_mute').execute({ who: '@张三', seconds: 60 });
+  assert.equal(r.ok, true);
+  assert.deepEqual(ctx.calls.find((c) => c[0] === 'mute')[1].targets, ['U_MENTIONED']);
+});
+
+test('qq_mute：名单超过首页 30 人时会翻页，不能只查第一页就说查不到', async () => {
+  const ctx = makeAdmin();
+  const pages = [];
+  ctx.admin.members = async (a) => {
+    pages.push(a.startIndex);
+    return a.startIndex === 0
+      ? { ok: true, from: 'official', members: [{ openid: 'u1', name: '甲' }], nextIndex: 1 }
+      : { ok: true, from: 'official', members: [{ openid: 'u2', name: '张三' }], nextIndex: 0 };
+  };
+  const r = await tool({ admin: ctx.admin, caller: owner }, 'qq_mute').execute({ who: '张三', seconds: 60 });
+  assert.equal(r.ok, true);
+  assert.deepEqual(pages, [0, 1]);
+  assert.deepEqual(ctx.calls.find((c) => c[0] === 'mute')[1].targets, ['u2']);
+});
+
 test('qq_mute：群里不回 openid，主人私聊里才带', async () => {
   const ctx = makeAdmin();
   const inGroup = await tool({ admin: ctx.admin, caller: owner }, 'qq_mute')
@@ -368,6 +399,20 @@ test('qq_retract_other：按「最近第几条别人的消息」定位，撤完�
   assert.equal(r.ok, true);
   assert.equal(r.who, '广告号', '倒数第一条别人的消息要跳过她自己发的那条');
   assert.equal(ctx.calls.find((c) => c[0] === 'retract')[1].msgId, 'M2');
+});
+
+test('qq_retract_other：超过两分钟本地先拦，不浪费一次官方调用', async () => {
+  const rows = [{
+    seq: 1, time: '10:02', who: '广告号', text: '加微信', self: false,
+    msgId: 'M1', at: Date.now() - 3 * 60 * 1000,
+  }];
+  const ctx = makeAdmin();
+  const r = await tool({ admin: ctx.admin, caller: owner, ledger: makeLedger(rows) }, 'qq_retract_other')
+    .execute({});
+  assert.equal(r.ok, false);
+  assert.equal(r.tooLate, true);
+  assert.match(r.message, /两分钟/);
+  assert.equal(ctx.calls.filter((c) => c[0] === 'retract').length, 0);
 });
 
 test('qq_retract_other：账本没有消息 ID 时直接说撤不了，不发请求', async () => {

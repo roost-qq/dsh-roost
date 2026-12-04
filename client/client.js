@@ -17450,7 +17450,8 @@ window.__ModuleLoader__.load({
                             style: on ? { background: 'var(--sel-bg, rgba(0,0,0,.04))' } : null,
                           },
                             h('span', { className: 't' }, m.name || '（无昵称）',
-                              h('span', { className: 'd' }, ' · ' + String(m.openid || '').slice(0, 10) + '…')),
+                              h('span', { className: 'd' }, ' · ' + String(m.openid || '').slice(0, 10) + '…'
+                                + (m.lastAt ? ' · 上次发言 ' + ago(m.lastAt) : ''))),
                             h('span', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                               h('button', {
                                 type: 'button',
@@ -17714,29 +17715,29 @@ window.__ModuleLoader__.load({
                             confirmLabel: '确认改动',
                             danger: s.isEnable === 'on',
                             disabled: busy,
-                            onConfirm: () => act('/group/strategy', {
-                              action: 'update', groupId: pick, confirm: true,
-                              patch: { strategyId: s.strategyId, isEnable: s.isEnable === 'on' ? 'off' : 'on' },
-                            }, s.isEnable === 'on' ? '已停用' : '已启用'),
+                              onConfirm: () => act('/group/strategy', {
+                                action: 'update', groupId: pick, confirm: true,
+                                strategyId: s.strategyId, patch: { isEnable: s.isEnable === 'on' ? 'off' : 'on' },
+                              }, s.isEnable === 'on' ? '已停用' : '已启用'),
                           }),
                           h(ConfirmLink, {
                             label: '执行',
                             confirmLabel: '确认执行（约 10 分钟）',
                             danger: false,
                             disabled: busy,
-                            onConfirm: () => act('/group/strategy', {
-                              action: 'execute', groupId: pick, confirm: true,
-                              patch: { strategyId: s.strategyId },
-                            }, '已发起执行，官方约 10 分钟完成'),
+                              onConfirm: () => act('/group/strategy', {
+                                action: 'execute', groupId: pick, confirm: true,
+                                strategyId: s.strategyId, patch: {},
+                              }, '已发起执行，官方约 10 分钟完成'),
                           }),
                           h(ConfirmLink, {
                             label: '删除',
                             confirmLabel: '确认删除',
                             disabled: busy,
-                            onConfirm: () => act('/group/strategy', {
-                              action: 'delete', groupId: pick, confirm: true,
-                              patch: { strategyId: s.strategyId },
-                            }, '已删除策略'),
+                              onConfirm: () => act('/group/strategy', {
+                                action: 'delete', groupId: pick, confirm: true,
+                                strategyId: s.strategyId, patch: {},
+                              }, '已删除策略'),
                           }),
                         ),
                       )),

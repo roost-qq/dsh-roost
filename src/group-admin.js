@@ -41,6 +41,8 @@ const REASON_TEXT = Object.freeze({
   daily_limit: '今天这个动作的次数用完了（防手滑，明天再来）',
   /** 灰区写接口：请求通了但状态没变 */
   unsupported: '这条写入官方还没开放，请去 QQ 群设置里操作',
+  /** 写请求本身报错（权限 / 网络 / 参数），和「请求通了但没生效」要分开说 */
+  write_failed: '写入请求本身失败了（权限、网络或参数问题），原因见详情',
   /** 框架版本太旧，协议层还没有这个方法 */
   need_framework: '框架版本太旧，缺这条群管出口；升级框架后可用',
   no_msg_id: '这条撤回不了：账本里没有记下官方消息 ID',
@@ -322,6 +324,9 @@ export function createGroupAdmin({
       members: (Array.isArray(rows) ? rows : []).map((m) => ({
         openid: String(m?.openid ?? ''),
         name: String(m?.name ?? ''),
+        /** 账本才有「最近说话时间」与条数：面板要显示它，别在这里丢掉 */
+        lastAt: Number(m?.lastAt) || 0,
+        count: Number(m?.count) || 0,
       })),
       nextIndex: 0,
       note: '官方成员列表要「群管内邀」白名单；这里是最近在群里说过话的人，不是全部成员',
