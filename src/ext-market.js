@@ -1004,6 +1004,62 @@ export function createExtMarket({
   }
 
   /**
+   * 全部更新：把「已装且有更新」的扩展**顺序**更新一遍。
+   *
+   * 为什么要批量：一次移植季往往同时改好几个扩展，而装完要重启 DSH 才生效，
+   * 逐个点等于重启好几次。这里只解决「点一次」，判据仍然走 `detectUpdates()`
+   * 的目录哈希——不引版本号语义。
+   *
+   * **不许并发**：`installInner` 有进程内锁（`running`），`registry.install()`
+   * 的原子 rename 在扩展还占着目录时会 EBUSY。并发只会让彼此排队或互相抢锁，
+   * 徒增重试。所以这里就是一条 for 循环。
+   *
+   * 单条失败不中断：用户要的是「能更新的先更新掉」，最后逐条回报。
+   *
+   * @param {string[]} [ids] 只更新这几条（面板勾选时用）；不传 = 全部有更新的
+   */
+  async function updateAll(ids = []) {
+    const want = new Set((Array.isArray(ids) ? ids : []).map((x) => String(x ?? '').trim()).filter(Boolean));
+    const scan = await detectUpdates();
+    if (scan.ok !== true) {
+      return { ok: false, reason: scan.reason, message: scan.message, results: [] };
+    }
+    const targets = want.size ? scan.rows.filter((r) => want.has(r.id)) : scan.rows;
+    if (!targets.length) {
+      return { ok: true, results: [], message: want.size ? '选中的扩展没有可更新版本' : '没有需要更新的扩展' };
+    }
+
+    const results = [];
+    for (const row of targets) {
+      let one;
+      try {
+        one = await install(row.id);
+      } catch (e) {
+        one = { ok: false, reason: 'install_failed', message: `安装失败：${e?.message ?? e}` };
+      }
+      results.push({
+        id: row.id,
+        name: row.name || row.id,
+        ok: one?.ok === true,
+        /**
+         * `needs_scope_confirm` 要单独说清：批量流程没法替用户点确认弹窗，
+         * 这条会被跳过，用户得单独去装（面板按 `reason` 提示）。
+         */
+        reason: one?.ok === true ? '' : String(one?.reason || ''),
+        message: one?.ok === true ? String(one?.message || '已更新') : String(one?.message || '更新失败'),
+      });
+    }
+    const failed = results.filter((r) => !r.ok);
+    return {
+      ok: failed.length === 0,
+      results,
+      message: failed.length
+        ? `更新 ${results.length - failed.length} 个，${failed.length} 个没成功`
+        : `已更新 ${results.length} 个扩展`,
+    };
+  }
+
+  /**
    * 撤回联动：把 `mcp__<id>__*` 写进 `forceDeny`（阶段 1 的 C′ 支持通配且持久化）。
    *
    * 能力页未启用时**不写** `capabilities.json`（§4.2 两条路径：不存在就不创建）。
@@ -1055,6 +1111,6 @@ export function createExtMarket({
     get indexUrl() { return indexUrlNow(); },
     index, list, install, progress,
     sourceInfo,
-    remove, detectUpdates, revoke, syncBlock, clearCache,
+    remove, detectUpdates, revoke, syncBlock, clearCache, updateAll,
   };
 }

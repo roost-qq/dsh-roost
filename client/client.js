@@ -21097,6 +21097,102 @@ window.__ModuleLoader__.load({
      * `n` 是分节编号：留在「表达」页时它是 02（排在语音后面）；
      * 2026-11-13 拆成独立页之后它是 01（一页就这一节）。
      */
+    /**
+     * 聊天图片：存在哪儿 + 留档开关。
+     *
+     * 为什么单独一张卡、为什么放图库页：用户问的是「她收到的图存我电脑哪儿」，
+     * 图库页本来就在回答「图片怎么用」。两处目录必须分开写清楚，
+     * 否则用户会拿 `images/`（喂模型用的缓存）当「聊天记录里的图」去找。
+     */
+    function ChatMediaCard({ toast, n = '03' }) {
+      const [info, setInfo] = useState(null)
+      const [busy, setBusy] = useState('')
+      /** 上限用字符串草稿：每敲一个字符就提交会把「2048→204」的中间态存进去 */
+      const [cap, setCap] = useState('2048')
+
+      const load = useCallback(async () => {
+        try {
+          const r = await get('/chat-media')
+          setInfo(r && typeof r === 'object' ? r : { ok: false, message: '读不到' })
+          const kb = Number(r?.imageMaxKb)
+          if (Number.isFinite(kb) && kb > 0) setCap(String(kb))
+        } catch (e) {
+          setInfo({ ok: false, message: String(e?.message || e) })
+        }
+      }, [])
+      useEffect(() => { load() }, [load])
+
+      const open = async (which) => {
+        setBusy(which)
+        try {
+          const r = await post('/support/open', { which })
+          toast(r?.message || (r?.ok ? '已打开' : '打开失败'))
+        } catch (e) {
+          toast('打开失败：' + (e?.message || e))
+        } finally { setBusy('') }
+      }
+
+      const save = async (on) => {
+        setBusy('save')
+        /**
+         * 先按用户的意图更新，再发请求。
+         *
+         * 不这么做的话：点勾选框 → 请求中的 1~2 秒里 `checked` 还是旧值，
+         * 用户看到勾选框弹回去，会以为没点上，于是再点一次。
+         * 失败时 `load()` 会把真实状态拉回来，等于自动回滚。
+         */
+        setInfo((v) => ({ ...(v || {}), saveImages: on }))
+        try {
+          const r = await post('/chat-media', { saveImages: on, imageMaxKb: Number(cap) || 2048 })
+          toast(r?.message || (r?.ok ? '已保存' : '没成功'))
+        } catch (e) {
+          toast('保存失败：' + (e?.message || e))
+        } finally {
+          await load()
+          setBusy('')
+        }
+      }
+
+      /** 一行「说明 + 路径 + 打开」：路径可能很长，必须能换行，否则把整卡撑歪 */
+      const dirRow = (label, dir, which) => h('div', { className: 'roost-row', style: { alignItems: 'flex-start' } },
+        h('div', { style: { flex: 1, minWidth: 0 } },
+          h('div', { className: 'roost-note' }, label),
+          h('code', { style: { wordBreak: 'break-all', fontSize: 12 } }, dir || '（还没读到）'),
+        ),
+        h('button', {
+          type: 'button', className: 'roost-btn', disabled: !!busy || !dir,
+          onClick: () => open(which),
+        }, busy === which ? '打开中…' : '打开'),
+      )
+
+      const on = info?.saveImages === true
+      return h(Sec, { n, title: '聊天图片' },
+        h('div', { className: 'roost-note' },
+          '群里的图存在本机两个地方：框架那份用于「把旧图再发一次」，默认不保存；'
+          + '本插件那份是给她看图用的缓存，一直在存。两处都只在你电脑上，不会上传。'),
+        h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, margin: '6px 0' } },
+          h('input', {
+            type: 'checkbox', checked: on, disabled: !!busy,
+            onChange: (e) => save(Boolean(e.target.checked)),
+          }), '保存聊天图片（之后能重新发出去）'),
+        on ? h('div', { className: 'roost-row' },
+          h('span', null, '单张上限'),
+          h('input', {
+            className: 'roost-input', style: { width: 90 }, value: cap, disabled: !!busy,
+            onChange: (e) => setCap(String(e.target.value || '').replace(/[^0-9]/g, '')),
+            /** 失焦才算一次：按键就提交会在「2048 → 204」的中间态反复写配置 */
+            onBlur: () => { if (String(Number(cap) || 0) !== String(info?.imageMaxKb ?? '')) save(true) },
+          }),
+          h('span', { className: 'roost-note' }, 'KB（64–51200）'),
+        ) : null,
+        dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'),
+        dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'),
+        info?.note ? h('div', { className: 'roost-note' }, info.note) : null,
+        h('div', { className: 'roost-note' },
+          '关掉只是不再存新图，已经存下的文件不会自动删。'),
+      )
+    }
+
     function StickerDirsCard({ config, stickers, saveCfg, toast, reload, n = '02' }) {
       /** 服务端 → 编辑态。老服务端只回 `dir` 一个字符串，也要能显示 */
       const fromServer = (s) => {
@@ -22911,6 +23007,40 @@ window.__ModuleLoader__.load({
           await loadMarket(true, marketFilters())
         } finally { setMarketBusy('') }
       }
+      /**
+       * 全部更新（V2 借鉴：市场批量更新）。
+       *
+       * 顺序由服务端做——`installInner` 有进程内锁，`registry.install()` 的
+       * 原子 rename 在扩展占着目录时会 EBUSY，并发只会互相阻塞。这里只负责
+       * 确认、进度轮询与「哪几条没成功」的回报。
+       *
+       * 逐条失败不当整体失败：装成功的已经生效了，不能因为一条失败就让人重装一遍。
+       */
+      const updateAllMarket = async () => {
+        setMarketBusy('updateAll')
+        startProgress()
+        try {
+          const r = await EXT_POST('extensions.market.updateAll', {})
+          const rows = Array.isArray(r?.results) ? r.results : []
+          const bad = rows.filter((x) => !x.ok)
+          if (!rows.length) toast(r?.message || (r?.ok === false ? '全部更新失败' : '没有需要更新的扩展'))
+          else if (!bad.length) toast(`已更新 ${rows.length} 个扩展`)
+          else {
+            /** 只要有一条要单独确认权限，就把 id 点出来，别让人去猜 */
+            const need = bad.filter((x) => x.reason === 'needs_scope_confirm' || x.reason === 'needs_tier_confirm')
+            toast(need.length
+              ? `更新了 ${rows.length - bad.length} 个；${need.length} 个要单独确认权限：${need.map((x) => x.id).join('、')}`
+              : `更新了 ${rows.length - bad.length} 个；${bad.length} 个失败：${bad.map((x) => x.name || x.id).join('、')}`)
+          }
+          await load()
+          if (reloadExtPages) await reloadExtPages()
+          if (market) await loadMarket(true, marketFilters())
+        } finally {
+          stopProgress()
+          setTimeout(() => setMarketProgress(null), 3000)
+          setMarketBusy('')
+        }
+      }
       const revokeMarket = async (id) => {
         setMarketBusy(id)
         try {
@@ -23280,6 +23410,19 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'roost-btn', disabled: !!marketBusy,
               onClick: checkUpdates,
             }, marketBusy === 'updates' ? '检查中…' : '检查更新'),
+            /**
+             * 全部更新：只在真有「已装 + 有更新 + 不是手写目录 + 没被撤回」的条目时出现。
+             * 二次确认用 ConfirmLink：一次会重下好几个包，误点代价是几分钟。
+             */
+            (market?.rows || []).some((x) => x.updateAvailable && !x.foreign && !x.revoked)
+              ? h(ConfirmLink, {
+                  label: `全部更新（${(market?.rows || []).filter((x) => x.updateAvailable && !x.foreign && !x.revoked).length}）`,
+                  confirmLabel: `确认更新 ${(market?.rows || []).filter((x) => x.updateAvailable && !x.foreign && !x.revoked).length} 个`,
+                  danger: false,
+                  disabled: !!marketBusy,
+                  onConfirm: updateAllMarket,
+                })
+              : null,
             market?.repo ? h('span', { className: 'roost-code' }, `${market.repo}@${market.branch}`) : null,
           ),
           /** 5.6：搜索 / 分类 / 标签，条件交给服务端筛 */
@@ -25448,6 +25591,215 @@ window.__ModuleLoader__.load({
     }
 
 
+    /**
+     * 梗库：全局词条（命中才注入）。
+     *
+     * 为什么不放在人格页：词条**不跟人设走**——换人格它还在，同一个梗也不用
+     * 复制进每个人格文件。为什么要单独一页而不是一个弹窗：这是用户会反复
+     * 往里加东西的地方（导入自己的词库），得像图库一样能翻、能搜、能删。
+     */
+    function MemesTab({ toast }) {
+      const [rows, setRows] = useState(null)
+      const [limits, setLimits] = useState(null)
+      const [q, setQ] = useState('')
+      const [draft, setDraft] = useState({ title: '', aliases: '', summary: '' })
+      const [importText, setImportText] = useState('')
+      /** 回复体检（AI 味）：只检测，结果就地显示，不写回任何东西 */
+      const [checkText, setCheckText] = useState('')
+      const [check, setCheck] = useState(null)
+      const [busy, setBusy] = useState('')
+
+      const load = async () => {
+        try {
+          const r = await get('/memes')
+          setRows(Array.isArray(r?.entries) ? r.entries : [])
+          setLimits(r?.limits || null)
+        } catch { setRows([]) }
+      }
+      useEffect(() => { if (!rows) load() }, [])
+
+      const act = async (payload, done) => {
+        setBusy(payload.action || 'x')
+        try {
+          const r = await post('/memes', payload)
+          if (Array.isArray(r?.entries)) setRows(r.entries)
+          toast(r?.message || (r?.ok ? done : '没成功'))
+          return r
+        } catch (e) {
+          toast('请求失败：' + (e?.message || e))
+          return null
+        } finally { setBusy('') }
+      }
+
+      const add = async () => {
+        const r = await act({ action: 'add', entry: draft }, '已添加')
+        /** 只有真写进去了才清表单——失败时留着让人改了再点，别让人重打一遍 */
+        if (r?.ok) setDraft({ title: '', aliases: '', summary: '' })
+      }
+
+      const doImport = () => {
+        let data
+        try {
+          data = JSON.parse(importText || '[]')
+        } catch {
+          toast('不是合法 JSON。支持 [{title, aliases, summary}] 或 {"entries":[…]')
+          return
+        }
+        const entries = Array.isArray(data) ? data : (Array.isArray(data?.entries) ? data.entries : null)
+        if (!entries) { toast('要一个数组，或带 entries 数组的对象'); return }
+        act({ action: 'import', entries }, '导入完成')
+      }
+
+      const keyword = String(q || '').trim().toLowerCase()
+      const shown = (rows || []).filter((x) => !keyword
+        || String(x.title || '').toLowerCase().includes(keyword)
+        || (x.aliases || []).some((a) => String(a).toLowerCase().includes(keyword))
+        || String(x.summary || '').toLowerCase().includes(keyword))
+
+      return h('div', null,
+        h(Sec, { n: '01', title: '梗库' },
+          h('div', { className: 'roost-note' },
+            '群里说到这些词时，词条会随那一轮的提示词一起注入（最多 2 条）。'
+            + '它和人设里的「世界书」用的是同一套「命中才注入」，差别是**不跟人设走**：换人格、换群都还在。'
+            + (limits ? ` 上限 ${limits.maxEntries} 条，标题 ${limits.title} 字、释义 ${limits.summary} 字。` : '')),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' } },
+            h('input', {
+              className: 'roost-input', style: { flex: '1 1 200px' },
+              placeholder: '搜标题 / 别名 / 释义', value: q,
+              onChange: (e) => setQ(e.target.value),
+            }),
+            h('span', { className: 'roost-faint' }, rows === null ? '读取中…' : `${shown.length} / ${rows.length} 条`),
+            h('button', {
+              type: 'button', className: 'roost-btn', disabled: busy === 'load',
+              onClick: () => { setBusy('load'); load().finally(() => setBusy('')) },
+            }, '刷新'),
+            rows && rows.length
+              ? h(ConfirmLink, {
+                  label: '清空词库',
+                  confirmLabel: `确认清空 ${rows.length} 条`,
+                  disabled: !!busy,
+                  onConfirm: () => act({ action: 'clear' }, '已清空'),
+                })
+              : null,
+          ),
+          h('div', { className: 'roost-list roost-scroll', style: { marginTop: 8, maxHeight: 380 } },
+            rows === null
+              ? h('div', { className: 'roost-empty' }, '读取中…')
+              : shown.length
+                ? shown.map((x) => h('div', { key: x.title, className: 'ext-row' },
+                    h('span', { className: 't' },
+                      x.title,
+                      (x.aliases || []).length
+                        ? h('span', { className: 'd' }, ` · 别名：${x.aliases.join('、')}`)
+                        : null,
+                      h('div', { className: 'd', style: { marginTop: 2 } }, x.summary),
+                    ),
+                    h(ConfirmLink, {
+                      label: '删',
+                      confirmLabel: '确认删',
+                      danger: false,
+                      disabled: !!busy,
+                      onConfirm: () => act({ action: 'remove', title: x.title }, '已删除'),
+                    }),
+                  ))
+                : h('div', { className: 'roost-empty' }, keyword ? '没有匹配的词条。' : '还没有词条，下面加一条，或导入自己的词库。'),
+          ),
+        ),
+        h(Sec, { n: '02', title: '加一条' },
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+            h('input', {
+              className: 'roost-input', style: { flex: '1 1 160px' },
+              placeholder: '词条（必填，如「叠甲」）', value: draft.title,
+              onChange: (e) => setDraft({ ...draft, title: e.target.value }),
+            }),
+            h('input', {
+              className: 'roost-input', style: { flex: '1 1 160px' },
+              placeholder: '别名，逗号分隔（可空）', value: draft.aliases,
+              onChange: (e) => setDraft({ ...draft, aliases: e.target.value }),
+            }),
+          ),
+          h('textarea', {
+            className: 'roost-input', style: { width: '100%', marginTop: 8, minHeight: 62 },
+            placeholder: '释义（必填）：一句话说清别人用这个词时是什么意思',
+            value: draft.summary,
+            onChange: (e) => setDraft({ ...draft, summary: e.target.value }),
+          }),
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 } },
+            h('button', {
+              type: 'button', className: 'roost-primary', disabled: !!busy,
+              onClick: add,
+            }, busy === 'add' ? '保存中…' : '添加 / 覆盖同名词条'),
+            h('span', { className: 'roost-faint' }, '同名词条会被覆盖，不会变成两条。'),
+          ),
+        ),
+        h(Sec, { n: '03', title: '批量导入' },
+          h('div', { className: 'roost-note' },
+            '粘贴 JSON 数组，每项 `{ "title": "…", "aliases": ["…"], "summary": "…" }`；也认 `{"entries": […]} `。'
+            + '**全部合法才写入**，有一条不合格就一条都不写。同名词条按覆盖处理。'),
+          h('textarea', {
+            className: 'roost-input', style: { width: '100%', marginTop: 8, minHeight: 110, fontFamily: 'monospace' },
+            placeholder: '[{"title":"赛博考古","summary":"翻旧帖旧视频了解当时流行的事"},…]',
+            value: importText,
+            onChange: (e) => setImportText(e.target.value),
+          }),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
+            h('button', {
+              type: 'button', className: 'roost-btn', disabled: !!busy || !importText.trim(),
+              onClick: doImport,
+            }, busy === 'import' ? '导入中…' : '导入'),
+            h('button', {
+              type: 'button', className: 'roost-btn', disabled: !!busy,
+              onClick: () => {
+                const sample = JSON.stringify([
+                  { title: '电子榨菜', aliases: [], summary: '吃饭时看的轻松视频' },
+                ], null, 2)
+                setImportText(sample)
+              },
+            }, '填个样例'),
+          ),
+        ),
+        h(Sec, { n: '04', title: '回复体检' },
+          h('div', { className: 'roost-note' },
+            '贴一段她说过的话（或你准备让她说的话），看有没有「模型腔」。'
+            + '**只看不改**：她的语气来自人格正文，自动改写会把人格改掉，所以这里只标位置。'),
+          h('textarea', {
+            className: 'roost-input', style: { width: '100%', marginTop: 8, minHeight: 90 },
+            placeholder: '作为AI助手，我建议你先……总的来说，希望对你有帮助。',
+            value: checkText,
+            onChange: (e) => { setCheckText(e.target.value); setCheck(null) },
+          }),
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 } },
+            h('button', {
+              type: 'button', className: 'roost-btn', disabled: !!busy || !checkText.trim(),
+              onClick: async () => {
+                setBusy('check')
+                try {
+                  const r = await post('/ai-flavor/check', { text: checkText })
+                  setCheck(r?.ok === false ? { summary: r.message || '检查失败', hits: [] } : r)
+                } catch (e) {
+                  setCheck({ summary: '检查失败：' + (e?.message || e), hits: [] })
+                } finally { setBusy('') }
+              },
+            }, busy === 'check' ? '检查中…' : '检查'),
+            check?.summary
+              ? h('span', {
+                  className: 'roost-note', style: { margin: 0, color: check.verdict === 'strong' ? 'var(--bad)' : undefined },
+                }, check.summary)
+              : null,
+          ),
+          check?.hits?.length
+            ? h('div', { className: 'roost-list', style: { marginTop: 8 } },
+                check.hits.map((x, i) => h('div', { key: i, className: 'ext-row' },
+                  h('span', { className: 't' },
+                    h('span', { className: 'roost-code' }, x.text),
+                    h('span', { className: 'd', style: { marginLeft: 8 } }, x.note),
+                  ),
+                )))
+            : null,
+        ),
+      )
+    }
+
     function ExpressTab({ config, stickers, saveCfg, toast, reload, part = 'all',
       feat, reloadCaps, quick, busy }) {
       return h('div', null,
@@ -25483,6 +25835,11 @@ window.__ModuleLoader__.load({
          * 三个页面、两套删除语义。合并之后按钮一件没少，但用户只需要记一个词。
          */
         part === 'sticker' ? h(GalleryPage, { toast, config, saveCfg }) : null,
+        /**
+         * 聊天图片：图库管「怎么用」，这张管「存在哪、要不要存」。
+         * 排在 03（图库内部已占 01/02），DOM 顺序必须跟编号一致。
+         */
+        part === 'sticker' ? h(ChatMediaCard, { toast, n: '03' }) : null,
         part === 'voice'
           ? h('div', { className: 'roost-note' }, '配图在「表达 → 图库」那一页。')
           : null,
@@ -27278,6 +27635,7 @@ window.__ModuleLoader__.load({
       ['caps', '权限'],
       ['express', '语音'],
       ['stickers', '图库'],
+      ['memes', '用词'],
       ['model', '模型'],
       /* 功能包：依赖是「能力」的前置条件，不是扩展（一个包可能被多个功能用） */
       ['deps', '功能包'],
@@ -27795,7 +28153,7 @@ window.__ModuleLoader__.load({
        * 技术上它要发到论坛子频道，但那是"发到哪儿"，不是"这件事属于频道管理"——
        * 把它和频道策略、订阅位、接口台放一起，用户会以为得先搞懂频道才能用。
        */
-      { id: 'express', label: '表达', icon: 'M20.5 11.5a8 8 0 0 1-11.7 7.1L4 20l1.4-4.4A8 8 0 1 1 20.5 11.5zM9 13.2s1.1 1.5 3 1.5 3-1.5 3-1.5M9.5 9.6h.01M14.5 9.6h.01', tabs: ['express', 'stickers', 'ch-post'] },
+      { id: 'express', label: '表达', icon: 'M20.5 11.5a8 8 0 0 1-11.7 7.1L4 20l1.4-4.4A8 8 0 1 1 20.5 11.5zM9 13.2s1.1 1.5 3 1.5 3-1.5 3-1.5M9.5 9.6h.01M14.5 9.6h.01', tabs: ['express', 'stickers', 'memes', 'ch-post'] },
       /**
        * 群与频道（2026-11-16 合组，一级 8 → 7）：它们回答同一个问题——
        * 「在这个渠道里怎么说话」。
@@ -29415,6 +29773,11 @@ window.__ModuleLoader__.load({
                 saveCfg, toast, reload: loadHer, part: 'sticker',
               })
             : null,
+          /**
+           * 梗库：全局词条（命中才注入）。和「图库」「语音」并列放在「表达」组里：
+           * 它们回答的是同一个问题——她怎么听懂、怎么说话。
+           */
+          tab === 'memes' ? h(MemesTab, { toast }) : null,
           tab === 'about' ? h(AboutTab, { toast }) : null,
           tab === 'model'
             /** 视觉能力那一行要读写 config，所以把 config / saveCfg 一起给过去 */

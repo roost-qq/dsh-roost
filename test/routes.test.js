@@ -16,6 +16,14 @@ import { join, dirname } from 'node:path';
 const sqlite = process.getBuiltinModule?.('node:sqlite');
 
 /**
+ * 不让测试真的弹文件管理器。
+ *
+ * `/support/open` 认这个变量：命中就只回 200、不 spawn。否则每跑一次测试
+ * 就在桌面上弹一个资源管理器窗口（CI 上则是一个空的失败进程）。
+ */
+process.env.ROOST_NO_OPEN = '1';
+
+/**
  * 在临时 roost 目录里造一份账本。
  *
  * 路径必须是 `<dir>/roost/data/bots/main/events.db`：`cfg.setup.roostDir`
@@ -290,6 +298,93 @@ test('路由：apply 之后面板接口都在', async () => {
 });
 
 const SEED = { memory: { global: ['主人住在杭州'], chats: { g1: ['这群管张三叫鱼头'] }, personas: {} } };
+
+/**
+ * 聊天图片（`/chat-media`）：报两处目录 + 状态。
+ *
+ * 测试环境没有真框架，`ledger.mediaPaths` 一定失败——这正是要覆盖的分支：
+ * **连不上框架时必须明说**，不能回一个空路径让面板显示成「（还没读到）」
+ * 却不知道为什么。DSH 自己的目录（`dshDir`）不依赖框架，必须照样给。
+ */
+test('聊天图片：框架连不上也有说明，本插件目录照样给', async () => {
+  const { call, off } = await bootHost();
+  const r = await call('/chat-media');
+  assert.equal(r.status, 200);
+  assert.equal(typeof r.json.dshDir, 'string');
+  assert.ok(r.json.dshDir.endsWith('images') || r.json.dshDir.includes('images'), '要给本插件的看图缓存目录');
+  assert.equal(typeof r.json.saveImages, 'boolean');
+  assert.ok(r.json.note, '框架没接上要说清楚原因，不能静默空字符串');
+  off?.();
+});
+
+test('聊天图片：上限越界直接拒，不去骚扰框架', async () => {
+  const { call, off } = await bootHost();
+  const r = await call('/chat-media', { method: 'POST', body: { saveImages: true, imageMaxKb: 1 } });
+  assert.equal(r.status, 400);
+  off?.();
+});
+
+/**
+ * 梗库（`/memes`）：一条 GET + 一个 POST 的 action 分发。
+ *
+ * 盯的是「接没接上」：纯函数测试全绿但路由没注册，面板点了没反应，
+ * 这类问题只有把 apply() 真跑起来才看得见。
+ */
+test('梗库：/memes 能增删，导入失败不留半份', async () => {
+  const { call, off } = await bootHost();
+  const before = await call('/memes');
+  assert.equal(before.status, 200);
+  assert.ok(Array.isArray(before.json.entries), 'GET 要回 entries 数组');
+
+  const added = await call('/memes', { method: 'POST', body: { action: 'add', entry: { title: '破防', summary: '被戳到痛处' } } });
+  assert.equal(added.status, 200);
+  assert.equal(added.json.entries.some((x) => x.title === '破防'), true);
+
+  const bad = await call('/memes', {
+    method: 'POST',
+    body: { action: 'import', entries: [{ title: '好的', summary: '可以' }, { title: '', summary: '没有标题' }] },
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.entries.some((x) => x.title === '好的'), false, '导入失败不能留下前几条');
+
+  const gone = await call('/memes', { method: 'POST', body: { action: 'remove', title: '破防' } });
+  assert.equal(gone.status, 200);
+  assert.equal(gone.json.entries.some((x) => x.title === '破防'), false);
+
+  const unknown = await call('/memes', { method: 'POST', body: { action: 'nope' } });
+  assert.equal(unknown.status, 400);
+
+  /**
+   * 宿主预读形态：DSH 可能先把请求体读进 `req.body`，此时 `readBody(req)`
+   * 拿到空串。这一条锁的是「两种形态都得工作」——不然线上表现就是
+   * 「面板点了没反应」，而测试全绿。
+   */
+  const pre = await call('/memes', { method: 'POST', preBody: { action: 'add', entry: { title: '预读', summary: '宿主预读形态' } } });
+  assert.equal(pre.status, 200, 'req.body 形态必须也能加');
+  assert.equal(pre.json.entries.some((x) => x.title === '预读'), true);
+  off?.();
+});
+
+/** 回复体检（AI 味）：只检测、不改写，所以路由只回位置与理由 */
+test('回复体检：/ai-flavor/check 回位置与结论，空文本 400', async () => {
+  const { call, off } = await bootHost();
+  const r = await call('/ai-flavor/check', { method: 'POST', body: { text: '作为AI，希望对你有帮助' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.verdict, 'strong');
+  assert.ok(r.json.hits.length >= 1);
+  assert.match(r.json.summary, /像模型写的/);
+  assert.equal('rewrite' in r.json, false, '只检测，不许回一份改写稿');
+
+  const empty = await call('/ai-flavor/check', { method: 'POST', body: { text: '   ' } });
+  assert.equal(empty.status, 400);
+
+  /** 同上：宿主预读 `req.body` 的形态也要能读到 text */
+  const pre = await call('/ai-flavor/check', { method: 'POST', preBody: { text: '希望对你有帮助' } });
+  assert.equal(pre.status, 200);
+  assert.equal(pre.json.verdict, 'strong');
+  off?.();
+});
+
 
 test('路由：memory.enabled=false 时 /mind 的记忆块是空的', async () => {
   const { call, off } = await bootHost({ memory: { enabled: false } }, SEED);
@@ -3674,8 +3769,26 @@ test('路由：/support/open 只认枚举，未知目标直接 400（不执行�
   } finally { h.off?.(); }
 });
 
-/* ---------------- 第二批：诊断包与最近 error（2026-11-27） ---------------- */
+/**
+ * 打开目录：两个图片目录是 2026-12-04 新加的枚举值。
+ *
+ * 这里要覆盖的是**作用域**：`ledger-media` 分支要调 `roost.rpc`，
+ * 而 `roost` 定义在更外层——写错层级时面板不会报编译错，只会在用户
+ * 点「打开」那一刻抛 ReferenceError。测一下才知道接线对不对。
+ */
+test('路由：/support/open 认 chat-images，框架不可达时 ledger-media 说清原因', async () => {
+  const h = await bootHost();
+  try {
+    const ok = await h.call('/support/open', { method: 'POST', body: { which: 'chat-images' } });
+    assert.equal(ok.status, 200, '本插件自己的缓存目录不依赖框架，必须能打开（不存在就建）');
 
+    const miss = await h.call('/support/open', { method: 'POST', body: { which: 'ledger-media' } });
+    assert.equal(miss.status, 400);
+    assert.match(String(miss.json.message), /框架没报图片目录/, '要说清为什么打不开，不能说「目录不在了」');
+  } finally { h.off?.(); }
+});
+
+/* ---------------- 第二批：诊断包与最近 error（2026-11-27） ---------------- */
 test('路由：/support/info 带最近 error 的槽位（没有时是空数组，不是 undefined）', async () => {
   const h = await bootHost();
   try {

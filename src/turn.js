@@ -77,6 +77,21 @@ const FINAL_MARK_RE = /(?:^|\n)[ \t]*(?:最终(?:回复|答复)?|定稿|正文|�
 const TRAILING_RE = /\n[ \t]*(?:Careful|Note|Watch|Beware|自检|注意)[ \t]*[:：]/i;
 
 /**
+ * 整轮只有思考、没有正文时的补发提醒（对齐 aurabot #705）。
+ *
+ * 为什么不直接把思考发出去：`rescueFromThinking` 只认「定稿标记」后的那段，
+ * 没有标记时思考里就是草稿和自检，发出去等于把内心独白发到群里。
+ * 所以宁可多花**一次**模型调用，让它把正文补出来。
+ *
+ * 必须给「不回复」的出口（`<<skip>>`）：否则模型为了满足要求会硬编一句，
+ * 把「本来该沉默的轮次」变成刷屏。
+ */
+const EMPTY_THINKING_RETRY = [
+  '（系统提醒，不是对方说的话）你刚才那一轮只输出了思考过程，正式回复正文为空，对方什么也没收到。',
+  '请不要重复长思考，直接输出你要回复对方的正文；如果确实决定不回，只输出 <<skip>>。',
+].join('');
+
+/**
  * 整段都是列表项、且没有一句成句的话 = 提纲，不是要说的话。
  *
  * 为什么只在**救援**路径上用它：模型正常输出时列表是合法答复（「三个选项：
@@ -220,6 +235,9 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
    * `text` 是这一轮**最后一条**正文，`merged` 是整轮拼接（见 `mergeStepText`），
    * `sawToolCall` 决定 turn/end 用哪一份（工具轮只认最后一条）。
    *
+   * `spoke`：这一轮用 `qq_send` 成功发过话（`noteActivity` 置位）。
+   * `emptyThinkingRetried`：整轮只有思考时已经补发过一次，防止死循环。
+   *
    * @type {Map<string, {turn:number, text:string, merged:string, sawToolCall:boolean, afterToolCount:number, afterToolText:string, thinking:string, resolve:Function, reject:Function, timer:any}>}
    */
   const waiters = new Map();
@@ -283,7 +301,15 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
   function noteActivity(sid) {
     const key = String(sid ?? '');
     const w = waiters.get(key);
-    if (!w || !w.longTask || w.finished) return false;
+    if (!w) return false;
+    /**
+     * 先记「这一轮用工具说过话」，再走长程模式的重置。
+     *
+     * 顺序不能反：`spoke` 是给「整轮只有思考」补发用的闸门（见 `turn/end`），
+     * 与长程任务开关无关——没开长程任务时，下面那行会提前 return。
+     */
+    w.spoke = true;
+    if (!w.longTask || w.finished) return false;
     w.reminded = false;
     installActivityTimers(w.agent, key, w);
     return true;
@@ -437,6 +463,65 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
             text = rescued;
           }
         }
+        /**
+         * 捞不到定稿、但确实「想了没说」→ 要求补发一次正文（对齐 aurabot #705）。
+         *
+         * 触发条件缺一不可：
+         *   · 调用方开了 `retryEmptyThinking`（只给普通消息轮，主动开口/系统轮不开）；
+         *   · 这一轮**已经正常结束**（`completed`），被打断/超时不算；
+         *   · 有思考（`w.thinking`）——没有思考的空回复是模型「决定不说」，
+         *     再问一次只会白花一次调用；
+         *   · 这一轮**还没用 `qq_send` 发过话**（`w.spoke`）——发过就不是「什么都没说」，
+         *     再补发会让用户收到重复内容；
+         *   · 没补发过（`emptyThinkingRetried`）——**只补一次**，否则模型一直只思考
+         *     就会变成死循环，把这一轮拖到超时。
+         *
+         * 补发走 `agent.followup`：这是同一会话的**新一轮**（turn 号 +1），
+         * 事件会再回到这里；那时 `text` 非空就正常收尾，仍空则因为标记已置而放弃。
+         */
+        if (!text && w.turn === d.turn && d.reason?.kind === 'completed'
+          && w.retryEmptyThinking && !w.emptyThinkingRetried && !w.spoke
+          && String(w.thinking || '').trim()) {
+          w.emptyThinkingRetried = true;
+          const thinkingLen = String(w.thinking || '').length;
+          w.thinking = '';
+          /**
+           * 给新的一轮重新计时。不重置的话，第一轮花掉的 100 秒会从补发的
+           * 预算里扣——补发本身要再跑一次模型，很容易在正文出来前被判超时。
+           */
+          if (w.longTask) {
+            installActivityTimers(w.agent, sid, w);
+          } else if (w.attemptMs > 0) {
+            clearTimeout(w.timer);
+            w.timer = setTimeout(() => finish(sid, false, '', { kind: 'timeout' }), w.attemptMs);
+            w.timer.unref?.();
+          }
+          const agent = w.agent;
+          if (!agent || typeof agent.followup !== 'function') {
+            finish(sid, true, '', { kind: 'completed' });
+            return;
+          }
+          logger.warn(`${sid}：整轮仅有思考（${thinkingLen} 字）无正文，要求补发一次正文`);
+          /**
+           * 和 `run()` 里投递那一轮保持一致：`followup` 之后 flush 一次。
+           *
+           * 不 flush 的话，宿主那边可能只把消息挂在会话上、不开新轮——
+           * 表现是「等满超时」，比原来的静默空回复更糟。`flush` 对已关闭的
+           * 句柄会抛（见 `run()` 的注释），所以放进 catch 一起兜。
+           */
+          agent.followup({
+            id: randomUUID(),
+            role: 'user',
+            content: [{ type: 'text', text: EMPTY_THINKING_RETRY }],
+            source: { kind: 'roost-empty-thinking-retry', chatId: w.chatId || '' },
+          })
+            .then(() => ctx.sessions?.flush?.(agent.session))
+            .catch((error) => {
+              logger.warn(`空正文补发请求失败：${error?.message ?? error}`);
+              finish(sid, true, '', { kind: 'completed' });
+            });
+          return;
+        }
         finish(sid, d.reason?.kind === 'completed', text, d.reason);
       }
     } catch (e) {
@@ -463,7 +548,7 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
    *   模型这才「看得见」图，否则它只看到一行「（发了一张图）」。
    * @returns {Promise<string>} AI 的最终文本
    */
-  async function run(agent, text, { source = { kind: 'roost' }, images = [], timeoutMs = 0, flush = true } = {}) {
+  async function run(agent, text, { source = { kind: 'roost' }, images = [], timeoutMs = 0, flush = true, retryEmptyThinking = false } = {}) {
     /**
      * 单次尝试的超时。
      *
@@ -475,6 +560,11 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
     /** 显式传 timeoutMs 的调用方（自测等）保持老语义，不进长程模式 */
     const useLong = lt.enabled && !(Number(timeoutMs) > 0);
     const attemptMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : (useLong ? lt.idleSec * 1000 : timeoutMsOf());
+    /**
+     * 只有普通消息轮传 true。主动搭话 / 系统整理轮次没有「对方在等回复」，
+     * 补发只会白花一次调用。
+     */
+    const retryEmpty = retryEmptyThinking === true;
     /**
      * 投一次，等它说完。
      *
@@ -504,6 +594,13 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
         hardCapSec: lt.hardCapSec,
         reminded: false,
         finished: false,
+        /** 单次尝试的超时预算：补发正文时要按同一份重新计时 */
+        attemptMs,
+        /** 只有普通消息轮才补发（见 `EMPTY_THINKING_RETRY`） */
+        retryEmptyThinking: retryEmpty === true,
+        emptyThinkingRetried: false,
+        /** qq_send 成功发过话 → 这一轮不算「什么都没说」 */
+        spoke: false,
       };
       waiters.set(sid, w);
       if (!useLong) {

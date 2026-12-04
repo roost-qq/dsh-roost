@@ -463,7 +463,16 @@ export function parseOutboundActions(raw, opts = {}) {
    * 「`#` 打头但写法不对」，两种都值得记日志给用户看。
    */
   const sourceOf = (v) => {
-    const s = normalizeSource(String(v ?? '').trim());
+    let s = normalizeSource(String(v ?? '').trim());
+    /**
+     * 模型从工具结果里抄 Windows 路径时，常把 JSON 转义的 `\\` 原样抄进来
+     * （`C:\\Users\\a.jpg`）。那不是合法路径，上传必失败，而失败只留一行日志，
+     * 用户看到的只是「图没发出来」。
+     *
+     * 只在**盘符开头**时折成一个 `\`；UNC（`\\server\share`）以两个反斜杠
+     * 开头、是真的双斜杠，不能动。
+     */
+    if (/^[a-z]:\\\\/i.test(s)) s = s.replace(/\\\\/g, '\\');
     /**
      * `#` 打头的一律按图库序号处理，**先于**「像不像路径」判断。
      *
@@ -649,6 +658,20 @@ export function createActionRunner({
   /** `chatId|type|value` → at */
   const mediaSeen = new Map();
 
+  /**
+   * 路径 → 线上素材副本（`{url, expireAt}`）。
+   *
+   * 只服务「按路径发」的图：`#序号` 那条已经有 `resolveRemote` / `markRemote`
+   * 走图库自己的持久映射。历史图重发全靠这条——不缓存的话每发一次就多占
+   * 一格官方素材配额（100 张、机器人级共享，`retain` 的那份不会被孤儿回收），
+   * 几十次之后每次上传都会报「配额不足」，表现是图**静默发不出来**。
+   *
+   * 按路径记是安全的：图库与账本媒体都是**内容哈希命名**，路径即内容。
+   * 上限 128 条，超了丢最旧的：素材池总共 100 格，缓存再多也没有意义。
+   */
+  const pathMediaCache = new Map();
+  const PATH_MEDIA_CACHE_MAX = 128;
+
   const seen = (chatId, type, value) => {
     const k = `${chatId}\0${type}\0${value}`;
     const now = Date.now();
@@ -789,6 +812,25 @@ export function createActionRunner({
         }
         if (soon) log(`#${a.seq} 的线上副本快过期了，这次重新上传`);
       }
+      /**
+       * 按**路径**发的图（历史消息里的旧图重发走这条）：同一个路径不用重传。
+       *
+       * 和上面 `#序号` 是同一个道理，只是没有图库那套持久映射可用，
+       * 只能用进程内缓存兜住「同一张图反复发」这个最常见的用法。
+       * 快过期的直接不用，宁可重传也不要拿一个马上失效的引用去发。
+       */
+      if (keep && !a.seq) {
+        const hit = pathMediaCache.get(a.value);
+        if (hit) {
+          const exp = Number(hit.expireAt) || 0;
+          const soon = exp > 0 && Date.now() > exp - 60_000;
+          if (!soon && /^qqbot-media:\/\//i.test(hit.url)) {
+            log('这张图之前传过，复用线上副本（没重传）');
+            return hit.url;
+          }
+          if (soon) pathMediaCache.delete(a.value);
+        }
+      }
       if (typeof ensureQuota === 'function') {
         const g = await ensureQuota(1).catch(() => ({ ok: true }));
         if (g && g.ok === false) throw new Error(g.message || '官方素材池配额不足');
@@ -801,6 +843,17 @@ export function createActionRunner({
        * 下次拿着一个失效的 `imageId` 去复用。
        */
       if (keep && a.seq && typeof markRemote === 'function') markRemote(a.seq, r);
+      /** 路径那边也记一份：下次发同一张就不重传，省一格官方配额 */
+      if (keep && !a.seq) {
+        const ttl = Number(r?.ttl) || 0;
+        pathMediaCache.set(a.value, {
+          url,
+          expireAt: ttl > 0 ? Date.now() + ttl * 1000 : 0,
+        });
+        if (pathMediaCache.size > PATH_MEDIA_CACHE_MAX) {
+          pathMediaCache.delete(pathMediaCache.keys().next().value);
+        }
+      }
       /** 只有「用完即删」模式才记进待删列表；留着复用的那份绝不能删 */
       if (!keep) uploaded.push(String(r?.imageId ?? ''));
       return url;
