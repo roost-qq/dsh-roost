@@ -19990,7 +19990,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             mediaDir = String(r?.mediaDir ?? '')
             saveImages = Boolean(r?.saveImages)
           } catch (e) {
-            note = `读不到框架的图片目录（框架没在运行？）：${e?.message ?? e}`
+            /**
+             * 三种失败要分开说，否则用户会查错方向：
+             *   · `NOT_FOUND`：框架在跑，只是版本里没有这个方法（1.2.6-beta.2 才加）；
+             *   · `NO_SCOPE`：老配对只有 read+message；
+             *   · 其它：真的连不上（端口没开 / 地址填错）。
+             * 全写成「框架没在运行？」的结果是：用户会去翻端口和进程，而不是升级框架。
+             */
+            note = e?.code === 'NOT_FOUND'
+              ? '框架版本较旧：这个版本还没有图片目录接口（1.2.6-beta.2 起才有）。升级框架后这里会显示目录，也能开启留档'
+              : /scope|manage|403|NO_SCOPE/i.test(String(e?.message ?? e))
+                ? '当前连接没有管理权限：去「首次接入」重新配对一次，之后就能读到并修改这个设置'
+                : `读不到框架的图片目录（框架没在运行？）：${e?.message ?? e}`
           }
           /**
            * 单张上限在框架配置里。**上一条失败就跳过**：框架连不上时再等 4 秒

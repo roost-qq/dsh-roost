@@ -317,6 +317,59 @@ test('聊天图片：框架连不上也有说明，本插件目录照样给', as
   off?.();
 });
 
+/**
+ * 老框架（1.2.5）：`ledger.mediaPaths` 还不存在，`config.set` 也不放行 `ledger`。
+ *
+ * 这一条盯的是**归因**：接口不存在时如果回「框架没在运行？」，用户会去翻端口和
+ * 进程；实际该做的是升级框架。两种失败（GET 的 NOT_FOUND、POST 的白名单拒绝）
+ * 都要落到「升级框架」这句上，而且 GET 仍要给出本插件目录（那部分不依赖框架）。
+ *
+ * 为什么不用真起一个 HTTP 桩：本机 `node --test` 下 undici 的全局 `fetch` 连
+ * `127.0.0.1` 会拿到 ECONNREFUSED（同一进程里 `node:http` 请求却是 200），
+ * 这是运行环境的毛病、不是被测代码的。接住全局 `fetch` 更稳，也不占端口。
+ */
+test('聊天图片：老框架要说「版本旧」，别说成「没在运行」', async () => {
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.body ? JSON.parse(String(init.body))?.method : '';
+    seen.push(method);
+    if (url.endsWith('/rpc')) {
+      const body = method === 'ledger.mediaPaths'
+        ? { ok: false, error: { code: 'NOT_FOUND', message: '没有这个方法：ledger.mediaPaths' } }
+        : method === 'config.set'
+          ? { ok: false, error: { code: 'BAD_PARAM', message: '这些键不能通过协议改（请走面板）：ledger' } }
+          : { ok: true, data: {} };
+      return { ok: true, status: 200, json: async () => body };
+    }
+    /** 事件流：给一个空的可迭代 body，别让客户端挂住 */
+    return {
+      ok: true, status: 200,
+      body: { [Symbol.asyncIterator]: async function* () {} },
+      json: async () => ({}),
+    };
+  };
+
+  const { call, off } = await bootHost({ roostHost: { url: 'http://127.0.0.1:6807', token: 'test-token' } });
+  try {
+    const g = await call('/chat-media');
+    assert.equal(g.status, 200);
+    assert.ok(seen.includes('ledger.mediaPaths'), '要真的去问框架要目录');
+    assert.match(g.json.note, /版本较旧|1\.2\.6-beta\.2/);
+    assert.doesNotMatch(g.json.note, /没在运行/, '接口不存在不等于框架没起来');
+    assert.ok(g.json.dshDir, '本插件目录不依赖框架，照样要给');
+
+    const p = await call('/chat-media', { method: 'POST', body: { saveImages: true } });
+    assert.equal(p.status, 502);
+    assert.match(p.json.message, /太老|更新框架|升级/, '被白名单拒绝时要指向升级框架');
+    assert.doesNotMatch(p.json.message, /重新配对/, '这不是权限问题，别让人反复配对');
+  } finally {
+    off?.();
+    globalThis.fetch = realFetch;
+  }
+});
+
 test('聊天图片：上限越界直接拒，不去骚扰框架', async () => {
   const { call, off } = await bootHost();
   const r = await call('/chat-media', { method: 'POST', body: { saveImages: true, imageMaxKb: 1 } });
