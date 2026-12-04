@@ -83,12 +83,14 @@ function normalizeLine(line) {
 /**
  * 查询审计日志（最新在前）。
  *
- * @param {{since?:number, until?:number, op?:string, chatId?:string,
+ * @param {{since?:number, until?:number, op?:string, opPrefix?:string, chatId?:string,
  *          limit?:number, offset?:number, file?:string}} [opts]
  *   - `since` / `until`：毫秒时间戳（和 write 侧的 `at` 同单位），左闭右开；
  *     Hindsight 用 ISO 字符串，我方全链路都是毫秒，不引入第二种时间格式。
  *   - `op` / `chatId`：精确匹配（小写归一化只用于 op 前缀，正文原样）；
  *     空串 = 不过滤。
+ *   - `opPrefix`：按前缀收一组动作（如 `group.` 取全部群管操作）；
+ *     与 `op` 同时给时两个条件都要满足。
  *   - `limit` / `offset`：分页，limit 夹在 [1, MAX_LIMIT]。
  *   - `file`：注入文件路径，测试用；不传走 dataDir()/audit.log。
  * @returns {{rows:Array, total:number, scanned:number, truncated:boolean, error?:string}}
@@ -98,6 +100,12 @@ export function queryAudit(opts = {}) {
   const since = Number(opts.since) > 0 ? Number(opts.since) : 0;
   const until = Number(opts.until) > 0 ? Number(opts.until) : 0;
   const op = String(opts.op ?? '').trim();
+  /**
+   * 前缀匹配（2026-12-03）：群管面板要「所有群管操作」这一屏，
+   * 而 op 是 `group.mute` / `group.kick` / `group.ban_all` 这种分动作命名。
+   * 用精确匹配得让调用方枚举全部动作名，加一个动作就漏一条。
+   */
+  const opPrefix = String(opts.opPrefix ?? '').trim();
   const chatId = String(opts.chatId ?? '').trim();
   const limit = Math.min(MAX_LIMIT, Math.max(1, Number(opts.limit) || DEFAULT_LIMIT));
   const offset = Math.max(0, Number(opts.offset) || 0);
@@ -119,6 +127,7 @@ export function queryAudit(opts = {}) {
     if (since && row.at < since) continue;
     if (until && row.at >= until) continue;
     if (op && String(row.op ?? '') !== op) continue;
+    if (opPrefix && !String(row.op ?? '').startsWith(opPrefix)) continue;
     if (chatId && String(row.chatId ?? '') !== chatId) continue;
     matched.push(row);
   }

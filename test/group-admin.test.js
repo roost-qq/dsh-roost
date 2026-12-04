@@ -185,12 +185,15 @@ test('members：官方内邀没开时退回账本，并标明来源', async () =
 
   const withFallback = createGroupAdmin({
     rpc: async () => ({ ok: false, reason: 'need_invite' }),
-    fallbackMembers: (gid) => [{ openid: 'u1', name: '张三' }],
+    fallbackMembers: (gid) => [{ openid: 'u1', name: '张三', lastAt: 1700000000000, count: 3 }],
   });
   const r = await withFallback.members({ groupId: 'g1' });
   assert.equal(r.ok, true);
   assert.equal(r.from, 'ledger');
   assert.equal(r.members[0].openid, 'u1');
+  /** 账本里的「最后发言」要传到面板，不能在这一层丢掉 */
+  assert.equal(r.members[0].lastAt, 1700000000000);
+  assert.equal(r.members[0].count, 3);
   assert.match(r.note, /不是全部成员/);
 });
 
@@ -245,7 +248,8 @@ test('banAll：官方未开放写入 → unsupported + 基线；写失败 → wr
   const broken = make(() => ({ ok: false, reason: 'write_failed', before: 'none', after: 'none', msg: '405' }));
   const b = await broken.adm.banAll({ groupId: 'g1', mode: 'always', confirm: true });
   assert.equal(b.reason, 'write_failed');
-  assert.equal(b.error === undefined || true, true);
+  assert.match(b.message, /写入请求本身失败/);
+  assert.equal(b.detail, '405');
 });
 
 test('banAll：到日上限就拒', async () => {

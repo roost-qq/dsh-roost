@@ -91,3 +91,20 @@ test('A1-8 查询是纯读：不改源文件一个字节', () => {
   queryAudit({ file, op: 'a' });
   assert.deepEqual(fs.readFileSync(file), before);
 });
+
+test('A1-9 opPrefix：一次收一组动作（群管面板只关心 group. 前缀）', () => {
+  write([
+    { at: now, op: 'group.mute', chatId: 'g1' },
+    { at: now + 1, op: 'memory.clear', chatId: 'g1' },
+    { at: now + 2, op: 'group.ban_all', chatId: 'g1' },
+    { at: now + 3, op: 'groupkick', chatId: 'g1' },
+  ]);
+  /** 前缀是字符串前缀，不是「按点分段」——`groupkick` 不算 group. 的操作 */
+  assert.deepEqual(queryAudit({ file, opPrefix: 'group.' }).rows.map((r) => r.op),
+    ['group.ban_all', 'group.mute']);
+  /** 与 op 同时给：两个条件都要满足 */
+  assert.deepEqual(queryAudit({ file, opPrefix: 'group.', op: 'group.mute' }).rows.map((r) => r.op),
+    ['group.mute']);
+  /** 前缀 + 群过滤，就是面板那一屏的实时口径 */
+  assert.equal(queryAudit({ file, opPrefix: 'group.', chatId: 'g1' }).total, 2, 'groupkick 没有那个点，不算进来');
+});
