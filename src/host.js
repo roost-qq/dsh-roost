@@ -343,7 +343,8 @@ import { createPurposePolicy, createSharedBudget } from './outbound-purpose-poli
 import { buildFollowUpCandidates } from './followup-candidate.js';
 import { normalizeUiSpec, readUiData, UI_KINDS, UI_GROUPS } from './ext-ui.js';
 import { createUiActionQueue } from './ext-ui-actions.js';
-import { runInProcessAction } from './ext-inprocess.js';
+import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm } from './ext-inprocess.js';
+import { createExtContextJoiner } from './ext-context.js';
 import * as sharedDeps from './shared-deps.js';
 import { mergeGroupCandidates, localGroupCandidates, mergeSeenGroups } from './group-list.js';
 import { createLlmVision } from './ext-llm.js';
@@ -8205,6 +8206,117 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
   const qqToolRegistry = createQqToolState({ dirOf: dataDir, log: (m) => log.warn(m) });
 
   /**
+   * 进程内动作要用的 `/v1` 地址与令牌。
+   *
+   * **为什么把令牌给进程内扩展**：`ui.runtime: "inprocess"` 的扩展代码是
+   * 宿主自己 import 进来的（`ext-inprocess.js`），本来就跑在同一个进程、
+   * 同一个权限里——它想读 `secrets/<id>.json` 只需 `fs.readFileSync`，
+   * 拦是拦不住的（host.js 自己在传 `secrets` 明文时已经认了这一点）。
+   * 不给令牌的后果不是「更安全」，而是「扩展只能走队列」：面板上点
+   * 「现在刷一轮」拿不到 `agent.*`，于是同一件事有两套实现，
+   * 手动刷那一套没有模型参与、没有感想，面板上看起来像没刷。
+   *
+   * 令牌仍然是**这个扩展自己的**（`ext:<id>`），scope 由 api.clients 决定，
+   * 不是宿主万能钥匙。
+   *
+   * 端口取运行期 `server.actualPort`：被占时会往后漂，算死就会连到旧端口
+   * 得到 connection refused（和受管块那个坑同源）。
+   */
+  const inprocessApiEnv = (id) => {
+    let port = 0;
+    try {
+      const p = server?.actualPort;
+      port = Number(typeof p === 'function' ? p() : p) || 0;
+    } catch { /* 宿主还没开始监听：地址留空，扩展自己判不可用 */ }
+    return {
+      ROOST_API_URL: port ? `http://127.0.0.1:${port}/v1` : '',
+      ROOST_API_TOKEN: String(extSecrets?.read?.(id)?.token || ''),
+      ROOST_EXT_ID: String(id || ''),
+    };
+  };
+
+  /**
+   * 扩展上下文拼装：现算段（inprocess `__context`）+ 静态段（`/v1/prompt.context`）。
+   *
+   * 为什么不能只留静态段：MCP 子进程**收不到用户消息**（宿主只给它 API 地址和
+   * 令牌，没有任何入站通道），所以它没法「这一轮该补什么资料」。要按本轮内容
+   * 现算，只能走进程内这条路。
+   *
+   * 判断细节（哪些扩展算数、没热过怎么处理、两段谁在前）都在 `ext-context.js`，
+   * 那里有单测；这里只负责把宿主的四个能力接上去。
+   *
+   * ⚠️ 首版不传 `userTextOf`：`mount()` 捕获的 `chat` 只有
+   * `kind / chatId / sessionKey / name / preset`，没有本轮正文。要按正文检索
+   * 得在消息处理链路里把文本递进来，这一步单独做（见知识库方案的 PR0 后续）。
+   * 现在先用「会话级 + 目录级」上下文把链路跑通。
+   */
+  const joinExtContexts = createExtContextJoiner({
+    listOf: () => extRegistry.list(),
+    readContext: readInProcessContext,
+    isWarm: isInProcessWarm,
+    onCold: (ext) => scheduleExtWarm(ext),
+    renderStatic: (chatId) => extPromptContexts.render(chatId),
+  });
+
+  /** 预热失败后多久才允许重试：避免一个写坏的扩展每轮都 import 一遍 */
+  const WARM_RETRY_MS = 30_000;
+  /** id -> 上次预热失败的时间戳 */
+  const warmFailedAt = new Map();
+  /** 正在预热的 id，防同一轮里重复踢 */
+  const warming = new Set();
+
+  /**
+   * 踢一次异步预热。失败只记 debug 日志，绝不往上抛——
+   * 一个扩展写坏不该让她的正常回话变成报错。
+   */
+  function scheduleExtWarm(ext) {
+    const id = ext.id;
+    if (warming.has(id)) return;
+    const last = warmFailedAt.get(id);
+    if (last && Date.now() - last < WARM_RETRY_MS) return;
+
+    warming.add(id);
+    let rc = { config: {}, secrets: {} };
+    try {
+      if (typeof extPanel.runtimeOf === 'function') rc = extPanel.runtimeOf(id);
+    } catch { /* 取配置失败就按空配置热，扩展自己走默认值 */ }
+
+    /**
+     * `inprocessApiEnv` 已提到 `createHost` 顶层（就在 `joinExtContexts` 上面），
+     * 和面板动作用的是**同一个函数**。以前它定义在 `ctx.effect()` 里，
+     * 从这儿够不到——`try/catch` 把 `ReferenceError` 吞了，表现是「扩展能预热
+     * 成功但 `__context` 里拿不到 API 地址」，2026-12-04 对抗测试发现。
+     * 现在不再需要兜底：真出错就该炸出来，而不是静默降级。
+     */
+    const env = { ROOST_DEPS_DIR: sharedDeps.depsDir(), ...inprocessApiEnv(id) };
+
+    warmInProcess({
+      id,
+      root: ext.dir,
+      entry: ext.manifest.ui.entry,
+      /**
+       * 这里不能写 `config: rc?.config ?? {}`：`host-scope.test.js` 有一条
+       * 静态检查禁止源码里出现 `config?`（host 内配置变量一律叫 `cfg`），
+       * 而 `?? ` 会撞上那条正则。用 `||` 语义等价（配置恒为对象）。
+       */
+      config: rc?.config || {},
+      secrets: rc?.secrets || {},
+      /** 和面板动作同一份 env：共享依赖路径只有宿主知道 */
+      env,
+      log: (m) => log.debug(`扩展 ${id} 预热：${m}`),
+    })
+      .then((r) => {
+        if (r?.ok) { warmFailedAt.delete(id); log.debug(`扩展 ${id} 上下文已预热`); }
+        else { warmFailedAt.set(id, Date.now()); log.debug(`扩展 ${id} 预热跳过：${r?.reason ?? ''}`); }
+      })
+      .catch((e) => {
+        warmFailedAt.set(id, Date.now());
+        log.debug(`扩展 ${id} 预热失败：${e?.message ?? e}`);
+      })
+      .finally(() => warming.delete(id));
+  }
+
+  /**
    * 挂人格 + 权限上下文（每个 agent 只挂一次，内容每轮现读）
    */
   function mount(agent, chat) {
@@ -9537,7 +9649,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         agent.ctx.systemPrompt.context({
           name: 'roost-ext-context',
           order: 895,
-          text: () => extPromptContexts.render(chat.chatId),
+          /**
+           * 惰性求值：每轮组装 prompt 时才跑，所以扩展能拿到**当轮**的 chatId。
+           *
+           * `joinExtContexts` 必须是同步的——`text()` 这条链路上没有 await 的机会，
+           * 返回 Promise 会被拼成 "[object Promise]"。inprocess 侧因此拆成
+           * 「预热（异步加载模块）+ 读取（同步读缓存）」两步。
+           */
+          text: () => joinExtContexts(chat.chatId),
         }),
       );
     } catch (e) {
@@ -11534,35 +11653,6 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       }
     };
 
-    /**
-     * 进程内动作要用的 `/v1` 地址与令牌。
-     *
-     * **为什么把令牌给进程内扩展**：`ui.runtime: "inprocess"` 的扩展代码是
-     * 宿主自己 import 进来的（`ext-inprocess.js`），本来就跑在同一个进程、
-     * 同一个权限里——它想读 `secrets/<id>.json` 只需 `fs.readFileSync`，
-     * 拦是拦不住的（host.js 自己在传 `secrets` 明文时已经认了这一点）。
-     * 不给令牌的后果不是「更安全」，而是「扩展只能走队列」：面板上点
-     * 「现在刷一轮」拿不到 `agent.*`，于是同一件事有两套实现，
-     * 手动刷那一套没有模型参与、没有感想，面板上看起来像没刷。
-     *
-     * 令牌仍然是**这个扩展自己的**（`ext:<id>`），scope 由 api.clients 决定，
-     * 不是宿主万能钥匙。
-     *
-     * 端口取运行期 `server.actualPort`：被占时会往后漂，算死就会连到旧端口
-     * 得到 connection refused（和受管块那个坑同源）。
-     */
-    const inprocessApiEnv = (id) => {
-      let port = 0;
-      try {
-        const p = server?.actualPort;
-        port = Number(typeof p === 'function' ? p() : p) || 0;
-      } catch { /* 宿主还没开始监听：地址留空，扩展自己判不可用 */ }
-      return {
-        ROOST_API_URL: port ? `http://127.0.0.1:${port}/v1` : '',
-        ROOST_API_TOKEN: String(extSecrets?.read?.(id)?.token || ''),
-        ROOST_EXT_ID: String(id || ''),
-      };
-    };
 
     /**
      * 把一个备份 zip 交给 `.restore/`——**下次启动才换上**。

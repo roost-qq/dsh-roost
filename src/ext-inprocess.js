@@ -9,6 +9,24 @@
  * 导出的 `createActions({ config, log, id })` 返回的函数。零 IPC，返回值
  * 原样回给面板，点了就有结果。
  *
+ * ## 第三种用途：每轮上下文（2026-12-04）
+ *
+ * MCP 子进程**收不到用户消息**（宿主只给它 API 地址与令牌，没有任何入站通道），
+ * 所以「这一轮该给模型补什么资料」它算不出来 —— `/v1/prompt.context` 注册进去
+ * 的只是一段静态文本，扩展改不了它。
+ *
+ * 而 `systemPrompt.context` 的 `text()` 是**同步**的，异步检索也塞不进去。
+ *
+ * 唯一能同时满足「知道本轮问了什么」和「同步返回」的位置，就是宿主进程内。
+ * 于是约定：`createActions()` 返回的对象里可以带一个保留键
+ * `__context({ chatId, userText })`，返回字符串即参与每轮注入。
+ *
+ * 因为加载是 `await import()`（异步）而读取必须同步，拆成两步：
+ * `warmInProcess()` 预热（扩展启用/宿主启动时调一次），
+ * `readInProcessContext()` 每轮读缓存（同步，没预热过就返回空串）。
+ *
+ * 对现有扩展零影响：不实现 `__context` 就是「这个扩展不提供上下文」。
+ *
  * 边界（与 `ext-ui.js` 的声明式界面不同，这里**真的会执行扩展代码**）：
  *   · 只在扩展目录内找入口，`../` 一律拒；
  *   · 模块缓存按内容指纹失效，改完文件不需要重启宿主；
@@ -21,6 +39,15 @@ import { statSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+/**
+ * 单段上限从 `ext-prompt.js` 借过来，而不是在这儿写个 2000。
+ *
+ * 两道注入（扩展自己注册的静态段 / 每轮现算的 `__context`）最后拼进**同一段**
+ * system prompt，上限必须同源；两处各写一个数，改了一处另一处就悄悄不一致了。
+ * `ext-prompt.js` 零 import，不会构成循环依赖。
+ */
+import { MAX_CONTEXT_CHARS } from './ext-prompt.js';
 
 /** id -> { stamp, mod, actions, actionsStamp, ctx } */
 const cache = new Map();
@@ -45,7 +72,11 @@ export function clearInProcessCache(id) {
 function ctxOf(id) {
   let c = cache.get(id);
   if (!c) {
-    c = { stamp: '', mod: null, actions: null, actionsStamp: '', ctx: { config: {}, secrets: {}, env: {} } };
+    c = {
+      stamp: '', mod: null, actions: null, actionsStamp: '', ctx: { config: {}, secrets: {}, env: {} },
+      /** 正在建的 actions（Promise）：预热与面板动作可能同时到，靠它去重 */
+      building: null,
+    };
     cache.set(id, c);
   }
   return c;
@@ -126,22 +157,22 @@ function asLog(v) {
 }
 
 /**
- * 跑一个动作。
+ * 加载（或复用缓存里的）inprocess 动作表。
  *
- * @returns {Promise<{handled:boolean, result?:any, reason?:string}>}
- *   `handled:false` 表示这个动作模块没实现（或没导出 createActions），
- *   调用方应当回落到 MCP 队列 —— 两种形态可以混着用。
+ * 抽出来是因为现在有三个调用方：跑面板动作、预热、读每轮上下文。
+ * 三处必须走**同一份缓存**，否则预热出来的 actions 和动作用的是两份实例，
+ * 扩展里那些「第一次调用才建客户端」的状态就白热了。
+ *
+ * @returns {Promise<{ok:true, actions:object}|{ok:false, reason:string}>}
  */
-export async function runInProcessAction({
-  id, root, entry, action, payload = null,
-  config = {}, secrets = {}, env = {}, log = () => {}, timeoutMs = 30_000,
-  /** 宿主内部「系统会话轮次」：让进程内扩展像 aurabot 那样直接跑一轮模型 */
+async function ensureActions({
+  id, root, entry,
+  config = {}, secrets = {}, env = {}, log = () => {},
   systemTurn = null,
-} = {}) {
-  if (!id || !root || !entry) return { handled: false, reason: '缺参数' };
+}) {
   const { mod, stamp } = await loadModule({ id, root, entry });
   const factory = mod?.createActions ?? mod?.default?.createActions;
-  if (typeof factory !== 'function') return { handled: false, reason: '入口没有导出 createActions' };
+  if (typeof factory !== 'function') return { ok: false, reason: '入口没有导出 createActions' };
 
   const rec = ctxOf(id);
   /**
@@ -163,23 +194,146 @@ export async function runInProcessAction({
   /** actions 也按内容指纹缓存：每次点击都重建 api 客户端会重复握手 */
   let actions = rec.actionsStamp === stamp ? rec.actions : null;
   if (!actions) {
-    actions = await factory({
-      config: rec.ctx.config,
-      /** 明文密钥只在这个边界内出现：模块跑在宿主进程里，本来就读得到存储文件 */
-      secrets: rec.ctx.secrets,
-      env: rec.ctx.env,
-      log: asLog(log),
-      id,
-      systemTurn,
-    });
-    if (!actions || typeof actions !== 'object') return { handled: false, reason: 'createActions 没返回对象' };
+    /**
+     * **并发去重**：预热（每轮上下文）和面板动作可能同时到达——第一轮对话
+     * 触发预热、用户恰好又点了按钮。没有这层的话 `factory` 会被调多次，
+     * 扩展里「第一次调用才建客户端」的状态就分裂了（2026-12-04 对抗测试
+     * 实测并发场景建了 3 次）。后来者直接等同一个 Promise。
+     */
+    if (rec.building) return rec.building;
+    rec.building = Promise.race([
+      /**
+       * 先 `.catch` 再参与 race：工厂如果**在超时之后**才抛错，race 已经 settle，
+       * 那个拒绝就没人接了 —— Node 22 会因此把进程带下去。
+       */
+      (async () => {
+        const made = await factory({
+          config: rec.ctx.config,
+          /** 明文密钥只在这个边界内出现：模块跑在宿主进程里，本来就读得到存储文件 */
+          secrets: rec.ctx.secrets,
+          env: rec.ctx.env,
+          log: asLog(log),
+          id,
+          systemTurn,
+        });
+        if (!made || typeof made !== 'object') return { ok: false, reason: 'createActions 没返回对象' };
+        return { ok: true, actions: made };
+      })().catch((e) => ({ ok: false, reason: String(e?.message ?? e) })),
+      /**
+       * 工厂卡死（返回永不 settle 的 Promise）会让这个扩展**永久**占着
+       * `building`，之后每次预热和动作都在 await 同一个死 Promise。
+       * 2026-12-04 第二轮对抗测试实测：连续两次预热都卡满超时、动作也卡住。
+       */
+      new Promise((_, reject) => {
+        const t = setTimeout(() => reject(new Error('createActions 超过 10 秒没返回')), 10_000);
+        t.unref?.();
+      }),
+    ]);
+    try {
+      const built = await rec.building;
+      if (!built.ok) return built;
+      actions = built.actions;
+    } finally {
+      rec.building = null;
+    }
   }
   rec.stamp = stamp;
   rec.mod = mod;
   rec.actions = actions;
   rec.actionsStamp = stamp;
+  return { ok: true, actions };
+}
 
-  const fn = actions[action];
+/**
+ * 预热：把 inprocess 模块加载进来并建好动作表。
+ *
+ * 为什么需要它：`loadModule()` 里是 `await import()`，天生异步；而每轮注入
+ * 走的是 `systemPrompt.context` 的 `text()`，那条路**必须同步**（见 `host.js`
+ * 里那句「text() 是同步的」）。所以把「异步加载」和「同步读取」拆成两步：
+ * 启动时预热一次，之后每轮只读缓存。
+ *
+ * 预热失败不抛：一个写坏的扩展不该让宿主起不来，也不该让别的扩展跟着失效。
+ * 没预热成功时 `readInProcessContext` 返回空串，行为和「这个扩展不提供上下文」一致。
+ */
+export async function warmInProcess(opts = {}) {
+  if (!opts?.id || !opts?.root || !opts?.entry) return { ok: false, reason: '缺参数' };
+  try {
+    const r = await ensureActions(opts);
+    return r.ok ? { ok: true } : r;
+  } catch (e) {
+    return { ok: false, reason: String(e?.message ?? e) };
+  }
+}
+
+/**
+ * 这个扩展的 inprocess 模块热过没有（动作表已建好）。
+ *
+ * 给宿主判断「要不要踢一次预热」用。不能靠 `readInProcessContext` 返回空串来
+ * 判断——扩展完全可能热好了但这一轮就是不想注入（返回空串是合法结果）。
+ */
+export function isInProcessWarm(id) {
+  return Boolean(cache.get(String(id ?? ''))?.actions);
+}
+
+/**
+ * 读一次 inprocess 上下文（**同步**）。
+ *
+ * 扩展在 `createActions()` 返回的对象里实现一个 `__context({ chatId, userText })`
+ * 就能参与每轮注入——返回字符串，宿主拼进 system prompt 的 order 895 那段。
+ *
+ * 为什么用 `__context` 这个保留名而不是新开一个导出：动作表和上下文都从
+ * 同一个 `createActions()` 出来，扩展只写一个入口、宿主只走一条加载路径，
+ * 也就不存在「两个入口的 config 是不是同一份」这种问题。
+ *
+ * 三道防线：
+ *   · 没预热过（或预热失败）→ 空串，不阻塞对话；
+ *   · 扩展写成 async（返回 Promise）→ 也当空串，绝不让 Promise 混进同步链路；
+ *   · 抛错 → 吞掉并返回空串，注入失败不该影响她正常回话。
+ *
+ * @returns {string} 已经按单段上限截断
+ */
+export function readInProcessContext(id, { chatId = '', userText = '' } = {}) {
+  const rec = cache.get(id);
+  const fn = rec?.actions?.__context;
+  if (typeof fn !== 'function') return '';
+  try {
+    const out = fn({ chatId: String(chatId ?? ''), userText: String(userText ?? '') });
+    /**
+     * 返回 thenable 说明扩展把 `__context` 写成了 async —— 这里**必须接住它的
+     * rejection**。Node 22 默认 `--unhandled-rejections=throw`，一个异步抛错
+     * 会把整个宿主进程带下去（2026-12-04 对抗测试实测：`node probe3b.mjs`
+     * 直接 EXIT=1，而仓库里没有任何 `unhandledRejection` 监听）。
+     * 光判断「不是字符串就返回空」是不够的——Promise 被丢弃时拒绝无人接。
+     */
+    if (out && typeof out.then === 'function') {
+      try { out.then(() => {}, () => {}); } catch { /* then 本身抛了也只能算了 */ }
+      return '';
+    }
+    if (typeof out !== 'string') return '';
+    return out.length > MAX_CONTEXT_CHARS ? out.slice(0, MAX_CONTEXT_CHARS) : out;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 跑一个动作。
+ *
+ * @returns {Promise<{handled:boolean, result?:any, reason?:string}>}
+ *   `handled:false` 表示这个动作模块没实现（或没导出 createActions），
+ *   调用方应当回落到 MCP 队列 —— 两种形态可以混着用。
+ */
+export async function runInProcessAction({
+  id, root, entry, action, payload = null,
+  config = {}, secrets = {}, env = {}, log = () => {}, timeoutMs = 30_000,
+  /** 宿主内部「系统会话轮次」：让进程内扩展像 aurabot 那样直接跑一轮模型 */
+  systemTurn = null,
+} = {}) {
+  if (!id || !root || !entry) return { handled: false, reason: '缺参数' };
+  const loaded = await ensureActions({ id, root, entry, config, secrets, env, log, systemTurn });
+  if (!loaded.ok) return { handled: false, reason: loaded.reason };
+
+  const fn = loaded.actions[action];
   if (typeof fn !== 'function') return { handled: false };
 
   let timer = null;

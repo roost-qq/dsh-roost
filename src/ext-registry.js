@@ -60,6 +60,12 @@ export const EXT_DEFAULT_SCOPES = Object.freeze(['memory:write', 'state:read']);
 
 export const EXT_ALLOWED_SCOPES = Object.freeze([
   'message:write', 'say:write', 'state:read', 'context:read',
+  /**
+   * `state:write`：写扩展**自己那一格**数据目录（`extension-data/<id>/`）。
+   * 和 `state:read` 分开是因为「读状态」和「往磁盘上落东西」不是一回事，
+   * 安装确认框里要能分别看见。
+   */
+  'state:write',
   'memory:read', 'memory:write', 'proactive:write', 'session:write',
   'prompt:write', 'config:write', 'group:write', 'agent:write', 'core:write', 'rule:write',
   /**
@@ -76,6 +82,11 @@ export const EXT_ALLOWED_SCOPES = Object.freeze([
 export const EXT_SENSITIVE_SCOPES = Object.freeze([
   'message:write', 'say:write', 'proactive:write', 'session:write', 'prompt:write', 'agent:write',
   'config:write', 'group:write', 'core:write', 'rule:write',
+  /**
+   * 往磁盘落东西也算敏感：安装确认框要让主人看见「这个扩展会存文件」。
+   * 它碰不到别人的数据，但会占空间、会进备份——这两件事得让主人知道。
+   */
+  'state:write',
   /** 新增的五个都是敏感项：安装时逐条列出、二次确认 */
   'groups:read', 'model:write', 'host:maintenance', 'memory:purge', 'ext:manage',
 ]);
