@@ -3515,6 +3515,11 @@ export function apply(ctx) {
   const extApiHooks = createExtApiHooks({
     cfgOf: () => cfg,
     promptContextsOf: () => extPromptContexts,
+    /**
+     * 向量能力：`embedder` 在本函数更后面才创建，但这里传的是**闭包**，
+     * 只有真的来 `/v1/embed` 请求时才求值 —— 那时 `createHost` 早就跑完了。
+     */
+    embedderOf: () => embedder,
     rulesOf: () => extRules,
     moodOf: () => mood.get(),
     moodTextOf: () => mood.text(),
@@ -8245,17 +8250,44 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
    * 判断细节（哪些扩展算数、没热过怎么处理、两段谁在前）都在 `ext-context.js`，
    * 那里有单测；这里只负责把宿主的四个能力接上去。
    *
-   * ⚠️ 首版不传 `userTextOf`：`mount()` 捕获的 `chat` 只有
-   * `kind / chatId / sessionKey / name / preset`，没有本轮正文。要按正文检索
-   * 得在消息处理链路里把文本递进来，这一步单独做（见知识库方案的 PR0 后续）。
-   * 现在先用「会话级 + 目录级」上下文把链路跑通。
+   * `userTextOf` 从 `lastUserText` 取：宿主在 `onInbound` 那一刻记下本轮用户说了什么，
+   * 因为 `mount()` 捕获的 `chat` 只有 `kind / chatId / sessionKey / name / preset`，
+   * 而 `text()` 又拿不到本轮 messages。这是唯一不需要改 DSH 协议的做法。
    */
+  /**
+   * 最近一条用户文本，按会话存。**只给扩展的 `__context` 用**。
+   *
+   * 为什么宿主得替扩展记：MCP 子进程收不到用户消息，inprocess 模块虽然跑在
+   * 宿主进程里、但 `systemPrompt.context` 的 `text()` 拿不到本轮 messages。
+   * 宿主在入站那一刻顺手记一条，是唯一不需要改 DSH 协议的做法。
+   *
+   * 只留最后一条：扩展要的是"这一轮问了什么"，历史由宿主自己的会话管。
+   * 留多了是重复存储，还得管淘汰。上限 200 个会话 —— 群多的人也不会无限涨。
+   */
+  const lastUserText = new Map();
+  const LAST_TEXT_MAX = 200;
+  function noteUserText(chatId, text) {
+    const k = String(chatId ?? '');
+    const t = String(text ?? '').trim();
+    /** 空文本（纯图片 / 表情）不覆盖上一条：紧接着的追问通常还接着上一个话题 */
+    if (!k || !t) return;
+    /** Map 保持插入顺序：删掉再塞回去 = 移到队尾（LRU） */
+    if (lastUserText.has(k)) lastUserText.delete(k);
+    lastUserText.set(k, t.slice(0, 2000));
+    if (lastUserText.size > LAST_TEXT_MAX) {
+      const oldest = lastUserText.keys().next().value;
+      if (oldest !== undefined) lastUserText.delete(oldest);
+    }
+  }
+
   const joinExtContexts = createExtContextJoiner({
     listOf: () => extRegistry.list(),
     readContext: readInProcessContext,
     isWarm: isInProcessWarm,
     onCold: (ext) => scheduleExtWarm(ext),
     renderStatic: (chatId) => extPromptContexts.render(chatId),
+    /** 扩展靠这个知道"这一轮问了什么"；拿不到就是空串，只注入目录 */
+    userTextOf: (chatId) => lastUserText.get(String(chatId ?? '')) || '',
   });
 
   /** 预热失败后多久才允许重试：避免一个写坏的扩展每轮都 import 一遍 */
@@ -10968,6 +11000,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
 
     /** D10：只记时间戳，不在这条热链路上做任何判断 */
     lastActiveAt = Date.now();
+    /**
+     * 给扩展的每轮上下文用：记下本轮用户说了什么。
+     * 放在最前面、并且吞掉所有异常 —— 这是一条旁路，不许影响消息链路。
+     */
+    try {
+      noteUserText(chatOf(payload, { sessionMode: cfg.guild?.sessionMode })?.chatId, payload?.text);
+    } catch { /* 记不下来就算了，扩展那边退回「只注入目录」 */ }
     /**
      * A3：语音转写读数。只扫附件、只进内存，不做判断也不改消息。
      * 纯净模式（不记也不读）的会话不进读数——和日记 / 注入 / 检索同一口径。

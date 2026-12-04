@@ -223,6 +223,17 @@ export const V1_ROUTES = {
    * 自己 `fs`，这两条是**便利与审计**，不是安全边界。真正的边界是「只给你
    * 自己那一格」——路径由 extId 推出，不接受入参指定。
    */
+  /**
+   * 向量：把一批文本换成向量。
+   *
+   * 为什么复用 `state:read` 而不新开 scope：它不写任何东西、不外发消息，
+   * 只是把文本交给宿主已有的 embedder（本地 e5-small 或用户配的 HTTP 端点）。
+   * 新开 scope 会让所有存量扩展重走一遍授权，收益为零。
+   *
+   * 两条限制：只对**已装扩展**开放（令牌必须绑 extId），单次 ≤32 条 ——
+   * 这是"扩展算相似度"，不是"当通用 API 用"。
+   */
+  'POST /v1/embed': { scope: 'state:read', hook: 'embed' },
   'GET /v1/ext.data.path': { scope: 'state:read', hook: 'ext.data.path' },
   'POST /v1/ext.data.read': { scope: 'state:read', hook: 'ext.data.read' },
   'POST /v1/ext.data.write': { scope: 'state:write', hook: 'ext.data.write' },
@@ -316,7 +327,7 @@ export const V1_IMPLEMENTED_HOOKS = Object.freeze([
   'personas.list', 'personas.read', 'personas.save', 'personas.create', 'personas.remove',
   'config.read', 'config.patch',
   'ext-ui.actions', 'roost.capabilities', 'roost.call', 'roost.read',
-  'ext.data.path', 'ext.data.read', 'ext.data.write',
+  'ext.data.path', 'ext.data.read', 'ext.data.write', 'embed',
 ]);
 
 /**

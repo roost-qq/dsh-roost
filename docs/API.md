@@ -136,6 +136,7 @@
 | GET | `/v1/config` | `state:read` | ✅ 可用 | 读程序配置（密钥一律打码成 `******`）；`?keys=memory.injectCount,chat.typing` 只取这几项 |
 | POST | `/v1/config` | `config:write` | ✅ 可用 | 局部修改程序配置，`{ "patch": { … } }`；**只能合并不能整份替换**，端口 / 面板密钥 / 外接凭证 / 权限策略 / 安全开关 / 扩展总闸 / 升级源 / 人格与模型不开放。响应 `changed` 是真实生效的路径，空数组说明键名没对上 |
 | GET | `/v1/context` | `context:read` | ✅ 可用 | 读当前会话的上下文摘要（条数、窗口占用） |
+| POST | `/v1/embed` | `state:read` | ✅ 可用 | 把一批文本换成向量（`{ texts: [...] }`，≤32 条）。走宿主已配的向量能力：本地 e5-small 或用户填的 OpenAI 兼容端点。宿主没配就回 501，扩展应回落纯关键词 |
 | GET | `/v1/ext-ui/actions` | `state:read` | ✅ 可用 | 取走面板上点过的按钮动作（读即消费，只返回本扩展的） |
 | GET | `/v1/ext.data.path` | `state:read` | ✅ 可用 | 拿到**你自己**的数据目录绝对路径（`<dataDir>/extension-data/<id>/`，首次调用会建出来）和共享依赖目录 `depsDir`。市场更新扩展不会动这个目录，备份会带上它 |
 | POST | `/v1/ext.data.read` | `state:read` | ✅ 可用 | 读自己数据目录里的一个文件（`{ path }`，相对路径）；超过 512KB 截断并标 `truncated` |

@@ -112,6 +112,12 @@ export function createExtApiHooks({
    */
   promptContextsOf = null,
   /**
+   * 宿主的向量能力（`embed.js` 的实例）。为 null 或 `enabled()` 为 false 时
+   * `/v1/embed` 回 501 —— 让扩展明确知道"宿主没配向量"，自己回落纯关键词，
+   * 而不是以为算出了空向量。
+   */
+  embedderOf = null,
+  /**
    * 扩展加长期规则的存储（`ext-rules.js` 的实例）。
    *
    * 和 `promptContextsOf` 分开两个注入，因为它们是两件事：上下文是「知道什么」，
@@ -960,6 +966,53 @@ export function createExtApiHooks({
       if (!waitMs) return { status: 200, body: first };
       await q.wait(extId, waitMs);
       return { status: 200, body: q.take(extId) };
+    },
+
+    /**
+     * 向量：把一批文本换成向量。
+     *
+     * 只对**已装扩展**开放（令牌必须绑 extId）—— 这是"扩展算相似度"，
+     * 不是给外部当通用 embedding API 用。
+     *
+     * 宿主没配向量就回 501：扩展据此回落纯关键词，不能假装成功
+     * （返回空向量会让所有相似度算成 0，表现成"检索莫名其妙变差"）。
+     */
+    async embed({ body, client }) {
+      const extId = String(client?.extId ?? '').trim();
+      if (!extId) return bad('该客户端未绑定扩展，不能用向量', 403, 'forbidden');
+
+      const e = typeof embedderOf === 'function' ? embedderOf() : null;
+      if (!e || typeof e.enabled !== 'function' || !e.enabled()) {
+        return bad('宿主没有可用的向量能力（面板 → 记忆 → 向量：装本地模型或填 API）', 501, 'not_implemented');
+      }
+
+      const raw = Array.isArray(body?.texts) ? body.texts : null;
+      if (!raw || !raw.length) return bad('缺 texts（字符串数组）');
+      if (raw.length > 32) return bad(`一次最多 32 条（给了 ${raw.length}）`);
+      const texts = raw.map((t) => String(t ?? '').slice(0, 2000));
+      if (texts.every((t) => !t.trim())) return bad('texts 全是空的');
+
+      let vecs;
+      try {
+        vecs = await e.many(texts);
+      } catch (err) {
+        /** 上游（HTTP 端点）失败：502，让扩展知道是"外面不通"而不是"参数错" */
+        return bad(`向量算不出来：${err?.message ?? err}`, 502, 'upstream');
+      }
+      if (!Array.isArray(vecs) || !vecs.length) {
+        return bad('向量算不出来（宿主没返回结果）', 500, 'internal');
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          model: String(e.modelId?.() ?? ''),
+          dim: vecs[0]?.length ?? 0,
+          count: vecs.length,
+          vectors: vecs.map((v) => Array.from(v)),
+        },
+      };
     },
 
     /**
