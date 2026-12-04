@@ -39,6 +39,14 @@ export const SCOPE_INFO = Object.freeze({
   'context:read': { level: 0, text: '读取当前会话的上下文' },
   'memory:read': { level: 0, text: '读取她的记忆' },
 
+  /**
+   * 写扩展**自己那一格**数据目录。定 level 1 而不是 0：
+   * 它会往磁盘上落东西（占空间、进备份），但碰不到别人的数据、碰不到宿主配置。
+   * 文案要让人一眼看出「只是它自己的文件夹」，否则安装确认框里
+   * 「写数据」四个字容易被读成「改我的数据」。
+   */
+  'state:write': { level: 1, text: '往它自己的数据文件夹里存文件（不会动你的设置，也不会动别的扩展）' },
+
   'memory:write': { level: 1, text: '写入、修改或删除她的记忆' },
   'message:write': { level: 1, text: '以机器人身份往 QQ 会话发消息（含图文卡片）' },
   'session:write': { level: 1, text: '创建或切换 QQ 会话' },

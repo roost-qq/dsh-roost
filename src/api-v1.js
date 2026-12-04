@@ -20,6 +20,18 @@ import { isOff } from './toggle.js';
 /** §七 端点表实际列出的 scope（文字写「7 个」，表格是 9 个，按表格为准）。 */
 export const V1_SCOPES = [
   'message:write', 'say:write', 'state:read', 'context:read',
+  /**
+   * 写扩展**自己那一格**数据目录（`extension-data/<id>/`）。
+   *
+   * 为什么不复用 `state:read`：读和写分开声明，安装时才能让主人看到「这个扩展
+   * 要往你的数据目录里存东西」。也不复用 `config:write`——那条改的是**程序
+   * 运行配置**（记忆条数、发言频率），和「存自己的文件」不是一回事。
+   *
+   * 定 level 1：它只影响这个扩展自己的目录，碰不到别人的、碰不到宿主配置、
+   * 碰不到人格与记忆。比 `state:read` 重一档是因为**会落盘**（占磁盘、
+   * 可能被备份带走），但不构成对其它数据的威胁。
+   */
+  'state:write',
   'memory:read', 'memory:write', 'proactive:write', 'session:write', 'prompt:write',
   /**
    * 改程序配置（`POST /v1/config`）。
@@ -68,8 +80,16 @@ export const WINDOW_MS = 60_000;
 export const RATE_LIMIT = 120;
 export const IDEMPOTENT_TTL_MS = 24 * 60 * 60 * 1000;
 export const IDEMPOTENT_MAX = 500;
-/** 请求体上限（字节）。 */
-export const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * 请求体上限（字节）。
+ *
+ * **2MB 而不是 1MB**：`ext.data.write` 允许 512KB 内容，但那 512KB 是**解码后**
+ * 的字节；JSON 里一个 `"` 或换行要转义成两个字节，最坏情况请求体正好翻倍。
+ * 卡在 1MB 时会出现「512KB 纯 ASCII 能写、512KB 全是引号就 413」这种自相矛盾
+ * （2026-12-04 第二轮对抗测试实测）。2MB 让契约对所有内容成立，代价只是
+ * 单次请求内存上限翻倍——`/v1` 是本机回环，不是公网入口。
+ */
+export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 /**
  * 路由表。key 是 `METHOD /v1/xxx`；`scope:null` 表示只要令牌有效。
@@ -184,6 +204,28 @@ export const V1_ROUTES = {
    * 新开 scope 会让所有存量扩展重走一遍授权，收益为零（与 proactive 同理）。
    */
   'GET /v1/ext-ui/actions': { scope: 'state:read', hook: 'ext-ui.actions' },
+  /**
+   * 扩展专属数据目录（`<dataDir>/extension-data/<id>/`）。
+   *
+   * 为什么需要：MCP 子进程的 env 里**没有**数据目录（`ext-launcher.mjs` 只给
+   * 令牌、地址、id 和配置项），而它的 cwd 是扩展**安装目录**——那个目录在市场
+   * 更新时会被整目录 rename 替换，往里写用户数据等于等着丢。宿主早就有
+   * `extension-data/<id>/` 的约定（`gallery-annotations.js` 用过），只是没有
+   * 通用 API。
+   *
+   * 三条端点都只认**令牌里的 extId**，请求体自报别人的 id 一律无效——和
+   * `/v1/memory/ext.add`、`/v1/prompt.context` 是同一条规矩。
+   *
+   * 顺带把 `depsDir` 也返回：共享依赖目录（`<dataDir>/deps`）同样只有宿主
+   * 知道，而原生二进制（如 sqlite-vec 的 `vec0.dll`）要靠它来 `loadExtension`。
+   *
+   * 关于「既然给了绝对路径，为什么还要 read / write 两条」：给了路径扩展就能
+   * 自己 `fs`，这两条是**便利与审计**，不是安全边界。真正的边界是「只给你
+   * 自己那一格」——路径由 extId 推出，不接受入参指定。
+   */
+  'GET /v1/ext.data.path': { scope: 'state:read', hook: 'ext.data.path' },
+  'POST /v1/ext.data.read': { scope: 'state:read', hook: 'ext.data.read' },
+  'POST /v1/ext.data.write': { scope: 'state:write', hook: 'ext.data.write' },
   'POST /v1/session.ensure': { scope: 'session:write', hook: 'session.ensure' },
   'POST /v1/session.configure': { scope: 'prompt:write', hook: 'session.configure' },
   /**
@@ -274,6 +316,7 @@ export const V1_IMPLEMENTED_HOOKS = Object.freeze([
   'personas.list', 'personas.read', 'personas.save', 'personas.create', 'personas.remove',
   'config.read', 'config.patch',
   'ext-ui.actions', 'roost.capabilities', 'roost.call', 'roost.read',
+  'ext.data.path', 'ext.data.read', 'ext.data.write',
 ]);
 
 /**
