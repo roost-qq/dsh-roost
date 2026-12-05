@@ -695,8 +695,15 @@ test('分类名带 `../` 不能把图挪出图库（`clamp` 挡不住分隔符�
     const r = e.gallery.edit(seq, { cat: '../../evil' });
     assert.equal(r.ok, true, '净化后按「未分类」处理，不该整次失败');
 
-    const escaped = join(e.root, '..', '..', 'evil');
-    assert.equal(existsSync(escaped), false, '库外不能建出目录');
+    /**
+     * 只往上跳一层 = 测试自己的 `dataDir`（`roost-gallery-XXXX/evil`）。
+     * **别写两层**：`root` 是 `<tmpdir>/roost-gallery-XXXX/stickers`，跳两层就落到
+     * **系统共享 tmpdir**，断言会被机器上任何遗留的 `evil` 目录污染——2026-12-05
+     * 踩过：12-04 修 `extId` 路径穿越时留下的 `<tmpdir>/evil/pwn.json` 让这条
+     * 用例长期假红（代码本身是正确的）。
+     */
+    const escaped = join(e.root, '..', 'evil');
+    assert.equal(existsSync(escaped), false, '库外（测试自己的 dataDir）不能建出目录');
     /** 净化掉分隔符后剩 `evil`（点被去掉），落在根目录下 */
     assert.ok(existsSync(join(e.root, 'evil', 'a.png')) || existsSync(join(e.root, 'a.png')), '文件要还在库里');
     assert.equal(e.gallery.rows({})[0].cat.includes('/'), false);
