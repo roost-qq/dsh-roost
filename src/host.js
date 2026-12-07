@@ -2262,8 +2262,23 @@ export function apply(ctx) {
      * 正常落地（她自己决定说不说），不是宿主替她发。
      */
     let timer = null;
+    /**
+     * 这一轮是否已经落盘「在途」（`sending`）。只有落过盘的失败才算「结果不明」——
+     * 忙、拿不到 agent、挂工具失败这些**还没开轮**的失败没有投递风险，仍走原来的
+     * 5 分钟重试；开了轮之后崩/超时/报错就必须当 unknown，绝不再跑第二轮。
+     */
+    let armed = false;
+    /**
+     * 超时/收场标记。`Promise.race` 只丢弃输掉那一方的**返回值**，不会取消它——
+     * 超时之后那段 IIFE 仍会继续跑到 `markSending` / `sendOut`。所以收场后必须
+     * 让它自己看到 `settled` 并中止，否则会出现「同一轮被发两次」。
+     */
+    let settled = false;
     const timeout = new Promise((resolve) => {
-      timer = setTimeout(() => resolve({ ok: false, why: '等回复超时' }), 4 * 60_000); // timer-ok：finally 里 clearTimeout + unref
+      timer = setTimeout(() => { // timer-ok：finally 里 clearTimeout + unref
+        settled = true;
+        resolve({ ok: false, why: '等回复超时', unclear: armed });
+      }, 4 * 60_000);
       timer.unref?.();
     });
     let result;
@@ -2271,6 +2286,7 @@ export function apply(ctx) {
       result = await Promise.race([
         (async () => {
           try {
+            /** 私聊正忙：这一轮什么都没发出去，交给原来的重试链，不存在双发风险 */
             if (turnQueue?.isBusy(target)) return { ok: false, why: '这个私聊正忙，这轮让位' };
             const chat = { kind: 'c2c', chatId: target, sessionKey: target, name: '小闹钟', preset: 'roost-private' };
             const { agent } = await agentFor(chat);
@@ -2286,37 +2302,97 @@ export function apply(ctx) {
               mode: isOwner ? 'all' : 'chat', bucket, chatId: chat.chatId,
               personaTools: personaToolsFor(chat), denyExtra: AWAKE_DENY_TOOLS,
             });
+            /**
+             * 开轮**之前**落盘「在途」（对齐 aurabot `098a083` 的 deliveryReceipt）：
+             * 进程若在「已开始回话、sendOut 还没确认」时崩掉，重启读到 `sending`
+             * 会被 normalizeReminder 改写成 `unknown`，心跳不再取件 → 不会重发。
+             * 这是本改动唯一的防双发落点，位置不能挪到 sendOut 之后。
+             *
+             * 放在 `finally { cut.off }` 里面：`markSending` 自己抛错（磁盘满/只读）
+             * 时工具收窄也必须还原，否则权限残留到下一轮。
+             */
             try {
+              /** 已超时收场：孤儿 IIFE 不许再落盘在途，更不许投递 */
+              if (settled) return { ok: false, why: '已超时收场', aborted: true };
+              reminderStore.markSending(r.id);
+              armed = true;
               const raw = await withSpeaker(agent, { chatId: target, bucket }, () =>
                 turns.run(agent, text, { source: { kind: 'roost-reminder' } }));
               const rawText = String(raw ?? '');
-              /** 她决定不说：这条就到这里，别投递、也别重试 */
+              /** 她决定不说：这条就到这里，别投递、也别重试（advance 会把在途标记清掉） */
               if (/<<\s*skip\s*>>/i.test(rawText)) return { ok: true, skipped: true };
               /** 去掉 <<image: #N>> 之类的标记，只留真要说的话 */
               const said = rawText.replace(/<<[^>]*>>/g, '').trim();
               if (!said) return { ok: true, skipped: true };
+              /**
+               * 收场后才轮到投递：这一轮已经被超时分支处理掉了（写 unknown / 顺延），
+               * 现在再发就是把同一轮发第二次。
+               */
+              if (settled) return { ok: false, why: '已超时收场', aborted: true };
               /**
                * 补投递：这一句已经在 DSH 会话里显示过，现在把它真正发到 QQ。
                * 成功判据以 `sendOut` 的返回为准——以前是「模型吐了字就算成功」，
                * 于是面板记「已触发」而用户一条都没收到。
                */
               const sent = await sendOut({ scene: 'c2c', target, text: said });
-              if (!sent?.ok) return { ok: false, why: sent?.message || '没发出去', code: sent?.code };
+              /**
+               * 报错也可能是「其实发出去了、只是回执没拿到」，按结果不明处理：
+               * 不回滚、不重试。宁可少追一次，也不能冒双发。
+               */
+              if (!sent?.ok) return { ok: false, why: sent?.message || '没发出去', code: sent?.code, unclear: true };
               return { ok: true, sent: true };
             } finally { try { cut.off?.(); } catch {} }
-          } catch (e) { return { ok: false, why: e?.message || String(e) }; }
+          } catch (e) { return { ok: false, why: e?.message || String(e), unclear: armed }; }
         })(),
         timeout,
       ]);
     } finally {
       if (timer) clearTimeout(timer);
+      /** 收场之后孤儿 IIFE 一律不许再投递（见上面 `settled` 的说明） */
+      settled = true;
+    }
+    /**
+     * `unclear` 是超时那一刻读的 `armed`，可能已经过时：孤儿 IIFE 也许刚在收场后
+     * 才把 `sending` 落盘。**盘上状态才是权威判据**——只要已有 `deliveryStatus`，
+     * 这一轮就按「结果不明」收场，绝不再排重试（否则会重发）。
+     */
+    if (!result.ok && !result.unclear) {
+      const cur = reminderStore.load().find((x) => x.id === r.id);
+      if (cur?.deliveryStatus) result = { ...result, unclear: true };
+    }
+    /**
+     * 结果不明（等回复超时 / sendOut 报错 / 开轮后抛错）：不再重试。
+     * 一次性闹钟写回 `unknown` 终态（15 分钟宽限后由 prune 清掉）；
+     * 周期闹钟顺延到下一周期——沿用本文件既有铁律「周期绝不因一次失败就整条消失」，
+     * 顺延不是重试（不发这一轮），下个周期照常。
+     */
+    if (!result.ok && result.unclear) {
+      const rep = String(r.repeat || 'none');
+      if (rep === 'none') {
+        reminderStore.markUnknown(r.id, result.why);
+        log.warn(`小闹钟结果不明，已停止重试：${r.atText} ${r.note}（${result.why}）`);
+      } else {
+        const step = reminderStore.defer(r.id, result.why);
+        log.warn(`小闹钟本轮结果不明，不重试${step.drop ? '且周期已到截止' : `，顺延到 ${step.reminder?.atText || '下一周期'}`}：${r.atText}（${result.why}）`);
+      }
+      return { ok: false, why: `${result.why}（结果不明，本轮不重试）` };
     }
     if (result.ok) {
+      /**
+       * 真投递成功才记 confirmed（skip / 空回复不算送达）；
+       * 紧接着 advance：一次性删掉、周期续到下一次。advance 会清在途标记。
+       */
+      if (result.sent) reminderStore.markConfirmed(r.id);
       /**
        * 一次性删掉；周期闹钟续到下一次（含她回 <<skip>> 的那轮——
        * 到点照常再问，不因一次沉默就停掉整条周期）。
        */
       const step = reminderStore.advance(r.id, Date.now());
+      /** 条目已不在（多进程/多实例同时收场）：如实报，别打出「下次 undefined」 */
+      if (!step.ok) {
+        log.warn(`小闹钟收场失败，条目已不在：${r.atText} ${r.note}`);
+        return { ok: false, why: step.message };
+      }
       const tail = step.done
         ? (step.expired ? '（周期到期）' : '（一次性，完成）')
         : `，下次 ${step.atText}`;
@@ -2342,7 +2418,12 @@ export function apply(ctx) {
   async function tickReminders() {
     if (reminderBusy || !remindersOn()) return false;
     const now = Date.now();
-    const due = reminderStore.list(now).find((r) => Number(r.nextAt) <= now);
+    /**
+     * 带 `deliveryStatus` 的一律不取：`sending` 只在开轮前存在一瞬（正常会被 advance
+     * 清掉），读盘时又已改写成 `unknown`；`unknown` 是「结果不明、绝不重试」的终态。
+     * 少了这个判断，重启后仍会把在途条目当到期条目再跑一轮——正是要防的双发。
+     */
+    const due = reminderStore.list(now).find((r) => !r.deliveryStatus && Number(r.nextAt) <= now);
     if (!due) return false;
     reminderBusy = true;
     try { await fireReminder(due); return true; }
