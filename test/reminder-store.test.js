@@ -430,3 +430,133 @@ test("interval 相位保持：会话耗时不叠加到节奏里（P2-3）", () =
     assert.equal(at, localMs(2026, 11, 26, 9, 0) + i * step, '第' + i + '轮仍落在 5 分钟格点');
   }
 });
+
+/** 心跳取件判据（与 host.js tickReminders 同一行口径：带在途/终态标记的一律不取） */
+const pickDue = (s, at) => s.list(at).find((r) => !r.deliveryStatus && Number(r.nextAt) <= at);
+
+function tmpStore(rows = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'rem3-'));
+  const file = join(dir, 'reminders.json');
+  if (rows.length) writeFileSync(file, JSON.stringify(rows), 'utf8');
+  const done = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  return { file, done };
+}
+
+test('投递三态：sending 读入变 unknown，重启后心跳不再取件（防双发）', () => {
+  const at = localMs(2026, 12, 8, 9, 0);
+  const t = tmpStore([{
+    id: 'a', at, note: '喝水', repeat: 'none',
+    nextAt: at, expiresAt: at + REMINDER_GRACE_MS, deliveryStatus: 'sending',
+  }]);
+  try {
+    const s = createReminderStore({ file: t.file, now: () => at + 60_000 });
+    assert.equal(s.load()[0].deliveryStatus, 'unknown', 'sending 落盘后被改写为 unknown');
+    assert.equal(pickDue(s, at + 60_000), undefined, '重启后不会再跑第二轮');
+  } finally { t.done(); }
+});
+
+test('投递三态：confirmed 不进列表，超宽限后被 prune 清掉（防僵尸条目）', () => {
+  const at = localMs(2026, 12, 8, 9, 0);
+  const t = tmpStore();
+  try {
+    const s = createReminderStore({ file: t.file, now: () => at });
+    const r = s.add('2026-12-08 09:00', '喝水', { at: at - 60_000, limit: 5 });
+    assert.equal(r.ok, true);
+    s.markSending(r.id);
+    s.markConfirmed(r.id);
+    assert.equal(s.list(at).length, 0, '已确认送达的不上面板');
+    assert.equal(s.load().length, 1, '盘上还在，等 advance 收场');
+    assert.equal(s.prune(at + 60_000).length, 1, '宽限内不急着删');
+    assert.equal(s.prune(at + 6 * 60_000).length, 0, 'advance 没跑成也要在宽限后清掉');
+  } finally { t.done(); }
+});
+
+test('markSending / markUnknown / markConfirmed：落盘正确，找不到如实报错', () => {
+  const at = localMs(2026, 12, 8, 9, 0);
+  const t = tmpStore();
+  try {
+    const s = createReminderStore({ file: t.file, now: () => at });
+    const { id } = s.add('2026-12-08 09:00', '喝水', { at: at - 60_000 });
+    assert.equal(s.markSending(id).deliveryStatus, 'sending');
+    assert.equal(JSON.parse(readFileSync(t.file, 'utf8'))[0].deliveryStatus, 'sending', '开轮前就落盘');
+    assert.equal(s.markUnknown(id, '网络炸了').deliveryStatus, 'unknown');
+    const row = JSON.parse(readFileSync(t.file, 'utf8'))[0];
+    assert.equal(row.deliveryStatus, 'unknown');
+    assert.equal(row.lastError, '网络炸了');
+    assert.equal(s.markConfirmed(id).deliveryStatus, 'confirmed');
+    assert.equal(JSON.parse(readFileSync(t.file, 'utf8'))[0].deliveryStatus, 'confirmed');
+    assert.equal(s.markSending('不存在').ok, false, '找不到不静默成功');
+  } finally { t.done(); }
+});
+
+test('周期闹钟：markSending → markConfirmed → advance 后续期，在途标记被清掉', () => {
+  const at = localMs(2026, 12, 8, 9, 0);
+  const t = tmpStore();
+  try {
+    const s = createReminderStore({ file: t.file, now: () => at });
+    const { id } = s.add('2026-12-08 09:00', '喝水', { at: at - 60_000, repeat: 'daily' });
+    s.markSending(id);
+    s.markConfirmed(id);
+    const step = s.advance(id, at);
+    assert.equal(step.done, false);
+    assert.equal(step.nextAt, localMs(2026, 12, 9, 9, 0), '续到明天同一时刻');
+    assert.equal(s.load()[0].deliveryStatus, undefined, '重新排期必须清掉在途标记');
+    assert.ok(pickDue(s, localMs(2026, 12, 9, 9, 0)), '下一周期仍能被取件');
+  } finally { t.done(); }
+});
+
+test('周期闹钟：结果不明走 defer 顺延，标记清掉且下一周期仍能取件', () => {
+  const at = localMs(2026, 12, 8, 9, 0);
+  const t = tmpStore();
+  try {
+    const s = createReminderStore({ file: t.file, now: () => at });
+    const { id } = s.add('2026-12-08 09:00', '喝水', { at: at - 60_000, repeat: 'daily' });
+    s.markSending(id);
+    const step = s.defer(id, '等回复超时', at);
+    assert.equal(step.drop, false, '周期不因一次结果不明就整条消失');
+    assert.equal(s.load()[0].deliveryStatus, undefined);
+    assert.equal(s.load()[0].lastError, '等回复超时');
+    assert.ok(pickDue(s, localMs(2026, 12, 9, 9, 0)), '下一周期照常');
+  } finally { t.done(); }
+});
+
+test('add 上限：已确认送达的不占名额', () => {
+  const at = localMs(2026, 12, 8, 9, 0);
+  const t = tmpStore();
+  try {
+    const s = createReminderStore({ file: t.file, now: () => at });
+    const a = s.add('2026-12-08 09:00', '一', { at: at - 60_000, limit: 1 });
+    assert.equal(a.ok, true);
+    s.markSending(a.id);
+    s.markConfirmed(a.id);
+    const b = s.add('2026-12-08 10:00', '二', { at: at - 60_000, limit: 1 });
+    assert.equal(b.ok, true, '已送达的不占「最多 N 条」的名额');
+  } finally { t.done(); }
+});
+
+test('脏 deliveryStatus：非字符串不通过白名单', () => {
+  const base = { id: 'x', at: 1000, note: 'n' };
+  assert.equal(normalizeReminder({ ...base, deliveryStatus: ['sending'] }).deliveryStatus, undefined);
+  assert.equal(normalizeReminder({ ...base, deliveryStatus: 'SENDING' }).deliveryStatus, undefined);
+  assert.equal(normalizeReminder({ ...base, deliveryStatus: 123 }).deliveryStatus, undefined);
+  assert.equal(normalizeReminder({ ...base, deliveryStatus: 'unknown' }).deliveryStatus, 'unknown');
+});
+
+test('迟到送达：markConfirmed 刷新 nextAt，advance 之前不会被当僵尸清掉', () => {
+  const at = localMs(2026, 12, 8, 9, 0);
+  const t = tmpStore();
+  let clock = at;
+  try {
+    const s = createReminderStore({ file: t.file, now: () => clock });
+    const { id } = s.add('2026-12-08 09:00', '喝水', { at: at - 60_000, repeat: 'daily' });
+    s.markSending(id);
+    /** 进程被挂起 10 分钟才回来确认 */
+    clock = at + 10 * 60_000;
+    s.markConfirmed(id);
+    assert.equal(s.load()[0].nextAt, clock, '确认时把 nextAt 刷成现在');
+    assert.equal(s.prune(clock + 60_000).length, 1, '不会被僵尸判据提前清掉');
+    const step = s.advance(id, clock);
+    assert.equal(step.ok, true, 'advance 仍能找到条目');
+    assert.equal(step.done, false);
+  } finally { t.done(); }
+});

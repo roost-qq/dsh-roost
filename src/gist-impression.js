@@ -20,6 +20,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 
 import { writeJsonAtomic } from './atomic.js';
+import { isLegacyGistShell, normalizeLegacyGistText, parseGistOutput } from './gist-guard.js';
 
 export const IMPRESSION_MAX = 120;
 export const IMPRESSION_MIN_HITS = 3;
@@ -61,22 +62,21 @@ export function buildImpressionPrompt(digests = [], { name = '她' } = {}) {
 }
 
 /**
- * 宽松解析模型输出。空结果 / 非字符串 / 全是空白一律返回空串——
+ * 严格解析模型输出。空结果 / 非字符串 / 全是空白一律返回空串——
  * 对方是「压缩结果为空则保留原内容」，这里由调用方据此不覆盖旧印象。
+ *
+ * 2026-12-07 同步 aurabot `memory-gist.js`：原来用 `/\{[\s\S]*\}/` 粗匹配后
+ * `JSON.parse`，catch 时**把残片当纯文本返回**——截断的 `{"text":"半句` 会整段
+ * 写进 impressions.json，之后每次召回都把它塞进提示词，还可能被结晶成永久事实。
+ * 现在改走 `parseGistOutput`：截断/残片判无效返回空串；转义一层、前后夹文字、
+ * 只丢右花括号三类能救的照旧救回来。
+ *
+ * 长度上限仍用 `clipChars`（按码点截）而不是上游的 `slice`：上游按 UTF-16 码元
+ * 切，emoji 会被劈成半个代理对。
  */
 export function cleanImpression(raw) {
-  let text = String(raw ?? '').trim();
-  const m = text.match(/\{[\s\S]*\}/);
-  if (m) {
-    try {
-      const obj = JSON.parse(m[0]);
-      if (obj && typeof obj.text === 'string') text = obj.text;
-    } catch {
-      // 不是合法 JSON 就当纯文本处理（对方同款兜底）
-    }
-  }
-  text = text.replace(/\s+/g, ' ').trim();
-  return text ? clipChars(text, IMPRESSION_MAX) : '';
+  const parsed = parseGistOutput(raw, { max: Infinity });
+  return parsed.valid ? clipChars(parsed.text, IMPRESSION_MAX) : '';
 }
 
 /**
@@ -120,6 +120,70 @@ function loadState(file) {
   }
 }
 
+/** 「带 text 键的外壳」：这种残片一律是噪音 */
+const TEXT_SHELL = /\\?"text\\?"\s*:/;
+
+/**
+ * 是否「外壳残片」：只对**写侧本来就会拒绝**的文本（`isLegacyGistShell`）做判断，
+ * 再按「第一组配平括号后面还有没有真正文」区分残片与正常中文。
+ *
+ * - `{哈哈}对方很爱笑`、`{笑}她很安静{笑}`、`[笔记]她很安静` → 正常中文，保留
+ * - `{不是 json`（不配平）、`{}`、`{"a":1}`、`{"text":"半句`、`{哈哈}`（后面没正文）→ 残片，丢
+ *
+ * 为什么必须先过 `isLegacyGistShell`：那是**写入口径**（`cleanImpression` 会拒绝这些文本）。
+ * 读侧若删掉写侧愿意收的文本，就会出现「写进去、下次读出来消失」——`[x]` 就是这种
+ * （不以 `{` 开头也不算外壳，写侧照收，读侧绝不能删）。
+ */
+export function looksLikeShellResidue(text) {
+  const t = String(text || '').trim();
+  if (!isLegacyGistShell(t)) return false;
+  if (TEXT_SHELL.test(t)) return true;
+  const open = t[0];
+  const close = open === '{' ? '}' : ']';
+  let depth = 0;
+  let inStr = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (inStr) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === open) depth++;
+    else if (ch === close && --depth === 0) {
+      /** 第一组配平之后必须还有「真正文」（非括号、非空白），否则整条就是个壳 */
+      return !/[^{}\[\]\s]/.test(t.slice(i + 1));
+    }
+  }
+  /** 压根没配平 → 截断残片 */
+  return true;
+}
+
+/**
+ * 存量清洗：老版本可能已经把截断的 JSON 外壳当正文写进了 impressions.json。
+ * 读盘时把能还原的还原成正文，还原不了的整条丢弃——不然它会一直被召回、
+ * 甚至被 `crystallizeCandidates` 结晶成永久事实。
+ *
+ * 原样可用就返回原对象（引用不变，调用方据此判断要不要写盘）。
+ */
+function sanitizeImpsState(state) {
+  let changed = false;
+  const imps = [];
+  for (const im of state.imps) {
+    if (!im || typeof im !== 'object' || typeof im.text !== 'string') { changed = true; continue; }
+    const text = normalizeLegacyGistText(im.text);
+    if (!text) {
+      /** 空正文、或外壳残片 → 丢；以 `{` 开头的正常中文 → 原样留着 */
+      if (!im.text.trim() || looksLikeShellResidue(im.text)) { changed = true; continue; }
+      imps.push(im);
+      continue;
+    }
+    if (text !== im.text) { changed = true; imps.push({ ...im, text }); } else imps.push(im);
+  }
+  return changed ? { ...state, imps } : state;
+}
+
 /**
  * 创建印象存储。独立文件，不进 journal、不进 memory、不进 personaScope。
  * 所有写操作都走 writeJsonAtomic；dry-run 时只读不写。
@@ -129,6 +193,20 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
 
   function save(state) {
     writeJsonAtomic(file, state);
+  }
+
+  /**
+   * 所有读写都走这里：读盘顺手做一次存量清洗（见 `sanitizeImpsState`）。
+   * 只在真的改了才写回，正常文件一个字节都不动；写盘失败只记日志，
+   * 不影响本次读取（清洗结果在内存里已经生效）。
+   */
+  function load() {
+    const state = loadState(file);
+    const fixed = sanitizeImpsState(state);
+    if (fixed !== state) {
+      try { save(fixed); } catch (e) { log(`印象存量清洗写盘失败：${e?.message || e}`); }
+    }
+    return fixed;
   }
 
   function makeId(sourceKey) {
@@ -142,12 +220,12 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
   return {
     /** 只读列出，面板展示用 */
     list() {
-      return loadState(file).imps.slice();
+      return load().imps.slice();
     },
 
     /** 这批摘要是否已经压过（幂等，防重复调用模型） */
     doneOf(sourceKey) {
-      return Boolean(loadState(file).done[String(sourceKey || '')]);
+      return Boolean(load().done[String(sourceKey || '')]);
     },
 
     /**
@@ -159,7 +237,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
       if (!clean) return { ok: false, reason: 'empty' };
       const key = String(sourceKey || '');
       if (!key) return { ok: false, reason: 'no-source' };
-      const state = loadState(file);
+      const state = load();
       const id = makeId(key);
       const prev = state.imps.find((x) => x && x.id === id);
       const row = {
@@ -181,7 +259,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
     /** 标一次「想起」——结晶判据的数据源。dry 时不写盘。 */
     hit(id, { dry = false, at } = {}) {
       const key = String(id || '');
-      const state = loadState(file);
+      const state = load();
       const row = state.imps.find((x) => x && x.id === key);
       if (!row) return { ok: false, reason: 'not-found' };
       row.hits = (Number(row.hits) || 0) + 1;
@@ -193,7 +271,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
     /** 标记已结晶，避免下次候选里再冒出来。dry 时不写盘。 */
     markCrystallized(id, { dry = false, at } = {}) {
       const key = String(id || '');
-      const state = loadState(file);
+      const state = load();
       const row = state.imps.find((x) => x && x.id === key);
       if (!row) return { ok: false, reason: 'not-found' };
       row.crystallizedAt = Number(at) > 0 ? Number(at) : now();
@@ -209,7 +287,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
     pruneExpired({ days = DEFAULT_IMPRESSION_DAYS, dry = false, at } = {}) {
       const t = Number(at) > 0 ? Number(at) : now();
       const cutoff = t - Math.max(0, Number(days) || DEFAULT_IMPRESSION_DAYS) * 86400_000;
-      const state = loadState(file);
+      const state = load();
       const before = state.imps.length;
       state.imps = state.imps.filter((x) => x && Number(x.at) > cutoff);
       const removed = before - state.imps.length;

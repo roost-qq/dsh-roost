@@ -15,6 +15,13 @@ import { readJson, writeJson } from './autotelic-store.js';
 export const REMINDER_GRACE_MS = 15 * 60_000;
 export const REMINDER_RETRY_MS = 5 * 60_000;
 export const REMINDER_WAIT_MS = 4 * 60_000;
+/**
+ * 已确认送达的条目在盘上多留一会儿再清：正常路径由 advance/remove 收场，
+ * 这个宽限只兜「markConfirmed 写完、advance 还没跑就崩了」的残局。
+ */
+const DELIVERED_LINGER_MS = 5 * 60_000;
+/** 投递三态：sending=已开始回话未确认 / unknown=结果不明（不重试） / confirmed=已送达 */
+const DELIVERY_STATES = new Set(['sending', 'unknown', 'confirmed']);
 
 const DAY_MS = 86_400_000;
 /** 周期闹钟没设 until 时的存活上限：足够长，别让停机几天就被 prune 误删 */
@@ -201,6 +208,13 @@ export function normalizeReminder(raw) {
     intervalMin,
     weekdays,
     until,
+    /**
+     * 投递回执（2026-12-07 同步 aurabot `098a083`）。
+     * 读入时把 `sending` 一律改写成 `unknown`：进程在「已开始回话、尚未确认送达」
+     * 时崩掉，重启后**不再补发**——宁可少追一次，也不能冒双发。
+     */
+    ...(typeof raw.deliveryStatus === 'string' && DELIVERY_STATES.has(raw.deliveryStatus)
+      && { deliveryStatus: raw.deliveryStatus === 'sending' ? 'unknown' : raw.deliveryStatus }),
   };
 }
 
@@ -225,13 +239,57 @@ export function createReminderStore({ file = '', legacyFile = '', now = () => Da
   const save = (list) => { if (file) writeJson(file, list); };
   const prune = (at = now()) => {
     const raw = load();
-    const live = raw.filter((r) => Number(r.expiresAt) > Number(at));
+    const live = raw.filter((r) => Number(r.expiresAt) > Number(at)
+      /**
+       * 已确认送达是终态：正常由 advance/remove 当场收场，这里只兜
+       * 「confirmed 写完就崩、advance 没跑」的残局——留着它既不显示也不再响，
+       * 只会白占「最多 5 条」的名额，所以超过宽限就清掉。
+       */
+      && !(r.deliveryStatus === 'confirmed' && Number(r.nextAt) + DELIVERED_LINGER_MS <= Number(at)));
     if (live.length !== raw.length) save(live);
     return live;
   };
 
-  /** 面板/工具列表：按触发时间升序 */
-  const list = (at = now()) => prune(at).sort((a, b) => a.at - b.at);
+  /**
+   * 面板/工具列表：按触发时间升序。
+   * 已确认送达的不再列出（等同对方 `reminderList` 过滤 `confirmed` 的口径）。
+   */
+  const list = (at = now()) => prune(at)
+    .filter((r) => r.deliveryStatus !== 'confirmed')
+    .sort((a, b) => a.at - b.at);
+
+  /** 改一条的投递状态并落盘。找不到如实报错，不静默成功。 */
+  const patchDelivery = (id, patch) => {
+    const key = String(id || '').trim();
+    const live = load();
+    const cur = live.find((r) => r.id === key);
+    if (!cur) return { ok: false, message: '提醒已不在' };
+    patch(cur);
+    save(live);
+    return { ok: true, deliveryStatus: cur.deliveryStatus };
+  };
+
+  /**
+   * 触发**之前**落盘「在途」。这是防双发的落点：进程若在回话中途崩掉，
+   * 重启读到 `sending` 会被 normalizeReminder 改写成 `unknown`，心跳不再取件。
+   */
+  const markSending = (id) => patchDelivery(id, (r) => { r.deliveryStatus = 'sending'; });
+
+  /** 结果不明（等回复超时 / sendOut 报错）：写回 `unknown`，不回滚也不重试。 */
+  const markUnknown = (id, error = '') => patchDelivery(id, (r) => {
+    r.deliveryStatus = 'unknown';
+    if (error) r.lastError = String(error).slice(0, 180);
+  });
+
+  /**
+   * 已确认送达：写回 `confirmed`，由调用方接着 advance / remove 收场。
+   * 顺手把 `nextAt` 刷成现在：进程被挂起/休眠导致这一轮迟到很久时，
+   * `prune` 的僵尸判据（`nextAt + 宽限 <= at`）就不会在 advance 之前把它当残局清掉。
+   */
+  const markConfirmed = (id) => patchDelivery(id, (r) => {
+    r.deliveryStatus = 'confirmed';
+    r.nextAt = now();
+  });
 
   /**
    * 设一条闹钟。校验口径与对方一致：总闸/上限由调用方判，这里只判时间格式、将来、note 非空。
@@ -275,7 +333,8 @@ export function createReminderStore({ file = '', legacyFile = '', now = () => Da
     if (rep !== 'none' && untilMs > 0 && untilMs <= atMs) {
       return { ok: false, message: '截止时间要比第一次触发的时间晚' };
     }
-    const live = prune(at);
+    /** 上限只算还能响的条目（已确认送达的不占名额，顺手从盘上清掉） */
+    const live = prune(at).filter((r) => r.deliveryStatus !== 'confirmed');
     if (live.length >= limit) return { ok: false, message: '你设定的提醒太多了' };
     const id = typeof newId === 'function' ? newId() : `r-${at}-${Math.random().toString(36).slice(2, 10)}`;
     const reminder = normalizeReminder({
@@ -308,6 +367,8 @@ export function createReminderStore({ file = '', legacyFile = '', now = () => Da
     cur.nextAt = next;
     cur.attempts = 0;
     cur.lastError = '';
+    /** 重新排期 = 这一轮收场了，在途标记必须清掉，否则下一轮取件会被它挡住 */
+    delete cur.deliveryStatus;
     cur.expiresAt = cur.until > 0 ? cur.until + REMINDER_GRACE_MS : next + PERIODIC_LIFETIME_MS;
     save(live);
     return { ok: true, done: false, nextAt: next, atText: cur.atText };
@@ -348,6 +409,8 @@ export function createReminderStore({ file = '', legacyFile = '', now = () => Da
     cur.nextAt = next;
     cur.attempts = 0;
     cur.lastError = String(error || '本轮放弃').slice(0, 180);
+    /** 顺延 = 这一轮收场，同样清在途标记（否则下一周期永远取不到） */
+    delete cur.deliveryStatus;
     cur.expiresAt = cur.until > 0 ? cur.until + REMINDER_GRACE_MS : next + PERIODIC_LIFETIME_MS;
     save(live);
     return { drop: false, reminder: cur, message: `本轮放弃，顺延到 ${reminderText(next)}` };
@@ -407,5 +470,8 @@ export function createReminderStore({ file = '', legacyFile = '', now = () => Da
     save(load().filter((r) => r.id !== id));
   };
 
-  return { load, save, prune, list, add, close, fail, defer, remove, advance };
+  return {
+    load, save, prune, list, add, close, fail, defer, remove, advance,
+    markSending, markUnknown, markConfirmed,
+  };
 }
