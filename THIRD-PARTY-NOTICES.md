@@ -63,6 +63,8 @@ SOFTWARE.
   - `src/autotelic-reflect.js`：反思 / 每日一页 / 梦的刊物层，抽自 `aurabot-beta/src/autotelic/reflect.js`。
   - `src/autotelic-schedule.js`：自驱排程层，抽自 `aurabot-beta/src/autotelic/schedule.js`。
   - `src/autotelic-audit.js`：自驱会话审计与哈希链，抽自 `aurabot-beta/src/autotelic/audit.js`。
+- 2026-12-07 同步 beta 补入：
+  - `src/gist-guard.js`：梗概（gist）文本的解析与清洗纯函数（`parseGistOutput` / `safeGistText` / `normalizeLegacyGistText` / `cleanGistEntry` / `sanitizeGistsInState` / `isLegacyGistShell`），整文件移植自 `aurabot-beta/src/features/memory-gist.js`（137 行），仅补分号与文件头，函数体与判据未改。
 
 原许可全文：
 
