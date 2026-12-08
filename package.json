@@ -13,6 +13,8 @@
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.js\"",
+    "build:ts": "node scripts/build-ts.mjs",
+    "check:ts-sync": "node scripts/build-ts.mjs --check",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "persona-index": "node scripts/build-persona-index.mjs",
     "persona-index:check": "node scripts/build-persona-index.mjs --check",
