@@ -7843,7 +7843,7 @@ window.__ModuleLoader__.load({
           toast('还没有会话进来，先记到「跨群」')
           return
         }
-        const body = { fact: text, scope }
+        const body: any = { fact: text, scope }
         if (scope === 'chat') body.chatId = mem.chatId
         post('/memory/add', body).then((r) => {
           toast(r.ok === false ? (r.message || '没记上') : scope === 'chat' ? '记进这个会话了' : '记进跨群了')
@@ -7930,7 +7930,7 @@ window.__ModuleLoader__.load({
     const STAR_R = 240
 
     /** 和 src/memory.js:64 scoreOfFact 同一条公式；前端只用来画亮度，不参与淘汰 */
-    function starScoreOf({ w = 1, at = 0, until = 0, score } = {}, now = Date.now()) {
+    function starScoreOf({ w = 1, at = 0, until = 0, score }: any = {}, now = Date.now()) {
       if (Number.isFinite(score)) return Math.max(0.01, Number(score))
       const days = at ? Math.max(0, (now - at) / STAR_DAY) : 0
       const base = (Number(w) > 0 ? Number(w) : 1) * 0.5 ** (days / STAR_HALF_LIFE)
@@ -8227,7 +8227,7 @@ window.__ModuleLoader__.load({
       const out = []
       for (const scope of ['global', 'chat']) {
         if (!ids[scope].length) continue
-        const arg = { ids: ids[scope], scope }
+        const arg: any = { ids: ids[scope], scope }
         if (kind === 'tier') arg.tier = ['short', 'long', 'core'].includes(tier) ? tier : 'long'
         out.push({ op: kind === 'tier' ? 'memory.tierMany' : 'memory.reviewMany', arg })
       }
@@ -8461,7 +8461,7 @@ window.__ModuleLoader__.load({
            * 字段名必须是 `fact`：后端读的是它，而这里以前传 `text`，
            * 于是「加上去」长期 400「缺 fact」——点了没反应。
            */
-          const body = {
+          const body: any = {
             fact: text, text, scope: addScope,
             importance: Number(addImp) || 0, tier: addTier,
           }
@@ -15819,7 +15819,7 @@ window.__ModuleLoader__.load({
      */
     function ChannelApiTab({ toast, chats, initialSection = 'channels' }) {
       const [section, setSection] = useState(initialSection)
-      const [idx, setIdx] = useState<any>(null)
+      const [idx, setIdx] = useState(null)
       const [fallback, setFallback] = useState(false)
       const [sel, setSel] = useState('')
       const [params, setParams] = useState('{}')
@@ -23867,7 +23867,7 @@ window.__ModuleLoader__.load({
       const [listBusy, setListBusy] = useState(false)
       /** 请求序号：慢的旧响应不许盖掉新的一次搜索（「清空」后尤其明显） */
       const listSeq = useRef(0)
-      const load = async ({ append = false, q: qOverride } = {}) => {
+      const load = async ({ append = false, q: qOverride }: any = {}) => {
         /** `qOverride` 给「清空」用：`setQ` 之后这次渲染的闭包还是旧值 */
         const term = qOverride === undefined ? q : qOverride
         const base = append && data ? (data.rows || []) : []
@@ -24625,14 +24625,14 @@ window.__ModuleLoader__.load({
         const failed = []
         if (prefix && bulk?.numbered) {
           for (let i = 0; i < seqs.length; i += 1) {
-            const patch = { seq: seqs[i], name: `${prefix} ${i + 1}` }
+            const patch: any = { seq: seqs[i], name: `${prefix} ${i + 1}` }
             if (tags) patch.tags = tags
             const r = await post('/gallery/edit', patch)
             if (r.ok === false) failed.push({ seq: seqs[i], message: r.message || '没改成' })
             else done += 1
           }
         } else {
-          const patch = { seqs }
+          const patch: any = { seqs }
           if (prefix) patch.name = prefix
           if (tags) patch.tags = tags
           const r = await post('/gallery/edit', patch)
@@ -28085,7 +28085,7 @@ window.__ModuleLoader__.load({
     let indexTab = ''
     const setIndexTab = (tab) => { indexTab = String(tab || '') }
     const settingRowId = (tab, label) => `${tab || indexTab}|${searchNorm(label)}`
-    function registerSettingRow({ label, desc = '', tab = indexTab } = {}) {
+    function registerSettingRow({ label, desc = '', tab = indexTab }: any = {}) {
       const text = String(label ?? '').trim()
       if (!text || text.length > 60) return null
       const id = settingRowId(tab, text)
