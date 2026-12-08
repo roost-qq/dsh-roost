@@ -39,7 +39,9 @@ jobs:
       - name: client 类型检查
         # client/client.js 是 client-src/client.ts 的编译产物。check:ts-sync 只保证
         # 「产物与源码同步」，不保证源码本身能过类型检查——这里单独卡一道。
-        run: npx tsc -p tsconfig.client.json --noEmit
+        # 必须用 -p 指定 typescript：本 job 零依赖、不跑 npm ci，裸跑 npx tsc 会装到
+        # npm 上同名的 tsc 存根包（"This is not the tsc command you are looking for"）。
+        run: npx --yes -p typescript@5.9.3 tsc -p tsconfig.client.json --noEmit
 
       - name: 单元测试
         run: npm test
