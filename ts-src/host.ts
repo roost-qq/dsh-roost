@@ -18521,14 +18521,27 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * A3 单任务流水账：从自驱账本按 id 捞该任务的全部行 + 决策链里相关阶段，
        * 数据全是现成的，这里只拼装。找不到 id 就如实说，不编条目。
        */
-      route('/autotelic/task-detail', (req, res) => {
+      route('/autotelic/task-detail', async (req, res) => {
         const id = String(new URL(req.url || '/', 'http://x').searchParams.get('id') || '').trim();
         if (!id) return send(res, 400, { ok: false, message: '缺 id' });
         const rows = autotelic.recent(500).rows.filter((r) =>
           String(r?.id || '') === id || String(r?.taskId || '') === id || String(r?.seq || '') === id);
         if (!rows.length) return send(res, 404, { ok: false, message: '账本里没有这条任务（可能已被修剪）' });
-        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
-        const decisions = Array.isArray(chain?.rows) ? chain.rows.filter((r) => String(r?.taskId || r?.id || '') === id) : [];
+        /**
+         * `verifyDecisionLog` 是 async：不 await 拿到的是 Promise，
+         * `chain.ok` 是 undefined → `chainOk` 恒 true、`chain.rows` 恒 undefined → decisions 恒空。
+         * 决策链被篡改就永远查不出来，等于这条审计形同不存在。
+         */
+        const chain: any = await verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        /**
+         * 任务 id 与决策行字段的口径尚未统一，故按四键宽匹配
+         * （`payload.ticketId` / `payload.taskId` / `payload.id` / `round`）；
+         * 真实数据若都对不上，返回空是正确结果。
+         */
+        const keysOf = (r) => [r?.payload?.ticketId, r?.payload?.taskId, r?.payload?.id, r?.round];
+        const decisions = Array.isArray(chain?.rows)
+          ? chain.rows.filter((r) => keysOf(r).some((k) => k !== undefined && k !== null && String(k) === id))
+          : [];
         return send(res, 200, { ok: true, rows, decisions, chainOk: chain?.ok !== false });
       }),
 
@@ -18536,11 +18549,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * A6 某天复盘：梦全文 + 当天账本 + 决策链校验，按日期回看「她那天想过什么」。
        * 只读取，不改任何状态。
        */
-      route('/autotelic/day', (req, res) => {
+      route('/autotelic/day', async (req, res) => {
         const date = String(new URL(req.url || '/', 'http://x').searchParams.get('date') || '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(res, 400, { ok: false, message: '日期格式要 YYYY-MM-DD' });
         const journal = typeof (journalAdd as any)?.byDay === 'function' ? (journalAdd as any).byDay(date) : null;
-        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        /** 同 task-detail：不 await 就永远拿不到校验结果（chainOk 恒 true） */
+        const chain: any = await verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
         const rows = autotelic.recent(500).rows.filter((r) => {
           const t = Number(r?.at || r?.ts) || 0;
           return t > 0 && new Date(t).toISOString().slice(0, 10) === date;

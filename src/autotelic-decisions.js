@@ -83,13 +83,16 @@ export function createDecisionLog({ file, now = () => Date.now() } = {}) {
         get tail() { return prevHash; },
     };
 }
-/** 校验 decisions.jsonl 链完整性：{ok, total, brokenAt:{line, reason}|null}。
+/** 校验 decisions.jsonl 链完整性：{ok, total, brokenAt:{line, reason}|null, breaks, rows}。
  *  2026-11-18 口径放宽（用户定）：断链不再判死——校验器继续往下走，只把断点记进
  *  `breaks[]` 供面板提示「这里开过新链段」；每一段内部仍要求逐行哈希连贯。
  *  （旧口径整链一断就全盘红，每次都要人工重排数据，烦；现在断点即新链段起点，
- *  链的防篡改价值保留在段内：改段内任意一行，该行 hash/prevHash 对不上仍会被抓。） */
+ *  链的防篡改价值保留在段内：改段内任意一行，该行 hash/prevHash 对不上仍会被抓。）
+ *
+ *  `rows` 是**解析成功的行对象**（按文件顺序），给 `/autotelic/task-detail` 按
+ *  payload / round 反查某条任务的决策阶段用；它不参与上面四个字段的判定语义。 */
 export async function verifyDecisionLog(file) {
-    const out = { ok: true, total: 0, brokenAt: null, breaks: [] };
+    const out = { ok: true, total: 0, brokenAt: null, breaks: [], rows: [] };
     let text = '';
     try {
         text = await readFile(file, 'utf8');
@@ -109,6 +112,8 @@ export async function verifyDecisionLog(file) {
             out.brokenAt = { line: i + 1, reason: 'JSON 损坏' };
             return out;
         }
+        /** 解析成功即收集：坏哈希的那一行也在里面，判定仍看 ok/brokenAt，别让 rows 变成第二套口径 */
+        out.rows.push(rec);
         const body = JSON.stringify({ ts: rec.ts, phase: rec.phase, round: rec.round, payload: rec.payload });
         if (rec.prevHash !== prev) {
             // 断点 = 新链段起点：重置期望链尾继续校验，不再判死（2026-11-18 用户定）
