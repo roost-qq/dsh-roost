@@ -300,7 +300,7 @@ export function createProactiveQueue({ dir = '', cfgOf = () => ({}), now = () =>
    * 主人私聊回「发 1」。只处理自己认得的命令，别的原样交回聊天链路。
    * `isOwner` 由宿主判（不能由扩展或 payload 自报）。
    */
-  function handleOwnerReply({ text, isOwner = false } = {}) {
+  function handleOwnerReply({ text, isOwner = false }: any = {}) {
     const cmd = parseApprovalReply(text);
     if (!cmd.handled) return { handled: false };
     if (!isOwner) return { handled: false, why: '不是主人' };

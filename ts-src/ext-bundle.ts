@@ -104,7 +104,7 @@ async function collect(root, algo) {
  * 默认用 `HASH_ALGO`（2）。索引同时带 `sha256`（algo1）和 `sha256_v2` 时，
  * 安装器两个都认，见 ext-market.js。
  */
-export async function hashDir(dir, { algo = HASH_ALGO } = {}) {
+export async function hashDir(dir, { algo = HASH_ALGO }: any = {}) {
   const files = await collect(dir, algo);
   const h = crypto.createHash('sha256');
   for (const rel of files) {
@@ -196,7 +196,7 @@ export function untar(buf) {
  * GitHub codeload 的包顶层是 `<repo>-<ref>/`，扩展目录在它下面
  * （如 `qq-bot-roost-plugins-main/plugins/bili/`）。剥一层后再按 `path` 取子树。
  */
-export function extractTarGz(gz, { strip = 1, maxBytes = 64 * 1024 * 1024 } = {}) {
+export function extractTarGz(gz, { strip = 1, maxBytes = 64 * 1024 * 1024 }: any = {}) {
   // 上限防 zip bomb：解压后超过 64 MB 直接抛，不让宿主内存被吃满。
   const raw = untar(gunzipSync(gz, { maxOutputLength: maxBytes }));
   if (!strip) return raw;
@@ -227,7 +227,7 @@ export function pickSubtree(files, prefix = '') {
  * 「整体拒绝」是刻意的：一半写进去的目录会被扫描器当成已装扩展，
  * 而缺文件的表现是 MCP 起来就退出，比直接报错难查得多。
  */
-export async function writeFiles(root, files, { rejectSkips = false } = {}) {
+export async function writeFiles(root, files, { rejectSkips = false }: any = {}) {
   for (const rel of files.keys()) {
     if (!safeRelPath(rel)) throw new Error(`分发包里含非法路径：${rel}`);
     /**

@@ -64,7 +64,7 @@ const VERSION_RE = /Python\s+(\d+)\.(\d+)\.(\d+)/
  * @param {(bin:string, timeoutMs?:number)=>Promise<{code:number,out:string}>} [o.run] 注入点（测试用 fake）
  * @param {number} [o.timeoutMs]
  */
-export async function probeOne(bin, { run = probeRun, timeoutMs = 8000 } = {}) {
+export async function probeOne(bin, { run = probeRun, timeoutMs = 8000 }: any = {}) {
   if (isStorePlaceholder(bin)) return null // ① 0 字节占位
   const r = await run(bin, timeoutMs)
   if (r.code !== 0) return null // ② 起不来的（含商店别名唤起 Store 的失败）
@@ -79,7 +79,7 @@ export async function probeOne(bin, { run = probeRun, timeoutMs = 8000 } = {}) {
  * 全量探测（§1.2 顺序：配置优先 → 常见名字逐个试）。
  * @returns {{pythonBin:string, version:string, probedAt:number}|null} null = 本机没有可用 Python
  */
-export async function probePython({ configured = '', run = probeRun, timeoutMs = 8000 } = {}) {
+export async function probePython({ configured = '', run = probeRun, timeoutMs = 8000 }: any = {}) {
   const first = String(configured || '').trim()
   const order = first ? [first, ...PROBE_ORDER.filter((b) => b !== first)] : PROBE_ORDER
   for (const bin of order) {
@@ -125,7 +125,7 @@ const clip = (s, n) => { const t = String(s || ''); return t.length > n ? t.slic
  * @param {(bin:string, args:string[], opts:object)=>object} [o.spawnFn] 注入点（测试用）
  * @returns {{ok:boolean, stdout:string, stderr:string, file:string, ms:number, timedOut?:boolean, error?:string}}
  */
-export function runPython({ dir, pythonBin, code, timeoutMs = 120000, argv = [], spawnFn = spawn } = {}) {
+export function runPython({ dir, pythonBin, code, timeoutMs = 120000, argv = [], spawnFn = spawn }: any = {}) {
   if (!pythonBin) return { ok: false, error: '没有可用的 Python（面板「自驱引擎」页可手动填路径）' }
   if (typeof code !== 'string' || !code.trim()) return { ok: false, error: '脚本是空的' }
   if (code.length > 256 * 1024) return { ok: false, error: '脚本太大（>256KB）' }

@@ -171,7 +171,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
   const enabled = () => Boolean(open());
 
   /** 拿实体 id；没有就建。aliases 里已有的名字也能命中同一个实体 */
-  function ensureEntity(name, { chatId = '', at = Date.now(), kind = 'thing', aliases = [] } = {}) {
+  function ensureEntity(name, { chatId = '', at = Date.now(), kind = 'thing', aliases = [] }: any = {}) {
     const d = open();
     if (!d) return 0;
     const raw = String(name ?? '').trim().slice(0, 60);
@@ -222,7 +222,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
     }
   }
 
-  function addEpisode({ at = Date.now(), chatId = '', text = '', journalId = null } = {}) {
+  function addEpisode({ at = Date.now(), chatId = '', text = '', journalId = null }: any = {}) {
     const d = open();
     if (!d) return 0;
     const r = d
@@ -237,7 +237,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * 功能性关系（住在/叫/生日…）遇到不同的 dst 时，**把旧边关掉而不是删掉**，
    * 这就是双时态的落点。
    */
-  function addEdge({ src, rel, dst, at = Date.now(), chatId = '', episodeId = null } = {}) {
+  function addEdge({ src, rel, dst, at = Date.now(), chatId = '', episodeId = null }: any = {}) {
     const d = open();
     if (!d) return 0;
     const r0 = String(rel ?? '').trim().slice(0, 40);
@@ -294,7 +294,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * `aliases` 一起关：换机器人之后「这条约定」横跨好几个 openid，
    * 只关当前键的话，旧键那条活边还能被别名读出来——约定永远办不完。
    */
-  function closeEdge({ src, rel, dst = '', at = Date.now(), chatId = '', aliases = [] } = {}) {
+  function closeEdge({ src, rel, dst = '', at = Date.now(), chatId = '', aliases = [] }: any = {}) {
     const d = open();
     if (!d) return 0;
     const t = Number(at) || Date.now();
@@ -347,7 +347,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * @param {string} [o.why] 为什么删（面板上显示，省得以后想不起）
    * @returns {{ok:boolean, removed:number, reason?:string}}
    */
-  function suppressEdge({ src, rel, dst, chatId = '', why = '', at = Date.now(), aliases = [] } = {}) {
+  function suppressEdge({ src, rel, dst, chatId = '', why = '', at = Date.now(), aliases = [] }: any = {}) {
     const d = open();
     if (!d) return { ok: false, removed: 0, reason: '图谱没启用' };
     const s = String(src ?? '').trim();
@@ -415,7 +415,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
   }
 
   /** 撤销屏蔽。撤销之后巩固会重新把它抽回来——这是对的，不是 bug */
-  function unsuppressEdge({ id, src, rel, dst, chatId } = {}) {
+  function unsuppressEdge({ id, src, rel, dst, chatId }: any = {}) {
     const d = open();
     if (!d) return { ok: false, removed: 0, reason: '图谱没启用' };
     try {
@@ -447,7 +447,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    *
    * @returns {boolean}
    */
-  function isSuppressed({ src, rel, dst, chatId = '', aliases = [] } = {}) {
+  function isSuppressed({ src, rel, dst, chatId = '', aliases = [] }: any = {}) {
     const d = open();
     if (!d) return false;
     const sk = normKey(src);
@@ -473,7 +473,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
   }
 
   /** 面板用：列出屏蔽清单（新删的在前） */
-  function suppressed({ chatId = '', limit = 50 } = {}) {
+  function suppressed({ chatId = '', limit = 50 }: any = {}) {
     const d = open();
     if (!d) return [];
     try {
@@ -532,7 +532,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
   }
 
   /** 现在的状态：只要活边。`chatId` 给定时包含跨群（chat_id=''）的边 */
-  function nowEdges({ chatId = '', limit = 50, aliases = [] } = {}) {
+  function nowEdges({ chatId = '', limit = 50, aliases = [] }: any = {}) {
     const d = open();
     if (!d) return [];
     const scope = chatScope(chatId, aliases);
@@ -541,7 +541,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
   }
 
   /** 某个时刻的状态（"九月住哪"）。双时态的第二个维度 */
-  function edgesAsOf(ts, { chatId = '', limit = 50, aliases = [] } = {}) {
+  function edgesAsOf(ts, { chatId = '', limit = 50, aliases = [] }: any = {}) {
     const d = open();
     if (!d) return [];
     const t = Number(ts) || Date.now();
@@ -551,7 +551,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
   }
 
   /** 已经结束的边（想看"改过什么主意"时用） */
-  function endedEdges({ chatId = '', limit = 50, aliases = [] } = {}) {
+  function endedEdges({ chatId = '', limit = 50, aliases = [] }: any = {}) {
     const d = open();
     if (!d) return [];
     const scope = chatScope(chatId, aliases);
@@ -559,7 +559,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
     return d.prepare(sql).all(...scope.args, limit).map(edgeView);
   }
 
-  function entities({ chatId = '', limit = 50, aliases = [] } = {}) {
+  function entities({ chatId = '', limit = 50, aliases = [] }: any = {}) {
     const d = open();
     if (!d) return [];
     const scope = chatScope(chatId, aliases, 'chat_id');
@@ -599,7 +599,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * 对齐 aurabot 的 `max(at, lastHit)` 口径。
    * 失败静默：热度是锦上添花，不能因为它让召回失败。
    */
-  function touchEntities(names, { chatId = '', aliases = [], at = Date.now() } = {}) {
+  function touchEntities(names, { chatId = '', aliases = [], at = Date.now() }: any = {}) {
     const d = open();
     if (!d) return 0;
     const keys = [...new Set((names || []).map((n) => normKey(String(n ?? ''))).filter(Boolean))];
@@ -623,7 +623,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * 为什么不把历史边一起给：那是查档案的活，不是聊天的活，
    * 给了反而让她把"以前住杭州"当"现在住杭州"说出去。
    */
-  function text({ chatId = '', max = 300, limit = 10, aliases = [] } = {}) {
+  function text({ chatId = '', max = 300, limit = 10, aliases = [] }: any = {}) {
     if (!enabled()) return '';
     let rows = nowEdges({ chatId, limit, aliases });
     /**
@@ -654,7 +654,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * 走 `episode.journal_id` 反查，**不改表结构**——episode 本来就记着来源日记。
    * （更准的做法是 edge 直接存 journal_id，但那要迁移；先用现成的。）
    */
-  function linkedJournalIds(entityName, { chatId = '', limit = 20, aliases = [] } = {}) {
+  function linkedJournalIds(entityName, { chatId = '', limit = 20, aliases = [] }: any = {}) {
     const d = open();
     if (!d) return [];
     const key = normKey(entityName);
@@ -696,7 +696,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    *
    * @returns {string[]} 日记 id，按日记时间倒序、已去重
    */
-  function adjacentJournalIds(entityName, { chatId = '', limit = 3, aliases = [] } = {}) {
+  function adjacentJournalIds(entityName, { chatId = '', limit = 3, aliases = [] }: any = {}) {
     const d = open();
     if (!d) return [];
     const key = normKey(entityName);
@@ -735,7 +735,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * `aliases` 一起看：换机器人之后旧活边在旧键下，只看当前键会判成「没有」，
    * 于是 `op='update'` 不去关旧边，新边加上去 → 带别名读出来**两个答案**。
    */
-  function hasActive(src, rel, { chatId = '', aliases = [] } = {}) {
+  function hasActive(src, rel, { chatId = '', aliases = [] }: any = {}) {
     const d = open();
     if (!d) return false;
     const r0 = String(rel ?? '').trim();
@@ -897,7 +897,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
    * 抽错了（模型把"喜欢"抽成"住在"）时，正确的修法是从原始片段重建，
    * 而不是手工删边。所以这个函数故意不碰 episode 表。
    */
-  function reset({ keepEpisodes = true } = {}) {
+  function reset({ keepEpisodes = true }: any = {}) {
     const d = open();
     if (!d) return false;
     d.exec('DELETE FROM edge');
@@ -951,7 +951,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
     }
   }
 
-  function episodes({ chatId = '', limit = 20 } = {}) {
+  function episodes({ chatId = '', limit = 20 }: any = {}) {
     const d = open();
     if (!d) return [];
     const sql = chatId
@@ -978,7 +978,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
      * 删掉一个实体及其所有关系边（面板星图详情「删掉这个实体」）。
      * 只删当前会话（或全局）的痕迹，不碰别的群。
      */
-    removeEntity(ref, { chatId = '', aliases = [] } = {}) {
+    removeEntity(ref, { chatId = '', aliases = [] }: any = {}) {
       const d = open();
       if (!d) return { ok: false, message: '图谱没打开' };
       const raw = String(ref ?? '').trim();
@@ -1037,7 +1037,7 @@ export function createGraph({ file, log = () => {}, forgetFilter = null }: any =
      *   一键改写 / 备份前要先关句柄让 WAL checkpoint，那种传 `final:false`
      *   ——关完还要 `rekey()` 接着用。
      */
-    close({ final = true } = {}) {
+    close({ final = true }: any = {}) {
       if (final) closed = true;
       try {
         db?.close();

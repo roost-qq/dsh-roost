@@ -52,7 +52,7 @@ export function quietOf(cfg) {
  * 间隔在 [min, max] 随机；回话直方图样本 ≥5 时向高回话小时轻推（≤3h）；
  * 落在安静时段就推到安静结束 + 0~20 分钟抖动；当日额度用尽推到次日起点。
  */
-export function computeNextFire({ now, cfg, lastRunAt = 0, countToday = 0, replyHours = [], random = Math.random } = {}) {
+export function computeNextFire({ now, cfg, lastRunAt = 0, countToday = 0, replyHours = [], random = Math.random }: any = {}) {
   const qcfg = quietOf(cfg);
   const minMs = cfg.minIntervalMinutes * MINUTE;
   const maxMs = Math.max(minMs, cfg.maxIntervalMinutes * MINUTE);

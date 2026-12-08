@@ -94,7 +94,7 @@ const EXT_MIME = Object.freeze({
  *
  * @returns {{ok:true, dataUrl:string, bytes:number, mime:string} | {ok:false, message:string}}
  */
-export function readImageAsDataUrl(rawPath, { roots = null, stat = statSync, readFile = readFileSync } = {}) {
+export function readImageAsDataUrl(rawPath, { roots = null, stat = statSync, readFile = readFileSync }: any = {}) {
   const p = resolvePath(String(rawPath ?? '').trim());
   if (!String(rawPath ?? '').trim()) return { ok: false, message: '路径是空的。' };
 
@@ -176,7 +176,7 @@ export function readImageAsDataUrl(rawPath, { roots = null, stat = statSync, rea
  *
  * @returns {{ok:true, src:object, kind:'url'|'dataUrl'|'path'} | {ok:false, message:string}}
  */
-export function validateAvatarSource({ url, dataUrl, path } = {}, { roots = null } = {}) {
+export function validateAvatarSource({ url, dataUrl, path }: any = {}, { roots = null }: any = {}) {
   const u = String(url ?? '').trim();
   if (u) {
     if (!/^https?:\/\//i.test(u)) {
@@ -287,7 +287,7 @@ export function buildProfileTools({
   }
 
   /** 写之前的三道闸。返回非空就是拒绝理由 */
-  async function precheck(kind, { skipPresence = false } = {}) {
+  async function precheck(kind, { skipPresence = false }: any = {}) {
     const conf = cfgOf()?.selfExpression?.[kind];
     if (conf?.enabled === false) return { ok: false, message: '这一项现在关着，改了也不会生效。' };
 
@@ -361,7 +361,7 @@ export function buildProfileTools({
 
   /* ---------------- 真正写入（工具与"确认后执行"共用） ---------------- */
 
-  async function applySign(text, { sid = '' } = {}) {
+  async function applySign(text, { sid = '' }: any = {}) {
     const v = validateProfileText(text, { field: '简介', max: MAX_DESC_LEN });
     if (!v.ok) return { ok: false, message: v.message };
 
@@ -394,7 +394,7 @@ export function buildProfileTools({
     return { ok: true, mode: 'write', desc: nowDesc, changed: nowDesc !== before };
   }
 
-  async function applyName(name, { sid = '' } = {}) {
+  async function applyName(name, { sid = '' }: any = {}) {
     const v = validateProfileText(name, { field: '昵称', max: MAX_NAME_LEN });
     if (!v.ok) return { ok: false, message: v.message };
 
@@ -465,7 +465,7 @@ export function buildProfileTools({
     };
   }
 
-  async function applyAvatar({ src, via = 'url' } = {}, { sid = '' } = {}) {
+  async function applyAvatar({ src, via = 'url' }: any = {}, { sid = '' }: any = {}) {
     if (!src || typeof src !== 'object') return { ok: false, message: '没有可上传的图片。' };
 
     const tg = turnGuard(sid);
@@ -510,7 +510,7 @@ export function buildProfileTools({
       text: { type: 'string', description: `新的简介，最多 ${MAX_DESC_LEN} 字；不传 = 只读` },
     },
     output: OUTPUT,
-    async execute({ text } = {}) {
+    async execute({ text }: any = {}) {
       if (text === undefined || text === null || String(text).trim() === '') {
         try {
           const { base } = await readBase();
@@ -551,7 +551,7 @@ export function buildProfileTools({
       name: { type: 'string', description: `新昵称，最多 ${MAX_NAME_LEN} 字；不传 = 只读` },
     },
     output: OUTPUT,
-    async execute({ name } = {}) {
+    async execute({ name }: any = {}) {
       if (name === undefined || name === null || String(name).trim() === '') {
         try {
           const { base } = await readBase();
@@ -595,7 +595,7 @@ export function buildProfileTools({
       dataUrl: { type: 'string', description: '可选：data:image/...;base64,... （≤2MB）' },
     },
     output: OUTPUT,
-    async execute({ url, path, dataUrl } = {}) {
+    async execute({ url, path, dataUrl }: any = {}) {
       if (!url && !path && !dataUrl) {
         try {
           const { base } = await readBase();
@@ -706,7 +706,7 @@ export async function restoreProfileValue({ kind, before, rpc, syncPersonaName =
 }
 
 /** 挂到 agent。形状同 `registerQqTools` */
-export async function registerProfileTools({ agent, kinds = ['sign', 'name', 'avatar'], ...deps } = {}) {
+export async function registerProfileTools({ agent, kinds = ['sign', 'name', 'avatar'], ...deps }: any = {}) {
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {
     return { ok: false, names: [], reason: '这个 agent 的 tools 服务没有 register（版本差异）' };
@@ -745,7 +745,7 @@ export async function registerProfileTools({ agent, kinds = ['sign', 'name', 'av
 }
 
 /** 提示词：只在工具真挂上时注入 */
-export function buildProfilePrompt({ sign = false, name = false, avatar = false } = {}) {
+export function buildProfilePrompt({ sign = false, name = false, avatar = false }: any = {}) {
   const lines = [];
   if (sign) {
     lines.push('你的资料卡上那句简介也能改。别人点开你看到的就是它，写完没有撤销，只能再改回来。');

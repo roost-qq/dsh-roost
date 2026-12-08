@@ -74,7 +74,7 @@ export function reviewDue({ settings = {}, tasks = [], closedToday = 0, at = Dat
 }
 
 /** 每日一页正文。强制含「今天没敢说的」段——段落必须在，内容不约束（§2.3 的分界）。 */
-export function buildDailyPage({ date = dayKey(), tasks = [], actionsToday = 0, hushText = '' } = {}) {
+export function buildDailyPage({ date = dayKey(), tasks = [], actionsToday = 0, hushText = '' }: any = {}) {
   const done = tasks.filter((t) => ['done', 'failed', 'blocked', 'abandoned'].includes(t.status))
   const lines = [
     `# 自驱日志 · ${date}`,
@@ -110,7 +110,7 @@ export function dreamDue({ settings = {}, at = Date.now(), doneToday = false }: 
 }
 
 /** 做梦的产出：3~5 条长期记忆文本（模型蒸馏失败时回退模板——失败教训本身值得记）。 */
-export function distillDream({ tasks = [], auditToday = 0, modelText = '' } = {}) {
+export function distillDream({ tasks = [], auditToday = 0, modelText = '' }: any = {}) {
   const fromModel = String(modelText || '').split('\n').map((l) => l.trim().replace(/^[-*\d.、\s]+/, '')).filter((l) => l.length >= 2).slice(0, 5)
   if (fromModel.length >= 3) return fromModel
   const fallback = []

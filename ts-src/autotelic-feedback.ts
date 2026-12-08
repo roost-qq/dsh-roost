@@ -150,7 +150,7 @@ export function createFeedback({ file = '', decisionsFile = '', settings = () =>
   /** touch-owner 行动投递：开观察窗（responseWindowHours，默认 48h）。
    *  text：立项意图原文（集成审查中危 8，2026-11-17）——回应判档按它做关键词匹配，
    *  「窗口内主人说的话头对得上这次行动」才算回应，否则 ignored 信号被无关聊天稀释。 */
-  function recordDelivery({ id, tag, text = '', at = now() } = {}) {
+  function recordDelivery({ id, tag, text = '', at = now() }: any = {}) {
     if (!id || !tag) return { ok: false }
     state.windows = [...state.windows, { id: String(id), tag: String(tag), text: String(text || '').slice(0, 160), at }]
     save()
@@ -238,13 +238,13 @@ export function createFeedback({ file = '', decisionsFile = '', settings = () =>
   // ── 熔断（§3.6：连续 3 轮全灭 或 连续 2 个行动被叫停 → 静默一轮 + 标记待检视） ──
 
   /** 记一轮决策结果：dead=本轮候选全灭。连续 3 轮全灭触发熔断。 */
-  function recordRound({ dead = false, at = now() } = {}) {
+  function recordRound({ dead = false, at = now() }: any = {}) {
     state.rounds.allDead = dead ? (state.rounds.allDead || 0) + 1 : 0
     return maybeBreak('rounds-all-dead', at)
   }
 
   /** 记一次行动被叫停（确认超时/主人喊停/硬闸拦下）。连续 2 次触发熔断。 */
-  function recordStop({ at = now() } = {}) {
+  function recordStop({ at = now() }: any = {}) {
     state.rounds.stops = (state.rounds.stops || 0) + 1
     return maybeBreak('stops', at)
   }

@@ -100,7 +100,7 @@ export function looksLikeQuestion(text) {
  * 漏任意一道都是静默的：数据照样写、面板照样不报错，只是她开始惦记
  * 一些根本没人看见的话。
  */
-export function shouldNotePending({ ok, pending, scene, text } = {}) {
+export function shouldNotePending({ ok, pending, scene, text }: any = {}) {
   return Boolean(ok) && !pending && scene === 'c2c' && looksLikeQuestion(text);
 }
 
@@ -115,7 +115,7 @@ export function shouldNotePending({ ok, pending, scene, text } = {}) {
  *        `said` 是对方**这一轮**说的话（用来判断还在不在提问）
  * @returns {{ ok:boolean, why:string }}
  */
-export function acceptClose({ point = '', kind = 'group', said = '' } = {}) {
+export function acceptClose({ point = '', kind = 'group', said = '' }: any = {}) {
   const p = String(point ?? '').trim();
   if (!p) return { ok: false, why: '没写收在哪' };
   if (kind !== 'c2c') return { ok: false, why: '只做私聊' };

@@ -185,7 +185,7 @@ export function createRewriter({
    * 返回绝对路径是为了让界面在二次确认时能把「到底要改哪几个文件」
    * 原样列给用户，而不是一句「将修改你的记忆」。
    */
-  async function plan({ uins = [] } = {}) {
+  async function plan({ uins = [] }: any = {}) {
     const bound = await boundList();
     if (!bound.ok) return { ok: false, error: bound.error || '读不到 Roost 的身份表' };
 
@@ -479,7 +479,7 @@ export function createRewriter({
     }
   }
 
-  async function applyOnce({ uins = [], confirm = '' } = {}) {
+  async function applyOnce({ uins = [], confirm = '' }: any = {}) {
     if (String(confirm).trim() !== REWRITE_CONFIRM) {
       return { ok: false, code: 'CONFIRM_REQUIRED', error: `必须原样输入「${REWRITE_CONFIRM}」才会执行` };
     }
@@ -560,7 +560,7 @@ export function createRewriter({
    * 不整目录拷贝、不删当前目录——改写不会新增文件，逐个覆盖最可控；
    * 而且万一用户在这期间又写了别的文件，也不会被备份冲掉。
    */
-  function rollback({ backup: dir } = {}) {
+  function rollback({ backup: dir }: any = {}) {
     const raw = String(dir || '').trim();
     /**
      * 路径校验要做**规范化之后的前缀比较**，不能直接 `startsWith`：

@@ -42,7 +42,7 @@ export function shingles(text, n = 20) {
  * @param {string[]} blocks 本轮注入的原文（记忆块 / 档案 / 规则）
  * @returns {{text:string, removed:number}} `removed` 是删掉的句数
  */
-export function stripLeak(outText, blocks, { n = 20, ratio = 0.6 } = {}) {
+export function stripLeak(outText, blocks, { n = 20, ratio = 0.6 }: any = {}) {
   const text = String(outText ?? '');
   if (!text) return { text: '', removed: 0 };
   const prints = new Set();

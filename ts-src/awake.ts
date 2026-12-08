@@ -144,7 +144,7 @@ const dayKey = (ts) => new Date(ts).toDateString();
  * 图谱那边更准（有状态），facts 那边更全（模型顺手写的）。
  * 去重后返回纯文本。
  */
-export function readAgreements({ memory, graph, chatId = '', aliases = [] } = {}) {
+export function readAgreements({ memory, graph, chatId = '', aliases = [] }: any = {}) {
   const out = new Set();
   try {
     const m = memory?.list?.(chatId, aliases);
@@ -735,7 +735,7 @@ export function createAwake({
   }
 
   /** C3：官方点赞点踩（/mood）——比文本分类可靠，优先走这条 */
-  function feedback({ positive, kind = '' } = {}) {
+  function feedback({ positive, kind = '' }: any = {}) {
     if (typeof positive !== 'boolean') return false;
     /** 显式传了不认识的 kind 就拒，别悄悄退回 lastWakeKind 调错一类 */
     const k = kind ? (KINDS.includes(kind) ? kind : '') : (state.lastWakeKind || state.lastKind);
@@ -797,7 +797,7 @@ export function createAwake({
    * @param {string} [extraPrompt] 主人自己写的额外指令（`speakUp.prompt`）
    * @returns {Promise<{speak:boolean, text:string, kind:string, why:string}>}
    */
-  async function compose({ kind = 'c2c', chatId = '', extraPrompt = '', material = '' } = {}) {
+  async function compose({ kind = 'c2c', chatId = '', extraPrompt = '', material = '' }: any = {}) {
     /** C3：先把上一次「说了没人理」结算掉，再用新权重算这一轮的机会 */
     settleNoReply();
     const c = cfg();

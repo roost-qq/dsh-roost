@@ -151,7 +151,7 @@ export function createSelf({ log = () => {}, now = () => Date.now(), hideText = 
      * 巩固可能因为重跑/补跑再写一次，堆起来会让自述变成流水账。
      * @returns {{ok:boolean, why?:string}}
      */
-    add({ text, day = '', at = 0, kind = 'daily' } = {}) {
+    add({ text, day = '', at = 0, kind = 'daily' }: any = {}) {
       const t = String(text ?? '').trim().slice(0, NOTE_MAX);
       if (!t) return { ok: false, why: '空的' };
       const ts = Number(at) || now();
@@ -197,7 +197,7 @@ export function createSelf({ log = () => {}, now = () => Date.now(), hideText = 
      *
      * @returns {{ok:boolean, why?:string, kept?:boolean}}
      */
-    mark({ day, text = '', on = true } = {}) {
+    mark({ day, text = '', on = true }: any = {}) {
       const d = String(day || '').trim();
       if (!d) return { ok: false, why: '缺日期' };
       const m = load();

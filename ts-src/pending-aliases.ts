@@ -77,7 +77,7 @@ export function createPendingAliases({
      * 记一次提议。同一个别名指向同一个人的多次提议只累加 hits；
      * 指向**不同**人则各记一条（冲突留给主人裁决，不自动挑一个）。
      */
-    see({ alias = '', person = '', src = 'auto' } = {}) {
+    see({ alias = '', person = '', src = 'auto' }: any = {}) {
       const a = String(alias ?? '').trim();
       const p = String(person ?? '').trim();
       if (!a || !p) return null;
@@ -97,7 +97,7 @@ export function createPendingAliases({
     },
 
     /** 待确认清单：先按 hits 降序（多次提到更可信），再看最近 */
-    list({ minHits = PENDING_ALIAS_MIN_HITS, limit = 0 } = {}) {
+    list({ minHits = PENDING_ALIAS_MIN_HITS, limit = 0 }: any = {}) {
       const all = load().filter((r) => !r.done && r.hits >= minHits);
       all.sort((a, b) => (b.hits - a.hits) || (b.lastAt - a.lastAt));
       return (limit > 0 ? all.slice(0, limit) : all).map((r) => ({ ...r }));

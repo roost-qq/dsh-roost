@@ -350,7 +350,7 @@ export function createMerger({
      *           以前各自 onFlush → 各自入队 → 队列满逐条回话
      *   delayMs 冷却期内攒着：压到冷却结束再一起交出去，**不是丢掉**
      */
-    add(evt, { force = false, delayMs = 0 } = {}) {
+    add(evt, { force = false, delayMs = 0 }: any = {}) {
       const chatId = String(evt?.chat?.chatId ?? '');
       if (!chatId) return;
 

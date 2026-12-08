@@ -125,7 +125,7 @@ export function createPurposeRunner({
    * 跑一轮。
    * @returns {{outcome:string, purpose?:object, text?:string, why?:string}}
    */
-  async function runOnce({ reason = '定时', friend = '' } = {}) {
+  async function runOnce({ reason = '定时', friend = '' }: any = {}) {
     /**
      * 防重入（P1 修复）：心跳每分钟一次、面板「立即试一次」也可能同时点，
      * 两次叠在一起会各自 markDelivered 并各发一条——同一个人收到两条。
@@ -141,7 +141,7 @@ export function createPurposeRunner({
     }
   }
 
-  async function runOnceInner({ reason = '定时', friend = '' } = {}) {
+  async function runOnceInner({ reason = '定时', friend = '' }: any = {}) {
     const t = now();
     const c = cfg();
     const s = readState(friend);

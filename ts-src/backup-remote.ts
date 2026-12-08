@@ -27,7 +27,7 @@ const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
  *
  * `lastAt` 取最近一份完整备份的落盘时间（文件 mtime），重启不丢状态。
  */
-export function scheduleDue({ lastAt = 0, hour = 4, now = Date.now() } = {}) {
+export function scheduleDue({ lastAt = 0, hour = 4, now = Date.now() }: any = {}) {
   const t = Number(now) || Date.now();
   const d = new Date(t);
   /** `hour: 0` 是合法配置（凌晨零点），不能用 || 兜底——那会把它吞成默认 4 点 */

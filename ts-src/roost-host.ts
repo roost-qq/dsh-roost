@@ -55,7 +55,7 @@ function sleep(ms) {
  * @param {{url?:string, fetchImpl?:typeof fetch, timeoutMs?:number}} o
  * @returns {Promise<boolean>}
  */
-export async function protocolAlive({ url = '', fetchImpl = fetch, timeoutMs = 3000 } = {}) {
+export async function protocolAlive({ url = '', fetchImpl = fetch, timeoutMs = 3000 }: any = {}) {
   const base = String(url ?? '').trim().replace(/\/+$/, '');
   if (!base) return false;
   try {
@@ -214,7 +214,7 @@ export function createRoostHost({
    * @param {object} [params]
    * @param {{timeout?:number}} [opts]
    */
-  async function rpc(method, params: any = {}, { timeout = RPC_TIMEOUT_MS } = {}) {
+  async function rpc(method, params: any = {}, { timeout = RPC_TIMEOUT_MS }: any = {}) {
     const b = base();
     if (!b) throw Object.assign(new Error('还没配置 roost 外接地址'), { code: 'NO_ADDR' });
     const id = `c${++rpcSeq}`;

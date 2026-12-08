@@ -138,7 +138,7 @@ export function createExtConfigHooks({ readConfig, applyPatch, log = () => {} }:
      * `?keys=memory.injectCount,chat.typing` 只取这几项：整份配置有几十 KB，
      * 扩展多数时候只想知道一两个值。给投影比让它自己 `JSON.parse` 整坨好。
      */
-    async 'config.read'({ query } = {}) {
+    async 'config.read'({ query }: any = {}) {
       const keys = str(query?.keys, 2000);
       const snap = readConfig() || {};
       const config = snap.config ?? {};
@@ -169,7 +169,7 @@ export function createExtConfigHooks({ readConfig, applyPatch, log = () => {} }:
      * 响应里的 `changed` 是**真实发生变化的路径**——空数组就说明这次提交
      * 什么都没改（多半是键名写错了，`DEFAULTS` 之外的键会被裁掉）。
      */
-    async 'config.patch'({ body } = {}) {
+    async 'config.patch'({ body }: any = {}) {
       const b = isPlain(body) ? body : {};
 
       /** 整份替换一律不给：扩展不知道配置里有哪些项，抹成默认值也看不出来 */

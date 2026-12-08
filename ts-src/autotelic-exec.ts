@@ -300,7 +300,7 @@ export function createExecV5({
    * @param {object} ticket 行动单（见文件头契约）
    * @param {object} [opts] { plan } —— plan.reviewRound(ticket, outcome) 是 B 的复盘入口
    */
-  async function run(ticket, { plan } = {}) {
+  async function run(ticket, { plan }: any = {}) {
     const err = ticketError(ticket)
     if (err) return settle({ ...ticket, steps: [] }, { status: 'rejected', why: err, plan })
 

@@ -98,7 +98,7 @@ export function createModelCatalog({ getLlm = () => null, log = () => {}, now = 
    * 单个 provider 查失败只跳过它，不影响别的（一个 provider 没登录不该让整页空白）。
    * 一个都列不出来时**抛错**，让面板显示原因，而不是拿一张空表假装「没有模型」。
    */
-  async function list({ refresh = false } = {}) {
+  async function list({ refresh = false }: any = {}) {
     if (refresh) {
       snapshot = null;
       caps.clear();
@@ -169,7 +169,7 @@ export function createModelCatalog({ getLlm = () => null, log = () => {}, now = 
  * @param {{provider?:string, model?:string}} sel
  * @returns {Promise<{ms:number, text:string}>}
  */
-export async function pingModel(getLlm, { provider, model } = {}) {
+export async function pingModel(getLlm, { provider, model }: any = {}) {
   const llm = getLlm();
   if (!llm || typeof llm.stream !== 'function') throw new Error('宿主没有暴露 llm.stream，测不了速');
   const p = String(provider || '').trim();

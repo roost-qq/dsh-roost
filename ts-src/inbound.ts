@@ -280,7 +280,7 @@ export function speakerTag(payload, chat) {
 }
 
 /** 会话标识：群和私聊要分开，同一个 openid 在两种场景下不是一回事 */
-export function chatOf(payload, { sessionMode = 'guild' } = {}) {
+export function chatOf(payload, { sessionMode = 'guild' }: any = {}) {
   const chatId = String(payload?.chat?.chatId ?? '');
   const kind = normalizeKind(payload?.chat?.kind);
   /** 下游大量逻辑仍按 group/c2c 两态选人设、@ 标签、上限，统一从这里给映射值 */

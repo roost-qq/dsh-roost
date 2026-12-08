@@ -280,7 +280,7 @@ export function onlyFilled(patch) {
  * @param {{ maxB64?: number, thumbPath?: string }} [o]
  * @returns {{ data: string, mediaType: string, thumb: boolean }}
  */
-export function imageForVision(path, file = path, { maxB64 = MAX_B64, thumbPath = '' } = {}) {
+export function imageForVision(path, file = path, { maxB64 = MAX_B64, thumbPath = '' }: any = {}) {
   /**
    * 缩略图只认 `.jpg`，而且必须真的存在**且非空**。
    * 面板上传到一半断掉会留一个 0 字节文件，读出来 base64 是空串，

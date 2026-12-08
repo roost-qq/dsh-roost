@@ -141,7 +141,7 @@ export function writeSidecar(abs, tags, note = '') {
  *   2. 文件名拆出来的词；
  *   3. 已有的侧车标签（保留，不重复加）。
  */
-export function suggestTags({ file = '', category = '', existing = [] } = {}) {
+export function suggestTags({ file = '', category = '', existing = [] }: any = {}) {
   const fromName = basename(String(file), extname(String(file)))
     .split(/[_\-—\s()（）·、,，.]+/)
     .map((s) => s.trim());
@@ -172,7 +172,7 @@ export function suggestTags({ file = '', category = '', existing = [] } = {}) {
  * 排序固定「分类 → 文件名」，不按时间：表情库是**资产库**，不是信息流。
  * 按时间排会让用户每次打开顺序都不一样，找图只能靠搜。
  */
-export function pageOf(items, { page = 1, size = PAGE_SIZE, category = '', q = '' } = {}) {
+export function pageOf(items, { page = 1, size = PAGE_SIZE, category = '', q = '' }: any = {}) {
   const all = (Array.isArray(items) ? items : []).filter((it) => {
     if (category && catOf(it) !== category) return false;
     const kw = String(q ?? '').trim().toLowerCase();

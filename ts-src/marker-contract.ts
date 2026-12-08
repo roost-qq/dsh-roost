@@ -89,7 +89,7 @@ export const PICK_CONTRACT_LINE = '· 想给对方几个选项、选了就替你
  * @param {{picks?:boolean}} [opts] `picks` 为真时补 `<<pick:>>` 那一行
  * @returns {{text:string, source:'caller'|'builtin'}} `source` 只用于日志与排查
  */
-export function pickMarkerContract(callerSystem, { picks = false } = {}) {
+export function pickMarkerContract(callerSystem, { picks = false }: any = {}) {
   const base = String(callerSystem ?? '').trim();
   if (base) return { text: base, source: 'caller' };
   return {

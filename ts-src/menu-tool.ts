@@ -168,7 +168,7 @@ function rebuildItem(it) {
  *
  * @returns {{ok:true, items:object[], slot:object} | {ok:false, message:string}}
  */
-export function applyMenuSlot(items, index, { text, say } = {}) {
+export function applyMenuSlot(items, index, { text, say }: any = {}) {
   const list = Array.isArray(items) ? items : [];
   const isAppend = index >= list.length;
   const next = list.map(rebuildItem);
@@ -265,7 +265,7 @@ export function buildMenuTool({ rpc, cfgOf, slots, history, audit = () => {}, no
       say: { type: 'string', description: '可选：点这一格之后发出去的话；不给就沿用原来的' },
     },
     output: OUTPUT,
-    async execute({ text, say } = {}) {
+    async execute({ text, say }: any = {}) {
       const conf = cfgOf()?.selfExpression?.menu;
       /**
        * **这是唯一的开关判据**（2026-11-17 起）：工具无条件注册，面板上关掉之后
@@ -361,7 +361,7 @@ export function buildMenuTool({ rpc, cfgOf, slots, history, audit = () => {}, no
  *
  * @returns {Promise<{ok:boolean,names:string[],off?:Function,reason?:string}>}
  */
-export async function registerMenuTool({ agent, ...deps } = {}) {
+export async function registerMenuTool({ agent, ...deps }: any = {}) {
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {
     return { ok: false, names: [], reason: '这个 agent 的 tools 服务没有 register（版本差异）' };
@@ -450,7 +450,7 @@ export async function restoreMenuSlot({ rpc, slots, before, log = () => {} }: an
 }
 
 /** 提示词：只在工具真挂上时注入，否则她会一直调一个不存在的工具 */
-export function buildMenuPrompt({ enabled, cooldownMin = 0 } = {}) {
+export function buildMenuPrompt({ enabled, cooldownMin = 0 }: any = {}) {
   if (!enabled) return '';
   const tail = cooldownMin > 0
     ? `那排字现在 ${cooldownMin} 分钟才能动一次（主人设的）。`

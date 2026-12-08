@@ -144,7 +144,7 @@ export function updateCommand({
   profileDir, version = '', platform = process.platform, exists = existsSync,
   linked = false, env = process.env, resourcesPath = process.resourcesPath,
   registry = '',
-} = {}) {
+}: any = {}) {
   const P = platform === 'win32' ? wpath : ppath;
   const profile = P.basename(String(profileDir || '')) || 'desktop';
   const spec = version ? `${PKG}@${version}` : PKG;
@@ -465,7 +465,7 @@ export function installKind(profileDir) {
  * `beta` 没发布时回落 `latest`——否则开了测试通道却永远显示「已是最新」，
  * 用户会以为通道坏了。
  */
-export function pickChannel({ latest = '', beta = '', publishedAt = 0, betaPublishedAt = 0, channel = 'latest' } = {}) {
+export function pickChannel({ latest = '', beta = '', publishedAt = 0, betaPublishedAt = 0, channel = 'latest' }: any = {}) {
   if (channel === 'beta' && beta) {
     return { version: beta, publishedAt: betaPublishedAt || publishedAt, channel: 'beta' };
   }
@@ -561,7 +561,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
    * 确切版本号的路。拿到它，升级就能走 `updateBundle`；拿不到就只能给命令，
    * **绝不退化到 `installBundle`**——那条路按包名拒绝，见了就必然 already-installed。
    */
-  async function latestFromManager({ registry = '' } = {}) {
+  async function latestFromManager({ registry = '' }: any = {}) {
     const m = pm();
     if (typeof m?.listVersions !== 'function') return '';
     try {
@@ -635,7 +635,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
    * @param {string} reg
    * @param {{timeoutMs?: number, quiet?: boolean}} [opts] `quiet` = 备用源，失败不刷日志
    */
-  async function probe(reg, { timeoutMs = 8000, quiet = false } = {}) {
+  async function probe(reg, { timeoutMs = 8000, quiet = false }: any = {}) {
     const url = `${reg}/${PKG}`;
     let latest = '';
     /** 5.8：测试版标签（dist-tag `beta`）；没发布时是空串，`check()` 会回落 latest */
@@ -716,7 +716,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
    * 用户点「重新检查」就不会真的重查，只能干等缓存过期——那比慢更糟。
    * 缓存的键带**全部**源：用户换了源必须重查。
    */
-  async function remote({ force = false } = {}) {
+  async function remote({ force = false }: any = {}) {
     const regs = await probeRegistries();
     const key = regs.join('|');
     if (!force && remoteCache && remoteCache.key === key
@@ -786,7 +786,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
    * （用户刚重启完 DSH、刚换了安装方式）。缓存住会让横幅一直挂着一颗
    * 点不动的按钮——那比不提示更让人困惑。
    */
-  async function check({ force = false, channel = '' } = {}) {
+  async function check({ force = false, channel = '' }: any = {}) {
     const r = await remote({ force });
     const reg = r.registry;
     /**
@@ -926,7 +926,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
    * @param {(r:object)=>void} [opts.onResult]
    * @returns {() => void} 停止函数
    */
-  function watch({ firstDelayMs = 10_000, everyMs = REMOTE_TTL_MS, onResult } = {}) {
+  function watch({ firstDelayMs = 10_000, everyMs = REMOTE_TTL_MS, onResult }: any = {}) {
     let stopped = false;
     let first = null;
     let timer = null;
@@ -990,7 +990,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
    * @param {object} [opts]
    * @param {boolean} [opts.fresh] 不等 24 小时（先写豁免项）
    */
-  async function self({ fresh = false } = {}) {
+  async function self({ fresh = false }: any = {}) {
     const k = kind();
     /**
      * 失败时把手动命令一起带回去。

@@ -133,7 +133,7 @@ export function buildGalleryToolDefs({
        */
       render: (_a, value) => [{ type: 'text', text: String(value?.text ?? '（图库是空的）') }],
     },
-    async execute({ cat, n, fresh } = {}) {
+    async execute({ cat, n, fresh }: any = {}) {
       try {
         const r = listOf({ cat, n, fresh });
         return { ok: r?.ok !== false, text: r?.text ?? '', total: r?.total ?? 0 };
@@ -183,7 +183,7 @@ export function buildGalleryToolDefs({
           return [{ type: 'text', text }, ...blocks];
         },
       },
-      async execute({ seq, ask } = {}) {
+      async execute({ seq, ask }: any = {}) {
         if (!canView(callerOf)) return DENY_VIEW;
         const n = seqOf(seq);
         if (!n) return { ok: false, message: '要给一个序号，比如 3' };
@@ -311,7 +311,7 @@ export function buildGalleryToolDefs({
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null, null, 0) }],
     },
-    async execute({ seq } = {}) {
+    async execute({ seq }: any = {}) {
       if (!canWrite(callerOf)) return DENY;
       const n = seqOf(seq);
       if (!n) return { ok: false, message: '要给一个序号' };

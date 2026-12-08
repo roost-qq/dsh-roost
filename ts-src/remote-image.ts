@@ -134,7 +134,7 @@ export function sniffImage(buf) {
 }
 
 /** 解析并做「不看 DNS 就能判」的那几项检查 */
-function checkUrl(raw, { anyPort = false } = {}) {
+function checkUrl(raw, { anyPort = false }: any = {}) {
   let u;
   try {
     u = new URL(String(raw ?? '').trim());

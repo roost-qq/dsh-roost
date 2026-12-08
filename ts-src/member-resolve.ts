@@ -38,7 +38,7 @@ const stripAt = (v) => String(v ?? '').trim().replace(/^[@＠]\s*/, '');
  * @returns {{ok:boolean, hits:Array<{openid:string,name:string}>, ambiguous:boolean,
  *            candidates:Array<{openid:string,name:string}>, reason:string, message:string}}
  */
-export function resolveTargets({ text, members, limit = 5 } = {}) {
+export function resolveTargets({ text, members, limit = 5 }: any = {}) {
   const raw = stripAt(text);
   const list = (Array.isArray(members) ? members : [])
     .map((m) => ({ openid: String(m?.openid ?? '').trim(), name: String(m?.name ?? '').trim() }))
@@ -83,7 +83,7 @@ export function resolveTargets({ text, members, limit = 5 } = {}) {
  * 群聊里**不带 openid**：它是跨群稳定的用户标识，念出来等于当众公开。
  * 主人私聊里带，因为下一步多半就是拿它做操作。
  */
-export function describeMembers(members, { withOpenid = false, limit = 50 } = {}) {
+export function describeMembers(members, { withOpenid = false, limit = 50 }: any = {}) {
   const list = Array.isArray(members) ? members : [];
   return list.slice(0, Math.max(1, limit)).map((m, i) => {
     const name = String(m?.name ?? '').trim() || '（无昵称）';

@@ -130,7 +130,7 @@ export function isLanIp(ip) {
  *   · `allowLoopback` → 只放开 `127.0.0.1` / `::1`（本机面板、自建 embedding）
  *   · `allowPrivate`  → 只放开 `isLanIp` 那几段（自建内网服务）
  */
-export function blockedIp(ip, { allowPrivate = false, allowLoopback = false } = {}) {
+export function blockedIp(ip, { allowPrivate = false, allowLoopback = false }: any = {}) {
   if (!isPrivateIp(ip)) return false;
   if (allowLoopback && loopbackIp(ip)) return false;
   if (allowPrivate && isLanIp(ip)) return false;
@@ -154,7 +154,7 @@ export function isLoopbackHost(host) {
  */
 export function checkUrlSync(raw, {
   allowLoopback = false, allowPrivate = false, allowHosts = [], allowPorts = null,
-} = {}) {
+}: any = {}) {
   let u;
   try { u = new URL(String(raw ?? '')); } catch { throw new Error('不是合法 URL'); }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {

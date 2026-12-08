@@ -50,7 +50,7 @@ export function createExtContextJoiner({
   onCold,
   renderStatic,
   userTextOf,
-} = {}) {
+}: any = {}) {
   if (typeof listOf !== 'function' || typeof readContext !== 'function') {
     throw new TypeError('createExtContextJoiner 需要 listOf 与 readContext');
   }

@@ -46,7 +46,7 @@ export function normalizeStatus(raw) {
  * 为什么不在这里直接 fetch 框架接口：那两个函数已经处理了
  * 「Roost 面板地址 + 密钥 + 错误文案」，重复一份必然漂移。
  */
-export function createQrRegistration({ setup, name = 'qr', label = '扫码注册' } = {}) {
+export function createQrRegistration({ setup, name = 'qr', label = '扫码注册' }: any = {}) {
   return {
     name,
     label,
@@ -101,7 +101,7 @@ export function createQrRegistration({ setup, name = 'qr', label = '扫码注册
  * 它不做"注册"这件事（凭证是用户自己去开放平台拿的），
  * 但接口形状一样，所以上层的"选一个注册方式"不用分叉。
  */
-export function createManualRegistration({ submit } = {}) {
+export function createManualRegistration({ submit }: any = {}) {
   return {
     name: 'manual',
     label: '手动填 AppID / AppSecret',
@@ -111,7 +111,7 @@ export function createManualRegistration({ submit } = {}) {
     async poll() {
       return { ok: false, status: 'pending', message: '手动注册不轮询，提交表单即可' };
     },
-    async submit({ appId, appSecret } = {}) {
+    async submit({ appId, appSecret }: any = {}) {
       if (!appId || !appSecret) return { ok: false, message: 'AppID 和 AppSecret 都要填' };
       const r = await submit?.({ appId, appSecret });
       return r ?? { ok: true };

@@ -804,7 +804,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => {} }: any) {
      * 只改 front matter 的 `tags:` 行，其它字节不动；每份改前备份。
      * 用 `save()` 也能做，但它会走整份重写 + 清墓碑，语义太重。
      */
-    tagMany(ids, { add = [], remove = [] } = {}) {
+    tagMany(ids, { add = [], remove = [] }: any = {}) {
       const list = [...new Set((ids || []).map(safeId))];
       /**
        * 标签值要清洗：面板是单行 input，但这是公开路由——

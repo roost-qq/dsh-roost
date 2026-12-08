@@ -241,7 +241,7 @@ export function describeCapability({ enabled = false, allowAct = false, canRun =
  * 结果夹在 0–1。分数只用来**排序**，不写进任何结论性描述——
  * 一个 0.73 分的项目不比 0.68 分的「更值得做」，只是先看它。
  */
-export function scoreCuriosity({ ageDays = 0, deferred = 0, doneCount = 0 } = {}) {
+export function scoreCuriosity({ ageDays = 0, deferred = 0, doneCount = 0 }: any = {}) {
   const age = Math.max(0, Number(ageDays) || 0);
   const def = Math.max(0, Number(deferred) || 0);
   const done = Math.max(0, Number(doneCount) || 0);
@@ -260,7 +260,7 @@ export function scoreCuriosity({ ageDays = 0, deferred = 0, doneCount = 0 } = {}
  * @param {{history?:Array, now?:number}} opts `history` 是账本里已有记录，用来看做过几次
  * @returns {{ok:boolean, project?:object, rejected:Array<{text:string, reason:string}>}}
  */
-export function pickProject(seeds = [], { history = [], now = Date.now() } = {}) {
+export function pickProject(seeds = [], { history = [], now = Date.now() }: any = {}) {
   const list = (Array.isArray(seeds) ? seeds : []).filter((s) => s && String(s.text ?? s).trim());
   if (!list.length) {
     return { ok: false, rejected: [], reason: '没有种子。先在面板上写几个想让她琢磨的方向' };
@@ -296,7 +296,7 @@ export function pickProject(seeds = [], { history = [], now = Date.now() } = {})
 }
 
 /** 立项后的推进 prompt。**明确禁止动手**（除非 allowAct） */
-export function buildStepPrompt({ project, allowAct = false, lastNote = '', constraints = [] } = {}) {
+export function buildStepPrompt({ project, allowAct = false, lastNote = '', constraints = [] }: any = {}) {
   const lines = [
     '这是你自己的时间。没人跟你说话，你也不需要回谁。',
     `你在琢磨这件事：${String(project ?? '').trim()}`,
@@ -513,7 +513,7 @@ export function createAutotelic({
   }
 
   /** 立项：只记账，不跑模型 */
-  function think({ manual = false } = {}) {
+  function think({ manual = false }: any = {}) {
     const g = gate(now());
     if (!g.ok) {
       appendLedger(file(), { kind: 'deny', payload: { by: manual ? 'manual' : 'tick' }, note: g.reason, at: now() });
@@ -572,7 +572,7 @@ export function createAutotelic({
    * 失败不抛：计进 `failures`，达到上限记一条 `stuck` 并设卡住时间。
    * **失败也要进账本**——只记成功的话，账本会看起来一帆风顺，那是假账。
    */
-  async function step({ manual = false } = {}) {
+  async function step({ manual = false }: any = {}) {
     const t0 = now();
     const g = gate(t0);
     if (!g.ok) {
@@ -696,7 +696,7 @@ export function createAutotelic({
    * 喂给 parseIntents 做「无出处候选作废」的硬校验（阶段 3 已抽）。
    * 没注入 planner 时明确说不可用，不静默退化成老立项（那会让人以为三段决策生效了）。
    */
-  async function decide({ round = 0, maxObservations = 12 } = {}) {
+  async function decide({ round = 0, maxObservations = 12 }: any = {}) {
     if (!planner || typeof planner.decideRound !== 'function') {
       return { ok: false, outcome: 'error', error: '三段决策未接线（planner 未注入）' };
     }

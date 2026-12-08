@@ -65,7 +65,7 @@ export function createOutboundDedupe({
    * 返回 `{ skip, score }`；不 skip 时**顺手把这条记成新的上一条**——
    * 调用方只调这一个方法，不用记得再 note 一次（少一个漏调的机会）。
    */
-  function check(target, text, { hasCard = false } = {}) {
+  function check(target, text, { hasCard = false }: any = {}) {
     const key = String(target || '');
     const t = String(text ?? '').trim();
     /** 卡片不参与：它自带标题/描述，正文常常是空的，判重没有意义 */

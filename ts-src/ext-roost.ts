@@ -89,7 +89,7 @@ export function isOwnerAlias(v) {
  *   该换哪个端点。
  * @returns {{ok:true, kind:'readonly'|'tool'|'send'}|{ok:false, why:string}}
  */
-export function classifyRoostCall(method, caps = null, { surface = 'call' } = {}) {
+export function classifyRoostCall(method, caps = null, { surface = 'call' }: any = {}) {
   const key = String(method ?? '').trim();
   if (!key) return { ok: false, why: '缺 method' };
   if (key.length > 120) return { ok: false, why: 'method 太长' };
@@ -167,7 +167,7 @@ export function resolveExtTarget(raw, {
  *
  * @returns {{ok:true, params:object}|{ok:false, why:string}}
  */
-export function narrowMsgSend(input, { scene, target, ownerAlias } = {}) {
+export function narrowMsgSend(input, { scene, target, ownerAlias }: any = {}) {
   const p = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const content = String(p.content ?? p.text ?? '').slice(0, 4000).trim();
   const card = p.card && typeof p.card === 'object' && !Array.isArray(p.card) ? p.card : null;

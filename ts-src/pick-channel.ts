@@ -73,7 +73,7 @@ export function createPickChannel({
    */
   function arm({
     values = [], chatId = '', scene = 'c2c', allowed = [], onPick = null, timeoutMs = ttlMs,
-  } = {}) {
+  }: any = {}) {
     const nonce = mint();
     const life = Math.max(0, Number(timeoutMs) || 0);
     const expiresAt = now() + life;

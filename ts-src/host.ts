@@ -1058,7 +1058,7 @@ export function apply(ctx) {
     if (changed) cfg = saveConfig(next);
   }
 
-  function personaToolsFor(chat, { count = true } = {}) {
+  function personaToolsFor(chat, { count = true }: any = {}) {
     const p = personas.resolve(chat.chatId, personaCfgFor(chat));
     if (count) bumpUsage(p.id);
     return Array.isArray(p.tools) ? p.tools : null;
@@ -2449,7 +2449,7 @@ export function apply(ctx) {
   let wakeRunning = false;
   /** 召回失败后的下一次最早尝试时刻（0 = 没有退避） */
   let wakeNextAt = 0;
-  const runWakeup = async ({ force = false } = {}) => {
+  const runWakeup = async ({ force = false }: any = {}) => {
     if (wakeRunning) return { ok: false, code: 'BUSY', message: '上一次召回还没结束' };
     /**
      * 失败退避（2026-11-18）。以前发不出去就 `return`，5 分钟的定时器下一轮
@@ -2627,7 +2627,7 @@ export function apply(ctx) {
    * @param {string}  [o.reason] 写进日志的由头（`偷到新图` 之类），空则不写
    * @returns {Promise<{status:number, body:object}>} 直接交给 `send()`
    */
-  async function startOrganize({ all = false, limit = 200, seqs = null, reason = '' } = {}) {
+  async function startOrganize({ all = false, limit = 200, seqs = null, reason = '' }: any = {}) {
     if (galleryJob?.progress?.().running) {
       return { status: 409, body: { ok: false, message: '上一轮整理还在跑，等它跑完或先取消' } };
     }
@@ -2785,7 +2785,7 @@ export function apply(ctx) {
    * 所有失败都静默（最多一条 warn）：偷表情是**顺手**行为，
    * 偷不到不该在日志里刷屏，更不该影响用户正常聊天。
    */
-  function trySteal({ path = '', name = '', kind = '', evt = null } = {}) {
+  function trySteal({ path = '', name = '', kind = '', evt = null }: any = {}) {
     try {
       const st = cfg.stickers?.steal || {};
       if (st.enabled === false) return;
@@ -3018,7 +3018,7 @@ export function apply(ctx) {
    * 共用同一条独立会话通道——都走 agentV1.prompt，不碰 QQ 会话。
    * `allowAct` 只影响 prompt 措辞，不是工具授权闸门（B3），真正门禁是宿主全局守卫。
    */
-  const autotelicRun = async (prompt, { sessionId, allowAct = false } = {}) => {
+  const autotelicRun = async (prompt, { sessionId, allowAct = false }: any = {}) => {
     if (allowAct) log.info('自驱：allowAct 开着——仅放宽 prompt 措辞，工具仍走宿主全局守卫');
     const sid = String(sessionId || 'autotelic-main');
     if (!agentV1.list().some((x) => x.sessionId === sid)) {
@@ -3275,7 +3275,7 @@ export function apply(ctx) {
    *   `memory.dueFollowUps()` **无条件带上 global 事实**，而 global 是主人那侧的，
    *   并进朋友线就会把主人的私事当话题发给朋友（发版复查发现的泄漏）。
    */
-  const followUpCandidatesFor = (ids = [], { includeGlobal = true } = {}) => {
+  const followUpCandidatesFor = (ids = [], { includeGlobal = true }: any = {}) => {
     if (cfg.autotelic?.followUpCandidate === false) return [];
     try {
       const uniq = [...new Set(ids.map((x) => String(x || '')).filter(Boolean))];
@@ -3663,7 +3663,7 @@ export function apply(ctx) {
    * @param {object} body  提交的配置（会被就地改动：删 `__revision`、回填端口）
    * @param {{mode?:string}} [opts] `mode: 'full'` 整份替换，其余局部合并
    */
-  function applyConfigBody(body, { mode } = {}) {
+  function applyConfigBody(body, { mode }: any = {}) {
     /**
      * 保存语义由**显式模式**决定，默认走局部（`patch`）。
      *
@@ -4029,7 +4029,7 @@ export function apply(ctx) {
    * 临时塞一份「主人私聊」的身份，跑完还原；原来有就还原，没有就删掉——
    * 不留残留，否则下一次真人消息会被这条假身份盖住。
    */
-  async function withSpeaker(agent, { chatId = ownerId(), bucket = 'owner' } = {}, fn) {
+  async function withSpeaker(agent, { chatId = ownerId(), bucket = 'owner' }: any = {}, fn) {
     const sid = agent?.session?.id ?? agent?.sessionId ?? '';
     if (!sid) return fn();
     const prev = speaker.get(sid);
@@ -4612,7 +4612,7 @@ export function apply(ctx) {
    *   不记 access_count（检索命中才算被想起，试一下不算）
    * @returns {{hits:Array, rec:object, entities:string[]}} entities=这一句点到的实体名
    */
-  const recallFor = async (chatId, text, { dry = false } = {}) => {
+  const recallFor = async (chatId, text, { dry = false }: any = {}) => {
     const q = String(text ?? '');
     /** 第三路（M3）：查询里提到的实体，把相关日记拉进来。 */
     const entityNames = new Map();
@@ -4901,7 +4901,7 @@ export function apply(ctx) {
    * 否则两条路径迟早算出两套结果。
    * @param {{confirm?:boolean}} opts confirm=true 时写下 appliedAt 凭据
    */
-  const runRetentionApply = ({ confirm = false } = {}) => {
+  const runRetentionApply = ({ confirm = false }: any = {}) => {
     const plan = planRetentionAll(collectRetention(), cfg.memory?.retention || {});
     const fExp = plan.facts.mode === 'expire' ? plan.facts.items : [];
     const fPur = plan.facts.mode === 'purge' ? plan.facts.items : [];
@@ -5085,7 +5085,7 @@ export function apply(ctx) {
    * 超过保留期时框架那边会返回 `gone: true`，这里同样当 null。
    * 保留期由 roost 框架面板「数据 → 账本」页管，**默认永久**（2026-11-05 改）。
    */
-  async function contextOf(eventId, { before = 2, after = 2 } = {}) {
+  async function contextOf(eventId, { before = 2, after = 2 }: any = {}) {
     const id = String(eventId ?? '').trim();
     if (!id) return null;
     try {
@@ -5129,7 +5129,7 @@ export function apply(ctx) {
    * @param {{push?:boolean}} [o] push=false 时忽略远端，只做本地备份
    * @returns {{ok:boolean, name?:string, local?:boolean, remote?:object}}
    */
-  const runBackup = async ({ push = false } = {}) => {
+  const runBackup = async ({ push = false }: any = {}) => {
     let r;
     try {
       r = createBackup({ root: dataDir() });
@@ -5487,7 +5487,7 @@ export function apply(ctx) {
      * 复用 `modelCatalog` 的能力缓存（10 分钟），所以一条消息只多一次内存查表；
      * 拿不到（宿主没声明 / 没模型）返回 `null`，payload 那边按「照发」处理。
      */
-    canSee: async ({ chatId: cid, kind: k } = {}) => {
+    canSee: async ({ chatId: cid, kind: k }: any = {}) => {
       const sel = pickModelFor({
         byChat: cfg.model?.byChat,
         byKind: cfg.model?.byKind,
@@ -6842,7 +6842,7 @@ export function apply(ctx) {
     },
     log: (m) => log.info(m),
     authzOf: (chatId) => memory.hasAuthz(chatId, 'group_push', aliasesOf(chatId)),
-    contextOf: ({ kind, chatId = '' } = {}) => {
+    contextOf: ({ kind, chatId = '' }: any = {}) => {
       const cid = chatId || cfg.speakUp?.chatId || '';
       const m = mood.get();
       /**
@@ -7191,7 +7191,7 @@ export function apply(ctx) {
 const INJECT_FACTS_GLOBAL = 6;
 const INJECT_FACTS_CHAT = 3;
 
-function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
+function memoryStatic(chat = null, deepOverride = null, { live = false }: any = {}) {
     /**
      * **会话由调用方给，不在这里猜**（2026-11-22）。
      *
@@ -8246,7 +8246,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
    * 由 `runInProcessAction` 注入给 `ui.runtime:"inprocess"` 的扩展；MCP 子进程
    * 拿不到它，仍走原来的 HTTP 路径。
    */
-  async function systemTurn(name, text, { timeoutMs = 180_000, windowName = '' } = {}) {
+  async function systemTurn(name, text, { timeoutMs = 180_000, windowName = '' }: any = {}) {
     const key = String(name ?? '').trim();
     if (!key) throw new Error('systemTurn 缺 name');
     /**
@@ -8821,7 +8821,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
          * 私聊里照样能问「群里那位是谁」：本地 `people.list` 存着他说话时的
          * 昵称 / 群名片 / 头像，官方接口只是补 QQ 昵称和主动推送开关。
          */
-        infoOf: isPrivateKind(chat.kind) ? async ({ openid } = {}) => {
+        infoOf: isPrivateKind(chat.kind) ? async ({ openid }: any = {}) => {
           const id = String(openid || '').trim();
           if (!id) return { ok: false, message: '缺少 openid' };
 
@@ -8919,7 +8919,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
          * 总开关 → 允许她自己发 → 选了版块 → 真发过一篇 → 字数不超。
          * `askFirst` 只落一条待发草稿，等人在面板上点头。
          */
-        postThreadOf: async ({ title, text } = {}) => {
+        postThreadOf: async ({ title, text }: any = {}) => {
           const c = normalizePostCfg(cfg.channelPost);
           /**
            * 前置条件不满足时一律走 `guide()`：它带回 `say`，里面**已经写好
@@ -9115,7 +9115,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
          *
          * 失败不抛：`qq_retract` 要把原因转成话告诉模型（见工具那边的注释）。
          */
-        retractOf: async ({ chatId, kind, index, why } = {}) => {
+        retractOf: async ({ chatId, kind, index, why }: any = {}) => {
           const c = cur();
           const target = String(chatId || c.chatId || '');
           if (!target) return { ok: false, message: '不知道在哪个会话里撤——这一轮没有会话上下文' };
@@ -9402,7 +9402,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
        * 别人的转述——问「图里的字是什么」时转述经常丢掉细节。当前模型能收图时
        * 直接把图给它，它自己看最准，还省一次调用。
        */
-      const galleryShowOf = async ({ seq, ask } = {}) => {
+      const galleryShowOf = async ({ seq, ask }: any = {}) => {
         const path = gallery.pathOf(seq, cfg.stickers);
         if (!path) return { ok: false, message: `没有 #${seq} 这张图（可能已撤下、被停用，或文件被移走了）` };
         const q = String(ask ?? '').trim();
@@ -11603,7 +11603,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
      *
      * 出错时只能 `destroy` 响应：头部已经发出去了，没法再改成 404。
      */
-    const pipeImage = (res, abs, { mime, cache = 'private, max-age=60' } = {}) => {
+    const pipeImage = (res, abs, { mime, cache = 'private, max-age=60' }: any = {}) => {
       res.writeHead(200, {
         'Content-Type': mime || IMG_MIME[extname(abs).toLowerCase()] || 'application/octet-stream',
         'Cache-Control': cache,
@@ -11685,7 +11685,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
      * `skipFence` 只给扩展自带的静态页面用：iframe 导航请求带不了自定义头，
      * 过栅栏会被 403。其它接口一律不准关。
      */
-    const route = (path, handler, { skipFence = false } = {}) => {
+    const route = (path, handler, { skipFence = false }: any = {}) => {
       try {
         return ctx.webServer.register({
           kind: 'exact',

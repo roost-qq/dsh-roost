@@ -90,7 +90,7 @@ export function buildMindModel(facts = [], entities = []) {
  * 渲染成 markdown（可导出成 index.md，或注入 prompt 当"她相信什么"）。
  * maxChars 截断保整组：宁可少放一组，也不把一组截一半。
  */
-export function renderMindModel(tree, { maxChars = 4000, title = '她现在相信什么' } = {}) {
+export function renderMindModel(tree, { maxChars = 4000, title = '她现在相信什么' }: any = {}) {
   const out = [`# ${title}`, '', `共 ${tree.total} 条，${tree.staleCount} 条待核实。`, ''];
   const headerLines = out.length;
   for (const g of tree.groups || []) {

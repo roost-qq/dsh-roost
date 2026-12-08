@@ -32,7 +32,7 @@
  * @param {{brokenAt?:number, ok:boolean}} o.chain 哈希链校验结果（verifyAuditChain 的返回）
  * @returns {{ok:boolean, problems:{level:'red'|'warn', type:string, detail:string}[]}}
  */
-export function reconcileDay({ audit = [], tasks = [], dailyText = '', chain = { ok: true } } = {}) {
+export function reconcileDay({ audit = [], tasks = [], dailyText = '', chain = { ok: true } }: any = {}) {
   const problems = []
   const add = (level, type, detail) => problems.push({ level, type, detail })
 

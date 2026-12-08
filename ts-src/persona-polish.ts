@@ -93,7 +93,7 @@ export function cleanPolished(raw) {
 }
 
 /** 组 prompt。`section` 只用来告诉模型「这是哪一类段落」，不进正文 */
-export function buildPolishPrompt({ text = '', preset = '', instruction = '', section = '', personaName = '' } = {}) {
+export function buildPolishPrompt({ text = '', preset = '', instruction = '', section = '', personaName = '' }: any = {}) {
   const p = POLISH_PRESETS.find((x) => x.id === preset) || POLISH_PRESETS[0];
   const extra = String(instruction ?? '').trim().slice(0, 200);
   const who = String(personaName ?? '').trim();
@@ -132,7 +132,7 @@ export function buildPolishPrompt({ text = '', preset = '', instruction = '', se
  */
 export async function polishText({
   getLlm, sel, text, preset = 'concise', instruction = '', section = '', personaName = '', maxTokens = 2000,
-} = {}) {
+}: any = {}) {
   const src = String(text ?? '').trim();
   if (!src) return { ok: false, reason: '这段是空的，没什么可改' };
   if ([...src].length > MAX_POLISH_CHARS) {

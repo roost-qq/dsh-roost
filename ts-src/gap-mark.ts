@@ -40,7 +40,7 @@ const MAX_CHATS = 200;
  * @param {object} o
  * @param {string} o.file 水位文件（`dataDir()/gap-mark.json`）；空串 = 纯内存
  */
-export function createGapMark({ file = '' } = {}) {
+export function createGapMark({ file = '' }: any = {}) {
   /** 没给文件时的临时状态（测试 / 关掉落盘）：同一实例内照样有效 */
   let memory = null;
 

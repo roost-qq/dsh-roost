@@ -114,7 +114,7 @@ export function createObserve({
    * 追加一条观察。校验 source/tag/显著度，通过后进缓冲（不立即写盘）。
    * @returns {{ok:boolean, reason?:string, row?:object}}
    */
-  function append({ source, tag, text, salience, ts } = {}) {
+  function append({ source, tag, text, salience, ts }: any = {}) {
     if (!OBSERVE_SOURCES.includes(source)) return { ok: false, reason: 'bad-source' }
     const tags = tagsOf() || DEFAULT_TAGS
     const t = String(tag ?? '').trim()
@@ -131,7 +131,7 @@ export function createObserve({
   }
 
   /** 主人纠偏（§3.6 最高优先级）：识别「别做X/别再X」→ 高显著度 note 观察 + emit 事件。 */
-  function observeCorrection(text, { tag = '', source = 'chat' } = {}) {
+  function observeCorrection(text, { tag = '', source = 'chat' }: any = {}) {
     const hit = matchCorrection(text)
     if (!hit) return null
     const tags = tagsOf() || DEFAULT_TAGS
@@ -160,7 +160,7 @@ export function createObserve({
    * 时间窗列表（旧→新）。
    * @param {{since?:number, until?:number, source?:string, tag?:string, limit?:number}} [o]
    */
-  function list({ since = 0, until = Number.POSITIVE_INFINITY, source = '', tag = '', limit = 200 } = {}) {
+  function list({ since = 0, until = Number.POSITIVE_INFINITY, source = '', tag = '', limit = 200 }: any = {}) {
     const rows = readAll().filter((r) => r
       && r.ts >= since && r.ts <= until
       && (!source || r.source === source)
@@ -202,7 +202,7 @@ export function createObserve({
  * 默认 tag「牵挂」。**没接线就保持惰性（not-wired），不写任何观察**——宁缺毋假，
  * 不能凭空替她编情绪。
  */
-export function createEmotionBridge({ fetchEmotions = null, observe } = {}) {
+export function createEmotionBridge({ fetchEmotions = null, observe }: any = {}) {
   function collect(now = Date.now()) {
     if (typeof fetchEmotions !== 'function') return { ok: false, reason: 'not-wired' };
     let items = [];

@@ -314,7 +314,7 @@ async function minimaxSpeech(text, cfg, fetchImpl, signal) {
  * Windows 自带：PowerShell 调 .NET System.Speech，写 WAV 临时文件。
  * 这是 aurabot 的做法（不是 pyttsx3），无 Python 依赖，仅 Windows 可用。
  */
-export async function windowsSpeech(text, { tmpDir, runImpl } = {}) {
+export async function windowsSpeech(text, { tmpDir, runImpl }: any = {}) {
   if (process.platform !== 'win32') throw new Error('Windows 语音只支持 Windows');
   const dir = tmpDir || join(process.env.TEMP || process.env.TMPDIR || '.', 'roost-tts');
   mkdirSync(dirname(dir), { recursive: true });

@@ -149,7 +149,7 @@ export function createGroupAdmin({
   }
 
   /** 禁言 / 解禁。seconds=0 是解禁 */
-  async function mute({ groupId, targets, seconds } = {}) {
+  async function mute({ groupId, targets, seconds }: any = {}) {
     const gid = String(groupId ?? '').trim();
     const list = normalizeTargets(targets);
     if (!gid) return { ok: false, reason: 'bad_params', message: '缺群号（groupId）' };
@@ -176,7 +176,7 @@ export function createGroupAdmin({
   }
 
   /** 踢人（需要群管内邀）。`addToBlacklist` 勾了才拉黑 */
-  async function kick({ groupId, targets, addToBlacklist = false } = {}) {
+  async function kick({ groupId, targets, addToBlacklist = false }: any = {}) {
     const gid = String(groupId ?? '').trim();
     const list = normalizeTargets(targets);
     if (!gid) return { ok: false, reason: 'bad_params', message: '缺群号（groupId）' };
@@ -208,7 +208,7 @@ export function createGroupAdmin({
    * 入群申请：`action` 只有 list / approve / decline。
    * list 不计次数（只读），审批才算。
    */
-  async function join({ groupId, action = 'list', memberOpenid = '', joinRequestId = '', reason = '', addToBlacklist = false } = {}) {
+  async function join({ groupId, action = 'list', memberOpenid = '', joinRequestId = '', reason = '', addToBlacklist = false }: any = {}) {
     const gid = String(groupId ?? '').trim();
     if (!gid) return { ok: false, reason: 'bad_params', message: '缺群号（groupId）' };
     const act = action === 'approve' || action === 'decline' ? action : 'list';
@@ -277,7 +277,7 @@ export function createGroupAdmin({
    * 回退时必须把来源标出来（`from:'ledger'`）：账本只有说过话的人，
    * 当成「全群名单」会让主人以为群里就这么几个人。
    */
-  async function members({ groupId, startIndex = 0, limit = 30 } = {}) {
+  async function members({ groupId, startIndex = 0, limit = 30 }: any = {}) {
     const gid = String(groupId ?? '').trim();
     if (!gid) return { ok: false, reason: 'bad_params', message: '缺群号（groupId）' };
     try {
@@ -342,7 +342,7 @@ export function createGroupAdmin({
    *
    * 官方约束：普通成员的消息限 2 分钟内，且机器人须是群管理员。
    */
-  async function retract({ groupId, msgId, note = '' } = {}) {
+  async function retract({ groupId, msgId, note = '' }: any = {}) {
     const gid = String(groupId ?? '').trim();
     const mid = String(msgId ?? '').trim();
     if (!gid) return { ok: false, reason: 'bad_params', message: '缺群号（groupId）' };
@@ -368,7 +368,7 @@ export function createGroupAdmin({
    *
    * 打开要 `confirm: true`：一次误触会让全群不能发言。
    */
-  async function banAll({ groupId, mode, confirm = false } = {}) {
+  async function banAll({ groupId, mode, confirm = false }: any = {}) {
     const gid = String(groupId ?? '').trim();
     const m = mode === 'always' || mode === 'none' ? mode : '';
     if (!gid) return { ok: false, reason: 'bad_params', message: '缺群号（groupId）' };
@@ -403,7 +403,7 @@ export function createGroupAdmin({
   }
 
   /** 群黑名单：list 只读；add / del 要审计但不计次数（可逆、影响面小） */
-  async function blacklist({ groupId, action = 'list', targets = [] } = {}) {
+  async function blacklist({ groupId, action = 'list', targets = [] }: any = {}) {
     const gid = String(groupId ?? '').trim();
     if (!gid) return { ok: false, reason: 'bad_params', message: '缺群号（groupId）' };
     const act = action === 'add' || action === 'del' ? action : 'list';
@@ -436,7 +436,7 @@ export function createGroupAdmin({
   }
 
   /** 入群自动审批策略（只读）。官方没有按群查询的参数，协议层已在服务端筛过 */
-  async function strategies({ groupId } = {}) {
+  async function strategies({ groupId }: any = {}) {
     const gid = String(groupId ?? '').trim();
     try {
       const r = await rpc('group.strategy', gid ? { groupOpenid: gid } : {});

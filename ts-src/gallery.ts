@@ -596,7 +596,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    *
    * @returns {{ok:true, items:Array, total:number, cats:Array<{name:string,count:number}>, text:string}}
    */
-  const list = (cfg: any = {}, { cat = '', n = MAX_LIST, fresh = false } = {}) => {
+  const list = (cfg: any = {}, { cat = '', n = MAX_LIST, fresh = false }: any = {}) => {
     sync(cfg);
     const s = load();
     const want = String(cat ?? '').trim();
@@ -1347,7 +1347,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    * （它只挑 name 和 meaning 都为空的）。抄 aurabot 的 `captionTargets({all})`：
    * 全库重来，但仍然跳过回收站、丢了的文件、以及用户明确停用的。
    */
-  const pending = ({ limit = 200, all = false, seqs = null } = {}) => {
+  const pending = ({ limit = 200, all = false, seqs = null }: any = {}) => {
     /**
      * `seqs` = 用户手选的那几张（面板「整理所选」）。
      *
@@ -1400,7 +1400,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    * `missing`（文件已经不在了）两边都不出现：它既不是能发的图，也不是用户
    * 主动撤下的。清这种记录走 `forgetPaths` / `purge`，不该让用户以为还能恢复。
    */
-  const rows = ({ includeTrash = false, trashOnly = false } = {}) => {
+  const rows = ({ includeTrash = false, trashOnly = false }: any = {}) => {
     const s = load();
     return Object.entries<any>(s.items)
       .filter(([, r]) => {

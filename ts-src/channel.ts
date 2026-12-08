@@ -288,7 +288,7 @@ export function createRoostHostChannel({
        * 有 card 就完全不发 markdown（`content` 也置空，照官方示例）。
        */
       card = null,
-    } = {}) {
+    }: any = {}) {
       const raw = String(text ?? '').trim();
       /**
        * **出站污染闸**（2026-11-26）。
@@ -516,7 +516,7 @@ export function createRoostHostChannel({
      * 早先这里写死了 `false` 并在出站侧「用完即删」，等于把素材池当临时车道——
      * 同一张图每发一次白占一格配额、白传一遍，100 张很快见底。
      */
-    async uploadMarkdownImage({ scene = 'c2c', target, path: p, retain = true } = {}) {
+    async uploadMarkdownImage({ scene = 'c2c', target, path: p, retain = true }: any = {}) {
       if (!p) return { url: '' };
       return await host.rpc('media.markdownImage', {
         scene: scene === 'group' ? 'group' : 'c2c',
@@ -533,7 +533,7 @@ export function createRoostHostChannel({
      * 直连协议侧、**不走 outbound**——它不是消息，不该占主动额度、
      * 也不该进投递账本（进了会让幂等和「待确认」判断错乱）。
      */
-    async sendTyping({ scene = 'c2c', target } = {}) {
+    async sendTyping({ scene = 'c2c', target }: any = {}) {
       if (scene === 'group') return { ok: false, message: '群聊没有「正在输入」' };
       if (!target) return { ok: false, message: '缺 target' };
       /**
@@ -558,7 +558,7 @@ export function createRoostHostChannel({
      * 刚合成出来的 WAV/MP3，协议侧会转码成 silk（要可选的 silk-wasm）。
      * 两条都走 `media.send` → `outbound`，额度、账本、被动窗口一样不缺。
      */
-    async sendVoice({ scene = 'c2c', target, path: p = '', dataBase64 = '', fileName = '', msgId = '', receivedAt = 0, eventId = '', isWakeup = false } = {}) {
+    async sendVoice({ scene = 'c2c', target, path: p = '', dataBase64 = '', fileName = '', msgId = '', receivedAt = 0, eventId = '', isWakeup = false }: any = {}) {
       if (!target || (!p && !dataBase64)) return { ok: false, message: '缺 target 或音频' };
       /**
        * 总开关 / 试运行（2026-11-18 复查补上）。`<<voice:>>` 与 `<<say>>`
@@ -602,7 +602,7 @@ export function createRoostHostChannel({
      * 只读档（`read`），不会因为令牌没 manage 就失败——面板至少要能
      * 看见「配额被谁占了」，哪怕他暂时删不了。
      */
-    async listImages({ cursor = '' } = {}) {
+    async listImages({ cursor = '' }: any = {}) {
       try {
         const r = await host.rpc('media.image.list', { cursor: String(cursor ?? '') });
         return {
@@ -684,7 +684,7 @@ export function createRoostHostChannel({
     },
 
     /** `<<retract>>` / `qq_retract`：撤回自己发的一条（消息 id 由出站动作层记着） */
-    async retract({ chatId, msgId, kind = 'c2c' } = {}) {
+    async retract({ chatId, msgId, kind = 'c2c' }: any = {}) {
       if (!chatId || !msgId) return { ok: false, message: '缺 chatId 或 msgId' };
       try {
         await host.rpc('msg.retract', {
@@ -737,7 +737,7 @@ export function createRoostHostChannel({
      * @param {object} o
      * @param {string} o.path 框架本机路径（dsh-roost 与 roost 同机时才有意义）
      */
-    async sendFile({ scene = 'c2c', target, path, fileName = '', msgId = '', receivedAt = 0, eventId = '', isWakeup = false, requestId = '' } = {}) {
+    async sendFile({ scene = 'c2c', target, path, fileName = '', msgId = '', receivedAt = 0, eventId = '', isWakeup = false, requestId = '' }: any = {}) {
       const p = String(path ?? '').trim();
       if (!target) return { ok: false, message: '缺 target' };
       if (!p) return { ok: false, message: '缺 path' };

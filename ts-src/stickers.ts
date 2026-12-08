@@ -169,7 +169,7 @@ function describe(s) {
  * `limit` 是**本次调用**的硬上限（多根时由上层按比例分配），`state` 是跨根共享的
  * 计数器——扫描预算必须整体算，否则每个根各自扫满 1000 张，`MAX_SCAN` 就形同虚设。
  */
-function scan(root, { maxBytes, limit = MAX_SCAN, state = { scanned: 0, truncated: false } } = {}) {
+function scan(root, { maxBytes, limit = MAX_SCAN, state = { scanned: 0, truncated: false } }: any = {}) {
   const items = [];
   const cats = [];
   const skipped = [];
@@ -437,7 +437,7 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
   };
 
   /** 扫一遍，返回 [{file, path, rel, cat, tags, usage, size, mtime}] */
-  const list = (cfg: any = {}, { max = MAX_LIST } = {}) => snapshot(cfg).items.slice(0, max);
+  const list = (cfg: any = {}, { max = MAX_LIST }: any = {}) => snapshot(cfg).items.slice(0, max);
 
   /** 分类清单：[{name, count, desc, dir}]。空分类不出现 */
   const categories = (cfg: any = {}) => snapshot(cfg).cats;
@@ -535,7 +535,7 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
    * @param {{category?:string, limit?:number}} [o]
    * @returns {{ok:boolean, category?:string, items?:Array, categories?:string[], message?:string}}
    */
-  const pick = (cfg: any = {}, { category = '', limit = 1 } = {}) => {
+  const pick = (cfg: any = {}, { category = '', limit = 1 }: any = {}) => {
     const { items, cats } = snapshot(cfg);
     const want = String(category ?? '').trim();
     const rootItems = items.filter((s) => !s.cat);

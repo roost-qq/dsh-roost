@@ -392,7 +392,7 @@ function readEntry(fh, e) {
  * 这个函数绝不碰现有的数据文件 —— 运行中调用也安全。
  * @param {{zip:string, root:string}} opts
  */
-export function stageRestore({ zip, root, now = new Date() } = {}) {
+export function stageRestore({ zip, root, now = new Date() }: any = {}) {
   if (!zip || !root) throw new Error('没给备份文件或数据目录');
   const size = statSync(zip).size;
   const fh = openSync(zip, 'r');
@@ -457,7 +457,7 @@ export function cancelRestore(root) {
  * 被换掉的文件（含 SQLite 的 -wal/-shm）挪到 `backups/pre-restore-<时间戳>/`。
  * @returns {{applied:number, kept:string|null}}
  */
-export function applyPendingRestore({ root, now = Date.now() } = {}) {
+export function applyPendingRestore({ root, now = Date.now() }: any = {}) {
   if (!root) throw new Error('没给数据目录');
   const pending = pendingRestore(root);
   if (!pending) return { applied: 0, kept: null };

@@ -33,7 +33,7 @@ function messageOf(e) {
  * @param {object} [opts]
  * @param {{ warn?: (m: string) => void }} [opts.log]
  */
-export function createTimers({ log } = {}) {
+export function createTimers({ log }: any = {}) {
   /** @type {Set<{ handle: any, kind: 'i'|'t', label: string }>} */
   const live = new Set();
   let closed = false;

@@ -138,7 +138,7 @@ export function accumulate(prev, add, max) {
 }
 
 /** 默认关时一个字都不给（等价基线由接线测试锁死） */
-export function shouldInjectProfiles({ enabled } = {}) {
+export function shouldInjectProfiles({ enabled }: any = {}) {
   return enabled === true;
 }
 
@@ -146,7 +146,7 @@ export function shouldInjectProfiles({ enabled } = {}) {
  * 人工标签规范化 + 校验（对齐 aurabot 的护栏，含互斥与"不能讨厌主人"）。
  * @returns {{ok:true, tags:string[]} | {ok:false, message:string}}
  */
-export function normalizePersonTags(raw, { isOwner = false } = {}) {
+export function normalizePersonTags(raw, { isOwner = false }: any = {}) {
   const list = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，]/);
   const tags = list.map((t) => String(t ?? '').trim()).filter(Boolean);
   if (tags.length > PERSON_TAGS_MAX) return { ok: false, message: `标签最多 ${PERSON_TAGS_MAX} 个` };
@@ -273,7 +273,7 @@ export function createProfiles({
      * 记一笔。`openid` 优先于显示名当键；`aliases` 传 aliasesOf(chatId)。
      * 开关关着时由调用方决定不调这里——本模块不偷偷读配置（单一真相在 config）。
      */
-    note({ who = '', openid = '', impression = '', tips = '', dislikes = '', style = '', persona = '', aliases = [], current = '' } = {}) {
+    note({ who = '', openid = '', impression = '', tips = '', dislikes = '', style = '', persona = '', aliases = [], current = '' }: any = {}) {
       const key = canonicalKey(openid || who, aliases, current);
       if (!key) return 0;
       const all = load();
@@ -315,7 +315,7 @@ export function createProfiles({
     },
 
     /** 稳定段注入块。enabled=false 直接空串，连盘都不读（默认关等价） */
-    text({ enabled = true, day = dayKey(now()), limit = 6 } = {}) {
+    text({ enabled = true, day = dayKey(now()), limit = 6 }: any = {}) {
       if (!shouldInjectProfiles({ enabled })) return '';
       if (renderCache && renderCache.day === day) return renderCache.value;
       const value = render(limit);
@@ -353,7 +353,7 @@ export function createProfiles({
      * 清空某字段（传空串）＝交还给自动印象，从 ownerFields 里移除。
      * @returns {{ok:boolean, message:string}}
      */
-    edit(key, patch: any = {}, { isOwner = false } = {}) {
+    edit(key, patch: any = {}, { isOwner = false }: any = {}) {
       const k = String(key ?? '').trim().toLowerCase();
       if (!k) return { ok: false, message: '缺人物 key' };
       const all = load();
@@ -404,7 +404,7 @@ export function createProfiles({
      *
      * 没有内容就返回空串：不占 token，且与升级前逐字节一致。
      */
-    addressText({ chatId = '', limit = ADDRESS_LINES_MAX } = {}) {
+    addressText({ chatId = '', limit = ADDRESS_LINES_MAX }: any = {}) {
       const lines = addressLines(chatId, limit);
       if (!lines.length) return '';
       return `【怎么称呼他们】\n${lines.join('\n')}\n（「叫他」是你开口时的叫法；「别人也说」只用来听懂别人在说谁，不是让你也这么叫。）`;
@@ -414,7 +414,7 @@ export function createProfiles({
      * 设定「我该怎么叫他」：scope 给 chatId 就是只在这个场景生效，
      * 不给（'*'）就是全局。清空格值 = 删掉这个场景的称呼。
      */
-    setAddress(key, value, { scope = '*' } = {}) {
+    setAddress(key, value, { scope = '*' }: any = {}) {
       const k = keyOf(key);
       if (!k) return { ok: false, message: '缺人物 key' };
       const row = load().find((r) => keyOf(r.key) === k);
@@ -444,7 +444,7 @@ export function createProfiles({
      * 为一条 @ 就给他建半条空档案，人物墙会被灌满噪音。
      * @returns {boolean} 是否真的新增了一条（false = 重复/没人/被遗忘）
      */
-    addNickname(key, name, { scope = '' } = {}) {
+    addNickname(key, name, { scope = '' }: any = {}) {
       const k = keyOf(key);
       const n = clipChars(String(name ?? '').trim(), NICKNAME_MAX);
       if (!k || !n) return false;

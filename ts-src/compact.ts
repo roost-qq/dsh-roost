@@ -288,7 +288,7 @@ const hhmm = (ts) => {
  *      回一句"好的，我了解了"——最尴尬的那种开场。
  *   3. **不许提"摘要"二字**。群里出现"根据上文摘要"这种话，一眼就是机器人换了窗口。
  */
-export function buildOpening({ digests = [], recent = [], agreements = [], now = Date.now() } = {}) {
+export function buildOpening({ digests = [], recent = [], agreements = [], now = Date.now() }: any = {}) {
   const parts = ['（接着上面继续聊，这不是新话题。）'];
 
   if (digests.length) {

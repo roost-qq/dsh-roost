@@ -150,7 +150,7 @@ export function mechanicalDigest(text, max = 40) {
 /**
  * 按"等级高 + 时间新"挑要喂给模型的条目，并压到字数上限。
  */
-export function pickRows(rows, { maxRows = MAX_ROWS, maxChars = MAX_INPUT_CHARS, skipChatter = false } = {}) {
+export function pickRows(rows, { maxRows = MAX_ROWS, maxChars = MAX_INPUT_CHARS, skipChatter = false }: any = {}) {
   const W = { critical: 3, important: 2, normal: 1 };
   /**
    * D1 前置分流（对齐 Hindsight triage 的 chatter 短路）：
@@ -192,7 +192,7 @@ export function pickRows(rows, { maxRows = MAX_ROWS, maxChars = MAX_INPUT_CHARS,
  * 字数也在这里算，和 `pickRows` 的 `line` 拼法保持一致——窗口内的行必须
  * 全部能进 prompt，否则"被字数挤掉的行"会随着断点跳过而永久丢失。
  */
-export function chronoWindow(rows, { maxRows = MAX_ROWS, maxChars = MAX_INPUT_CHARS } = {}) {
+export function chronoWindow(rows, { maxRows = MAX_ROWS, maxChars = MAX_INPUT_CHARS }: any = {}) {
   const ordered = [...(Array.isArray(rows) ? rows : [])].sort((a, b) => a.at - b.at);
   const out = [];
   let used = 0;
@@ -224,7 +224,7 @@ export function chronoWindow(rows, { maxRows = MAX_ROWS, maxChars = MAX_INPUT_CH
  *
  * @returns {{ids:string[], before:number, lines:string[]}|null} 条件不满足返回 null
  */
-export function l3Candidates(rows, { maxRows = 12 } = {}) {
+export function l3Candidates(rows, { maxRows = 12 }: any = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const high = list
     .filter((r) => r && r.kind === 'chat' && r.role === 'user'
@@ -545,7 +545,7 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
  * @param {Array<{text:string, at:number}>} o.said  当天她自己说过的话
  * @param {Array<{text:string, at:number}>} o.corrected 被纠正时对方说的话
  */
-export function buildSelfPrompt({ day, said = [], corrected = [] } = {}) {
+export function buildSelfPrompt({ day, said = [], corrected = [] }: any = {}) {
   const lines = [
     `下面是 ${day} 你自己说过的话（只有你说的），以及今天被对方纠正的时刻。`,
     '',
@@ -627,7 +627,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * links 和语义改口共用它——两处口径必须一致，否则同一天同一批事实，
    * 一处判链接、一处判改口，拿到的编号含义却不同（会错位顶替真事）。
    */
-  function factPacks({ day, maxLayers = 3, maxFacts = 12 } = {}) {
+  function factPacks({ day, maxLayers = 3, maxFacts = 12 }: any = {}) {
     const rows = journal.byDay(day);
     const chatIds = [...new Set(rows.map((r) => String(r.chatId || '')).filter(Boolean))].slice(0, maxLayers);
     const layers = [{ key: 'global', chatId: '', scope: 'global' }];
@@ -646,7 +646,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     return packs;
   }
 
-  async function writeLinks({ day, maxLayers = 3, maxFacts = 12 } = {}) {
+  async function writeLinks({ day, maxLayers = 3, maxFacts = 12 }: any = {}) {
     if (!generate || !memory?.link) return { linked: 0, why: '没有模型或没有 memory' };
     const packs = factPacks({ day, maxLayers, maxFacts });
     if (!packs.length) return { linked: 0, why: '没有可配的事实' };
@@ -678,7 +678,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    *   2. 落账走 `supersede()`，它自己会拒「匹配到多条」和「听说的顶掉本人说的」；
    *   3. 顺带把 `by`（新说法）写进 `supersededBy`，因果链才完整。
    */
-  async function writeSupersedes({ day, maxLayers = 3, maxFacts = 12 } = {}) {
+  async function writeSupersedes({ day, maxLayers = 3, maxFacts = 12 }: any = {}) {
     if (!generate || !memory?.supersede) return { superseded: 0, why: '没有模型或没有 memory' };
     const packs = factPacks({ day, maxLayers, maxFacts });
     if (!packs.length) return { superseded: 0, why: '没有可判的事实' };
@@ -723,7 +723,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * @param {string} [o.day]  'YYYY-MM-DD'，默认昨天
    * @param {boolean} [o.dry] 只算不写（调试用）
    */
-  async function run({ day = '', dry = false } = {}) {
+  async function run({ day = '', dry = false }: any = {}) {
     const t = now();
     const target = String(day || yesterdayOf(t));
     if (running) return { ok: false, reason: '上一次巩固还没跑完' };
@@ -1491,7 +1491,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * @param {{limit?: number, dry?: boolean}} [o]
    * @returns {Promise<{ok: boolean, compressed: number, due: number, remaining: number, reason?: string}>}
    */
-  async function compressDue({ limit = 500, dry = false } = {}) {
+  async function compressDue({ limit = 500, dry = false }: any = {}) {
     const out = { ok: true, compressed: 0, due: 0, remaining: 0 };
     try {
       const rows = journal.dueToCompress(now(), limit);
@@ -1523,7 +1523,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    *
    * @returns {string} 要巩固的日期；不用跑就空串
    */
-  function dueDay({ hour = 4, at = now() } = {}) {
+  function dueDay({ hour = 4, at = now() }: any = {}) {
     const d = new Date(at);
     if (d.getHours() < hour) return '';
     const target = yesterdayOf(at);
@@ -1549,7 +1549,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
      * 只回**没整理**的：已整理的不列，避免用户看到一屏绿勾还以为有事要做。
      * 按天倒序查询（最多 90 天），每次请求几十条索引查询，面板点开才算。
      */
-    backlog({ days = 14, at = now() } = {}) {
+    backlog({ days = 14, at = now() }: any = {}) {
       const n = Math.max(1, Math.min(90, Number(days) || 14));
       const items = [];
       let rows = 0;

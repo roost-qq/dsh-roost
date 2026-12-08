@@ -38,7 +38,7 @@ export function reasonsOf(why = '') {
  *   @param {number} opts.limit 最多几条（对方默认 6）
  * @returns {{items:Array, counts:object, direct:number, hop1:number, total:number}}
  */
-export function projectRecallPreview(preview: any = {}, { limit = 6 } = {}) {
+export function projectRecallPreview(preview: any = {}, { limit = 6 }: any = {}) {
   const hits = Array.isArray(preview?.hits) ? preview.hits : [];
   const cap = Math.max(1, Math.trunc(Number(limit) || 6));
   /** dry 预览带出的实体路权重：0.3=邻接二跳，其余=直接关联一跳 */

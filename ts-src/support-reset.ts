@@ -115,7 +115,7 @@ export function safeRoot(dir) {
  * @param {string} [o.stamp] 备份子目录名（两边共用同一个时间戳）
  * @returns {{ok:boolean, reason?:string, stamp:string, jobs:Array<{from:string,to:string,side:string}>, kept:string[]}}
  */
-export function clearDataPlan({ side = '', dshDir = '', fwDir = '', fwDataNames = [], stamp = '' } = {}) {
+export function clearDataPlan({ side = '', dshDir = '', fwDir = '', fwDataNames = [], stamp = '' }: any = {}) {
   if (!['dsh', 'framework', 'both'].includes(side)) {
     return { ok: false, reason: 'side', stamp: '', jobs: [], kept: [] };
   }

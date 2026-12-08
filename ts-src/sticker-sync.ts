@@ -97,7 +97,7 @@ export function judge(item, cfg: any = {}) {
  *
  * 返回空串 = 这段不能用，调用方回落默认值。
  */
-export function safeSeg(s, { max = 40 } = {}) {
+export function safeSeg(s, { max = 40 }: any = {}) {
   const BAD = /[\\/:*?"<>|\u0000-\u001f]/g;
   let v = String(s ?? '').replace(BAD, '').replace(/\.{2,}/g, '');
   v = v.replace(/^[\s.]+|[\s.]+$/g, '');
@@ -112,7 +112,7 @@ export function safeSeg(s, { max = 40 } = {}) {
  * 分隔符跟 `stickers.js` 的 `tagsOf` 对齐（`_ - 空格 括号 顿号 逗号`），
  * 这样回读时拆得回来：`开心_猫.jpg` → 标签「开心」「猫」。
  */
-export function tagWords(s, { max = 4 } = {}) {
+export function tagWords(s, { max = 4 }: any = {}) {
   return String(s ?? '')
     .split(/[\s,，、_\-()（）·]+/)
     .map((x) => safeSeg(x, { max: 12 }))
@@ -151,7 +151,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }: any) {
    * `create` 默认 false：**只看一眼不该在盘上建目录**。以前 preview 也建，
    * 结果是用户点开弹窗又关掉，`未分类/` 已经悄悄出现了。
    */
-  const targetDir = (cfg: any = {}, { create = false } = {}) => {
+  const targetDir = (cfg: any = {}, { create = false }: any = {}) => {
     const d = join(stickers.dir(cfg), UNCATEGORIZED);
     if (create) {
       try {
@@ -242,7 +242,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }: any) {
    *        逐张的去向。`folder` 空 = `未分类`；`tags` 空 = 文件名用 `缓存`。
    * @param {string[]} [o.names] 老调用：只给名字，等于「全部进未分类、不打标签」
    */
-  const apply = (cfg: any = {}, { names = [], picks = [] } = {}) => {
+  const apply = (cfg: any = {}, { names = [], picks = [] }: any = {}) => {
     const p = preview(cfg);
     if (!p.ok) return { ok: false, message: p.message || '没有可同步的图' };
 

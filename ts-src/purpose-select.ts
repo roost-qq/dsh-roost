@@ -49,7 +49,7 @@ export function selectPurpose({
   lastMasterAt = 0,
   random = Math.random,
   emotions = DEFAULT_EMOTIONS,
-} = {}) {
+}: any = {}) {
   const recent = (Array.isArray(history) ? history : []).slice(-10);
   const query = normalizeDrives(drives);
   const hoursSinceMaster = lastMasterAt > 0 ? Math.max(0, (now - lastMasterAt) / HOUR) : 24;

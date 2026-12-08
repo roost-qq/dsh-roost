@@ -81,7 +81,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ groupId } = {}) {
+    async execute({ groupId }: any = {}) {
       const adm = admin();
       if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
       const gid = gidOf(groupId);
@@ -194,7 +194,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ memberOpenids, who, seconds, groupId } = {}) {
+    async execute({ memberOpenids, who, seconds, groupId }: any = {}) {
       if (!isOwner()) return { ok: false, message: OWNER_ONLY };
       const adm = admin();
       if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
@@ -239,7 +239,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ groupId, limit } = {}) {
+    async execute({ groupId, limit }: any = {}) {
       const adm = admin();
       if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
       const gid = gidOf(groupId);
@@ -274,7 +274,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ groupId } = {}) {
+    async execute({ groupId }: any = {}) {
       const adm = admin();
       if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
       const gid = gidOf(groupId);
@@ -320,7 +320,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ index, groupId, why } = {}) {
+    async execute({ index, groupId, why }: any = {}) {
       if (!isOwner()) return { ok: false, message: OWNER_ONLY };
       const adm = admin();
       if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
@@ -391,7 +391,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ mode, confirm, groupId } = {}) {
+    async execute({ mode, confirm, groupId }: any = {}) {
       if (!isOwner()) return { ok: false, message: OWNER_ONLY };
       const adm = admin();
       if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
@@ -434,7 +434,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ action = 'list', memberOpenid = '', joinRequestId = '', reason = '', groupId } = {}) {
+    async execute({ action = 'list', memberOpenid = '', joinRequestId = '', reason = '', groupId }: any = {}) {
       const act = action === 'approve' || action === 'decline' ? action : 'list';
       if (act !== 'list' && !isOwner()) return { ok: false, message: OWNER_ONLY };
       const adm = admin();
@@ -480,7 +480,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
-    async execute({ groupId, limit } = {}) {
+    async execute({ groupId, limit }: any = {}) {
       const me = caller();
       /**
        * 两道门缺一不可：`bucket === 'owner'` 在主人所在的群里也成立，

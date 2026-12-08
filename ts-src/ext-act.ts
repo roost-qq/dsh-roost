@@ -105,7 +105,7 @@ export function createExtAct({
      * 头像只收 http(s) 地址（和面板手动改一致）：本机路径那种事应该由她自己
      * 用工具做——那条路会过 `readImageAsDataUrl` 的越界检查，这里没有。
      */
-    async 'self.propose'({ body } = {}) {
+    async 'self.propose'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const kind = str(b.kind, 16);
       /**
@@ -171,7 +171,7 @@ export function createExtAct({
     },
 
     /** `GET /v1/group/info?groupId=` —— 群基本信息（人数、管理员、机器人权限） */
-    async 'group.info'({ query } = {}) {
+    async 'group.info'({ query }: any = {}) {
       const g = readGroupId(query?.groupId);
       if (g.error) return bad(g.error);
       const groupId = g.value;
@@ -191,7 +191,7 @@ export function createExtAct({
      * `seconds: 0` = 解除禁言（这是恢复动作，仍然要 confirm，因为 targets
      * 写错就会把不该解除的人解了）。
      */
-    async 'group.mute'({ body } = {}) {
+    async 'group.mute'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const g = readGroupId(b.groupId);
       if (g.error) return bad(g.error);
@@ -225,7 +225,7 @@ export function createExtAct({
      * 主人自己被 `groupAdmin` 在本地就挡住了（`protectedTargets`），
      * 不用等官方回 protected。
      */
-    async 'group.kick'({ body } = {}) {
+    async 'group.kick'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const g = readGroupId(b.groupId);
       if (g.error) return bad(g.error);
@@ -259,7 +259,7 @@ export function createExtAct({
      * 拿到的 base64 要落一份到扩展自己的目录，再用 `/v1/send` 的 `files`
      * 发出去——那条路只收扩展目录下的文件。
      */
-    async 'tts.speak'({ body } = {}) {
+    async 'tts.speak'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       /** 同 `self.propose`：不 `slice`，长度按码点判，别把 emoji 切成半个 */
       const text = String(b.text ?? '').trim();

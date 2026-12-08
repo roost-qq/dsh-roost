@@ -193,7 +193,7 @@ export function createPurposeState({ dir = '', log = () => {} }: any = {}) {
   const file = () => join(dir, STATE_FILE);
   let cache = null;
 
-  function read({ fresh = false } = {}) {
+  function read({ fresh = false }: any = {}) {
     if (cache && !fresh) return cache;
     let raw = null;
     if (existsSync(file())) {

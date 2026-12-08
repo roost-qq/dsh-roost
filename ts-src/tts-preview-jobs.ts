@@ -14,7 +14,7 @@
 
 export const PREVIEW_JOB_TTL = 10 * 60_000;
 
-export function createPreviewJobs({ now = Date.now, ttl = PREVIEW_JOB_TTL } = {}) {
+export function createPreviewJobs({ now = Date.now, ttl = PREVIEW_JOB_TTL }: any = {}) {
   const jobs = new Map();
   let seq = 0;
 

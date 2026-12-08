@@ -268,7 +268,7 @@ export function describeMentions(evt) {
  * 顺序有讲究：先说用户打的字，再补上下文（引用、附件、卡片）。
  * 反过来的话模型容易把「（发来一张图）」当成用户说的话。
  */
-export function buildRendered(evt, text, { images = null, quotedImageUrls = [] } = {}) {
+export function buildRendered(evt, text, { images = null, quotedImageUrls = [] }: any = {}) {
   const parts = [];
   const said = String(text ?? '').trim();
   if (said) parts.push(said);
@@ -611,7 +611,7 @@ export function createPayloadBuilder({
    * @param {object} o
    * @param {(text:string, extra?:object)=>Promise<any>} o.send 回复通道
    */
-  return async function build(evt, { send } = {}) {
+  return async function build(evt, { send }: any = {}) {
     const k = evt?.chat?.kind;
     const kind = ['group', 'c2c', 'guild', 'dm'].includes(k) ? k : 'group';
     /**

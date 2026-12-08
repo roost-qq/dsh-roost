@@ -127,7 +127,7 @@ export function createOwnership({ file, log = () => {} }: any = {}) {
  * 「继承」等于把同一批条目再写一遍，多出一份谁也分不清来历的副本；
  * 更糟的是关掉隔离之后那份副本还在，使用者会以为「已经清理干净了」。
  */
-export function inheritGuard({ from, to, state, personaIds = [] } = {}) {
+export function inheritGuard({ from, to, state, personaIds = [] }: any = {}) {
   if (!state?.enabled) {
     return {
       code: 400,

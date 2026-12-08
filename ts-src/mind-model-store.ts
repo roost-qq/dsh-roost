@@ -86,7 +86,7 @@ export function createMindModelStore({ log = () => {}, now = () => Date.now() }:
    * 落一份新快照。旧 current 压进 history（有内容才压，避免空快照堆历史）。
    * @returns {{ok:boolean, archived:boolean}}
    */
-  function put(id, { markdown = '', watermark = 0, mode = 'full', reason = '' } = {}) {
+  function put(id, { markdown = '', watermark = 0, mode = 'full', reason = '' }: any = {}) {
     const key = slug(id);
     const md = String(markdown ?? '').slice(0, MAX_MD);
     if (!md) return { ok: false, archived: false };

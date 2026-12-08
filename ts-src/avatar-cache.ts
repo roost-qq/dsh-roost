@@ -111,7 +111,7 @@ export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000
    * @param {boolean} [o.force] true = 无视 TTL 重下（模型主动查资料时用）
    * @returns {Promise<string>} 绝对路径；拿不到是空串
    */
-  async function pathOf({ openid, url, force = false } = {}) {
+  async function pathOf({ openid, url, force = false }: any = {}) {
     if (!root) return '';
     const id = String(openid || '').trim();
     if (!id) return '';

@@ -167,7 +167,7 @@ export function createPersons({
     },
 
     /** 登记「见过这个人」：写名字/QQ，不建 noMemory。返回记录快照 */
-    see(x, { name = '', qq = '', alias = '' } = {}) {
+    see(x, { name = '', qq = '', alias = '' }: any = {}) {
       const q = norm(x);
       if (!q) return null;
       let row = find(q);
@@ -208,7 +208,7 @@ export function createPersons({
      * 不再记住 / 恢复记住。返回 `{ ok, row }`。
      * 重复设同一个值不算失败（幂等），但不刷新 `noMemoryAt`。
      */
-    setNoMemory(x, enabled = true, { by = 'owner' } = {}) {
+    setNoMemory(x, enabled = true, { by = 'owner' }: any = {}) {
       const row = ensure(x);
       if (!row) return { ok: false, row: null };
       const want = Boolean(enabled);

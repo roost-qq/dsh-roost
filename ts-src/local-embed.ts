@@ -37,7 +37,7 @@ export const LOCAL_EMBED_MODEL_ID = 'local:e5-small';
  * @param {Array<number>|null} mask 对应的 attention_mask（缺了当全 1）
  * @returns {Float32Array} 归一化后的一条向量
  */
-export function poolAndNormalize(tokenVecs, mask = null, { normalized = true } = {}) {
+export function poolAndNormalize(tokenVecs, mask = null, { normalized = true }: any = {}) {
   const rows = Array.isArray(tokenVecs) ? tokenVecs : [];
   if (!rows.length) return new Float32Array(0);
   const dim = rows[0]?.length || 0;

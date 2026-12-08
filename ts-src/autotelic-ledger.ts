@@ -141,7 +141,7 @@ export function verifyChain(rows = []) {
 }
 
 /** 读账本。坏行跳过并计数——一行写坏了不该让整个账本读不出来 */
-export function readLedger(file, { limit = MAX_READ } = {}) {
+export function readLedger(file, { limit = MAX_READ }: any = {}) {
   if (!existsSync(file)) return { rows: [], badLines: 0, total: 0 };
   let text = '';
   try {

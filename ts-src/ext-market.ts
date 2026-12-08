@@ -56,7 +56,7 @@ function isLoopbackHost(host) {
  * @param {string} raw
  * @param {{allowPrivate?:boolean}} [o]
  */
-export function assertSafeIndexUrl(raw, { allowPrivate = false } = {}) {
+export function assertSafeIndexUrl(raw, { allowPrivate = false }: any = {}) {
   let u;
   try { u = new URL(String(raw)); } catch { throw new Error('索引地址不是合法 URL'); }
   if (u.protocol === 'https:') return u.href;
@@ -153,7 +153,7 @@ export const MARKET_SOURCES = ['github', 'gitee', 'custom'];
 export const BACKUP_KEEP_DEFAULT_DAYS = 7;
 
 /** 仓库 slug（`owner/repo`）与分支 → 索引地址 */
-export function indexUrlFor({ source = 'github', indexUrl = '', repo = '', branch = 'main' } = {}) {
+export function indexUrlFor({ source = 'github', indexUrl = '', repo = '', branch = 'main' }: any = {}) {
   const src = MARKET_SOURCES.includes(source) ? source : 'github';
   if (src === 'custom') return String(indexUrl ?? '').trim();
   if (!repo) return DEFAULT_EXT_INDEX_URL;
@@ -237,7 +237,7 @@ export function assertSafeTarballUrl(raw) {
  * 只开了系统代理的机器上，浏览器能打开 `raw.githubusercontent.com`，
  * 这里照样 `ECONNREFUSED` —— 不是配置错了，是根本没走代理。
  */
-export function describeFetchError(e, { url = '', timeoutMs = 0 } = {}) {
+export function describeFetchError(e, { url = '', timeoutMs = 0 }: any = {}) {
   const cause = e?.cause ?? null;
   const code = String(cause?.code ?? cause?.errno ?? '').trim();
   let host = '';
@@ -291,7 +291,7 @@ export function describeFetchError(e, { url = '', timeoutMs = 0 } = {}) {
 export async function defaultFetchText(url, guard: any = {}, {
   retry = 1, timeoutMs = 30_000, fetchImpl = fetch,
   waitFn = (ms) => new Promise((r) => setTimeout(r, ms)),
-} = {}) {
+}: any = {}) {
   /**
    * 5.11：主机白名单只挡了「字面地址」，挡不住域名解析到 127.0.0.1 /
    * 169.254.169.254（DNS rebinding）。出站前逐 IP 再校一次。
@@ -505,7 +505,7 @@ export function createExtMarket({
   };
   const progress = () => ({ ok: true, ...progressState });
 
-  async function index({ refresh = false } = {}) {
+  async function index({ refresh = false }: any = {}) {
     const t = now();
     if (!refresh && cache && t - cache.at < ttlMs) return cache.value;
     const url = assertSafeIndexUrl(indexUrlNow(), { allowPrivate: readSsrf()?.allowPrivate === true });
@@ -525,7 +525,7 @@ export function createExtMarket({
 
   /** 市场列表：把索引与本地状态并成一行一扩展，面板直接用。
    * 5.6：搜索 / 分类 / 标签都在这一层筛，面板不再自己写一份筛选规则。 */
-  async function list({ refresh = false, q = '', category = '', tag = '' } = {}) {
+  async function list({ refresh = false, q = '', category = '', tag = '' }: any = {}) {
     const idx = await index({ refresh });
     const local = localById();
     /**
@@ -596,7 +596,7 @@ export function createExtMarket({
    * HMR 在真机 desktop 上没有实测保证，假设它生效会在目录还被占着时继续
    * 往下走。`registry.install()` 失败自带回滚（原目录不动），所以重试安全。
    */
-  async function installWithBusyRetry(staging, source, key, { intervalMs = 200, takeOver = false } = {}) {
+  async function installWithBusyRetry(staging, source, key, { intervalMs = 200, takeOver = false }: any = {}) {
     const deadline = now() + pauseTimeoutMs;
     for (;;) {
       const r = registry.install(staging, { source, takeOver });
@@ -712,7 +712,7 @@ export function createExtMarket({
     return dest;
   }
 
-  async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false } = {}) {
+  async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false }: any = {}) {
     const key = String(id ?? '');
     if (!EXT_ID_RE.test(key)) return { ok: false, reason: 'bad_id', message: '扩展 id 不合法' };
 
@@ -909,7 +909,7 @@ export function createExtMarket({
    * `exclude` 只给更新流程用：落位前临时摘掉目标扩展的 `mcp-<id>` 条目，
    * 让 DSH 自己 dispose 连接、放开目录。不传时与旧行为完全一致。
    */
-  function syncBlock({ exclude = '' } = {}) {
+  function syncBlock({ exclude = '' }: any = {}) {
     if (!extPatch) return null;
     /**
      * 只给**市场装的**扩展写受管块。用户手写目录没有 secrets、也没经过
@@ -933,7 +933,7 @@ export function createExtMarket({
     return extPatch.render(ids, { apply: true });
   }
 
-  function remove(id, { force = false } = {}) {
+  function remove(id, { force = false }: any = {}) {
     const key = String(id ?? '');
     if (!EXT_ID_RE.test(key)) return { ok: false, reason: 'bad_id', message: '扩展 id 不合法' };
     /**
@@ -1066,7 +1066,7 @@ export function createExtMarket({
    * 这时旧规则本来就不给非 owner 扩展工具，已经在跑的也被 `GUEST_KEEP_TOOLS`
    * 白名单挡着；用户启用能力页时`ext-groups` 的合并会再走一遍。
    */
-  function revoke(id, { reason = '索引标记 revoked' } = {}) {
+  function revoke(id, { reason = '索引标记 revoked' }: any = {}) {
     const key = String(id ?? '');
     if (!EXT_ID_RE.test(key)) return { ok: false, reason: 'bad_id', message: '扩展 id 不合法' };
     if (!capStore?.enabled?.()) {

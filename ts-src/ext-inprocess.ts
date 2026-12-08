@@ -292,7 +292,7 @@ export function isInProcessWarm(id) {
  *
  * @returns {string} 已经按单段上限截断
  */
-export function readInProcessContext(id, { chatId = '', userText = '' } = {}) {
+export function readInProcessContext(id, { chatId = '', userText = '' }: any = {}) {
   const rec = cache.get(id);
   const fn = rec?.actions?.__context;
   if (typeof fn !== 'function') return '';

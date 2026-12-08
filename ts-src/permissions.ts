@@ -244,7 +244,7 @@ export const OUTPUT_TOOLS = ['qq_send', 'qq_close'];
  * @param {{denyExtra?:string[], forceDeny?:string[]}} [opts]
  * @returns {string[]} 过滤后的 deny（新数组，不改入参）
  */
-export function protectOutputTools(deny, { denyExtra = [], forceDeny = [] } = {}) {
+export function protectOutputTools(deny, { denyExtra = [], forceDeny = [] }: any = {}) {
   const out = Array.isArray(deny) ? [...deny] : [];
   if (!out.length) return out;
   const explicit = new Set([...(Array.isArray(denyExtra) ? denyExtra : []), ...(Array.isArray(forceDeny) ? forceDeny : [])]);
@@ -392,7 +392,7 @@ export function bucketOf(payload) {
  *        `kind` 用框架四态（`c2c` / `dm` 算私聊）
  * @returns {boolean}
  */
-export function isOwnerSender({ senderId = '', bucket = '', kind = '', ownerId = '' } = {}) {
+export function isOwnerSender({ senderId = '', bucket = '', kind = '', ownerId = '' }: any = {}) {
   const sender = String(senderId ?? '').trim();
   if (!sender) return false;
   if (bucket === 'owner') return true;

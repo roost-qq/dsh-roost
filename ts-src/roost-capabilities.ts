@@ -77,7 +77,7 @@ export function createCapabilityClient({ rpc, log = () => {}, ready = () => true
    *
    * @param {{force?: boolean}} [o]
    */
-  async function refresh({ force = false } = {}) {
+  async function refresh({ force = false }: any = {}) {
     if (!force && !ready()) return null;
     const r = await rpc('system.capabilities', {});
     const list = Array.isArray(r) ? r : Array.isArray(r?.methods) ? r.methods : [];

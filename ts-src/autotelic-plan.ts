@@ -108,7 +108,7 @@ export function makeTagVocab(tags = SOURCE_TAGS, ownerNames = OWNER_TAG_NAMES) {
   })))
 }
 
-export function buildSystemPrefix({ personaSummary = '', instinctExtra = '', constraintRulesText = '' } = {}) {
+export function buildSystemPrefix({ personaSummary = '', instinctExtra = '', constraintRulesText = '' }: any = {}) {
   return [
     '【她是谁 · 人格卡摘要】', String(personaSummary || '').trim() || '（暂无）', '',
     '【本能层附加段 · 她自己长出来的倾向】', String(instinctExtra || '').trim() || '（暂无）', '',
@@ -121,7 +121,7 @@ export function buildSystemPrefix({ personaSummary = '', instinctExtra = '', con
 
 /** 观察显著度排序权（§9.3 降级策略：主人直接言论 > 带情绪标签条目 > 其他）。 */
 
-export function assembleIntentInput({ prefix, selfState = '', skillIndex = '', observations = [], backgroundHistory = '', maxInputTokens = DEFAULT_BUDGETS.intentMaxInputTokens } = {}) {
+export function assembleIntentInput({ prefix, selfState = '', skillIndex = '', observations = [], backgroundHistory = '', maxInputTokens = DEFAULT_BUDGETS.intentMaxInputTokens }: any = {}) {
   const dropped = []
   const keptObservations = [...observations]
   const sized = () =>
@@ -161,7 +161,7 @@ export function assembleIntentInput({ prefix, selfState = '', skillIndex = '', o
  * @param {object[]} observations 观察窗口条目 {id, at, source, text}
  */
 
-export function buildIntentPrompt({ selfState = '', skillIndex = '', observations = [] } = {}) {
+export function buildIntentPrompt({ selfState = '', skillIndex = '', observations = [] }: any = {}) {
   return [
     '你此刻安静下来，回味这阵子的经历。下面是你的观察记录。',
     '想一想：我这阵子注意到了什么、我想干嘛？给出 2~4 个候选念头。',
@@ -185,7 +185,7 @@ export function buildIntentPrompt({ selfState = '', skillIndex = '', observation
  * @returns {{candidates:object[], outcome:'ok'|'parse-fail'|'all-invalid', deadReasons:string[]}}
  */
 
-export function parseIntents(raw, { observations = [], maxCandidates = 4 } = {}) {
+export function parseIntents(raw, { observations = [], maxCandidates = 4 }: any = {}) {
   const text = String(raw ?? '')
   const m = text.match(/\[[\s\S]*\]/)
   if (!m) return { candidates: [], outcome: 'parse-fail', deadReasons: ['回包里没有 JSON 数组，按全灭处理（不重试）'] }
@@ -239,7 +239,7 @@ export function shuffle(arr, rng = Math.random) {
  * @returns {{text:string, dropped:number}}
  */
 
-export function trimGateInput({ text, maxInputTokens = DEFAULT_BUDGETS.gateMaxInputTokens } = {}) {
+export function trimGateInput({ text, maxInputTokens = DEFAULT_BUDGETS.gateMaxInputTokens }: any = {}) {
   let t = String(text ?? '')
   const m = t.match(/\[[\s\S]*\]/) // 候选块（buildGatePrompt 里唯一的 JSON 数组段）
   if (!m) return { text: t, dropped: 0 }
@@ -269,7 +269,7 @@ export function trimGateInput({ text, maxInputTokens = DEFAULT_BUDGETS.gateMaxIn
  * @param {string} constraintRulesText 约束全文（前置否决条款）
  */
 
-export function buildGatePrompt({ candidates = [], constraintRulesText = '', observations = [] } = {}) {
+export function buildGatePrompt({ candidates = [], constraintRulesText = '', observations = [] }: any = {}) {
   const byId = new Map(observations.map((o) => [o?.id, o]))
   const lines = [
     '以下条款由主人制定，违反任何一条的候选直接打回，不允许改写挽救：',

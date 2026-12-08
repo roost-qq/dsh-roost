@@ -29,7 +29,7 @@ export function categoryOf(entry) {
  * 搜索命中范围：id / 名字 / 描述 / 作者 / 分类 / 标签 / 命令。
  * 中文不做分词，直接小写包含——市场条目就几十条，够用且不会漏。
  */
-export function filterMarketRows(rows, { q = '', category = '', tag = '' } = {}) {
+export function filterMarketRows(rows, { q = '', category = '', tag = '' }: any = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const needle = String(q ?? '').trim().toLowerCase();
   const cat = String(category ?? '').trim();

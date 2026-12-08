@@ -91,7 +91,7 @@ export function guessCharacter(weightsPath) {
 }
 
 /** 在目录里找参考音频候选：文件名含角色名、扩展名是 wav。限深限数，别把整个盘扫一遍 */
-export function findRefAudio(dir, character, { maxDepth = 3, maxFiles = 400 } = {}) {
+export function findRefAudio(dir, character, { maxDepth = 3, maxFiles = 400 }: any = {}) {
   if (!character) return [];
   const hits = [];
   let seen = 0;
@@ -300,7 +300,7 @@ export function weightReadyConfig({ weightsApplied = true, cfg = {}, baseUrl = '
   return weightsApplied ? { ...cfg, baseUrl } : null;
 }
 
-export function decideSwitch({ wanted = '', character = '', hasManual = false } = {}) {
+export function decideSwitch({ wanted = '', character = '', hasManual = false }: any = {}) {
   const w = String(wanted || '').trim();
   const c = String(character || '').trim();
   if (!w && !hasManual) return { needed: false, skip: false };
@@ -356,7 +356,7 @@ export function buildWeightUrls(port, name, models = [], opts: any = {}) {
  * 权重加载实测要 110 秒，所以调用方**必须自己做去重**（见 tts.js 的
  * `gptWeightState`），不能每次合成都调一遍。
  */
-export async function applyWeights({ baseUrl = '', model = '', models = [], gptWeights = '', sovitsWeights = '', fetchImpl = (...args) => fetch(...args) } = {}) {
+export async function applyWeights({ baseUrl = '', model = '', models = [], gptWeights = '', sovitsWeights = '', fetchImpl = (...args) => fetch(...args) }: any = {}) {
   if (!String(baseUrl || '').trim()) throw new Error('先配置 GPT-SoVITS 服务地址');
   const built = buildWeightUrls(0, model, models, { gptWeights, sovitsWeights, baseUrl });
   for (const url of built.urls) {

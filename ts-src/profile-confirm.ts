@@ -150,7 +150,7 @@ export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), tt
    * **同一类还有未过期的请求时直接复用**：模型很可能在一轮里把工具调两次
    * （或者用户连点两下），再发一条私聊只会让主人收到两条一模一样的消息。
    */
-  async function ask({ kind, payload, summary } = {}) {
+  async function ask({ kind, payload, summary }: any = {}) {
     prune();
     const k = String(kind || '');
     /** 只有三类要确认；`menu` 在 `KIND_LABELS` 里但没有确认流程（它一秒能改回来） */

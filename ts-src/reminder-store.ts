@@ -299,7 +299,7 @@ export function createReminderStore({ file = '', legacyFile = '', now = () => Da
   const add = (value, noteText, {
     limit = 5, at = now(), chatId = '',
     repeat = 'none', weekdays = [], intervalMin = 60, until = 0,
-  } = {}) => {
+  }: any = {}) => {
     const atMs = parseReminderTime(value, at);
     if (!atMs) return { ok: false, message: '时间格式不对，要用 yyyy-mm-dd HH:MM（例如 2026-11-26 17:30），或「一分钟后 / 半小时后」这类相对时间' };
     if (atMs <= Number(at)) return { ok: false, message: '这个时间已经过去了，请设一个将来的时间' };

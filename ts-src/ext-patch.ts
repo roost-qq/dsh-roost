@@ -53,7 +53,7 @@ function q(v) {
  * 生成一条 MCP 条目。只吃宿主侧的 id 与路径，扩展清单里的 `command` / `args`
  * **一概不读** —— 扩展仓永远不能指定被 spawn 的可执行文件。
  */
-export function renderEntry(id, { apiUrl, dir, roostDir = ROOST_DIR, depsDir = null } = {}) {
+export function renderEntry(id, { apiUrl, dir, roostDir = ROOST_DIR, depsDir = null }: any = {}) {
   if (!/^[a-z][a-z0-9-]{1,31}$/.test(id)) throw new Error(`扩展 id 不合法：${id}`);
   // 路径统一正斜杠：Windows 的 fs / Node 都认，且与方案 §3.2 的
   // `<roost>/src/ext-launcher.mjs` 写法一致，避免 YAML 里出现反斜杠歧义。
@@ -202,7 +202,7 @@ export function createExtPatch({
   const opts = { dir, roostDir, depsDir: depsDir || join(dir, 'deps') };
 
   /** 默认不写盘：`render()` 返回片段，面板给「一键复制」。 */
-  function render(ids, { apply = false } = {}) {
+  function render(ids, { apply = false }: any = {}) {
     const block = renderBlock(ids, { ...opts, apiUrl: resolveApiUrl() });
     const shape = assertManagedShape(block);
     if (!shape.ok) throw new Error(`受管块结构校验失败：${shape.problems.join('；')}`);

@@ -279,7 +279,7 @@ export function emotionCues(text) {
 
 /** 把素材压成注意力需要的样子：自我相关 / 需求向量 / 主题 / 情绪线索。 */
 
-export function appraiseMaterial({ material, need, now = Date.now(), lastMasterAt = 0 } = {}) {
+export function appraiseMaterial({ material, need, now = Date.now(), lastMasterAt = 0 }: any = {}) {
   const text = `${material?.title ?? ''} ${material?.text ?? ''}`;
   const cues = material?.cues ?? emotionCues(text);
   const self = Boolean(material?.selfRef);
@@ -318,7 +318,7 @@ function subjectOf(material) {
   return 'media';
 }
 
-function analyzeEvent(material, { drives = DEFAULT_DRIVES, persistence = 1, roleName = '' } = {}) {
+function analyzeEvent(material, { drives = DEFAULT_DRIVES, persistence = 1, roleName = '' }: any = {}) {
   const text = `${material?.title ?? ''} ${material?.text ?? ''} ${material?.quote ?? ''}`;
   const affinity = material?.needAffinity ?? needAffinity(text, roleName);
   const domain = topNeedOf(affinity, drives);
@@ -482,7 +482,7 @@ function makeGoal({
   owner, domain, object, intent, action, evidence = [], confidence = 0.3,
   value = 0.4, urgency = 0.2, risk = 0.1, emotion = '', now = Date.now(),
   ttlDays = 7, source = 'event', status = 'hypothesis',
-} = {}) {
+}: any = {}) {
   const cleanAction = String(action || 'share').slice(0, 16);
   return {
     id: `g-${hashId(`${owner}|${domain}|${object?.name ?? ''}|${intent}`)}`,
@@ -511,7 +511,7 @@ function makeGoal({
 
 /** 一个事件 → 1~3 个候选目标。归属不同，置信度/风险/行动都不同。riskScale 统一乘在全表上。 */
 
-function hypothesesForEvent(event, { drives, now, lastMasterAt, hoursSinceMaster, riskScale = 1 } = {}) {
+function hypothesesForEvent(event, { drives, now, lastMasterAt, hoursSinceMaster, riskScale = 1 }: any = {}) {
   const out = [];
   const objectName = event.object.name || '那件事';
   const drive = Number(drives?.[event.domain]) || 0;
@@ -683,7 +683,7 @@ function hypothesesForEvent(event, { drives, now, lastMasterAt, hoursSinceMaster
     .map((g) => ({ ...g, risk: scaledRisk(g.risk, riskScale) }));
 }
 
-function mergeGoal(goals, incoming, { fresh = true } = {}) {
+function mergeGoal(goals, incoming, { fresh = true }: any = {}) {
   const key = `${incoming.owner}|${incoming.domain}|${incoming.object.name.toLowerCase()}`;
   const existing = goals.find((g) => `${g.owner}|${g.domain}|${g.object.name.toLowerCase()}` === key);
   if (!existing) return [...goals, incoming];
@@ -793,7 +793,7 @@ export function pruneGoals(goals, now = Date.now()) {
  * 让具体事件/记忆仍然优先。
  */
 
-function personaGoalSpec(need, persona, { now = Date.now(), lastMasterAt = 0, hoursSinceMaster = 24 } = {}) {
+function personaGoalSpec(need, persona, { now = Date.now(), lastMasterAt = 0, hoursSinceMaster = 24 }: any = {}) {
   const bias = Number(persona?.bias?.[need]) || 0;
   const specs = {
     play: { intent: '想玩点什么，想问问主人有没有好玩的', action: 'ask', risk: 0.1, emotion: 'bored' },
@@ -831,7 +831,7 @@ export function formGoalHypotheses({
   config = DEFAULT_PURPOSE_CONFIG,
   roleName = '',
   persona = null,
-} = {}) {
+}: any = {}) {
   const query = normalizeDrives(drives);
   // 先记下「本轮之前已经见过的素材 id」：同一批旧素材每轮都在窗口里，
   // 不能每轮都抬置信度，只有新出现/重复出现的新证据才算。
@@ -925,7 +925,7 @@ export function kindForAction(action, need) {
   return 'share';
 }
 
-export function actionForNeed(need, topic, { emotion = '', hoursSinceMaster = 24 } = {}) {
+export function actionForNeed(need, topic, { emotion = '', hoursSinceMaster = 24 }: any = {}) {
   switch (need) {
     case 'play': return topic ? 'invite' : 'ask';
     case 'install': return 'ask';
@@ -939,7 +939,7 @@ export function actionForNeed(need, topic, { emotion = '', hoursSinceMaster = 24
   }
 }
 
-function intentForNeed(need, topic, { emotion = '', hoursSinceMaster = 24, relation = false } = {}) {
+function intentForNeed(need, topic, { emotion = '', hoursSinceMaster = 24, relation = false }: any = {}) {
   const t = cleanTopic(topic || '那件事', 24);
   switch (need) {
     case 'play':
@@ -996,7 +996,7 @@ export function deriveDrives({
   needFeedback = null,
   halfLifeHours = 8,
   connectFloor = 0,
-} = {}) {
+}: any = {}) {
   const next = normalizeDrives(drives);
   const hours = drivesAt > 0 ? Math.min(72, Math.max(0, (now - drivesAt) / HOUR)) : 0;
   const decay = Math.pow(0.5, hours / Math.max(1, Number(halfLifeHours) || 8));

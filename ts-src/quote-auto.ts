@@ -35,7 +35,7 @@ export const MAX_REF_IDX = 512;
  * @param {() => number} [o.rand] 注入随机源，测试用
  * @returns {string} 要挂的 `REFIDX`；空串 = 这一轮不引用
  */
-export function pickQuoteRef({ enabled, percent, refIdx, rand = Math.random } = {}) {
+export function pickQuoteRef({ enabled, percent, refIdx, rand = Math.random }: any = {}) {
   /**
    * 判据走 `isOff` 而不是 `!== false`：手改 `config.json` 写成字符串
    * `"false"` 也要能关掉（同 `host.js` 的 `masterOff` 那条口径）。

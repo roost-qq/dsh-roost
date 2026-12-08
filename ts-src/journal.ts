@@ -110,7 +110,7 @@ const RE_FEELING = /开心|高兴|兴奋|爽|难受|难过|伤心|烦|郁闷|累
  * `role === 'bot'` 的话降一档：AI 自己说的话不该比用户说的话更重要，
  * 否则日记里全是她的独白，注入时把用户的事实挤掉。
  */
-export function classify(text, { role = 'user' } = {}) {
+export function classify(text, { role = 'user' }: any = {}) {
   const s = String(text ?? '');
   if (!s.trim()) return 'normal';
 
@@ -614,7 +614,7 @@ function createSqliteStore(file, log) {
      * 和 from/to 过滤的区别：过滤只在命中里筛，时间臂是即使关键词不匹配
      * 也把那段时间的事拉进来（"上个月聊了什么"没有关键词可搜）。
      */
-    inRange({ from = 0, to = 0, limit = 20, chatId = '', aliases = [] } = {}) {
+    inRange({ from = 0, to = 0, limit = 20, chatId = '', aliases = [] }: any = {}) {
       const d = open();
       if (!d || !(Number(to) > Number(from))) return [];
       const keys = chatId ? chatKeys(chatId, aliases) : [];
@@ -693,7 +693,7 @@ function createSqliteStore(file, log) {
      * @param {string[]} ids 要作废的行 id
      * @returns {number} 本次实际作废几条
      */
-    invalidate(ids, { at = Date.now(), supersededBy = '' } = {}) {
+    invalidate(ids, { at = Date.now(), supersededBy = '' }: any = {}) {
       const d = open();
       const list = [...new Set((Array.isArray(ids) ? ids : []).map(String).filter(Boolean))];
       if (!d || !list.length) return 0;
@@ -767,7 +767,7 @@ function createSqliteStore(file, log) {
     },
 
     /** 排查看：列出已失效的行（原文与 `superseded_by` 都在），不进任何注入集 */
-    invalidated({ chatId = '', limit = 50, aliases = [] } = {}) {
+    invalidated({ chatId = '', limit = 50, aliases = [] }: any = {}) {
       const d = open();
       if (!d) return [];
       const keys = chatKeys(chatId, aliases);
@@ -840,7 +840,7 @@ function createSqliteStore(file, log) {
      *
      * @returns {{matched:number, changed:number}}
      */
-    forgetPerson({ senders = [], chatIds = [], mode = 'unlink', at = Date.now(), tag = '' } = {}) {
+    forgetPerson({ senders = [], chatIds = [], mode = 'unlink', at = Date.now(), tag = '' }: any = {}) {
       const d = open();
       if (!d) return { matched: 0, changed: 0 };
       const s = [...new Set((senders || []).map((x) => String(x || '').trim()).filter(Boolean))];
@@ -965,7 +965,7 @@ function createSqliteStore(file, log) {
      *
      * 返回**倒序**（新的在前），由调用方决定怎么展示——和 `recent()` 一致。
      */
-    recentTimeline(chatId, { limit = 20, before = 0, aliases = [] } = {}) {
+    recentTimeline(chatId, { limit = 20, before = 0, aliases = [] }: any = {}) {
       const d = open();
       if (!d) return [];
       const keys = chatKeys(chatId, aliases);
@@ -1078,7 +1078,7 @@ function createSqliteStore(file, log) {
     },
 
     /** FTS 检索：bm25 排序（越小越相关，所以 ORDER BY 直接升序） */
-    searchTerms(terms, { chatId = '', limit = 40, crossCritical = false, aliases = [], from = 0, to = 0 } = {}) {
+    searchTerms(terms, { chatId = '', limit = 40, crossCritical = false, aliases = [], from = 0, to = 0 }: any = {}) {
       const d = open();
       if (!d) return [];
       const expr = matchExpr(terms);
@@ -1125,7 +1125,7 @@ function createSqliteStore(file, log) {
       }
     },
 
-    withVec({ chatId = '', limit = 2000, aliases = [], dim = 0, model = '' } = {}) {
+    withVec({ chatId = '', limit = 2000, aliases = [], dim = 0, model = '' }: any = {}) {
       const d = open();
       if (!d) return [];
       const keys = chatId ? chatKeys(chatId, aliases) : [];
@@ -1329,7 +1329,7 @@ function createSqliteStore(file, log) {
       }
     },
 
-    close({ final = true } = {}) {
+    close({ final = true }: any = {}) {
       if (final) closed = true;
       try {
         db?.close();
@@ -1507,7 +1507,7 @@ function createJsonlStore(file, log) {
     },
 
     /** C1 时间臂：同 sqlite 版——取窗内最近的活动日记 */
-    inRange({ from = 0, to = 0, limit = 20, chatId = '', aliases = [] } = {}) {
+    inRange({ from = 0, to = 0, limit = 20, chatId = '', aliases = [] }: any = {}) {
       if (!(Number(to) > Number(from))) return [];
       const keys = chatId ? chatKeys(chatId, aliases) : [];
       return load()
@@ -1545,7 +1545,7 @@ function createJsonlStore(file, log) {
     },
 
     /** 同 SQLite 后端：只写两列，正文 / 出处 / 向量 / 倒排都不动 */
-    invalidate(ids, { at = Date.now(), supersededBy = '' } = {}) {
+    invalidate(ids, { at = Date.now(), supersededBy = '' }: any = {}) {
       load();
       const want = new Set((Array.isArray(ids) ? ids : []).map(String).filter(Boolean));
       if (!want.size) return 0;
@@ -1602,7 +1602,7 @@ function createJsonlStore(file, log) {
     },
 
     /** 同 SQLite 后端：排查看已失效的行 */
-    invalidated({ chatId = '', limit = 50, aliases = [] } = {}) {
+    invalidated({ chatId = '', limit = 50, aliases = [] }: any = {}) {
       const keys = chatKeys(chatId, aliases);
       const lim = Math.min(Math.max(Number(limit) || 50, 1), 500);
       return load()
@@ -1639,7 +1639,7 @@ function createJsonlStore(file, log) {
     },
 
     /** 按人遗忘（同 SQLite 后端）：扫全部行，按 sender / chatId 命中后失效或抹除 */
-    forgetPerson({ senders = [], chatIds = [], mode = 'unlink', at = Date.now(), tag = '' } = {}) {
+    forgetPerson({ senders = [], chatIds = [], mode = 'unlink', at = Date.now(), tag = '' }: any = {}) {
       load();
       const s = new Set((senders || []).map((x) => String(x || '').trim()).filter(Boolean));
       const c = new Set((chatIds || []).map((x) => String(x || '').trim()).filter(Boolean));
@@ -1700,7 +1700,7 @@ function createJsonlStore(file, log) {
     },
 
     /** 同 SQLite 后端：只要对话行、排掉抹除行、支持 before 游标 */
-    recentTimeline(chatId, { limit = 20, before = 0, aliases = [] } = {}) {
+    recentTimeline(chatId, { limit = 20, before = 0, aliases = [] }: any = {}) {
       const keys = chatKeys(chatId, aliases);
       const lim = Math.min(Math.max(Number(limit) || 20, 1), 50);
       const cur = Number(before) || 0;
@@ -1771,7 +1771,7 @@ function createJsonlStore(file, log) {
       return n;
     },
 
-    searchTerms(terms, { chatId = '', limit = 40, crossCritical = false, aliases = [], from = 0, to = 0 } = {}) {
+    searchTerms(terms, { chatId = '', limit = 40, crossCritical = false, aliases = [], from = 0, to = 0 }: any = {}) {
       load();
       const keys = chatId ? chatKeys(chatId, aliases) : [];
       /** 与 sqlite 版同口径：时间窗在 limit 之前过滤 */
@@ -1793,7 +1793,7 @@ function createJsonlStore(file, log) {
         .map(([i]) => rows[i]);
     },
 
-    withVec({ chatId = '', limit = 2000, aliases = [], dim = 0, model = '' } = {}) {
+    withVec({ chatId = '', limit = 2000, aliases = [], dim = 0, model = '' }: any = {}) {
       const keys = chatId ? chatKeys(chatId, aliases) : [];
       /** C4：同模型 + 同维度才要（同维度不同模型会语义错位），与 sqlite 版同口径 */
       const dimOf = (r) => {
@@ -1899,7 +1899,7 @@ function createJsonlStore(file, log) {
     vacuum: () => false,
 
     /** 同 sqlite store：`final:false` = 关完还要接着用（备份前 checkpoint 那种） */
-    close({ final = true } = {}) {
+    close({ final = true }: any = {}) {
       if (final) closed = true;
       rows = null;
       index = null;
@@ -2148,7 +2148,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
      * 就被截掉了，于是【记得比较深的】永远只有换机器人之后的事。
      * 别名通常 2~5 个键，多查几次不值一提。
      */
-    top(chatId, { limit = 6, kinds = ['chat'], levels = ['critical', 'important'], aliases = [] } = {}) {
+    top(chatId, { limit = 6, kinds = ['chat'], levels = ['critical', 'important'], aliases = [] }: any = {}) {
       const rows = [];
       const seen = new Set();
       for (const r of perKeyRows(chatId, aliases, (k) => get().listChat(k, 400))) {
@@ -2174,7 +2174,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
      * 抹掉的占位行不返回：它们不是主人说的话，混进去会把「（已清空）」
      * 统计成口头禅。
      */
-    recentChat(chatId, { limit = 400, aliases = [] } = {}) {
+    recentChat(chatId, { limit = 400, aliases = [] }: any = {}) {
       const n = Number(limit);
       const take = Number.isFinite(n) && n > 0 ? Math.min(n, 2000) : 400;
       return get()
@@ -2236,7 +2236,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
        */
       from = 0, to = 0,
       /** C2：显式打开才做"每路保底一条"，默认关——老调用方的名次不变 */
-      interleave = false } = {}) {
+      interleave = false }: any = {}) {
       /** 时间窗生效条件严格成对，避免只传一个把范围搜飞 */
       const hasWindow = Number(from) > 0 && Number(to) > Number(from);
       const inWindow = (r) => !hasWindow || (Number(r?.at) >= from && Number(r?.at) < to);
@@ -2494,7 +2494,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
      * 那不是「忘了」，那是「原文忘了、结论还记得」，比不删更让人不安。
      * @returns {number} 抹掉几条
      */
-    forget({ chatId = '', word = '', aliases = [], onStale = null } = {}) {
+    forget({ chatId = '', word = '', aliases = [], onStale = null }: any = {}) {
       const w = String(word ?? '').trim();
       if (!w) return 0;
       const scope = requireChat(chatId, '忘掉关键词');
@@ -2642,7 +2642,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
      *   一键改写 / 备份前要先关句柄让 WAL checkpoint，那种要传 `final:false`——
      *   关完还得继续用同一个实例（`rekey()` 靠懒打开重新连上）。
      */
-    close({ final = true } = {}) {
+    close({ final = true }: any = {}) {
       if (final) closed = true;
       store?.close({ final });
       /**

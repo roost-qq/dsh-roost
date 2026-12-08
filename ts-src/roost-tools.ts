@@ -70,7 +70,7 @@ export function buildRoostToolDefs({ caps, callerOf = () => ({}) }: any = {}) {
       },
     },
     output: OUTPUT,
-    async execute({ filter = '' } = {}) {
+    async execute({ filter = '' }: any = {}) {
       const { builtin, plugins } = summaryOf();
       const f = String(filter ?? '').trim().toLowerCase();
       const hit = (m) => !f || `${m.name} ${m.desc}`.toLowerCase().includes(f);
@@ -147,7 +147,7 @@ export function buildRoostToolDefs({ caps, callerOf = () => ({}) }: any = {}) {
       },
     },
     output: OUTPUT,
-    async execute({ limit = 20 } = {}) {
+    async execute({ limit = 20 }: any = {}) {
       try {
         const data = await caps.call('delivery.recent', { limit: Math.max(1, Math.min(200, Number(limit) || 20)) });
         return { ok: true, ...data };

@@ -101,7 +101,7 @@ export function createAgentV1({
     return handle?.agent?.ctx ?? handle?.ctx ?? null;
   }
 
-  async function createOne({ clientId = '', persist = false, preset = null, sections = [], sessionId: given = '', resume = false } = {}) {
+  async function createOne({ clientId = '', persist = false, preset = null, sections = [], sessionId: given = '', resume = false }: any = {}) {
     const svc = agentsOf();
     if (!svc || typeof svc.create !== 'function') throw new Error('ctx.agents 服务不可用');
     const sessionId = given || `agent-${randomUUID()}`;
@@ -266,7 +266,7 @@ export function createAgentV1({
     };
   }
 
-  async function closeOne(sessionId, { skipEffect = false } = {}) {
+  async function closeOne(sessionId, { skipEffect = false }: any = {}) {
     const rec = sessions.get(sessionId);
     if (!rec || rec.closed) return { ok: false, error: 'not_found', message: '会话不存在或已关闭' };
     rec.closed = true;

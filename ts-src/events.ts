@@ -34,7 +34,7 @@ export const EVENT_LABELS = Object.freeze({
  * 群里不该让群友看出她做过什么，也不该把别处的事带进群；
  * 开关关着时一个字都不给（默认关等价）。
  */
-export function shouldInjectEvents({ enabled, bucket, kind } = {}) {
+export function shouldInjectEvents({ enabled, bucket, kind }: any = {}) {
   return enabled === true && bucket === 'owner' && kind === 'c2c';
 }
 

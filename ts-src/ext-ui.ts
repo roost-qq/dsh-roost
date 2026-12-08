@@ -542,7 +542,7 @@ export function plainMeta(v, depth = 0) {
   return String(v);
 }
 
-export function readUiData({ dir, spec, maxBytes = MAX_UI_BYTES } = {}) {
+export function readUiData({ dir, spec, maxBytes = MAX_UI_BYTES }: any = {}) {
   const file = String(spec?.view?.source?.file ?? '');
   if (!file) return { ok: false, rows: [], updatedAt: 0, truncated: false, reason: '没声明数据文件' };
 

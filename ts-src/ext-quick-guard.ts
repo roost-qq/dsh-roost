@@ -43,7 +43,7 @@ const SELF_ID_OPS = new Set(SELF_ONLY_OPS);
  */
 export const PANEL_MARK = '@panel';
 
-export function guardQuickCall({ op, arg, viaExt = '', scopes = [] } = {}) {
+export function guardQuickCall({ op, arg, viaExt = '', scopes = [] }: any = {}) {
   const id = String(viaExt ?? '').trim();
   /** 面板自己：主人点按钮，一直是全权（这套判权只管扩展页面） */
   if (id === PANEL_MARK) return { ok: true, arg };

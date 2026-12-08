@@ -114,7 +114,7 @@ export function resetRegistryCache() {
  * @param {{override?: string}} [o] `override` 来自配置里的 `update.registry`
  * @returns {{url: string, source: 'explicit'|'env'|'npmrc'|'default'}}
  */
-export function resolveRegistry({ override } = {}) {
+export function resolveRegistry({ override }: any = {}) {
   const own = normRegistry(override);
   if (own) return { url: own, source: 'explicit' };
 

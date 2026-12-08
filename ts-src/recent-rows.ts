@@ -55,7 +55,7 @@ export function inBody(text, bodyNorm) {
  * @param {string} [bodyText] 本轮要投喂的正文，用来剔重复
  * @returns {object[]} 正序（老的在前），最多 `limit` 条
  */
-export function mergeRecentRows({ gap = [], journalRows = [], limit = 8, bodyText = '' } = {}) {
+export function mergeRecentRows({ gap = [], journalRows = [], limit = 8, bodyText = '' }: any = {}) {
   const max = Math.max(0, Math.trunc(Number(limit) || 0));
   if (!max) return [];
   const bodyNorm = normText(bodyText);

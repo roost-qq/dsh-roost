@@ -150,7 +150,7 @@ function isLoopbackUrl(raw) {
  * 「用户确认 + 市场验签」是阶段 6（§3.1:199 / §10.1:902）的职责。3.2 接
  * launcher 时别把这里误当成已经审过命令，否则会少一道确认。
  */
-export function validateManifest(raw, { expectedId } = {}) {
+export function validateManifest(raw, { expectedId }: any = {}) {
   const errors = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, errors: ['plugin.json 不是对象'], manifest: null };
@@ -495,7 +495,7 @@ export function createExtRegistry({
    * @param {string} srcDir
    * @param {{source?:object|null, takeOver?:boolean}} [o]
    */
-  function install(srcDir, { source = null, takeOver = false } = {}) {
+  function install(srcDir, { source = null, takeOver = false }: any = {}) {
     const from = resolve(srcDir);
     const v = validateManifest(readJson(join(from, MANIFEST_FILE)), { expectedId: basename(from) });
     if (!v.ok) return { ok: false, reason: v.errors.join('；') };
@@ -639,7 +639,7 @@ export function createExtRegistry({
    * @param {string} id
    * @param {{force?:boolean}} [o]
    */
-  function remove(id, { force = false } = {}) {
+  function remove(id, { force = false }: any = {}) {
     if (!EXT_ID_RE.test(id)) return { ok: false, reason: 'id 不合法' };
     const dest = pathOf(id);
     if (!exists(dest)) return { ok: false, reason: `扩展 ${id} 不存在` };
@@ -859,7 +859,7 @@ export function createExtSecrets({ dir = dataDir(), log = () => {} }: any = {}) 
     try { fs.chmodSync(fileOf(id), 0o600); } catch { /* 平台差异 */ }
   }
 
-  function issue(id, store, { scopes } = {}) {
+  function issue(id, store, { scopes }: any = {}) {
     if (!EXT_ID_RE.test(id)) throw new Error(`扩展 id 不合法：${id}`);
     const token = randomBytes(32).toString('base64url');
     const ref = credentialRef(id);
@@ -885,7 +885,7 @@ export function createExtSecrets({ dir = dataDir(), log = () => {} }: any = {}) 
    * scope 仍按新清单更新：清单新增权限不用换令牌也能生效，且用户在
    * `needs_scope_confirm` 弹窗里已经确认过。
    */
-  function sync(id, store, { scopes } = {}) {
+  function sync(id, store, { scopes }: any = {}) {
     if (!EXT_ID_RE.test(id)) throw new Error(`扩展 id 不合法：${id}`);
     const existing = readSecret(id);
     const client = store?.get?.(`ext:${id}`);

@@ -92,7 +92,7 @@ export function isWithinRoot(filePath, root) {
  * @param {string[]} [cfg.roots] 内置允许的根（workspace / images）
  * @returns {{ok:true} | {ok:false, reason:'denied', message:string}}
  */
-export function pathAllowed(filePath, { restrictPaths = false, extraRoots = [], roots = [] } = {}) {
+export function pathAllowed(filePath, { restrictPaths = false, extraRoots = [], roots = [] }: any = {}) {
   if (!restrictPaths) return { ok: true };
   const all = [...(roots || []), ...(extraRoots || [])].map(String).filter(Boolean);
   if (all.some((root) => isWithinRoot(filePath, root))) return { ok: true };

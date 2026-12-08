@@ -85,7 +85,7 @@ export function plantAuthorDocs({
  * 「改这个扩展」很可能顺手去改宿主代码——那是另一份仓库，改坏了升级时
  * 会被覆盖，用户也找不到原因。
  */
-export function authorPrompt({ dir, doc } = {}) {
+export function authorPrompt({ dir, doc }: any = {}) {
   return `帮我写 / 改一个 dsh-roost 扩展：${dir ?? ''}\n`
     + `先完整读一遍 ${doc ?? ''}（清单字段、scope、端点、错误码都在里面），再按我的要求改：\n`
     + '【这里写你想让它多会什么、改成什么样】\n'
@@ -103,7 +103,7 @@ export function authorPrompt({ dir, doc } = {}) {
  *
  * @returns {{ files: number, manifest: object }}
  */
-export function forkExtension({ from, to, newId, name, skip = FORK_SKIP } = {}) {
+export function forkExtension({ from, to, newId, name, skip = FORK_SKIP }: any = {}) {
   if (!from || !to) throw new Error('fork 需要源目录与目标目录');
   cpSync(from, to, {
     recursive: true,

@@ -97,7 +97,7 @@ export function ensurePurposeDay(state, now = Date.now()) {
 }
 
 /** 首次启动 / 状态里没有 nextFireAt 时，排一个初始延迟（落在安静时段就推到安静结束）。 */
-export function ensurePurposeSchedule(state, { now = Date.now(), config = DEFAULT_PURPOSE_CONFIG, random = Math.random } = {}) {
+export function ensurePurposeSchedule(state, { now = Date.now(), config = DEFAULT_PURPOSE_CONFIG, random = Math.random }: any = {}) {
   if (!state.nextFireAt) {
     let at = now + Math.max(MINUTE, Math.min(config.initialDelayMinMs, config.gapMinMs));
     const shift = bestReplyHourShift(at, state.replyHours);
@@ -151,7 +151,7 @@ export function recordOwnerReplyHours(state, materials, now = Date.now()) {
  * 基于直方图给候选时刻找更好的落点：只在 +0~maxShift 内向后找，
  * 且只有某小时的回复密度明显更高（>1.1×）才移过去；样本 <5 条时不偏置。
  */
-export function bestReplyHourShift(at, replyHours = [], { maxShiftMs = 3 * HOUR } = {}) {
+export function bestReplyHourShift(at, replyHours = [], { maxShiftMs = 3 * HOUR }: any = {}) {
   const hist = normalizeReplyHours(replyHours);
   const total = hist.reduce((s, v) => s + v, 0);
   if (total < 5) return 0;
@@ -178,7 +178,7 @@ export function bestReplyHourShift(at, replyHours = [], { maxShiftMs = 3 * HOUR 
  * `maxShiftDays` 默认 1（最多挪到明天），面板可调。挪不过去就不挪——
  * 宁可今天说，也不要把节奏推到两三天开外。
  */
-export function bestReplyWeekdayShift(at, replyWeekday = [], { minSamples = 7, maxShiftDays = 1 } = {}) {
+export function bestReplyWeekdayShift(at, replyWeekday = [], { minSamples = 7, maxShiftDays = 1 }: any = {}) {
   const hist = normalizeCounts(replyWeekday, 7);
   const total = hist.reduce((s, v) => s + v, 0);
   if (total < minSamples) return 0;
@@ -213,7 +213,7 @@ export function planNextFire({
   replyHours = [],
   replyWeekday = [],
   random = Math.random,
-} = {}) {
+}: any = {}) {
   const min = Math.max(5 * MINUTE, Number(config.gapMinMs) || DEFAULT_PURPOSE_CONFIG.gapMinMs);
   const max = Math.max(min, Number(config.gapMaxMs) || min);
   const gap = Math.round(min + random() * (max - min));
@@ -269,7 +269,7 @@ export function evaluatePurposeTick({ now = Date.now(), config = DEFAULT_PURPOSE
 }
 
 /** 投递出去就先占今日次数（不管最后她有没有发消息，模型回合已经花钱了）。 */
-export function markPurposeDelivered(state, { now = Date.now(), planned = null } = {}) {
+export function markPurposeDelivered(state, { now = Date.now(), planned = null }: any = {}) {
   ensurePurposeDay(state, now);
   state.countToday += 1;
   state.lastAttemptAt = now;
@@ -280,7 +280,7 @@ export function markPurposeDelivered(state, { now = Date.now(), planned = null }
 }
 
 /** 记一次「这轮跳过了」及原因，并安排下次。 */
-export function markPurposeSkip(state, { now = Date.now(), reason = '', nextFireAt = 0 } = {}) {
+export function markPurposeSkip(state, { now = Date.now(), reason = '', nextFireAt = 0 }: any = {}) {
   state.lastSkip = { at: now, reason: String(reason ?? '').slice(0, 80) };
   if (nextFireAt > 0) state.nextFireAt = nextFireAt;
   return state;

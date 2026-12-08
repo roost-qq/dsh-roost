@@ -95,7 +95,7 @@ export function createExtMemoryEdit({ memoryOf, aliasesOf = () => [], log = () =
      * `q`（正文包含，大小写不敏感）、`limit`（默认 50，上限 200）、`offset`、
      * `includeArchived=1`（默认不返回已归档的）。
      */
-    async 'memory.facts'({ query } = {}) {
+    async 'memory.facts'({ query }: any = {}) {
       const got = readChatId(query?.chatId);
       if (got.error) return bad(got.error);
       const chatId = got.value;
@@ -148,7 +148,7 @@ export function createExtMemoryEdit({ memoryOf, aliasesOf = () => [], log = () =
      * `archived: true` = 归档（不再注入，可恢复）；`archived: false` = 恢复。
      * **没有「硬删」**，理由见文件头。
      */
-    async 'memory.edit'({ body } = {}) {
+    async 'memory.edit'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const key = str(b.id ?? b.key, 400);
       if (!key) return bad('缺 id（或 key = 完全相等的正文）');

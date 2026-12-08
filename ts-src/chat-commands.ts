@@ -319,7 +319,7 @@ export function createChatCommands({ prefix = () => '/', api, log = () => {} }: 
    * @param {object} p.msg         序列化后的消息（`chat` / `sender` / `args` / `content`）
    * @returns {Promise<string|null>} 回执正文；null = 宿主自己发过了
    */
-  async function run({ name, msg } = {}) {
+  async function run({ name, msg }: any = {}) {
     const canon = canonicalCommand(name);
     if (!canon) return `没有这个命令：/${String(name ?? '')}`;
     const fn = RUNNERS[canon];

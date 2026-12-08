@@ -39,7 +39,7 @@ const FIELDS = Object.freeze(['name', 'meaning', 'tags', 'scenes', 'avoid']);
  * @param {{launcherDir?:string, roostDataDir?:string}} [o]
  * @returns {string[]}
  */
-export function externalAnnotationPaths({ launcherDir = '', roostDataDir = '' } = {}) {
+export function externalAnnotationPaths({ launcherDir = '', roostDataDir = '' }: any = {}) {
   const roots = [];
   const launch = String(launcherDir || '').trim();
   if (launch) roots.push(dirname(launch));

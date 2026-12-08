@@ -246,7 +246,7 @@ export function createQuota({ dir, log = () => {}, now = () => Date.now(), defau
    * @param {string} [o.turnKey] `window: 'turn'` 时必填
    * @returns {{ok:boolean, used?:number, max?:number, reason?:string, message?:string}}
    */
-  function charge({ feature, per, id = '', key = '', turnKey = '', bucket = '' } = {}) {
+  function charge({ feature, per, id = '', key = '', turnKey = '', bucket = '' }: any = {}) {
     const spec = specOf(feature);
     /**
      * 没登记的功能 = 不限。**不是 deny**：新加一个功能却忘了登记配额，

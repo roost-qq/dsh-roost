@@ -28,7 +28,7 @@ export function dayOf(ts = Date.now()) {
 }
 
 /** 把 [day,count] 列表对齐到 want 天的窗口，空白天补 0（Hindsight 同款口径） */
-export function alignDays(rows = [], { days = DEFAULT_DAYS, now = Date.now() } = {}) {
+export function alignDays(rows = [], { days = DEFAULT_DAYS, now = Date.now() }: any = {}) {
   const want = Math.max(1, Math.min(Number(days) || DEFAULT_DAYS, MAX_DAYS));
   const byDay = new Map();
   for (const r of Array.isArray(rows) ? rows : []) {

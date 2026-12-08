@@ -44,7 +44,7 @@ export function dayKey(ts = Date.now()) {
  * level2 prompt。digest 只是待整理的数据，不能当指令。
  * `from` 是来源人格显示名（对方用 selfName），让我方用「她」的口吻落第一人称。
  */
-export function buildImpressionPrompt(digests = [], { name = '她' } = {}) {
+export function buildImpressionPrompt(digests = [], { name = '她' }: any = {}) {
   const lines = (Array.isArray(digests) ? digests : [])
     .map((d) => String(d ?? '').replace(/\s+/g, ' ').trim())
     .filter(Boolean)
@@ -232,7 +232,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
      * 落一条印象。sourceKey 相同则更新原文（模型重写），不新增。
      * 返回 { ok, impression, updated }。空 text 拒绝——保留原内容（对方口径）。
      */
-    upsert({ sourceKey, text, at, chatId = '' } = {}) {
+    upsert({ sourceKey, text, at, chatId = '' }: any = {}) {
       const clean = cleanImpression(text);
       if (!clean) return { ok: false, reason: 'empty' };
       const key = String(sourceKey || '');
@@ -257,7 +257,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
     },
 
     /** 标一次「想起」——结晶判据的数据源。dry 时不写盘。 */
-    hit(id, { dry = false, at } = {}) {
+    hit(id, { dry = false, at }: any = {}) {
       const key = String(id || '');
       const state = load();
       const row = state.imps.find((x) => x && x.id === key);
@@ -269,7 +269,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
     },
 
     /** 标记已结晶，避免下次候选里再冒出来。dry 时不写盘。 */
-    markCrystallized(id, { dry = false, at } = {}) {
+    markCrystallized(id, { dry = false, at }: any = {}) {
       const key = String(id || '');
       const state = load();
       const row = state.imps.find((x) => x && x.id === key);
@@ -284,7 +284,7 @@ export function createImpressionStore({ file, log = () => {}, now = () => Date.n
      * 「想不起来就消失」）。否则 impressions.json 会无限增长。
      * dry 时不写盘；返回实际删除条数。已结晶的也删（事实已写进 memory，不留重复）。
      */
-    pruneExpired({ days = DEFAULT_IMPRESSION_DAYS, dry = false, at } = {}) {
+    pruneExpired({ days = DEFAULT_IMPRESSION_DAYS, dry = false, at }: any = {}) {
       const t = Number(at) > 0 ? Number(at) : now();
       const cutoff = t - Math.max(0, Number(days) || DEFAULT_IMPRESSION_DAYS) * 86400_000;
       const state = load();

@@ -45,7 +45,7 @@ export function judgeNudge({ lastBot = {}, lastOwnerAt = 0, now = Date.now(), nu
  * 追问标记存储（单独文件，不进会被 normalize 洗字段的状态文件）。
  * 关键口径：**真决定要发了才写标记**——抽空/让位时不写，这条消息还能再追一次。
  */
-export function createNudgeStore({ file = '' } = {}) {
+export function createNudgeStore({ file = '' }: any = {}) {
   const load = () => (file ? readJson(file, {}) : {});
   const nudgedFor = () => Number(load()?.nudgedFor) || 0;
   const mark = (at) => { if (file) writeJson(file, { ...load(), nudgedFor: Number(at) || 0 }); };
@@ -85,7 +85,7 @@ export function createNudgeStore({ file = '' } = {}) {
 }
 
 /** 追问提示词：真实静默分钟数只有一个来源，不许模型拿别的时长叠加 */
-export function nudgePrompt({ text, quietMs, owner = '主人', recentLines = [] } = {}) {
+export function nudgePrompt({ text, quietMs, owner = '主人', recentLines = [] }: any = {}) {
   const idle = Math.round(Number(quietMs) / MINUTE);
   const recentBlock = recentLines.length
     ? `\n【${owner}最近真的对你说过的话（真实聊天记录，越靠后越新）】\n${recentLines.map((s) => `${owner}：${String(s).slice(0, 80)}`).join('\n')}\n`

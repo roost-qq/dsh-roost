@@ -235,7 +235,7 @@ export function createExtApiHooks({
    *     （`backup.js` 的 SKIP 里没有 `extension-data`）。
    * 往里写用户文档的扩展必须用后者。
    */
-  const extDataRootOf = (extId, { create = true } = {}) => {
+  const extDataRootOf = (extId, { create = true }: any = {}) => {
     const base = String(dataDirOf() || '').trim();
     if (!base) return { ok: false, reason: '宿主数据目录不可用', internal: true };
     /**
@@ -270,7 +270,7 @@ export function createExtApiHooks({
    * @param {boolean} [forWrite] 写的时候目标文件可能还不存在，只能核最近的
    *   存在的父目录；读的时候直接核文件本身。
    */
-  const resolveDataPath = (extId, rel, { forWrite = false } = {}) => {
+  const resolveDataPath = (extId, rel, { forWrite = false }: any = {}) => {
     const r = extDataRootOf(extId);
     if (!r.ok) return r;
     const raw = String(rel ?? '').trim();

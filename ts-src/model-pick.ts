@@ -31,7 +31,7 @@
  * @param {{byChat?:object, byKind?:object, defaultSel?:object, chatId?:string, kind?:string, globalSel?:object}} opts
  * @returns {{provider:string, model:string, reasoningEffort:string}|null}
  */
-export function pickModelFor({ byChat, byKind, defaultSel, chatId = '', kind = '', globalSel } = {}) {
+export function pickModelFor({ byChat, byKind, defaultSel, chatId = '', kind = '', globalSel }: any = {}) {
   const pick = (o) => {
     if (!o || typeof o !== 'object') return null;
     const provider = String(o.provider ?? '').trim();

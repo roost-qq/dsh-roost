@@ -99,7 +99,7 @@ export function parseDream(raw) {
  * 明确写「不要复述今天发生了什么」——不然模型会把摘要再说一遍，
  * 等于巩固跑第二次，梦就白做了。
  */
-export function buildDreamPrompt({ day, name = '她', digests = [], facts = [], stats = null, selfText = '', recent = [] } = {}) {
+export function buildDreamPrompt({ day, name = '她', digests = [], facts = [], stats = null, selfText = '', recent = [] }: any = {}) {
   const lines = [
     `你是「${name}」。现在是 ${day} 的深夜，没人跟你说话，白天的事都过去了。`,
     '把今天过一遍，留下几句**以后还用得上**的话。',
@@ -272,7 +272,7 @@ export function createDream({
    *
    * @param {{day?:string}} [o] 不给就做"昨天"（巩固跑的是昨天，梦跟着同一天）
    */
-  async function run({ day = '', ignoreWindow = false } = {}) {
+  async function run({ day = '', ignoreWindow = false }: any = {}) {
     const d = safeDay(day);
     if (!d) return { ok: false, reason: '日期不合法（要 YYYY-MM-DD）' };
     /**

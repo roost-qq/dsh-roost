@@ -104,7 +104,7 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
     },
 
     /** 注入用的一段文本（默认不调用；显式读时才渲染） */
-    text({ chatId, limit = 3 } = {}) {
+    text({ chatId, limit = 3 }: any = {}) {
       const list = limit > 0 ? this.recent(limit) : this.recent(0);
       const picked = chatId ? list.filter((r) => keyOf(r.chatId) === keyOf(chatId)) : list;
       if (!picked.length) return '';

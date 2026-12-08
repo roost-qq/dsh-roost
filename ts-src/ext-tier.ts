@@ -145,7 +145,7 @@ function listOf(v) {
  *   unknownScopes: string[], summary: string, confirm: string,
  * }}
  */
-export function deriveTier(manifest: any = {}, { verified } = {}) {
+export function deriveTier(manifest: any = {}, { verified }: any = {}) {
   const declared = Array.isArray(manifest?.scopes) ? manifest.scopes : null;
   /** 没写 scopes 的老扩展会拿到默认权限，展示要按实际会拿到的算，别虚低 */
   const scopes = listOf(declared ?? DEFAULT_SCOPES);
@@ -248,7 +248,7 @@ export function riskLines(derived) {
  * 安装确认文案。L0/L1 不用打扰；L2 要勾选；L3 要输入扩展名二次确认。
  * 现有 `confirmScopes:true` 保持兼容（等价于已通过任一等级确认）。
  */
-export function installNotice(derived, { name = '' } = {}) {
+export function installNotice(derived, { name = '' }: any = {}) {
   const d = derived ?? deriveTier({});
   const lines = riskLines(d);
   const head = `扩展「${name}」权限等级 ${d.id}（${d.label}）：${d.summary}`;

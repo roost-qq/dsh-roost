@@ -65,7 +65,7 @@ export function isDuplicateText(text, history = [], threshold = 0.55) {
 }
 
 /** 驱力满足：真发出去了对应需要才降，没发出去只轻微回落。 */
-export function satisfyDrives(drives, { need = '', action = '', outcome = 'sent' } = {}) {
+export function satisfyDrives(drives, { need = '', action = '', outcome = 'sent' }: any = {}) {
   const next = normalizeDrives(drives);
   if (outcome === 'sent') {
     if (need && next[need] != null) next[need] *= 0.45;
@@ -180,7 +180,7 @@ export function addPendingPurpose(state, {
   emotion = '',
   now = Date.now(),
   config = DEFAULT_PURPOSE_CONFIG,
-} = {}) {
+}: any = {}) {
   const clean = clip(text, 120);
   if (!clean || clean === '无') return null;
   const existing = (Array.isArray(state.pending) ? state.pending : [])
@@ -229,7 +229,7 @@ export function resolvePendingPurpose(state, text = '') {
 }
 
 /** 过期清理：待续条目按 TTL 淘汰，历史只留最近 N 条。 */
-export function prunePurposeState(state, { now = Date.now(), config = DEFAULT_PURPOSE_CONFIG } = {}) {
+export function prunePurposeState(state, { now = Date.now(), config = DEFAULT_PURPOSE_CONFIG }: any = {}) {
   const ttlMs = Math.max(1, Number(config.pendingTtlDays) || DEFAULT_PURPOSE_CONFIG.pendingTtlDays) * DAY;
   state.pending = (Array.isArray(state.pending) ? state.pending : [])
     .filter((p) => p && p.text && (!p.expiresAt || Number(p.expiresAt) > now))
@@ -252,7 +252,7 @@ export function applyPurposeOutcome(state, {
   memo = null,
   planned = null,
   random = Math.random,
-} = {}) {
+}: any = {}) {
   ensurePurposeDay(state, now);
   state.lastRunAt = now;
   state.lastOutcome = String(outcome ?? 'sent').slice(0, 24);

@@ -260,7 +260,7 @@ export function styleTextOf(p) {
  * **观察**（主人实际怎么说话）。混在一起的话，换人格会把它一起换掉，
  * 而它其实与人格无关。`w=2` 保证它不会被保留策略当低价值事实清掉。
  */
-export function styleMemoryEntry(result, { at = Date.now(), chatId = '' } = {}) {
+export function styleMemoryEntry(result, { at = Date.now(), chatId = '' }: any = {}) {
   if (!result?.ok) return null;
   return {
     text: result.styleText,

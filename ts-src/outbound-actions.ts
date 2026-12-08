@@ -248,7 +248,7 @@ export function parseButton(value) {
  * 「按钮怎么没了」）。同仓 `bot/src/message.js` 的 `replyCard` 注释里写的就是
  * `keyboard: { content: { rows: [...] } }`。
  */
-export function buildKeyboard(buttons, { max = 4, perRow = 2 } = {}) {
+export function buildKeyboard(buttons, { max = 4, perRow = 2 }: any = {}) {
   const list = (buttons ?? []).filter((b) => b && b.label).slice(0, max);
   if (!list.length) return null;
   const rows = [];
@@ -314,7 +314,7 @@ export function combineKeyboards(list) {
  * `data` 用 `{t,n,v}`：顶层 `t` 供交互路由判别通道，`n` 是本组 nonce
  * （旧卡片/重复点击靠它失效），`v` 是这一项回传的值。
  */
-export function buildPickKeyboard(picks, nonce, { max = 4, perRow = 2 } = {}) {
+export function buildPickKeyboard(picks, nonce, { max = 4, perRow = 2 }: any = {}) {
   const list = (picks ?? []).filter((p) => p && p.label).slice(0, max);
   if (!list.length || !nonce) return null;
   const groupId = `pick-${nonce}`;

@@ -90,7 +90,7 @@ export async function searchWithShortContext(journal, q, opts: any = {}, prev = 
  * 面板要回答的是「她刚才想起了哪几条、为什么」，不是「当时聊了什么」——
  * 后者已经在日记里，再抄一份就变成第二个记忆库。
  */
-export function recallRow(chatId, q, hits, { shortPhrase = false, usedPrev = false } = {}) {
+export function recallRow(chatId, q, hits, { shortPhrase = false, usedPrev = false }: any = {}) {
   const list = Array.isArray(hits) ? hits : [];
   /**
    * C5 trace：把每条的 `why` 聚合成"哪一路贡献了几条"。
@@ -134,7 +134,7 @@ export function recallRow(chatId, q, hits, { shortPhrase = false, usedPrev = fal
  */
 export function extMemoryCandidates(store, {
   query = '', extId = '', all = false, visibleExtIds = null, limit = 5, maxChars = 120,
-} = {}) {
+}: any = {}) {
   const q = String(query ?? '').trim().toLowerCase();
   if (!q || !store || typeof store.listAll !== 'function') return [];
   const words = q.split(/\s+/).filter(Boolean);

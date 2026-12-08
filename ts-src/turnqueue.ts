@@ -165,7 +165,7 @@ export function createTurnQueue({
      * @param {{deadline?: number, label?: string}} [opts]
      * @returns {{accepted:boolean, queued?:boolean, promise?:Promise, reason?:string}}
      */
-    push(chatId, task, { deadline = 0, label = '' } = {}) {
+    push(chatId, task, { deadline = 0, label = '' }: any = {}) {
       if (disposed) return { accepted: false, reason: 'disposed' };
       if (typeof task !== 'function') return { accepted: false, reason: 'bad-task' };
 

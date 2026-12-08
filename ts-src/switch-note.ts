@@ -14,7 +14,7 @@
  * @param {{ttlMs?:number, now?:() => number}} [o]
  * @returns {{set:(label:string)=>void, text:(chatId:string)=>string, consume:(chatId:string)=>void, clear:()=>void, peek:()=>object|null}}
  */
-export function createSwitchNote({ ttlMs = 5 * 60_000, now = Date.now } = {}) {
+export function createSwitchNote({ ttlMs = 5 * 60_000, now = Date.now }: any = {}) {
   /** @type {{text:string, at:number, seen:Set<string>, hit:Set<string>}|null} */
   let note = null;
 

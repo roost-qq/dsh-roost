@@ -472,7 +472,7 @@ export function createExtPanel({
    * 最后）。分页之后这个顺序会变成「刚发的令牌在最后一页」——发完令牌回列表
    * 找不到，以为没发出去。倒序之后新建的就在第一条。
    */
-  function clients({ limit = CLIENT_PAGE_DEFAULT, offset = 0, q = '' } = {}) {
+  function clients({ limit = CLIENT_PAGE_DEFAULT, offset = 0, q = '' }: any = {}) {
     const all = clientStore.list().map((c) => ({
       id: String(c.id ?? ''),
       name: String(c.name ?? ''),
@@ -520,7 +520,7 @@ export function createExtPanel({
    * 不允许面板创建带 `extId` 的记录：扩展令牌只能由 `install()` 发，
    * 否则面板能自造一个「属于别的扩展」的写入身份，撞 §5.4 的 F9 红线。
    */
-  function createClient({ name = '', scopes = [], confirm = false, principal = 'unknown' } = {}) {
+  function createClient({ name = '', scopes = [], confirm = false, principal = 'unknown' }: any = {}) {
     const want = Array.isArray(scopes) ? scopes.map(String) : [];
     const bad = want.filter((s) => !V1_SCOPES.includes(s));
     if (bad.length) return { ok: false, reason: 'bad_scope', message: `未知 scope：${bad.join('、')}` };
@@ -699,7 +699,7 @@ export function createExtPanel({
    * 这里不猜「会退到哪一档」：用同一份 `resolvePolicy()` 把六档都算一遍，
    * 再显式标出 `speakerKnown === false` 时的兜底档与原因，让退化可见。
    */
-  function effectiveBuckets({ chatId = '' } = {}) {
+  function effectiveBuckets({ chatId = '' }: any = {}) {
     /**
      * 退化状态**不接受前端自报**：由宿主注入 fallbackProbe 读真实 speaker 表。
      * 上一版靠 `arg.speakerKnown` 传参，前端不传就恒 true，门 G5 的
@@ -764,7 +764,7 @@ export function createExtPanel({
   }
 
   /** 五层来源可分辨：每层给真实规则摘要 + 该层捕获到的事件数。 */
-  function diagnose({ limit = 20 } = {}) {
+  function diagnose({ limit = 20 }: any = {}) {
     const snap = rejections?.summary?.() ?? { total: 0, byLayer: {} };
     const store = capStore?.get?.() ?? null;
     const layer = (id, rules, wired = true) => ({

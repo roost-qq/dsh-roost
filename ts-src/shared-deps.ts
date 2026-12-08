@@ -173,7 +173,7 @@ function versionAt(dir, name) {
  * @returns {{kind:'shared'|'ext'|'host', id:string, dir:string, label:string,
  *            version:string, path:string}|null}
  */
-export function findPackage(name, { fresh = false } = {}) {
+export function findPackage(name, { fresh = false }: any = {}) {
   const pkg = String(name ?? '').trim();
   if (!Object.hasOwn(WHITELIST, pkg)) return null;
   if (!fresh && foundCache.has(pkg)) return foundCache.get(pkg);
@@ -229,7 +229,7 @@ export function scan() {
  * 往上找 node_modules**，而不是靠宿主自己的模块路径。否则「扩展目录里有一份」
  * 这种情况永远加载不到——那正是本函数支持多目录的意义。
  */
-export async function load(name, { fresh = false } = {}) {
+export async function load(name, { fresh = false }: any = {}) {
   const pkg = String(name ?? '').trim();
   if (!Object.hasOwn(WHITELIST, pkg)) return null;
   if (!fresh && loaded.has(pkg)) return loaded.get(pkg);
@@ -372,7 +372,7 @@ function platformDir() {
  * @param {{fresh?: boolean}} [o] `fresh` 丢掉缓存重看磁盘（刚装完用）
  */
 let ffmpegCache; // undefined=没查过；''=没有；string=路径
-export function ffmpegBinary({ fresh = false } = {}) {
+export function ffmpegBinary({ fresh = false }: any = {}) {
   if (fresh) ffmpegCache = undefined;
   if (ffmpegCache !== undefined) return ffmpegCache;
 
@@ -409,7 +409,7 @@ function installedVersion(name) {
  * @returns {string}
  */
 let systemFfmpegCache; // undefined=没查过；''=没有；string=路径
-export function systemFfmpeg({ fresh = false } = {}) {
+export function systemFfmpeg({ fresh = false }: any = {}) {
   if (fresh) systemFfmpegCache = undefined;
   if (systemFfmpegCache !== undefined) return systemFfmpegCache;
 
@@ -443,7 +443,7 @@ export function systemFfmpeg({ fresh = false } = {}) {
  * @param {{fresh?: boolean}} [o]
  * @returns {{path: string, source: 'managed'|'system'|''}}
  */
-export function resolveFfmpeg({ fresh = false } = {}) {
+export function resolveFfmpeg({ fresh = false }: any = {}) {
   const own = ffmpegBinary({ fresh });
   if (own) return { path: own, source: 'managed' };
   const sys = systemFfmpeg({ fresh });

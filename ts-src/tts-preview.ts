@@ -31,7 +31,7 @@ function previewError(status, code, message) {
  * @param {(text:string, opts:object)=>Promise<{audio:Buffer|Uint8Array, contentType:string}>} o.synth
  * @param {(p:{dataBase64:string})=>Promise<object>} [o.convert] 框架侧 SILK 校验
  */
-export async function runPreview({ text = '', draft = null, synth, convert = null } = {}) {
+export async function runPreview({ text = '', draft = null, synth, convert = null }: any = {}) {
   const input = String(text ?? '').trim();
   if (!input) throw previewError(400, 'empty_text', '写一句要试听的话');
   if (input.length > PREVIEW_TEXT_LIMIT) {

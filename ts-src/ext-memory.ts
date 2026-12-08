@@ -35,11 +35,11 @@ const matches = (list, extId) => Array.isArray(list)
  * `private` 双条件（§5.3 P1-6）：只判 bucket 会误伤主人在群里说话的场景，
  * 只判 kind 又会让主人在群里读不到。必须是「私聊 + owner/admin」同时成立。
  */
-export function isPrivateContext({ bucket = '', kind = '' } = {}) {
+export function isPrivateContext({ bucket = '', kind = '' }: any = {}) {
   return kind === 'c2c' && (bucket === 'owner' || bucket === 'admin');
 }
 
-export function canReadExt({ extId, bucket = 'unknown', kind = '', acl = DEFAULT_EXT_ACL } = {}) {
+export function canReadExt({ extId, bucket = 'unknown', kind = '', acl = DEFAULT_EXT_ACL }: any = {}) {
   const rule = acl?.byBucket?.[bucket] ?? DEFAULT_EXT_ACL.byBucket.unknown;
   if (!matches(rule?.read, extId)) return false;
   const priv = !!acl?.perExt?.[extId]?.private;
@@ -50,7 +50,7 @@ export function canReadExt({ extId, bucket = 'unknown', kind = '', acl = DEFAULT
   return true;
 }
 
-export function canWriteExt({ extId, bucket = 'unknown', acl = DEFAULT_EXT_ACL } = {}) {
+export function canWriteExt({ extId, bucket = 'unknown', acl = DEFAULT_EXT_ACL }: any = {}) {
   const rule = acl?.byBucket?.[bucket] ?? DEFAULT_EXT_ACL.byBucket.unknown;
   return matches(rule?.write, extId);
 }
@@ -186,7 +186,7 @@ export function createExtMemory({
         all: { type: 'boolean', description: '默认 false；true 才跨全部命名空间' },
       },
       output: { schema: { type: 'object', additionalProperties: true }, render: renderToolJson },
-      async execute({ query, extId, all } = {}) {
+      async execute({ query, extId, all }: any = {}) {
         if (cfgOf?.()?.memory?.enabled === false) return { ok: false, message: '记忆功能关着' };
         return search({ query, extId, all: !!all, caller: callerOf?.() ?? {} });
       },
@@ -199,7 +199,7 @@ export function createExtMemory({
         fact: { type: 'string', required: true, description: '要记住的一句话' },
       },
       output: { schema: { type: 'object', additionalProperties: true }, render: renderToolJson },
-      async execute({ extId, fact } = {}) {
+      async execute({ extId, fact }: any = {}) {
         if (cfgOf?.()?.memory?.enabled === false) return { ok: false, message: '记忆功能关着' };
         return writeFromTool({ extId, fact, caller: callerOf?.() ?? {} });
       },

@@ -280,7 +280,7 @@ export function createSessions({ dataDir, log = () => {} }: any) {
      * 第一行撤销墓碑是刻意的：显式绑定意味着「这个 chatId 现在要有记录了」，
      * 不能让之前的 `remove()` 继续压制它。
      */
-    set(chatId, sessionId, { preset = '', title = '', kind = '' } = {}) {
+    set(chatId, sessionId, { preset = '', title = '', kind = '' }: any = {}) {
       /**
        * **空键一律不写。** 写下去就会变成 `"undefined"` / `"null"` / `""` 这种
        * 谁都能命中的公共槽位，而症状（两个功能共用一个 DSH 会话）要到很久以后

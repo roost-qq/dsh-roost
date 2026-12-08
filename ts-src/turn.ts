@@ -548,7 +548,7 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
    *   模型这才「看得见」图，否则它只看到一行「（发了一张图）」。
    * @returns {Promise<string>} AI 的最终文本
    */
-  async function run(agent, text, { source = { kind: 'roost' }, images = [], timeoutMs = 0, flush = true, retryEmptyThinking = false } = {}) {
+  async function run(agent, text, { source = { kind: 'roost' }, images = [], timeoutMs = 0, flush = true, retryEmptyThinking = false }: any = {}) {
     /**
      * 单次尝试的超时。
      *
@@ -773,7 +773,7 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
    *
    * @returns {Promise<boolean>} 插话成功与否（成功则这条消息已被这一轮接走）
    */
-  async function steer(agent, text, { chatId = '', source = { kind: 'roost' }, waitReadyMs = 0 } = {}) {
+  async function steer(agent, text, { chatId = '', source = { kind: 'roost' }, waitReadyMs = 0 }: any = {}) {
     const sid = agent?.session?.id ?? agent?.sessionId;
     if (!sid) return false;
     if (typeof agent.steer !== 'function') return false;

@@ -67,7 +67,7 @@ export function isLegacyGistShell(text) {
  * @param {{ max?: number }} [options] max：正文长度上限，Infinity 不截断（读取旧记录时用）
  * @returns {{ text: string, valid: boolean, truncated: boolean }}
  */
-export function parseGistOutput(raw, { max = GIST_MAX_CHARS } = {}) {
+export function parseGistOutput(raw, { max = GIST_MAX_CHARS }: any = {}) {
   const s = stripFence(raw);
   if (!s) return { text: '', valid: false, truncated: false };
   if (!(SHELL_START.test(s) || SHELL_ANYWHERE.test(s))) {

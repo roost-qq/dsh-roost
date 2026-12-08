@@ -301,7 +301,7 @@ export function pickTitle(text, at = Date.now()) {
  * 只有一种情况仍然硬拒：文本以 `{` 或 `[` 开头（说明它想给 JSON 但写坏了）——
  * 那种必须失败，否则会把 `{"title":…` 原文发到公开版块。
  */
-export function parseDraft(raw, { maxChars = POST_DEFAULTS.maxChars, at = Date.now() } = {}) {
+export function parseDraft(raw, { maxChars = POST_DEFAULTS.maxChars, at = Date.now() }: any = {}) {
   const src = String(raw ?? '').trim();
   if (!src) throw new Error('模型没有输出内容，本次未发布');
 
@@ -791,7 +791,7 @@ export function createChannelPost({
 
   /* ---------------- 版块 ---------------- */
 
-  async function listGuildChannels(guildId, { fresh = false } = {}) {
+  async function listGuildChannels(guildId, { fresh = false }: any = {}) {
     if (!guildId) return null;
     const stale = now() - chanCache.at > 5 * 60_000 || chanCache.guildId !== guildId;
     if (!fresh && !stale && Array.isArray(chanCache.list)) return chanCache.list;
@@ -892,7 +892,7 @@ export function createChannelPost({
    * 而账本的 chat_id 是子频道 id、没有 guild 维度（见文件头注释）。
    * 只取文字子频道（type=0），最多 8 个，够写一篇短记了。
    */
-  async function material({ limitPerChat = 12, maxLines = 60 } = {}) {
+  async function material({ limitPerChat = 12, maxLines = 60 }: any = {}) {
     const cfg = cfgOfPost();
     if (!cfg.guildId) return '';
     let all = [];
@@ -983,7 +983,7 @@ export function createChannelPost({
    *
    * 返回值里 `state` 恒为 `pending`：`putThread` 只代表"已受理"。
    */
-  async function publish({ title, text, dryRun } = {}) {
+  async function publish({ title, text, dryRun }: any = {}) {
     const cfg = cfgOfPost();
     const clean = cleanDraft(text);
     if (!clean) return { ok: false, message: '正文是空的' };
@@ -1051,7 +1051,7 @@ export function createChannelPost({
    * 超时怎么办），而面板本来就是宿主唯一有"显式操作"语义的地方。
    * 同一套代码在 `askFirst` 关掉时只是跳过这一步，不是第二条流程。
    */
-  function addDraft({ title, text, source = 'tool' } = {}) {
+  function addDraft({ title, text, source = 'tool' }: any = {}) {
     const cfg = cfgOfPost();
     const clean = cleanDraft(text);
     if (!clean) return { ok: false, message: '正文是空的' };
@@ -1082,7 +1082,7 @@ export function createChannelPost({
    *   全局「试运行」仍由 `publish()` 里的 `dryRunOf()` 判，传 `force` 也穿不过去
    * @param {string} [o.source]   `auto`（定时/手动生成）/ `panel`（预览后确认）
    */
-  async function sendDraft({ title, text, force = false, source = 'panel' } = {}) {
+  async function sendDraft({ title, text, force = false, source = 'panel' }: any = {}) {
     const cfg = cfgOfPost();
     if (!cfg.channelId) return { ok: false, message: '还没选发帖版块' };
     const r = await publish({ title, text, dryRun: force ? false : undefined });
@@ -1119,7 +1119,7 @@ export function createChannelPost({
    * @param {boolean} [o.preview]  只要草稿
    * @param {boolean} [o.force]    只忽略短记自己的 dryRun（面板上"真发"按钮）
    */
-  async function write({ preview: wantPreview = false, force = false } = {}) {
+  async function write({ preview: wantPreview = false, force = false }: any = {}) {
     /**
      * 上一次还在写就**不算失败**：`code:'BUSY'` 让 `tick()` 直接跳过，
      * 不写重试记录、不占重试档位。以前它和真失败一样被记成「发帖失败，

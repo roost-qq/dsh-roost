@@ -41,7 +41,7 @@ function tmpNameOf(file) {
  * @param {boolean} [opts.mkdir] 是否自动建父目录，默认 true
  * @returns {string} 目标路径
  */
-export function writeFileAtomic(file, data, { mode, mkdir = true } = {}) {
+export function writeFileAtomic(file, data, { mode, mkdir = true }: any = {}) {
   if (mkdir) fs.mkdirSync(dirname(file), { recursive: true });
   const tmp = tmpNameOf(file);
   /**
@@ -94,7 +94,7 @@ export function writeFileAtomic(file, data, { mode, mkdir = true } = {}) {
  * @param {any} value
  * @param {object} [opts] 除 `indent` / `newline` 外同 `writeFileAtomic`
  */
-export function writeJsonAtomic(file, value, { indent = 2, newline = false, ...opts } = {}) {
+export function writeJsonAtomic(file, value, { indent = 2, newline = false, ...opts }: any = {}) {
   const text = JSON.stringify(value, null, indent);
   /**
    * `JSON.stringify(undefined)`（以及函数 / Symbol）返回 `undefined`，

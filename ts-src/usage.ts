@@ -185,7 +185,7 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
    *   `model`（3.1）：这轮用的模型名，供分模型计价；不传进空键（按未定价处理）。
    * @returns {boolean} 有没有真的记上
    */
-  function record({ chatId, at = Date.now(), model = '', usage, personaId = '' } = {}) {
+  function record({ chatId, at = Date.now(), model = '', usage, personaId = '' }: any = {}) {
     if (!chatId || !usage) return false;
     const num = (x) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : 0);
     const cur = {
@@ -271,7 +271,7 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
    * @param {{days?:number, now?:number, pricing?:object|null}} [o]
    *   `pricing`（3.1）：config.usage.pricing 覆盖表，透传给金额折算。
    */
-  function summary({ days = 7, now = Date.now(), pricing = null } = {}) {
+  function summary({ days = 7, now = Date.now(), pricing = null }: any = {}) {
     const m = load();
     /**
      * 按**日历天**往回数，不是"最近 N 个有数据的天"。

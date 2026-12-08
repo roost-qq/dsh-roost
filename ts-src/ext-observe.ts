@@ -96,7 +96,7 @@ export function createExtObserve({
      * `?chatId=` 看哪个会话（不给就是空）、`?q=` 走全文检索、`?limit=`
      * （默认 20，上限 100）、`?digests=1` 顺带带上最近几天的摘要。
      */
-    async 'journal.read'({ query } = {}) {
+    async 'journal.read'({ query }: any = {}) {
       const got = readChatId(query?.chatId);
       if (got.error) return bad(got.error);
       const chatId = got.value;
@@ -159,7 +159,7 @@ export function createExtObserve({
     },
 
     /** `GET /v1/usage?days=` —— 用量与花费（1–90 天，默认 7） */
-    async 'usage.read'({ query } = {}) {
+    async 'usage.read'({ query }: any = {}) {
       const days = Math.min(Math.max(Number(query?.days) || 7, 1), 90);
       try {
         const sum = usageOf().summary({ days, pricing: cfgOf()?.usage?.pricing }) ?? {};
@@ -191,7 +191,7 @@ export function createExtObserve({
      * **不给绝对路径**（见文件头）。`rel` 是 `分类/文件名`，拿去调
      * `/v1/stickers/file?path=` 取图。
      */
-    async 'stickers.list'({ query } = {}) {
+    async 'stickers.list'({ query }: any = {}) {
       const cfg = cfgOf() || {};
       const q = str(query?.q, 100).toLowerCase();
       const cat = str(query?.category, 100);
@@ -245,7 +245,7 @@ export function createExtObserve({
      * 路径校验走 `locate()`：它只认「分类/文件名」两层、挡 `..`、且要求
      * 结果落在某个已配置的根目录下。
      */
-    async 'stickers.file'({ query } = {}) {
+    async 'stickers.file'({ query }: any = {}) {
       const rel = str(query?.path ?? query?.rel, 300);
       if (!rel) return bad('缺 path（分类/文件名，或直接文件名）');
       const cfg = cfgOf() || {};

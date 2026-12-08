@@ -113,7 +113,7 @@ export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = ()
   }
 
   /** 检索可见行：archived / 已过期的行一律不参与（§5.7 / §5.1 `expire()`）。 */
-  function visibleRows(data, { includeArchived = false } = {}) {
+  function visibleRows(data, { includeArchived = false }: any = {}) {
     if (!includeArchived && data.meta.archivedAt) return [];
     // 提一次：注入的 now() 若不稳定，逐行取会让同一批行的过期判定不一致。
     const t = now();
@@ -142,7 +142,7 @@ export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = ()
      * 追加 + 去重：同 extId 同正文视为同一条，命中就 `w+1`。
      * 整个读改写都在该 extId 的队列里，两个写入口并发不会丢更新。
      */
-    add(id, { text, src = '', at = now(), w = 1, until = 0 } = {}) {
+    add(id, { text, src = '', at = now(), w = 1, until = 0 }: any = {}) {
       const key = validId(id);
       const body = String(text ?? '').trim();
       if (!body) return Promise.resolve({ ok: false, reason: '空记忆' });
@@ -189,7 +189,7 @@ export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = ()
      * 全局清空（§5.6）：默认**清空 ext-memory/*.json，但尊重 onClear:'keep'**。
      * `respectOnClear:false` 时强制全清（面板「彻底删」可显式传）。
      */
-    async clearAll({ respectOnClear = true } = {}) {
+    async clearAll({ respectOnClear = true }: any = {}) {
       const all = ids();
       // 每个 id 都排进自己的写队列：否则「全局清空」和并发的 add 竞争时，
       // pending 写会在清空完成后把整个命名空间重建出来（复核实跑复现）。

@@ -302,7 +302,7 @@ export function createSkillStore(root, opts: any = {}) {
   }
 
   /** 记忆条目 x 是否满足晋升技能层：同主题(kind)≥3 条 或 真实复用成功（该条 done 过）。 */
-  async function checkPromotion(memoryId, { fromOutcome = false, failed = false } = {}) {
+  async function checkPromotion(memoryId, { fromOutcome = false, failed = false }: any = {}) {
     const promoted = []
     const seed = readDoc('memory', memoryId)
     if (seed) {
@@ -426,7 +426,7 @@ export function createSkillStore(root, opts: any = {}) {
   }
 
   /** 修订（复盘有建议权，修订内容调用方给；修订前快照）。 */
-  function revise(id, { content, title } = {}) {
+  function revise(id, { content, title }: any = {}) {
     for (const layer of LAYERS) {
       const doc = readDoc(layer, id)
       if (!doc) continue
@@ -540,7 +540,7 @@ const MODULE_LOADER_RE = /\b(?:import|require|createRequire)\b|\bexport\b(?!\s+d
  *   · 只能落在传入的 dir（调用方给 `<数据目录>/modules`），不碰别处。
  * 写坏了只影响这个模块自己，不会动到框架。
  */
-export function writeUserModule({ dir, id, code } = {}) {
+export function writeUserModule({ dir, id, code }: any = {}) {
   const key = String(id || '').trim()
   if (!MODULE_ID_RE.test(key)) return { ok: false, why: `模块 id「${key}」不对：小写字母开头，小写字母/数字/-，2~40 字` }
   if (typeof code !== 'string' || !code.includes('export default')) return { ok: false, why: '入口文件必须 export default 一个模块对象' }

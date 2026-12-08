@@ -167,7 +167,7 @@ export function createBook({ file = '', now = () => Date.now(), maxActive = MAX_
     },
 
     /** 步结束：done / failed（失败 2 次任务 blocked，验收 5）。 */
-    endStep(taskId, { ok = true, why = '', observation = '' } = {}) {
+    endStep(taskId, { ok = true, why = '', observation = '' }: any = {}) {
       const t = state.tasks.find((x) => x.id === taskId)
       if (!t) return { ok: false, why: '没有这个任务' }
       const s = (t.steps || []).find((x) => x.status === 'running')
@@ -241,7 +241,7 @@ export function createBook({ file = '', now = () => Date.now(), maxActive = MAX_
      * 冷却按 id 记挡不住「群友复读/闲聊刷屏」，指纹才挡得住。
      * @param {{id:string, why?:string, title?:string, fp?:string}} o
      */
-    screenVeto({ id, why = '', title = '', fp = '' } = {}) {
+    screenVeto({ id, why = '', title = '', fp = '' }: any = {}) {
       const sid = String(id || '')
       if (!sid && !String(fp || '')) return { ok: false }
       const at = nowOf({ now })

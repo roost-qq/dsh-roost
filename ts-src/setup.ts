@@ -348,7 +348,7 @@ export function keepListOf(input) {
  *
  * 通过时返回规范化后的绝对路径，调用方直接用它，别再各自 resolve 一遍。
  */
-export function assertCanWipe(dir, { dataDir = '', home = '' } = {}) {
+export function assertCanWipe(dir, { dataDir = '', home = '' }: any = {}) {
   const raw = String(dir ?? '').trim();
   if (!raw) throw new Error('还没确定 Roost 装在哪，不敢动');
   const abs = resolve(raw);
@@ -1269,7 +1269,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
    * 因为重装过程中目录被挪走过——这时 `dirOf()` 可能已经解析到别处
    * （配的是自动发现的路径时尤其明显），必须认开始那一刻的那一份。
    */
-  async function installOnce({ dir: target = '' } = {}) {
+  async function installOnce({ dir: target = '' }: any = {}) {
     const dir = target || dirOf();
     const tmp = join(tmpdir(), `roost-${Date.now()}.zip`);
     const stage = join(tmpdir(), `roost-stage-${Date.now()}`);
@@ -1433,7 +1433,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
    * 留了 config/data 的话，之后点「一键安装」就能原地恢复——这正是
    * 「只想重装一下程序、别丢机器人」的人要的效果。
    */
-  async function uninstall({ keep } = {}) {
+  async function uninstall({ keep }: any = {}) {
     if (busy) throw new Error(`正在${busy}，等它完成`);
     busy = '卸载';
     try {
@@ -1482,7 +1482,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
    * 顺序是**先停再动**：Windows 上开着的文件改不了名。
    * 全程只碰 Roost 自己的目录；DSH 这边的人格、记忆、设置一个不动。
    */
-  async function reinstall({ keep } = {}) {
+  async function reinstall({ keep }: any = {}) {
     if (busy) throw new Error(`正在${busy}，等它完成`);
     busy = '卸载重装';
     try {

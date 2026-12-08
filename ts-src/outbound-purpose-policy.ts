@@ -196,7 +196,7 @@ function normalizeBudgetState(raw, at, ownerQQ) {
  *
  * 单例：同进程内 `${dataDir}|${ownerQQ}` 唯一，两个策略源各建一次拿到的仍是同一份域。
  */
-export function createSharedBudget({ ownerQQ, dataDir, now, log, dailyMax, minGapMs } = {}) {
+export function createSharedBudget({ ownerQQ, dataDir, now, log, dailyMax, minGapMs }: any = {}) {
   const clock = clockOf(now)
   const dir = resolveDir(dataDir)
   const owner = String(ownerQQ ?? '')
@@ -232,7 +232,7 @@ export function createSharedBudget({ ownerQQ, dataDir, now, log, dailyMax, minGa
    * 记录/更新某个策略源的自报额度（只做记账与面板展示，不参与共享硬上限判定）。
    * sharedDailyMax：显式给共享域设上限（传 0 表示恢复不限）。
    */
-  function setLimits({ source, dailyMax: srcDailyMax, minGapMs: srcMinGap, sharedDailyMax } = {}) {
+  function setLimits({ source, dailyMax: srcDailyMax, minGapMs: srcMinGap, sharedDailyMax }: any = {}) {
     const name = String(source ?? '').trim() || 'unknown'
     state.sourceLimits[name] = {
       dailyMax: clampInt(srcDailyMax, 0, 0, 999),
@@ -250,7 +250,7 @@ export function createSharedBudget({ ownerQQ, dataDir, now, log, dailyMax, minGa
    * 判定顺序：日额度 → 冷却 → 并发（最多一个在途）。额度先于并发检查，
    * 这样「抢最后一个额度」失败的一方拿到的是 budget 而不是笼统的 busy。
    */
-  function tryAcquire({ reserveId, source, at } = {}) {
+  function tryAcquire({ reserveId, source, at }: any = {}) {
     const t = Number(at) || clock()
     rollDay(t)
     const lim = limits()
@@ -274,7 +274,7 @@ export function createSharedBudget({ ownerQQ, dataDir, now, log, dailyMax, minGa
    * refund=true  → 退还预占（未发送释放；不计占用）
    * refund=false → 计入一次逻辑发言占用（sent/queued/uncertain/策略源自定的失败口径）
    */
-  function settle(reserveId, { refund = false, at } = {}) {
+  function settle(reserveId, { refund = false, at }: any = {}) {
     const t = Number(at) || clock()
     rollDay(t)
     const idx = state.inFlight.findIndex((x) => x.reserveId === String(reserveId ?? ''))
@@ -361,7 +361,7 @@ function ensurePurposePolicyDay(s, at) {
  * commit('failed') → 退逻辑发言额度、不退生成尝试额度（契约 §2）。
  * commit('uncertain') → 不退款（到底发没发不知道，保守按已占处理）。
  */
-export function createPurposePolicy({ getConfig, engine, state, now, dataDir, log, budget: injectedBudget } = {}) {
+export function createPurposePolicy({ getConfig, engine, state, now, dataDir, log, budget: injectedBudget }: any = {}) {
   const name = 'purpose'
   const clock = clockOf(now)
   const dir = resolveDir(dataDir)
@@ -478,7 +478,7 @@ export function createPurposePolicy({ getConfig, engine, state, now, dataDir, lo
    * role='review'（broker 代发审查）更宽：只看开关/安静时段/在途串行，
    * 不占任何额度（代发不占目的引擎的说话额度，审查只凭记忆与心情）。
    */
-  function evaluate({ at } = {}, role = 'speak') {
+  function evaluate({ at }: any = {}, role = 'speak') {
     const t = Number(at) || clock()
     if (engineStateThrows()) return { ok: false, reason: 'error', detail: 'state-provider' }
     if (!enabled()) return { ok: false, reason: 'quiet', detail: 'disabled' }
@@ -592,7 +592,7 @@ export function createPurposePolicy({ getConfig, engine, state, now, dataDir, lo
   }
 
   /** 原子预占：同步返回，内部状态同步变更。 */
-  function reserve({ to, sourceModule, itemId, at } = {}) {
+  function reserve({ to, sourceModule, itemId, at }: any = {}) {
     const t = Number(at) || clock()
     const scope = scopeOf(to)
     if (!scope.managed) return deny(scope.reason)
@@ -628,7 +628,7 @@ export function createPurposePolicy({ getConfig, engine, state, now, dataDir, lo
    *   sent / queued → 占用逻辑发言额度（uncertain 同样占用不退款）
    *   failed        → 退还逻辑发言额度，不重排（可以下次再试）；生成尝试额度不退
    */
-  function commit(reserveId, { deliveryId, outcome } = {}, role = 'speak') {
+  function commit(reserveId, { deliveryId, outcome }: any = {}, role = 'speak') {
     const rid = String(reserveId ?? '')
     if (!pending.has(rid)) return { ok: false, reason: 'settled', name }
     const oc = normalizeOutcome(outcome)
@@ -666,7 +666,7 @@ export function createPurposePolicy({ getConfig, engine, state, now, dataDir, lo
   }
 
   /** 未发送释放：退逻辑发言额度（本来就没占），不影响生成尝试额度。 */
-  function release(reserveId, { reason } = {}) {
+  function release(reserveId, { reason }: any = {}) {
     const rid = String(reserveId ?? '')
     if (!pending.has(rid)) return { ok: false, reason: 'settled', name }
     pending.delete(rid)
@@ -683,7 +683,7 @@ export function createPurposePolicy({ getConfig, engine, state, now, dataDir, lo
    * 生成尝试记账（沿用 markPurposeDelivered 语义：投递出去就先占今日次数，
    * 不管最后她有没有发消息——模型回合已经花钱了）。沉默/失败都算。
    */
-  function noteAttempt({ at, planned, text } = {}) {
+  function noteAttempt({ at, planned, text }: any = {}) {
     const t = Number(at) || clock()
     const s = load(t)
     ensurePurposePolicyDay(s, t)
@@ -727,7 +727,7 @@ export function createPurposePolicy({ getConfig, engine, state, now, dataDir, lo
    * （代发审查不参考目的引擎自己的说话剩余时间，只凭记忆与心情决断内容）。
    * 结算必须走 commit(reserveId, …, 'review')：只清挂起，不动账。
    */
-  function reserveReview({ to, itemId, at } = {}) {
+  function reserveReview({ to, itemId, at }: any = {}) {
     const t = Number(at) || clock()
     const scope = scopeOf(to)
     if (!scope.managed) return { ok: false, reason: 'quiet', detail: 'out-of-scope', name }

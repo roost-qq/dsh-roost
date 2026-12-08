@@ -148,7 +148,7 @@ export function createMemeStore({ dir = dataDir(), log = () => {} }: any = {}) {
   }
 
   /** 查：短词按「互相包含」判，长句按「句子里出现了词条」判 */
-  function lookup(text, { limit = MEME_LIMITS.inject } = {}) {
+  function lookup(text, { limit = MEME_LIMITS.inject }: any = {}) {
     const all = load();
     if (!all.length) return [];
     const q = normalizeMemeKey(text);

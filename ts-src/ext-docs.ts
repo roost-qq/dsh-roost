@@ -130,7 +130,7 @@ function routeRows() {
   return rows.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));
 }
 
-export function renderApiMd({ version = '' } = {}) {
+export function renderApiMd({ version = '' }: any = {}) {
   const rows = routeRows();
   const aclRows = Object.entries<any>(DEFAULT_EXT_ACL.byBucket ?? {}).map(([bucket, rule]) => {
     const fmt = (v) => (Array.isArray(v) && v.length ? v.join(' / ') : '（无）');
@@ -444,14 +444,14 @@ export interface WhoAmI {
 /**
  * 写两份文档。`--check` 用 `checkDocs()`，不写盘。
  */
-export function buildDocs({ version = '' } = {}) {
+export function buildDocs({ version = '' }: any = {}) {
   return [
     { name: API_DOC, text: renderApiMd({ version }) },
     { name: DTS_DOC, text: renderDts() },
   ];
 }
 
-export function writeDocs({ docsDir, version = '' } = {}) {
+export function writeDocs({ docsDir, version = '' }: any = {}) {
   const out = [];
   for (const d of buildDocs({ version })) {
     const file = join(docsDir, d.name);
@@ -463,7 +463,7 @@ export function writeDocs({ docsDir, version = '' } = {}) {
 }
 
 /** 返回与磁盘不一致的文件名列表；空 = 一致。 */
-export function checkDocs({ docsDir, version = '' } = {}) {
+export function checkDocs({ docsDir, version = '' }: any = {}) {
   const bad = [];
   for (const d of buildDocs({ version })) {
     const file = join(docsDir, d.name);

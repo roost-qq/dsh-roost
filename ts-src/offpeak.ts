@@ -89,7 +89,7 @@ export function offpeakState({
   quietMinutes = OFFPEAK_DEFAULTS.quietMinutes,
   mode = 'self',
   holidays = null,
-} = {}) {
+}: any = {}) {
   const t = Number(now) || Date.now();
   const hour = new Date(t).getHours();
   const mins = Math.max(0, Number(quietMinutes) || 0);
@@ -167,7 +167,7 @@ export function officialIsPeak({ date, hour, weekday }, table = CN_HOLIDAY_TABLE
  * 计价档位（3.1 用）：'peak' 高峰价 / 'idle' 空闲价。
  * 与错峰判据同一份表、同一个函数——账单和调度不能两套真相。
  */
-export function priceTierOf({ now = Date.now(), holidays = null } = {}) {
+export function priceTierOf({ now = Date.now(), holidays = null }: any = {}) {
   const bj = beijingParts(now);
   return officialIsPeak(bj, mergedTable(holidays)) ? 'peak' : 'idle';
 }

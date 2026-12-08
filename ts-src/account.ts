@@ -357,7 +357,7 @@ export function createAccount({ memory, journal, graph, sessions, setup, log = (
      *
      * `force` 只在「这个 openid 已经属于别的号码」时用（409 之后）。
      */
-    async bind({ kind, uin, openid, botId = '', force = false } = {}) {
+    async bind({ kind, uin, openid, botId = '', force = false }: any = {}) {
       const k0 = String(kind ?? '').trim();
       /**
        * **类型必须显式给，不猜。**
@@ -404,7 +404,7 @@ export function createAccount({ memory, journal, graph, sessions, setup, log = (
      * （冲突处理、类型校验、botId 归属都在 bind 里）。
      * 失败的单独报，不影响成功的；界面要能看出哪几条没成。
      */
-    async batchAttach({ kind, uin, openids, botId = '' } = {}) {
+    async batchAttach({ kind, uin, openids, botId = '' }: any = {}) {
       const ids = [...new Set((Array.isArray(openids) ? openids : []).map((o) => String(o ?? '').trim()).filter(Boolean))];
       if (!ids.length) return { ok: false, error: '没有选任何 openid' };
       const done = [];

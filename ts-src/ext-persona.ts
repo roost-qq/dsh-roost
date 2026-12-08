@@ -106,7 +106,7 @@ const fmLine = (key, value) => {
  * 角色卡，我们再补一个头就变成两个头，`parsePersona` 只认第一个，
  * 第二个会当成正文开头，白搭。
  */
-export function composePersonaText({ raw = '', label = '', selfName = '', tags = [] } = {}) {
+export function composePersonaText({ raw = '', label = '', selfName = '', tags = [] }: any = {}) {
   const body = String(raw ?? '');
   if (/^\s*---[ \t]*\r?\n/.test(body)) return body;
   const lines = [
@@ -170,7 +170,7 @@ export function createExtPersona({
      * 不给正文：扩展要先「知道有哪些」才能提切换，正文另走 `personas.read`。
      * 一页几十个人格各带几千字正文，响应会大到没人想要。
      */
-    async 'personas.list'({ query } = {}) {
+    async 'personas.list'({ query }: any = {}) {
       const got = readChatId(query?.chatId);
       if (got.error) return bad(got.error);
       const chatId = got.value;
@@ -213,7 +213,7 @@ export function createExtPersona({
     },
 
     /** `GET /v1/personas/read?id=` —— 读一份人格的正文 */
-    async 'personas.read'({ query } = {}) {
+    async 'personas.read'({ query }: any = {}) {
       const id = str(query?.id, 200);
       if (!id) return bad('缺 id');
       const p = personas.read(id);
@@ -245,7 +245,7 @@ export function createExtPersona({
      * 不存在就 404，**不顺手新建**：`personas.save` 本身会新建，拼错一个字母
      * 就多出一份空人格，而调用方收到的是 `ok:true`，谁也不会去查。
      */
-    async 'personas.save'({ body } = {}) {
+    async 'personas.save'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const id = str(b.id, 200);
       if (!id) return bad('缺 id');
@@ -278,7 +278,7 @@ export function createExtPersona({
      * id 的合法性交给 `personas.save`（它会 `safeId` + 原样校验），
      * 这里只额外挡原型污染的三个名字。
      */
-    async 'personas.create'({ body } = {}) {
+    async 'personas.create'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const id = str(b.id, 200);
       if (!id) return bad('缺 id');
@@ -322,7 +322,7 @@ export function createExtPersona({
      * 删完要**级联清 `byChat`**：不清的话那些群会一直指向一个不存在的 id，
      * 每轮静默回退到默认人格，用户看不出发生了什么（面板同款）。
      */
-    async 'personas.remove'({ body } = {}) {
+    async 'personas.remove'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const id = str(b.id, 200);
       if (!id) return bad('缺 id');
@@ -348,7 +348,7 @@ export function createExtPersona({
      * 三件事共用一条端点，因为它们改的是同一份东西（这个会话该怎么说话），
      * 分成三条会让扩展「切人格 + 换模型」要发两次请求、中间还有半套状态。
      */
-    async 'session.configure'({ body } = {}) {
+    async 'session.configure'({ body }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const hasChat = Object.prototype.hasOwnProperty.call(b, 'chatId');
       const got = readChatId(b.chatId);

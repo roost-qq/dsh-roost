@@ -359,7 +359,7 @@ export function fillDefaults(spec, values: any = {}) {
  * @param {Set<string>} [o.secretPresent] 哪些敏感项**已经有值**（决定必填是否满足）
  * @returns {{ok:boolean, values?:object, errors?:string[]}}
  */
-export function validateValues(spec, input, { secretPresent = new Set() } = {}) {
+export function validateValues(spec, input, { secretPresent = new Set() }: any = {}) {
   const values: any = {};
   const errors = [];
   for (const f of spec) {

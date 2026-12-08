@@ -71,7 +71,7 @@ export function buildOutputPrompt({
   longTaskHint = false,
   longTaskIdleText = '',
   memoryWrite = false,
-} = {}) {
+}: any = {}) {
   if (!mounted?.ok) return '';
   /** 报「挂上了」却没挂 qq_send 时也不能注入，否则又是教模型调不存在的工具 */
   if (Array.isArray(mounted.names) && mounted.names.length && !mounted.names.includes('qq_send')) return '';

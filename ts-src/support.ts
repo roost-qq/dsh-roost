@@ -117,7 +117,7 @@ export function faqSlice(markdown) {
  * 不同版本 / CLI 安装可能落在别处，所以给多个候选，再由 `dshLogInfo`
  * 挑磁盘上真实存在的那个——猜错时 UI 至少能说「没找到，去这里找」。
  */
-export function dshLogDirs({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+export function dshLogDirs({ platform = process.platform, env = process.env, home = homedir() }: any = {}) {
   const out = [];
   if (env.DSH_LOG_DIR) out.push(env.DSH_LOG_DIR);
   const app = ['@deepseek-ai', 'dsh-desktop'];
@@ -141,7 +141,7 @@ export function dshLogDirs({ platform = process.platform, env = process.env, hom
 }
 
 /** 目录里最近的几个 `.log` 文件（DSH 只在崩溃时写，所以常常是空目录） */
-export function listLogFiles(dir, { limit = 5 } = {}) {
+export function listLogFiles(dir, { limit = 5 }: any = {}) {
   if (!dir) return [];
   try {
     if (!statSync(dir).isDirectory()) return [];
@@ -205,7 +205,7 @@ export function frameworkLogInfo(fwDir) {
  *
  * @returns {{ ok: boolean, text: string, truncated: boolean, size: number }}
  */
-export function readTail(file, { maxBytes = 32 * 1024, maxLines = 120 } = {}) {
+export function readTail(file, { maxBytes = 32 * 1024, maxLines = 120 }: any = {}) {
   try {
     const st = statSync(file);
     if (!st.isFile()) return { ok: false, text: '', truncated: false, size: 0 };
@@ -290,7 +290,7 @@ export function bundleName(date = new Date()) {
  * 顺序是刻意的——**最要紧的在最上面**：群友点开文件先看到版本和最近 error，
  * 不用滚到几千行日志里找。
  */
-export function bundleText({ diagnostics = '', entries = [], now = new Date(), note = '', configNote = '' } = {}) {
+export function bundleText({ diagnostics = '', entries = [], now = new Date(), note = '', configNote = '' }: any = {}) {
   const list = Array.isArray(entries) ? entries : [];
   const errs = pickRecent(list, 'error', 5);
   const warnCount = list.filter((e) => e && e.level === 'warn').length;

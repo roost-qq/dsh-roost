@@ -52,7 +52,7 @@ function dataDir() {
  * @param {string} o.roostDir 框架安装目录（`cfg.setup.roostDir`）
  * @returns {{file:string, botId:string, base:string}} 找不到时 file/botId 是空串
  */
-export function resolveLedger({ roostDir = '' } = {}) {
+export function resolveLedger({ roostDir = '' }: any = {}) {
   const base = String(roostDir || '').trim() || join(dataDir(), 'roost');
   const bots = join(base, 'data', 'bots');
   try {
@@ -75,7 +75,7 @@ export function resolveLedger({ roostDir = '' } = {}) {
  * @param {string} o.roostDir 框架安装目录（`cfg.setup.roostDir`）
  * @returns {string} 账本路径，找不到返回空串
  */
-export function resolveLedgerFile({ roostDir = '' } = {}) {
+export function resolveLedgerFile({ roostDir = '' }: any = {}) {
   return resolveLedger({ roostDir }).file;
 }
 
@@ -527,7 +527,7 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
      * `who` 一律「（未知）」——既占字数，又让它把自己的话或者别人插件的
      * 回复安到群友头上。
      */
-    recent({ chatId, limit = 20, beforeSeq = 0 } = {}) {
+    recent({ chatId, limit = 20, beforeSeq = 0 }: any = {}) {
       const { rows, withRefs, out, withMsgId } = readContext({ chatId, limit, beforeSeq });
       return rows.map((r) => ({
         seq: Number(r.seq),
@@ -578,7 +578,7 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
      * 正序返回（老的在前），和 `recent()` 一致。**不做去重**：合并批、重投
      * 的重复行由调用方按 `eventId` 排掉，这里只管把账本原样交出去。
      */
-    gap({ chatId, limit = 30 } = {}) {
+    gap({ chatId, limit = 30 }: any = {}) {
       const { rows, withRefs, out } = readContext({ chatId, limit, withBot: true });
       return rows.map((r) => {
         const sender = String(r.user_name ?? '').trim();
@@ -617,7 +617,7 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
      * （`user_id` 为空的是机器人自己发的）。**这不是全群名单**，
      * 调用方必须把「只有说过话的人」讲清楚，别让主人以为群里就这么几个人。
      */
-    members({ chatId, limit = 200 } = {}) {
+    members({ chatId, limit = 200 }: any = {}) {
       const d = open();
       if (!d || !chatId) return [];
       const lim = Math.min(Math.max(Number(limit) || 200, 1), 500);
@@ -653,7 +653,7 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
      * 群名不从这里出——`sessions.json` 里有（`QQ · roost交流群`），
      * 由调用方补，账本只负责「有哪些 chatId、各多少条、最后什么时候」。
      */
-    chats({ limit = 10, onlyChatId = '' } = {}) {
+    chats({ limit = 10, onlyChatId = '' }: any = {}) {
       const d = open();
       if (!d) return [];
       const lim = Math.min(Math.max(Number(limit) || 10, 1), 30);

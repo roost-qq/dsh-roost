@@ -21,7 +21,7 @@ const str = (v, max = 300) => String(v ?? '').trim().slice(0, max);
  */
 export function collectPurposeMaterials({
   journalRows = [], ownerChatId = '', limit = 36, now = Date.now(),
-} = {}) {
+}: any = {}) {
   const owner = str(ownerChatId, 120);
   const t = Number(now) || Date.now();
   const out = [];
@@ -71,7 +71,7 @@ export function collectPurposeMaterials({
  * @param {{rows?:object[], limit?:number, now?:number}} o
  * @returns {object[]} materials
  */
-export function collectBiliMaterials({ rows = [], limit = 12, now = Date.now() } = {}) {
+export function collectBiliMaterials({ rows = [], limit = 12, now = Date.now() }: any = {}) {
   const t = Number(now) || Date.now();
   const out = [];
   const seen = new Set();

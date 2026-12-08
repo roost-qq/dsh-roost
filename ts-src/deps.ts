@@ -67,7 +67,7 @@ export function createDepsCheck({ detect, fetchImpl = globalThis.fetch, now = Da
   let cache = null;
 
   return {
-    async check({ force = false } = {}) {
+    async check({ force = false }: any = {}) {
       if (!force && cache && now() - cache.at < TTL_MS) return cache.value;
 
       const s = await Promise.resolve()

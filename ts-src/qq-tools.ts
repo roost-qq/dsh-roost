@@ -94,7 +94,7 @@ const INLINE_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/;
  * @param {{ cfg?: object, kind?: string }} o
  * @returns {boolean}
  */
-export function shouldRegisterQqTools({ cfg, kind } = {}) {
+export function shouldRegisterQqTools({ cfg, kind }: any = {}) {
   if (cfg?.qqTools?.enabled === false) return false;
   return String(kind || '') !== 'system';
 }
@@ -150,7 +150,7 @@ export const AT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
  * @param {string} [o.senderName] 当前说话人的昵称（降级成纯文字 @ 时用）
  * @returns {{prefix:string, note:string}} `note` 非空时带回给模型解释为什么没 @
  */
-export function buildAtPrefix({ at, kind, markdown = true, parts = 0, senderId = '', senderName = '' } = {}) {
+export function buildAtPrefix({ at, kind, markdown = true, parts = 0, senderId = '', senderName = '' }: any = {}) {
   const want = String(at ?? '').trim();
   if (!want) return { prefix: '', note: '' };
 
@@ -228,7 +228,7 @@ function buildSendFileDef({ caller, fileOf }) {
       /** 必须是内容块数组——返回字符串会让 DSH 在结果投影处炸掉 */
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ file_path } = {}) {
+    async execute({ file_path }: any = {}) {
       const c = caller();
       if (!c.hasPayload) {
         return {
@@ -284,7 +284,7 @@ function buildWhoDef({ caller, infoOf }) {
       /** 必须是内容块数组——返回字符串会让 DSH 在结果投影处炸掉 */
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ openid } = {}) {
+    async execute({ openid }: any = {}) {
       const c = caller();
       const id = String(openid ?? '').trim() || String(c.openid || c.senderId || '');
       if (!id) {
@@ -371,7 +371,7 @@ function buildSearchDef({ caller, searchOf }) {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ q, person, kind, days, chatId, around, before, after, limit } = {}) {
+    async execute({ q, person, kind, days, chatId, around, before, after, limit }: any = {}) {
       const c = caller();
       const sc = searchScopeOf(c);
 
@@ -526,7 +526,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       /** 必须是内容块数组——字符串会让 DSH 的 content.some 炸掉（0.9.x 的真实事故） */
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ text, at } = {}) {
+    async execute({ text, at }: any = {}) {
       /**
        * 出站清洗：模型偶尔会把宿主注入的内容（消息头、场景块、输出协议）
        * 顺着正文续写进来，或者把「（思考：…）」「最终回答：」写在里面。
@@ -647,7 +647,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ index, why } = {}) {
+    async execute({ index, why }: any = {}) {
       if (typeof retractOf !== 'function') return { ok: false, message: '撤回没接线' };
       const c = caller();
       try {
@@ -678,7 +678,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ point, resume } = {}) {
+    async execute({ point, resume }: any = {}) {
       const c = caller();
       /**
        * 三条拒绝跟标记那条路**共用同一个函数**（`acceptClose`）。
@@ -727,7 +727,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ at, note, repeat, weekdays, intervalMin, until } = {}) {
+    async execute({ at, note, repeat, weekdays, intervalMin, until }: any = {}) {
       if (!reminderOf) return { ok: false, message: '小闹钟没接线' };
       const c = caller();
       const gate = reminderOf.gate?.(c) || { ok: false, message: '小闹钟只能在私聊里用' };
@@ -753,7 +753,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ id } = {}) {
+    async execute({ id }: any = {}) {
       if (!reminderOf) return { ok: false, message: '小闹钟没接线' };
       const c = caller();
       const gate = reminderOf.gate?.(c) || { ok: false, message: '小闹钟只能在私聊里用' };
@@ -778,7 +778,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ title, body } = {}) {
+    async execute({ title, body }: any = {}) {
       if (!proposeOf) return { ok: false, message: '提案没接线' };
       return proposeOf(String(title || ''), String(body || ''));
     },
@@ -799,7 +799,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ code } = {}) {
+    async execute({ code }: any = {}) {
       if (!handOf) return { ok: false, message: '跑 Python 没接线' };
       return handOf.python(String(code || ''));
     },
@@ -815,7 +815,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ id, code } = {}) {
+    async execute({ id, code }: any = {}) {
       if (!handOf) return { ok: false, message: '写用户模块没接线' };
       return handOf.module(String(id || ''), String(code || ''));
     },
@@ -842,7 +842,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ text, reason } = {}) {
+    async execute({ text, reason }: any = {}) {
       if (!sayOf) return { ok: false, message: '说话没接线' };
       return sayOf(String(text || ''), String(reason || ''));
     },
@@ -863,7 +863,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ title, text } = {}) {
+    async execute({ title, text }: any = {}) {
       if (!noteOf) return { ok: false, message: '写笔记没接线' };
       return noteOf(String(title || ''), String(text || ''));
     },
@@ -969,7 +969,7 @@ function buildPostThreadDef({ postThreadOf }) {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ title, text } = {}) {
+    async execute({ title, text }: any = {}) {
       const t = String(text ?? '').trim();
       if (!t) return { ok: false, message: '要写点什么再发' };
       try {

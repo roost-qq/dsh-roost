@@ -97,7 +97,7 @@ function mix(hits, rel, weight) {
  * @param {string} query
  * @param {Array<{text?:string,digest?:string,at?:number}>} hits
  */
-export function ruleRerank(query, hits, { now = Date.now(), weight = RERANK_DEFAULTS.weight } = {}) {
+export function ruleRerank(query, hits, { now = Date.now(), weight = RERANK_DEFAULTS.weight }: any = {}) {
   const list = Array.isArray(hits) ? hits : [];
   if (list.length < 2) return list.slice();
   /** 没有检索词就没有相关性信号，别拿新鲜度瞎排（那会变成按时间重排） */
@@ -114,7 +114,7 @@ export function ruleRerank(query, hits, { now = Date.now(), weight = RERANK_DEFA
  * 向量重排。embedder 没配 / 算不出来返回 null，让调用方回落规则。
  * @param {{enabled?:Function, one?:Function, many?:Function}} embedder
  */
-export async function vectorRerank(query, hits, { embedder, weight = RERANK_DEFAULTS.weight } = {}) {
+export async function vectorRerank(query, hits, { embedder, weight = RERANK_DEFAULTS.weight }: any = {}) {
   const list = Array.isArray(hits) ? hits : [];
   if (list.length < 2 || !embedder || typeof embedder.many !== 'function') return null;
   if (typeof embedder.enabled === 'function' && !embedder.enabled()) return null;
@@ -134,7 +134,7 @@ export async function vectorRerank(query, hits, { embedder, weight = RERANK_DEFA
  * 模型没装好 / 算不出来返回 null，让调用方回落向量或规则。
  * @param {{ready?:Function, score?:Function}} localReranker
  */
-export async function localRerank(query, hits, { localReranker, weight = RERANK_DEFAULTS.weight } = {}) {
+export async function localRerank(query, hits, { localReranker, weight = RERANK_DEFAULTS.weight }: any = {}) {
   const list = Array.isArray(hits) ? hits : [];
   if (list.length < 2 || !localReranker || typeof localReranker.score !== 'function') return null;
   if (typeof localReranker.ready === 'function' && !localReranker.ready()) return null;

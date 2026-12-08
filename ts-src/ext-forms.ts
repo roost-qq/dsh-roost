@@ -117,7 +117,7 @@ export function createFormRegistry({
     return [...entries.values()];
   }
 
-  function list({ form = '', enabled = null, tier = '' } = {}) {
+  function list({ form = '', enabled = null, tier = '' }: any = {}) {
     return [...entries.values()].filter((e) => (
       (!form || e.form === form)
       && (enabled === null || e.enabled === enabled)
@@ -128,7 +128,7 @@ export function createFormRegistry({
   function get(id) { return entries.get(String(id ?? '')) ?? null; }
 
   /** 内建程序不可停用 —— 主人明确要求「保留我们原有功能基础上增加功能」。 */
-  function setEnabled(id, enabled, { reason = '' } = {}) {
+  function setEnabled(id, enabled, { reason = '' }: any = {}) {
     const key = String(id ?? '');
     const e = entries.get(key);
     if (!e) return { ok: false, why: `没有这个扩展：${key}` };

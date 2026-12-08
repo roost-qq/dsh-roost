@@ -72,7 +72,7 @@ export function createSetupWizard({ cfgOf, setCfg, pairing, log = () => {} }: an
    * 自检用 `pairing.test()`（打协议 `system.ping`），比只看配置字段可靠：
    * 配置写全了但 Roost 没开监听、token 对不上，这两种都通不过。
    */
-  async function done({ force = false } = {}) {
+  async function done({ force = false }: any = {}) {
     const cur = state();
     if (cur.completed) return { ...state(), message: '向导已经走完了' };
 

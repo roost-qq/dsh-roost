@@ -335,7 +335,7 @@ export const REVIEW_COUNT_MAX = 9999;
  * 信念护栏：`confidence < 0.5`（被反驳到快不信了）时不抬 importance，
  * 和 `growTier` 的同名判断一个口径——否则"越被证伪越抗遗忘"。
  */
-export function reviewTouch(meta, { now: at = 0, step = REVIEW_IMP_STEP } = {}) {
+export function reviewTouch(meta, { now: at = 0, step = REVIEW_IMP_STEP }: any = {}) {
   const m = meta && typeof meta === 'object' ? meta : {};
   const t = Number(at) > 0 ? Number(at) : Date.now();
   const next = { ...m };
@@ -543,7 +543,7 @@ export function applyEvidence(prev, relation, item = null) {
  * 纯函数，不写盘、不依赖模型。`confidence` 是显式判定信号（对标它的 opinion
  * 网络），`trend` 是算出来的观察信号（对标 observation 网络），两者正交并存。
  */
-export function trendOf(evidence, now = Date.now(), { recentDays = TREND_RECENT_DAYS, oldDays = TREND_OLD_DAYS } = {}) {
+export function trendOf(evidence, now = Date.now(), { recentDays = TREND_RECENT_DAYS, oldDays = TREND_OLD_DAYS }: any = {}) {
   const rows = Array.isArray(evidence) ? evidence : [];
   /**
    * **没有证据 ≠ 证据变弱**（2026-11-23 自检修 P0）。
@@ -1885,7 +1885,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      *
      * @returns {{ok:boolean, linked:number, why?:string}}
      */
-    link(chatId, aText, bText, { scope = 'chat' } = {}) {
+    link(chatId, aText, bText, { scope = 'chat' }: any = {}) {
       const m = load();
       const layer = scope === 'global'
         ? { list: m.global, mm: m.meta.global }
@@ -2021,7 +2021,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * @param {{resolve?: (speaker:string)=>(string|'')}} opts
      * @returns {{checked:number, changed:number}}
      */
-    backfillAbout({ resolve = null } = {}) {
+    backfillAbout({ resolve = null }: any = {}) {
       if (typeof resolve !== 'function') return { checked: 0, changed: 0 };
       const m = load();
       let checked = 0;
@@ -2057,7 +2057,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * 只给「用户明确要求彻底忘掉」用——正文删了不可恢复。
      * @returns {number} 删掉几条
      */
-    removePerson({ about = '', names = [] } = {}) {
+    removePerson({ about = '', names = [] }: any = {}) {
       const a = String(about ?? '').trim().toLowerCase();
       const ns = (Array.isArray(names) ? names : [])
         .map((x) => String(x ?? '').trim())
@@ -2227,7 +2227,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * G8：只读取出若干正文的当前热度账，给 planHeat 做自然日去重/封顶判定。
      * 返回 { [text]: {hitDays, lastHitDay, lastHit} }，只含热度过的事实。
      */
-    heatOf(texts = [], { scope = 'global', chatId = '', aliases = [] } = {}) {
+    heatOf(texts = [], { scope = 'global', chatId = '', aliases = [] }: any = {}) {
       const want = Array.isArray(texts) ? texts.filter((x) => typeof x === 'string') : [];
       if (!want.length) return {};
       const m = load();
@@ -2259,7 +2259,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * 只有真实存在的正文才写（防止已删/已取代的fact留下孤立热度）；返回实际写入条数。
      * 与 editFact 不同：这里只碰 hitDays/lastHitDay/lastHit 三个热度字段，不碰 text/tier/pin。
      */
-    bumpHeat(updates = [], { scope = 'global', chatId = '', aliases = [] } = {}) {
+    bumpHeat(updates = [], { scope = 'global', chatId = '', aliases = [] }: any = {}) {
       const list = Array.isArray(updates) ? updates.filter((u) => u && typeof u.text === 'string') : [];
       if (!list.length) return 0;
       const m = load();
@@ -2293,7 +2293,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * 已归档 / 被取代的条目**拒绝复习**：它们不参与注入，复习不会让它回来，
      * 只会制造"我复习过了"的错觉。要复习先恢复（`archivedAt: 0`）。
      */
-    reviewFacts(chatId, ids, { scope = 'global', aliases = [], at = 0 } = {}) {
+    reviewFacts(chatId, ids, { scope = 'global', aliases = [], at = 0 }: any = {}) {
       const want = Array.isArray(ids)
         ? ids.map((x) => String(x ?? '').trim()).filter(Boolean)
         : [];
@@ -2345,7 +2345,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * @param {string} fact 事实原文（或 id）
      * @param {{at?:number, inDays?:number, question?:string}} opts `at` 绝对时间戳，`inDays` 相对天数
      */
-    setFollowUp(chatId, fact, { at = 0, inDays = 0, question = '' } = {}, scope = 'global', aliases = []) {
+    setFollowUp(chatId, fact, { at = 0, inDays = 0, question = '' }: any = {}, scope = 'global', aliases = []) {
       const when = Number(at) > 0
         ? Number(at)
         : (Number(inDays) > 0 ? now() + Number(inDays) * DAY_MS : 0);
@@ -2368,7 +2368,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * **只读、幂等**：面板预览注入不会消耗次数，消耗发生在回复真正发出之后。
      * 历史（`until`）/ 归档 / 已过时效 / 只是猜的，一律不追问。
      */
-    dueFollowUps(chatId, aliases = [], { at = 0, limit = 3 } = {}) {
+    dueFollowUps(chatId, aliases = [], { at = 0, limit = 3 }: any = {}) {
       const m = load();
       const t = Number(at) > 0 ? Number(at) : now();
       const keys = chatId ? [chatId, ...(Array.isArray(aliases) ? aliases : [])] : [];
@@ -2597,7 +2597,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      *   这里不碰人格映射：把逻辑键写进物理库的后果是「隔离开着却读不到」。
      * @returns {{ok:boolean, added:number, skipped:number, dropped:string[]}}
      */
-    inheritInto({ rows = [] } = {}) {
+    inheritInto({ rows = [] }: any = {}) {
       const input = Array.isArray(rows) ? rows : [];
       if (!input.length) return { ok: true, added: 0, skipped: 0, dropped: [] };
       const m = load();

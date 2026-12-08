@@ -185,7 +185,7 @@ export function createForgetPerson({
      * @param {string} query 人物（id / 名字 / qq）
      * @param {{mode?:'unlink'|'archive'|'hard', by?:string, peer?:object}} opts
      */
-    run(query, { mode = 'unlink', by = 'owner', peer = null } = {}) {
+    run(query, { mode = 'unlink', by = 'owner', peer = null }: any = {}) {
       const m = FORGET_MODES.includes(mode) ? mode : 'unlink';
       const info = resolve(query);
       if (!info) return { ok: false, message: '缺人物' };
@@ -341,7 +341,7 @@ export function createForgetPerson({
      * 只放回**这个人的**那批标记（`forget:<id>`），不会把别人的遗忘一起
      * 撤销——`restore()` 无参是全库恢复，这里绝不能用它。
      */
-    restore(query, { peer = null } = {}) {
+    restore(query, { peer = null }: any = {}) {
       const info = resolve(query);
       if (!info) return { ok: false, message: '缺人物' };
       let back = 0;
@@ -364,7 +364,7 @@ export function createForgetPerson({
     },
 
     /** 面板展示：最近归档过谁（只给摘要，不回正文） */
-    archived({ limit = 20 } = {}) {
+    archived({ limit = 20 }: any = {}) {
       const items = loadArchive().items;
       return items
         .slice(-Math.max(1, Number(limit) || 20))

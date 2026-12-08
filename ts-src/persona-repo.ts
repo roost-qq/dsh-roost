@@ -235,7 +235,7 @@ export function createPersonaRepo({
     return u;
   }
 
-  async function getText(url, { maxBytes = MAX_BYTES } = {}) {
+  async function getText(url, { maxBytes = MAX_BYTES }: any = {}) {
     const u = assertSafeUrl(url).href;
     if (inflight.has(u)) return inflight.get(u);
     const job = (async () => {
@@ -324,7 +324,7 @@ export function createPersonaRepo({
    * 第 3 层不是"能装"，而是"至少能看到我装过什么、有哪些人格存在"。
    * 网络抖的时候面板空着一片，比显示一份旧清单更让人困惑。
    */
-  async function loadIndex({ force = false } = {}) {
+  async function loadIndex({ force = false }: any = {}) {
     if (!force && indexCache && Date.now() - indexAt < INDEX_TTL) return indexCache;
 
     /**
@@ -686,7 +686,7 @@ export function createPersonaRepo({
     version: () => OWN_VERSION,
 
     /** 面板列表：仓库有哪些人格 + 本地各自什么状态 */
-    async list({ force = false } = {}) {
+    async list({ force = false }: any = {}) {
       const index = await loadIndex({ force });
       const g = this.gate(index);
       // 门槛不过就**不算**状态：老版本解析不了新格式，列出来点「装」只会装进半个人格

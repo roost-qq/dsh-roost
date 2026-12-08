@@ -162,7 +162,7 @@ export function createDeliveryTrack({ file, channelOf, now = () => Date.now(), l
    * @param {{requestId:string, scene?:string, target?:string, chatId?:string, text?:string}} p
    * @returns {boolean} 有没有真的登记（缺 id 就不登）
    */
-  function note({ requestId, scene = 'c2c', target = '', chatId = '', text = '', personaId = '' } = {}) {
+  function note({ requestId, scene = 'c2c', target = '', chatId = '', text = '', personaId = '' }: any = {}) {
     const id = String(requestId ?? '').trim();
     if (!id) return false;
     const m = load();
@@ -233,7 +233,7 @@ export function createDeliveryTrack({ file, channelOf, now = () => Date.now(), l
    * @param {{limit?:number}} [o]
    * @returns {Promise<{checked:number, settled:Array<object>, still:number, skipped:boolean}>}
    */
-  async function resolve({ limit = 10 } = {}) {
+  async function resolve({ limit = 10 }: any = {}) {
     const m = load();
     const waiting = m.items.filter((x) => !SETTLED.has(x.state));
     if (!waiting.length) return { checked: 0, settled: [], still: 0, skipped: false };
@@ -303,7 +303,7 @@ export function createDeliveryTrack({ file, channelOf, now = () => Date.now(), l
    * 3 天 TTL 只保证「过一阵子会没」，不等于「用户点了彻底删除就没了」。
    * 这里存着 `text` / `full`（各 60 / 1000 字），是实打实的消息原文。
    */
-  function clearChat(chatId, aliases = [], { keepPending = false } = {}) {
+  function clearChat(chatId, aliases = [], { keepPending = false }: any = {}) {
     const keys = new Set(
       [chatId, ...(Array.isArray(aliases) ? aliases : [])].map((k) => String(k ?? '')).filter(Boolean),
     );

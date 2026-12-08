@@ -43,7 +43,7 @@ export function collectModelInput(full: any = {}, entities = [], watermark = 0) 
  * 严格 prompt：只让它精简/重组**给定**内容，不许新增事实。
  * 输出必须是 markdown，且明确禁止回写记忆/发消息（工具在调用侧已被裁掉）。
  */
-export function buildRefreshPrompt({ markdown = '', baseline = '', delta = false, name = '她' } = {}) {
+export function buildRefreshPrompt({ markdown = '', baseline = '', delta = false, name = '她' }: any = {}) {
   const head = [
     `你是「${name}」的心智模型整理器。下面的内容已经过核实，不要质疑真伪。`,
   ];

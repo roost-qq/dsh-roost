@@ -235,7 +235,7 @@ export function cleanBotText(text) {
  * @param {Array} rows `journal.listChat(chatId, 0, aliases)` 的结果（已过滤失效行）
  * @returns {{ids:string[], level:'L1'|'L2'|null}}
  */
-export function pickRevocationTargets(rows, { quoted = '', text = '', before = Date.now() } = {}) {
+export function pickRevocationTargets(rows, { quoted = '', text = '', before = Date.now() }: any = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const at = Number(before) || Date.now();
   const q = String(quoted ?? '').trim().slice(0, 500);
@@ -332,7 +332,7 @@ export function createJournalBridge({ journal, memoryOff, log }) {
    *   C1 防复读要能看到它，但凌晨巩固只取 `kind==='chat'`，不该把主动话
    *   当对话素材提炼成事实/摘要。
    */
-  function add(payload, chat, text, role, { kind = 'chat' } = {}) {
+  function add(payload, chat, text, role, { kind = 'chat' }: any = {}) {
     /** E6：把发送者也交给 memoryOff——按人关时他的话不记 */
     if (memoryOff(chat?.chatId, String(payload?.sender?.id ?? ''))) return;
     try {

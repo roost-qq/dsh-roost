@@ -19,7 +19,7 @@ export const DEFAULT_WORKSPACE_TITLE = 'Roost·QQ';
  */
 export function workspaceTitleFor({
   configuredName = '', currentTitle = '', dirName = '',
-} = {}) {
+}: any = {}) {
   /** 用户在面板里显式填过名字：它最大，且一直生效 */
   const want = String(configuredName ?? '').trim();
   if (want) return want;

@@ -21,7 +21,7 @@ const OWNER_GAIN = 1.5;
  *
  * @returns {{valence:number, reason:string}|null} null = 这句不值得动心情
  */
-export function observe(text, { owner = false } = {}) {
+export function observe(text, { owner = false }: any = {}) {
   const s = String(text ?? '').trim();
   if (!s || s.length > 120) return null;
   const gain = owner ? OWNER_GAIN : 1;

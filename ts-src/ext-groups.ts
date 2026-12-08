@@ -110,7 +110,7 @@ export function createExtGroups({ dir = dataDir(), log = () => {} }: any = {}) {
    * 安装一个扩展：写影子组，并在 `capabilities.json` 已存在时**只追加**。
    * 不传 capStore 就只写影子文件（阶段 1 的纯逻辑用法）。
    */
-  function add(id, { label = '', capStore = null, adminTools = ['ext_memory_note'] } = {}) {
+  function add(id, { label = '', capStore = null, adminTools = ['ext_memory_note'] }: any = {}) {
     if (!/^[a-z][a-z0-9-]{1,31}$/.test(id)) throw new Error(`扩展 id 不合法：${id}`);
     return withLock(() => {
       const s = read();
@@ -124,7 +124,7 @@ export function createExtGroups({ dir = dataDir(), log = () => {} }: any = {}) {
   }
 
   /** 卸载：按 `ext_<id>` 精确移除，不误删用户手写的同名项。 */
-  function remove(id, { capStore = null } = {}) {
+  function remove(id, { capStore = null }: any = {}) {
     return withLock(() => {
       const s = read();
       /** 只认 `add()` 真正写进去过的字面工具名，不按前缀扫用户的配置。 */

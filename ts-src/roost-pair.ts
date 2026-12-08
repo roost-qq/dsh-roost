@@ -167,7 +167,7 @@ export function createPairing({ setup, cfgOf, setCfg, log = () => {}, ensureWs =
    * 「一键直连」本来就是用户在本机主动点的操作，而且框架那边还有
    * `allowManage` 总闸与 scope 白名单两层，放开这一档不等于放开任意写。
    */
-  async function enable({ rotate = false, scopes = ['read', 'message', 'manage'], allowManage = true } = {}) {
+  async function enable({ rotate = false, scopes = ['read', 'message', 'manage'], allowManage = true }: any = {}) {
     const d = await setup.detect();
     if (!d?.installed) throw Object.assign(new Error('还没装 Roost，先去第 1 步'), { step: 'no-roost' });
     if (!d?.running) throw Object.assign(new Error('Roost 没在跑，先去第 2 步启动'), { step: 'no-run' });

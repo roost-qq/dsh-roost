@@ -61,7 +61,7 @@ function sourceOf(r, chatId) {
  * @param {{bucket?:string, chatId?:string, max?:number}} [opts]
  * @returns {string} 一行正文；空内容返回 ''，调用方直接 filter(Boolean)
  */
-export function memoryLine(row, { bucket = 'member', chatId = '', max = 60 } = {}) {
+export function memoryLine(row, { bucket = 'member', chatId = '', max = 60 }: any = {}) {
   const r = row && typeof row === 'object' ? row : {};
   const body = clip(oneLine(r.digest || r.text || ''), max);
   if (!body) return '';

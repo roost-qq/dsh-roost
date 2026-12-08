@@ -202,7 +202,7 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
        */
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ query, scope, dryRun } = {}) {
+    async execute({ query, scope, dryRun }: any = {}) {
       const q = String(query || '').trim();
       if (!q) return { ok: false, message: '要查什么？给个关键词' };
       if (cfgOf?.()?.memory?.enabled === false) return { ok: false, message: '记忆功能关着' };
@@ -282,7 +282,7 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
       /** 同 memory_search：必须是内容块数组，字符串会让 DSH 的 content.some 炸掉 */
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ text, level } = {}) {
+    async execute({ text, level }: any = {}) {
       /**
        * **执行时再验一次档位。**
        *
@@ -370,7 +370,7 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
       /** 同 memory_search：必须是内容块数组，字符串会让 DSH 的 content.some 炸掉 */
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ what = 'recent', chatId, limit, cursor = '', source = 'ledger' } = {}) {
+    async execute({ what = 'recent', chatId, limit, cursor = '', source = 'ledger' }: any = {}) {
       const conf = cfgOf?.() || {};
       if (conf.chat?.tools === false) return { ok: false, message: '翻记录这个功能关着' };
 
