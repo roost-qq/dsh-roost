@@ -14134,7 +14134,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 /** 显示名是锦上添花：panel 读不到就退回原始 extId，不能拖垮主统计 */
                 const labels: any = {};
                 try {
-                  for (const e of extPanel.usageRows() as any) {
+                  /** `usageRows()` 返回的是 {rows, …} 对象，不是数组——直接 for…of 会抛 TypeError 被下面吞掉 */
+                  for (const e of extPanel.usageRows().rows) {
                     if (e?.id && e?.name) labels[e.id] = e.name;
                     if (e?.id) labels[`ext:${e.id}`] = e.name;
                   }
