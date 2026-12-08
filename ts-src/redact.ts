@@ -84,7 +84,7 @@ export function clearSecrets() {
 
 function currentSecrets() {
   const out = new Set(known);
-  for (const fn of providers) {
+  for (const fn of providers as Set<any>) {
     try {
       for (const v of fn() || []) {
         if (typeof v === 'string' && v.length >= 6) out.add(v);
@@ -100,10 +100,10 @@ function currentSecrets() {
  */
 export function redactText(text) {
   let s = String(text ?? '');
-  for (const v of currentSecrets()) {
+  for (const v of currentSecrets() as Set<any>) {
     if (v && s.includes(v)) s = s.split(v).join('***');
   }
-  for (const [re, rep] of PATTERNS) s = s.replace(re, rep);
+  for (const [re, rep] of PATTERNS as any[]) s = s.replace(re, rep);
   return s;
 }
 

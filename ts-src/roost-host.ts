@@ -74,7 +74,7 @@ export async function protocolAlive({ url = '', fetchImpl = fetch, timeoutMs = 3
  */
 async function defaultLoadWs() {
   try {
-    const m = await import('ws');
+    const m = await import('ws' as any);
     return m?.WebSocket ?? m?.default ?? null;
   } catch {
     return null;

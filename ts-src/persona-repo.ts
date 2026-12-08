@@ -751,7 +751,7 @@ export function createPersonaRepo({
       const todo = rows.filter((r) => r.state === 'missing' || r.state === 'update');
       const packTexts = new Map();
       if (todo.length >= 5 && Array.isArray(index.packs) && index.packs.length) {
-        const need = new Set(todo.map((r) => byId.get(r.id)?.pack).filter((n) => Number.isInteger(n)));
+        const need = new Set(todo.map((r) => (byId.get(r.id) as any)?.pack).filter((n) => Number.isInteger(n)));
         for (const n of need) {
           try {
             const m = await fetchPack(index, n);
@@ -773,7 +773,7 @@ export function createPersonaRepo({
            * 老用户第一次点一键更新时全靠这一步，否则下一轮仓库一更新，
            * 这些文件就会被判成 `modified` 而永远更新不了。
            */
-          if (!synced[r.id]) synced[r.id] = { sha256: byId.get(r.id)?.sha256 ?? '', syncedAt: Date.now() };
+          if (!synced[r.id]) synced[r.id] = { sha256: (byId.get(r.id) as any)?.sha256 ?? '', syncedAt: Date.now() };
           continue;
         }
         if (r.state === 'modified') {

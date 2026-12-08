@@ -93,7 +93,7 @@ export function createLlmVision({
 
     let content = [{ type: 'text', text: prompt || '这些是视频截图，只写画面上能看到的东西。' }];
     for (const img of images) {
-      content.push({ type: 'image', data: img.data, mediaType: img.mediaType, name: 'video-frame' });
+      content.push({ type: 'image', data: img.data, mediaType: img.mediaType, name: 'video-frame' } as any);
     }
     try {
       content = await att.admitPromptContent(content);

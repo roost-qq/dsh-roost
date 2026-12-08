@@ -219,7 +219,7 @@ export function createTurnQueue({
 
     dispose() {
       disposed = true;
-      for (const t of timers) clearTimeout(t);
+      for (const t of timers) clearTimeout(t as any);
       timers.clear();
       for (const lane of lanes.values()) {
         for (const it of lane.pending) settle(it, { ok: false, reason: 'disposed' });

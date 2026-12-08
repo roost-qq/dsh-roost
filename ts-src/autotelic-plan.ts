@@ -205,7 +205,7 @@ export function parseIntents(raw, { observations = [], maxCandidates = 4 }: any 
     if (!TAG_SET.has(tag)) { dead(`tag「${tag}」不在封闭词表内`); continue }
     if (!reason) { dead('reason 必填，缺出处'); continue }
     if (evidence.length < 2) { dead(`出处不足：evidence 只有 ${evidence.length} 条，须 ≥2`); continue }
-    const times = evidence.map((id) => byId.get(id)?.at).filter((t) => Number.isFinite(t))
+    const times = evidence.map((id) => (byId.get(id) as any)?.at).filter((t) => Number.isFinite(t))
     if (times.length < evidence.length) { dead('出处里有观察窗口之外的 id（无出处候选直接作废）'); continue }
     if (new Set(times).size < 2) { dead('出处的时间全部相同，不算「不同时间的两次注意」'); continue }
     candidates.push({
@@ -277,7 +277,7 @@ export function buildGatePrompt({ candidates = [], constraintRulesText = '', obs
     '下面几条是这个系统此刻冒出来的念头。逐条用最下方的判据裁决，像她自己那样问：这像不像我会想做的事？',
     '（只给候选与其出处证据，不提供提出念头时的推理过程，防止你顺着别人的思路走。）', '',
     ...candidates.map((c, i) => {
-      const ev = c.evidence.map((id) => `${id}=${String(byId.get(id)?.text || '（窗口外，未知）').slice(0, 60)}`).join('；')
+      const ev = c.evidence.map((id) => `${id}=${String((byId.get(id) as any)?.text || '（窗口外，未知）').slice(0, 60)}`).join('；')
       return `${i + 1}. 「${c.title}」（tag：${c.tag}）\n   出处证据：${ev}`
     }), '',
     '判据清单（写死，不许自造指标）：', GATE_CRITERIA, '',

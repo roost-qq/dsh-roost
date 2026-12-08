@@ -69,7 +69,7 @@ export function createFormRegistry({
 
   function emit(kind, entry) {
     for (const fn of [...listeners]) {
-      try { fn(kind, entry); } catch (e) { log?.(`扩展生命周期回调失败：${e?.message ?? e}`); }
+      try { (fn as any)(kind, entry); } catch (e) { log?.(`扩展生命周期回调失败：${e?.message ?? e}`); }
     }
   }
 

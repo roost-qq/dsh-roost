@@ -142,7 +142,7 @@ function portablePath(p, env) {
  */
 export function updateCommand({
   profileDir, version = '', platform = process.platform, exists = existsSync,
-  linked = false, env = process.env, resourcesPath = process.resourcesPath,
+  linked = false, env = process.env, resourcesPath = (process as any).resourcesPath,
   registry = '',
 }: any = {}) {
   const P = platform === 'win32' ? wpath : ppath;

@@ -51,7 +51,7 @@ export function createTimers({ log }: any = {}) {
      * 一个句柄，那时要一起摘掉，否则 `size()` 永远少一。
      */
     for (const e of live) {
-      if (e.handle === handle) live.delete(e);
+      if ((e as any).handle === handle) live.delete(e);
     }
   }
 

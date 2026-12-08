@@ -92,7 +92,7 @@ const DATA_ALLOW_EXT = new Set([
 const str = (v, max = MAX_TEXT) => String(v ?? '').slice(0, max);
 const sceneOf = (body) => (body?.scene === 'group' ? 'group' : 'c2c');
 /** 目标优先 `target`，退回 `chatId`（两个名字都收，减少扩展写错的概率）。 */
-const targetOf = (body, query) => String(body?.target ?? body?.chatId ?? query?.target ?? query?.chatId ?? '').trim();
+const targetOf = (body, query?: any) => String(body?.target ?? body?.chatId ?? query?.target ?? query?.chatId ?? '').trim();
 
 /** 卡片的字段校验见 `tuwen.js`，这里只负责把它用在 `/v1/send` 上。 */
 
@@ -482,7 +482,7 @@ export function createExtApiHooks({
       const out = {
         ok: true,
         chatId,
-        global: scope === 'chat' ? [] : (ranked.global ?? []).slice(0, MAX_ROWS).map((t) => str(t, 300)),
+        global: (scope as any) === 'chat' ? [] : (ranked.global ?? []).slice(0, MAX_ROWS).map((t) => str(t, 300)),
         chat: scope === 'global' ? [] : (ranked.chat ?? []).slice(0, MAX_ROWS).map((t) => str(t, 300)),
       };
       return { status: 200, body: out };

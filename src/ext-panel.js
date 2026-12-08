@@ -308,7 +308,7 @@ export function createExtPanel({ dir = dataDir(), registry, clientStore, capStor
         }
         // 「失效」指清单的 sha256 已置空，这一步在上面同步完成；来源文件写失败
         // 只影响标注持久化，不能反过来声称校验和还有效。
-        const invalidated = isMarket;
+        let invalidated = isMarket;
         if (isMarket) {
             try {
                 const src = readJson(sourcePath(id));

@@ -2337,7 +2337,7 @@ export function invalidatedSecrets(next, stored) {
       if (a === undefined) continue;
       const b = valueAt(old, guard);
       if (b === undefined) continue;          // 老配置没写过 → 没得比
-      if (normTarget(a, kind) !== normTarget(b, kind)) {
+      if (normTarget(a as any, kind as any) !== normTarget(b as any, kind as any)) {
         out.push(row.secret.join('.'));
         break;
       }

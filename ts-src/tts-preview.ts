@@ -65,7 +65,7 @@ export async function runPreview({ text = '', draft = null, synth, convert = nul
    * 旧框架没这个方法、格式需要 ffmpeg 重采样、或没装 silk-wasm 时，
    * 一律降级成「未校验」而不是让试听失败——听得见比验得过重要。
    */
-  let silk = { ok: false, reason: 'unchecked', message: '框架没接入 SILK 校验' };
+  let silk: any = { ok: false, reason: 'unchecked', message: '框架没接入 SILK 校验' };
   if (typeof convert === 'function') {
     try {
       const r = await convert({ dataBase64: audio.toString('base64') });

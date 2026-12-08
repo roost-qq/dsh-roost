@@ -149,7 +149,7 @@ export function createUiActionQueue({
           set.delete(done);
           if (!set.size) waiters.delete(key);
         }
-        resolve();
+        (resolve as any)();
       };
       /**
        * **不要 unref**：这个定时器就是「把请求挂住」本身。unref 之后事件循环

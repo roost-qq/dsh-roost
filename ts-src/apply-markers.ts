@@ -31,7 +31,7 @@ export function createMarkerApplier({ memory, journal, self, closing, mood, alia
    *   与「member 绝不给 memory_note」同一条边界；不传时按 owner（向后兼容）。
    */
   return function applyMemoryMarkers(text, chatId, said = '', kind = 'group', src = null, caller = 'owner') {
-    const bucket = typeof caller === 'string' ? caller : (caller?.bucket ?? 'owner');
+    const bucket = typeof caller === 'string' ? caller : ((caller as any)?.bucket ?? 'owner');
     const canWriteFacts = bucket === 'owner';
     /**
      * 拒绝也要留信号：旧版只把 `<<remember:>>` 从正文摘掉、返回里什么都没有，

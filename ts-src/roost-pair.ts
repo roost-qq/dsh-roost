@@ -299,7 +299,7 @@ export function createPairing({ setup, cfgOf, setCfg, log = () => {}, ensureWs =
       /** 面板连不上也要把本地开关关掉，否则会出现「本地以为在直连、对面早关了」 */
       warning = `Roost 那边没关成：${e?.message ?? e}`;
     }
-    save({ enabled: false });
+    save({ enabled: false } as any);
     return { ok: true, warning, restartNeeded: true };
   }
 

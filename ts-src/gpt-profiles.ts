@@ -197,7 +197,7 @@ export function applyProfileOp(cfg, body: any = {}, deps: any = {}) {
   if (op === 'apply') {
     const found = items.find((p) => p.id === id);
     if (!found) return { ok: false, status: 404, message: '找不到这套方案，先保存它' };
-    const patch = profilePatch(found.values);
+    const patch: any = profilePatch(found.values);
     patch.tts.gptSovits.activeProfileId = found.id;
     patch.tts.gptSovits.profiles = items;
     return { ok: true, message: `已应用「${found.name}」`, patch };

@@ -2033,7 +2033,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
   }
 
   /** 搜到就记一次访问——access_count 是排序的一部分 */
-  function touchIds(ids, at) {
+  function touchIds(ids, at?: any) {
     const s = get();
     /** 传了 at 就用它（面板/备份重放要按历史时刻记），否则用当前时钟 */
     const t = Number(at) || now();

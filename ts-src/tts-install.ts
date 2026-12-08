@@ -145,7 +145,7 @@ function dirSize(dir) {
 
 export function createTtsInstaller({
   dataDir = () => '',
-  fetchImpl = (...args) => fetch(...args),
+  fetchImpl = (...args: any[]) => (fetch as any)(...args),
   log = () => {},
   onDone = () => {},
   /**

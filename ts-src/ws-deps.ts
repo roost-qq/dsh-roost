@@ -201,7 +201,7 @@ export function createWsDeps({ log = () => {} }: any = {}) {
    */
   async function loadGlobal() {
     try {
-      const m = await import('ws');
+      const m = await import('ws' as any);
       const WS = m?.WebSocket ?? m?.default ?? null;
       return WS ? { WebSocket: WS } : null;
     } catch (e) {

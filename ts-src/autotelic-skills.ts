@@ -75,7 +75,7 @@ function serialize(doc) {
 }
 
 /** 组一篇新技能文档（四要素：内容/来历/熟练度/亲缘 的人可读描述）。 */
-function composeDoc({ meta, content, origin, kin }) {
+function composeDoc({ meta, content, origin, kin }: any) {
   const body = [
     `# ${meta.title || meta.id}`,
     '',
@@ -297,7 +297,7 @@ export function createSkillStore(root, opts: any = {}) {
   }
 
   // 入队后重新读取记忆。前一项已晋升并吸收的片段直接跳过。
-  async function tryMaybePromote(id, options) {
+  async function tryMaybePromote(id, options?: any) {
     return (await queuePromotion(() => checkPromotion(id, options))) || []
   }
 

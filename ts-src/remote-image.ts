@@ -68,7 +68,7 @@ for (const [base, prefix] of [
   ['224.0.0.0', 4], // 组播
   ['240.0.0.0', 4], // 保留 + 广播
 ]) {
-  V4_BLOCKED.addSubnet(base, prefix, 'ipv4');
+  V4_BLOCKED.addSubnet(base as any, prefix as any, 'ipv4');
 }
 
 const V6_BLOCKED = new BlockList();
@@ -86,7 +86,7 @@ for (const [base, prefix] of [
   ['2002::', 16], // 6to4：前 32 位后面嵌的是 IPv4
   ['64:ff9b::', 96], // NAT64：末 32 位是 IPv4
 ]) {
-  V6_BLOCKED.addSubnet(base, prefix, 'ipv6');
+  V6_BLOCKED.addSubnet(base as any, prefix as any, 'ipv6');
 }
 
 /**
@@ -275,7 +275,7 @@ function requestOnce(u, { address, family, maxBytes, timeoutMs, log }) {
       },
     );
 
-    req.on('error', (e) => done({ ok: false, message: `连不上：${e?.code || e?.message || e}` }));
+    req.on('error', (e) => done({ ok: false, message: `连不上：${(e as any)?.code || e?.message || e}` }));
     /** 空闲超时；再加一个整链路的硬超时，防「一直滴几字节」 */
     req.setTimeout(timeoutMs, () => {
       req.destroy();

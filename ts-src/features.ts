@@ -862,7 +862,7 @@ export const FEATURE_GROUPS = [
  * 对应功能上线时删掉那一行 `staged: true` 就自动出现，不用再动骨架。
  */
 export function visibleFeatures() {
-  return FEATURES.filter((f) => !f.staged);
+  return FEATURES.filter((f) => !(f as any).staged);
 }
 
 /** 分组里去掉不可见的 id，空组不下发（前端本来也会跳过，这里少传一点） */

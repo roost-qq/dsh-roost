@@ -36,7 +36,7 @@ function run(exe, args) {
     p.on('error', (e) => { clearTimeout(timer); reject(e); });
     p.on('close', (code) => {
       clearTimeout(timer);
-      if (code === 0) resolve();
+      if (code === 0) (resolve as any)();
       else reject(new Error(err.trim().slice(-200) || `ffmpeg 退出码 ${code}`));
     });
   });

@@ -356,7 +356,7 @@ export function buildWeightUrls(port, name, models = [], opts: any = {}) {
  * 权重加载实测要 110 秒，所以调用方**必须自己做去重**（见 tts.js 的
  * `gptWeightState`），不能每次合成都调一遍。
  */
-export async function applyWeights({ baseUrl = '', model = '', models = [], gptWeights = '', sovitsWeights = '', fetchImpl = (...args) => fetch(...args) }: any = {}) {
+export async function applyWeights({ baseUrl = '', model = '', models = [], gptWeights = '', sovitsWeights = '', fetchImpl = (...args: any[]) => (fetch as any)(...args) }: any = {}) {
   if (!String(baseUrl || '').trim()) throw new Error('先配置 GPT-SoVITS 服务地址');
   const built = buildWeightUrls(0, model, models, { gptWeights, sovitsWeights, baseUrl });
   for (const url of built.urls) {
@@ -426,7 +426,7 @@ export function shouldAutoStartGpt(cfg: any = {}) {
 /** 语义缓存适配器的脚本路径（随 dsh-roost 分发，ISC，见文件头） */
 export const SEMANTIC_ADAPTER = new URL('../scripts/gpt-semantic-adapter.py', import.meta.url);
 
-export function createGptSovits({ log = () => {}, onReady = () => {}, fetchImpl = (...args) => fetch(...args) }: any = {}) {
+export function createGptSovits({ log = () => {}, onReady = () => {}, fetchImpl = (...args: any[]) => (fetch as any)(...args) }: any = {}) {
   let child = null;
   let timer = null;
   /**

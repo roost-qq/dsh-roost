@@ -43,7 +43,7 @@ function dirSize(dir) {
 
 export function createModelInstaller({
   dataDir = () => '',
-  fetchImpl = (...args) => fetch(...args),
+  fetchImpl = (...args: any[]) => (fetch as any)(...args),
   log = () => {},
   /** HuggingFace 源覆盖：传数组换顺序（如用户自己有镜像），默认 hf-mirror → 官方 */
   registries = () => HF_REGISTRIES,
@@ -56,7 +56,7 @@ export function createModelInstaller({
   files = EMBED_FILES,
   label = '本地 embedding 模型（e5-small）',
 }: any = {}) {
-  let state = {
+  let state: any = {
     running: false, phase: PHASE.IDLE,
     received: 0, total: 0, message: '', error: '',
     startedAt: 0, finishedAt: 0,

@@ -137,6 +137,8 @@ function upstreamReason(json, secret) {
 }
 
 export class TtsError extends Error {
+  declare code: any;
+  declare status: any;
   constructor(code, message, status = 502) {
     super(message);
     this.name = 'TtsError';
@@ -420,7 +422,7 @@ export function encodeWav(samples, sampleRate) {
  */
 export function createTts({
   cfgOf = () => ({}),
-  fetchImpl = (...args) => fetch(...args),
+  fetchImpl = (...args: any[]) => (fetch as any)(...args),
   loadSherpa,
   /** 测试注入：返回 { EdgeTTS }。生产不传，走 tts-edge/node_modules */
   loadEdge,

@@ -128,7 +128,7 @@ function dirSize(dir) {
 
 export function createOnnxInstaller({
   dataDir = () => '',
-  fetchImpl = (...args) => fetch(...args),
+  fetchImpl = (...args: any[]) => (fetch as any)(...args),
   log = () => {},
   /**
    * npm 源覆盖值（配置里的 `update.registry`），传函数以便中途改配置生效。
@@ -141,7 +141,7 @@ export function createOnnxInstaller({
    */
   probe = null,
 }: any = {}) {
-  let state = {
+  let state: any = {
     running: false, phase: PHASE.IDLE,
     received: 0, total: 0, message: '', error: '',
     startedAt: 0, finishedAt: 0,

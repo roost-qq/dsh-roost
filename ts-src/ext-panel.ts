@@ -313,7 +313,7 @@ export function createExtPanel({
 
     // 「失效」指清单的 sha256 已置空，这一步在上面同步完成；来源文件写失败
     // 只影响标注持久化，不能反过来声称校验和还有效。
-    const invalidated = isMarket;
+    let invalidated = isMarket;
     if (isMarket) {
       try {
         const src = readJson(sourcePath(id));
@@ -729,7 +729,7 @@ export function createExtPanel({
       let allow = [];
       if (store && pool.length) {
         try {
-          const r = resolvePolicy({ pool, bucket: b, chatId, store, forceDeny: rules.forceDeny });
+          const r = resolvePolicy({ pool, bucket: b, chatId, store, forceDeny: rules.forceDeny } as any);
           if (r?.ok && Array.isArray(r.allow)) { allow = [...r.allow]; allowCount = allow.length; }
         } catch { /* 策略算不出来就留 null，不假装知道 */ }
       }
@@ -741,7 +741,7 @@ export function createExtPanel({
     let fallbackAllow = null;
     if (store && pool.length) {
       try {
-        const r = resolvePolicy({ pool, bucket: fallbackBucket, chatId, store, forceDeny: rules.forceDeny });
+        const r = resolvePolicy({ pool, bucket: fallbackBucket, chatId, store, forceDeny: rules.forceDeny } as any);
         if (r?.ok && Array.isArray(r.allow)) fallbackAllow = r.allow.length;
       } catch { /* 算不出就留 null */ }
     }

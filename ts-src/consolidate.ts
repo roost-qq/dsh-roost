@@ -631,7 +631,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     const rows = journal.byDay(day);
     const chatIds = [...new Set(rows.map((r) => String(r.chatId || '')).filter(Boolean))].slice(0, maxLayers);
     const layers = [{ key: 'global', chatId: '', scope: 'global' }];
-    for (const cid of chatIds) layers.push({ key: cid, chatId: cid, scope: 'chat' });
+    for (const cid of chatIds as any[]) layers.push({ key: cid, chatId: cid, scope: 'chat' });
     const packs = [];
     for (const L of layers) {
       let full = null;
@@ -869,7 +869,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
           let plan = null;
 
           /** 没有可复核的行、也没有可作废的，就别花这次调用（老行为，别退化） */
-          if (generate && (items.length || (revocation || []).length)) {
+          if (generate && ((items as any).length || ((revocation as any) || []).length)) {
             try {
               modelCalls += 1;
               const prompt = buildPrompt({

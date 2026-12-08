@@ -58,7 +58,7 @@ export function computeNextFire({ now, cfg, lastRunAt = 0, countToday = 0, reply
   const maxMs = Math.max(minMs, cfg.maxIntervalMinutes * MINUTE);
   let at;
   if (cfg.maxPerDay > 0 && countToday >= cfg.maxPerDay) {
-    at = nextDayStartAfter(now, qcfg);
+    at = nextDayStartAfter(now, qcfg as any);
   } else if (lastRunAt > 0) {
     at = lastRunAt + Math.round(minMs + random() * (maxMs - minMs));
     /** 停机很久：别攒一堆补发，只补一枪 */
@@ -68,7 +68,7 @@ export function computeNextFire({ now, cfg, lastRunAt = 0, countToday = 0, reply
   }
   const shift = bestReplyHourShift(at, replyHours);
   if (shift > 0) at += shift;
-  if (inQuietHours(at, qcfg)) at = quietEndAfter(at, qcfg) + Math.round(random() * 20 * MINUTE);
+  if (inQuietHours(at, qcfg as any)) at = quietEndAfter(at, qcfg as any) + Math.round(random() * 20 * MINUTE);
   return at;
 }
 
@@ -144,8 +144,8 @@ export function createSchedule({
     load(t);
     const cfg = scheduleConfig(settings());
     if (!cfg.enabled) return { ran: false, why: 'disabled' };
-    if (inQuietHours(t, quietOf(cfg))) {
-      if (!state.nextFireAt) { state.nextFireAt = quietEndAfter(t, quietOf(cfg)); save(); }
+    if (inQuietHours(t, quietOf(cfg) as any)) {
+      if (!state.nextFireAt) { state.nextFireAt = quietEndAfter(t, quietOf(cfg) as any); save(); }
       return { ran: false, why: 'quiet' };
     }
     if (state.nextFireAt && t < state.nextFireAt) return { ran: false, why: 'waiting', nextFireAt: state.nextFireAt };
@@ -194,7 +194,7 @@ export function createSchedule({
       maxPerDay: cfg.maxPerDay,
       awakeFrom: cfg.awakeFrom,
       awakeTo: cfg.awakeTo,
-      quietNow: inQuietHours(t, quietOf(cfg)),
+      quietNow: inQuietHours(t, quietOf(cfg) as any),
       replyHours: state.replyHours,
     };
   }

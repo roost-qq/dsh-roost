@@ -48,7 +48,7 @@ export function planHeat(input: any = {}, opts: any = {}) {
   const updates = [];
   for (const raw of new Set(injected.filter((x) => typeof x === 'string' && x))) {
     if (recentlyShown.has(raw)) continue;
-    const prev = heat[raw] && typeof heat[raw] === 'object' ? heat[raw] : {};
+    const prev = (heat as any)[raw as any] && typeof (heat as any)[raw as any] === 'object' ? (heat as any)[raw as any] : {};
     /** 第 2 层：同一自然日只算一次 */
     if (prev.lastHitDay === today) continue;
     const hitDays = Math.min(HIT_DAY_CAP, (Math.max(0, Number(prev.hitDays) || 0)) + 1);

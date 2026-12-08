@@ -318,7 +318,7 @@ export function createOutboundPolicy(opts: any = {}) {
     }
   }
 
-  function isReady(policy, state) {
+  function isReady(policy, state?: any) {
     const s = state ?? stateOf(policy)
     if (s !== POLICY_READY_STATE) return false
     try {
@@ -964,7 +964,7 @@ export function createOutboundPolicy(opts: any = {}) {
    * 返回被作废的条数。
    * （内部每次 admit/submit/status 前都会自动比对一次，见 ensureOwnerFresh）
    */
-  function syncOwnerQQ(ownerQQIn) {
+  function syncOwnerQQ(ownerQQIn?: any) {
     try {
       const ownerQQ = ownerQQIn === undefined ? readOwnerQQ(resolveConfig(getConfig)) : String(ownerQQIn ?? '')
       let changed = 0

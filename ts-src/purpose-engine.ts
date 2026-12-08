@@ -997,7 +997,7 @@ export function deriveDrives({
   halfLifeHours = 8,
   connectFloor = 0,
 }: any = {}) {
-  const next = normalizeDrives(drives);
+  const next: any = normalizeDrives(drives);
   const hours = drivesAt > 0 ? Math.min(72, Math.max(0, (now - drivesAt) / HOUR)) : 0;
   const decay = Math.pow(0.5, hours / Math.max(1, Number(halfLifeHours) || 8));
   for (const need of PURPOSE_NEEDS) {

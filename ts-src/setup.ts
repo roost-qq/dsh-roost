@@ -481,7 +481,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
       });
       if (r.ok) {
         const j = await r.json();
-        const v = String(j?.version || '');
+        const v = String((j as any)?.version || '');
         if (/^\d+\.\d+\.\d+$/.test(v)) return { version: v, from: 'npm' };
       }
     } catch {
@@ -947,7 +947,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
      * 不把原因带出去，用户（和排查的人）只能靠猜。2026-11 手机端那次反馈就是
      * 卡在这里：面板在浏览器里开着，接入页却一直说没起来。
      */
-    const note = (why, extra) => {
+    const note = (why, extra?: any) => {
       probeTrail.push({ port, why, ...extra });
       return null;
     };

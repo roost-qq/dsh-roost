@@ -386,7 +386,7 @@ export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, 
   //    这是「`*` 与 newTools 不可共存」那个矛盾的解法：不靠 `*` 表达排除，靠展开时收窄。
   if (S.newTools === 'nobody' && rawAllow.includes('*')) {
     const seen = S.seen?.tools || {};
-    allow = new Set([...allow].filter((n) => Object.hasOwn(seen, n)));
+    allow = new Set([...allow].filter((n) => Object.hasOwn(seen, n as PropertyKey)));
     warnings.push('newTools=nobody：未见过的新工具不会自动给这一档');
   }
 
@@ -496,7 +496,7 @@ export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, 
 
   // ⑧ 「本轮新给出去的工具」：池里有、但上次没见过、且这轮给了
   const seenAt = S.seen?.tools || {};
-  const isNew = finalAllow.filter((n) => !Object.hasOwn(seenAt, n));
+  const isNew = finalAllow.filter((n) => !Object.hasOwn(seenAt, n as PropertyKey));
 
   return { ok: true, allow: finalAllow.sort(), deny, pinned: pinnedKeep.sort(), removed, warnings, isNew, forced: forced.sort(), inheritedFrom: acc.from };
 }

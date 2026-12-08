@@ -228,7 +228,7 @@ export function createMemeStore({ dir = dataDir(), log = () => {} }: any = {}) {
     for (const entry of cleaned) {
       const key = normalizeMemeKey(entry.title);
       if (byKey.has(key)) {
-        all[byKey.get(key)] = entry;
+        all[byKey.get(key) as any] = entry;
         replaced += 1;
       } else {
         byKey.set(key, all.length);

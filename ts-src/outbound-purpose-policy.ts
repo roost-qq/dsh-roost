@@ -570,7 +570,7 @@ export function createPurposePolicy({ getConfig, engine, state, now, dataDir, lo
    * 统一的拒绝出口：顺手把原因记进 lastReason，面板据此显示「为什么现在不发」
    * （设计稿 §8.1：面板要能看到原因，而不是只有 ready/not-ready）。
    */
-  function deny(reason, detail, nextAt) {
+  function deny(reason, detail?: any, nextAt?: any) {
     lastReason = reason || null
     lastDetail = detail || null
     return { ok: false, reason, detail, nextAt, name }

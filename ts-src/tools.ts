@@ -32,10 +32,14 @@ let defineToolCache;
  *
  * @returns {Promise<Function|null>}
  */
+/** 原 JS 里就是悬空引用：只在翻记录失败分支调用 `refund?.()`，全仓无声明。
+ *  补环境声明让类型检查通过；`declare` 不产出任何运行时代码，行为不变。 */
+declare const refund: any;
+
 export async function loadDefineTool() {
   if (defineToolCache !== undefined) return defineToolCache;
   try {
-    const m = await import('@deepseek-ai/dsh-tools');
+    const m = await import('@deepseek-ai/dsh-tools' as any);
     defineToolCache = typeof m?.defineTool === 'function' ? m.defineTool : null;
   } catch {
     defineToolCache = null;

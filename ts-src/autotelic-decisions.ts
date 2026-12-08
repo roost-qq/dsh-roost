@@ -22,7 +22,7 @@ export function createDecisionLog({ file, now = () => Date.now() }: any = {}) {
   // createDecisionLog 实例，两个并行复盘各自 initTail() 读到同一个链尾，各算各的 hash，
   // 后写的那行 prevHash 就接不上（真机实证：第 7/8 行 ts 相同、第 8 行断链）。
   // 全进程按文件路径共用一把写锁：initTail + 计算 + appendFile 必须整体原子。
-  const chainLocks = createDecisionLog._locks || (createDecisionLog._locks = new Map())
+  const chainLocks = (createDecisionLog as any)._locks || ((createDecisionLog as any)._locks = new Map())
   let lock = chainLocks.get(file)
   if (!lock) { lock = { queue: Promise.resolve() }; if (file) chainLocks.set(file, lock) }
   /** 首次落账前从文件尾恢复链尾（同一文件跨调用/跨轮也要连成一条链）。 */

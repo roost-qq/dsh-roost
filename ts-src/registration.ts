@@ -140,6 +140,6 @@ export function createRegistrationRegistry({ impls = [], pick = () => 'qr', log 
     get: resolve,
     active: () => resolve(pick()),
     /** 面板用：列出所有注册方式，前端不必知道有哪几个 */
-    list: () => [...map.values()].map((i) => ({ name: i.name, label: i.label })),
+    list: () => [...(map.values() as any)].map((i: any) => ({ name: i.name, label: i.label })),
   };
 }

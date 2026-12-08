@@ -1494,7 +1494,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
         .sort((a, b) => b.s - a.s || b.i - a.i);
       const drop = new Set(ranked.slice(q).map((r) => r.x));
       if (dropped) for (const x of drop) dropped.push(x);
-      for (const x of drop) delete metaMap[x];
+      for (const x of drop) delete (metaMap as any)[x as any];
       kept = kept.filter((x) => !drop.has(x));
     }
     if (kept.length <= total) return kept;
