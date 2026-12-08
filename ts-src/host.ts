@@ -1,4 +1,3 @@
-// @ts-nocheck —— 20,521 行编排层，101 个类型错误留待独立任务清理
 // TODO(ts-host-src-cleanup): 见 handoff/003-host-src/report.md §遗留
 // dsh-roost · 宿主半边（DSH 插件入口）
 //
@@ -238,7 +237,7 @@ export const CHANNEL_QQ_FALLBACK = new Map([
   ...['getGuildApiPermission', 'postGuildApiPermissionDemand'].map((k) => [k, '频道·API权限']),
   /* 音频 */
   ...['audioControl', 'putMic', 'deleteMic'].map((k) => [k, '频道·音频']),
-]);
+] as [string, string][]);
 
 /**
  * 机器人自身设置：用**机器人身份**（AppID/Secret → access_token）能改的东西。
@@ -882,7 +881,7 @@ export function apply(ctx) {
     }
   }
 
-  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [] }) {
+  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [] }: { mode?: any; bucket?: any; chatId?: any; personaTools?: any; denyExtra?: any[]; [key: string]: any }): any {
     const t = agent?.ctx?.tools;
     if (!t || typeof t.restrict !== 'function') {
       return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
@@ -926,7 +925,7 @@ export function apply(ctx) {
      * 「启用能力策略」。那也得真的发不出去——否则页面上关着、实际能用，
      * 是最坏的一种不一致。
      */
-    const forced = forcedDenyTools(cfg, capStore.get());
+    const forced = (forcedDenyTools as (cfg: any, store: any, pool?: any) => string[])(cfg, capStore.get());
     const extra = planDenyTools(t, [...denyExtra, ...forced]);
     /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
     const deny = protectOutputTools(
@@ -1212,7 +1211,7 @@ export function apply(ctx) {
        * 合成就按指纹跳过重试——用户会一直听到别人的声音且不会自愈。
        * 留空指纹，下一句合成会按配置里的角色重新切。
        */
-      tts.markGptWeightsReady(
+      (tts.markGptWeightsReady as (ready?: any) => void)(
         weightReadyConfig({ weightsApplied, cfg: cfg.tts?.gptSovits || {}, baseUrl }) || {},
       );
       log.info(`GPT-SoVITS 就绪，配置已自动填好：127.0.0.1:${port}（${info.weightVersion || info.apiVersion}）${adapter ? ' + 语义缓存' : ''}`);
@@ -1594,7 +1593,7 @@ export function apply(ctx) {
         const r = quota.charge({ feature, key: callKey, ...who });
         if (r.ok) return undefined;
         /** 具体工具超了，把刚才预扣的总量退回去——那次调用不会真的发生 */
-        total.undo?.();
+        (total as any).undo?.();
         try { extRejections?.record({ layer: 'guard', tool: name, bucket: who.bucket, rule: `工具额度：${r.message}` }); } catch { /* 旁路 */ }
 
         /**
@@ -1647,7 +1646,7 @@ export function apply(ctx) {
    *
    * 人格文件里的 `name` 已废弃，只在配置为空时兜底显示。
    */
-  function globalName(persona) {
+  function globalName(persona?) {
     return personaName(cfg.persona?.name, persona);
   }
 
@@ -2051,7 +2050,7 @@ export function apply(ctx) {
     if (paused() || isOn(cfg.speakUp?.enabled) || cfg.speakUp?.nudge === false) return;
     const owner = ownerId();
     if (!owner) return;
-    const st = speakUp.state?.() || {};
+    const st: any = speakUp.state?.() || {};
     const now = Date.now();
     /**
      * 数据源必须是**独立记录的真私聊投递**（nudgeStore.lastBot），不能用
@@ -2198,7 +2197,7 @@ export function apply(ctx) {
       if (masterOff()) return { ok: false, message: '插件总开关没开启' };
       const bin = await pythonBin();
       if (!bin) return { ok: false, message: '本机没探测到 Python；面板「自驱引擎」页可手填解释器路径' };
-      const r = runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 });
+      const r = runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 }) as any;
       return {
         ok: r.ok,
         message: `${r.ok ? '跑完了' : '没跑成'}（${r.ms}ms）${r.error ? '：' + r.error : ''}${r.stdout ? '\n输出：' + String(r.stdout).slice(0, 3000) : ''}`,
@@ -2512,7 +2511,7 @@ export function apply(ctx) {
        * 只有「官方额度」这种一次性资源不该被试运行消耗。
        */
       if (r?.dryRun) {
-        log('试运行：互动召回没真发，不占窗口额度');
+        (log as any)('试运行：互动召回没真发，不占窗口额度');
         return {
           ok: true, dryRun: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
           message: `试运行：本来会发（${plan.label}），没真发、没占额度`,
@@ -3482,7 +3481,7 @@ export function apply(ctx) {
     let remote = [];
     let timer = null;
     try {
-      const ppl = await Promise.race([
+      const ppl: any = await Promise.race([
         account.people(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('框架没响应')), 1500); // timer-ok: 单次调用的超时竞速，随调用结束
@@ -5064,7 +5063,7 @@ export function apply(ctx) {
        */
       if (cfg.memory?.dream?.enabled === true) {
         try {
-          const dm = await dream.run({ day });
+          const dm: any = await dream.run({ day });
           if (dm.ok) {
             log.info(`做梦 ${day} 完成：${dm.reflection} 条反思、${dm.tomorrow} 条明天想做的事（${dm.mode}）`);
           } else {
@@ -5178,7 +5177,7 @@ export function apply(ctx) {
     if (s?.enabled !== true) return;
     if (!scheduleDue({ lastAt: lastFullBackupAt(), hour: s.hour })) return;
     log.info('到点了，开始定时备份');
-    const r = await runBackup({ push: true }).catch((e) => ({ ok: false, message: e?.message ?? String(e) }));
+    const r: any = await runBackup({ push: true }).catch((e) => ({ ok: false, message: e?.message ?? String(e) }));
     if (r.ok) {
       log.info(`定时备份完成：${r.name}${r.remote ? (r.remote.ok ? '，云备份已推' : `，但云备份没推成（${r.remote.reason}: ${r.remote.message}）`) : ''}`);
     } else {
@@ -5795,7 +5794,7 @@ export function apply(ctx) {
        * 那是唯一能绕过「每群每轮一张」的车道（见 `chargeStickerSend`）。
        * 扣不过就**不发这张**——把 `#3` 原样发进群里比少一张图糟得多。
        */
-      const q = chargeStickerSend(seq);
+      const q: any = chargeStickerSend(seq);
       if (!q.ok) {
         log.warn(`#${seq} 这次不发了：${q.message}`);
         return '';
@@ -6180,7 +6179,7 @@ export function apply(ctx) {
         quotedImageUrls: payload.quotedImageUrls ?? [],
       });
       /** 多条批次里每条已经自带 `名字(openid)：`，上层不要再套统一标签 */
-      payload.batch = { count: batch.count, multi: batch.multi, refs: batch.refs };
+      (payload as any).batch = { count: batch.count, multi: batch.multi, refs: batch.refs };
       /**
        * **合并批的出处必须补全**（2026-11-25 修）。
        *
@@ -6423,7 +6422,7 @@ export function apply(ctx) {
     const name = String(data?.name ?? '').trim().toLowerCase();
     const msg = data?.msg && typeof data.msg === 'object' ? data.msg : null;
 
-    const done = async (ok, reply, error) => {
+    const done = async (ok, reply, error?) => {
       try {
         await roost.rpc('ext.command.reply', {
           requestId,
@@ -7248,7 +7247,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            * 统一用剥掉 annotate 后缀的正文做记账 key——同一条 fact 的 status 变了
            * （普通→听说）时仍能配上 recent，不会绕过防霸榜窗口。
            */
-          const keys = batch.texts.map((t) => t.replace(/（听说的）$/, ''));
+          const keys = batch.texts.map((t: any) => t.replace(/（听说的）$/, ''));
           /** heat 从 memory meta 现读（重启后 heatState 空也不重复涨） */
           const heat = memory.heatOf(batch.texts, { scope: batch.scope, chatId: batch.chatId, aliases: batch.aliases });
           const plan = planHeat({ injected: keys, heat, recent: prev.recent }, { now: Date.now() });
@@ -9260,7 +9259,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            * 放在占位之前：不通过就别占名额，否则这一轮的名额被一次拒绝白白吃掉。
            * `undo` 留给下面的 catch —— 扣完才 postReply，那一步还可能失败。
            */
-          const q = quota.charge({
+          const q: any = quota.charge({
             feature: 'file',
             per: c.senderId ? 'person' : 'chat',
             id: c.senderId || c.chatId || c.sid,
@@ -9479,7 +9478,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         /** 没指定问题就是在「描述画面」：顺手把能直接写进图库的字段解析出来 */
         if (!q) {
           const patch = parseDescribe(r.text);
-          if (patch) out.suggest = patch;
+          if (patch) (out as any).suggest = patch;
         }
         return out;
       };
@@ -10815,7 +10814,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        */
       compact.noteTurn(chat.chatId);
       try {
-        const cp = await compact.maybe(chat.chatId, chat);
+        const cp: any = await compact.maybe(chat.chatId, chat);
         // 顺带记账：cp.usage 是整份读数，usage.record 自己算增量；
         // 3.1：带模型名，分模型计价用（价目表按子串匹配）
         try {
@@ -11116,7 +11115,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * 都会被当成主人批准。判据统一收到 `isOwnerSender()`（见 `permissions.js`）。
      */
     const replyChat = chatOf(payload, { sessionMode: cfg.guild?.sessionMode });
-    const reply = proactiveQueue.handleOwnerReply({
+    const reply: any = proactiveQueue.handleOwnerReply({
       text: typeof rawText === 'string' ? rawText : '',
       isOwner: isOwnerSender({
         senderId: String(payload?.sender?.id ?? ''),
@@ -11300,7 +11299,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       const atHour = new Date(now).getHours() === hour;
       if (!atHour && !(batch > 0 && pending >= batch)) return;
       log.info(`自驱每日一页：${atHour ? '到点' : `攒够 ${pending} 条`}`);
-      autotelic.review().then((r) => {
+      (autotelic.review() as any).then((r) => {
         /** 每日一页刊物（P3）：机械口径的今天干了什么 + 强制「今天没敢说的」段 */
         try {
           if (r?.ok && r?.day) {
@@ -11405,7 +11404,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const { dir, opts } = startOptsFromConfig(cfg);
         try {
           log.info('gptSovits.autoStart 已开，正在拉起 GPT-SoVITS…');
-          const r = gptLauncher.start(dir, opts);
+          const r: any = gptLauncher.start(dir, opts);
           if (r?.ok === false) log.warn(`自动启动 GPT-SoVITS 未完成：${r.message || r.reason || '未知原因'}`);
         } catch (e) {
           log.warn(`自动启动 GPT-SoVITS 失败（不影响插件）：${e?.message ?? e}`);
@@ -11612,7 +11611,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       });
       const rs = createReadStream(abs);
       rs.on('error', (e) => {
-        log.warn(`发图失败：${abs}（${e?.code || e?.message || '读取中断'}）`);
+        log.warn(`发图失败：${abs}（${(e as any)?.code || e?.message || '读取中断'}）`);
         try { res.destroy?.(); } catch {}
       });
       rs.pipe(res);
@@ -11645,11 +11644,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           bytes += chunk.length;
           if (bytes > UPLOAD_MAX) throw new Error('文件超过 1GB：请改用 node scripts/backup.mjs import 传');
           /** 背压：写不动就等 drain，别把整份备份堆进内存 */
-          if (!ws.write(chunk)) await new Promise((r) => ws.once('drain', r));
+          if (!ws.write(chunk)) await new Promise<void>((r) => ws.once('drain', r));
         }
       } finally {
         /** 出错时也要把它关掉：`end()` 之后再等 `close`，不然句柄悬着 */
-        await new Promise((resolve) => {
+        await new Promise<void>((resolve) => {
           ws.once('close', resolve);
           try { ws.end(); } catch { resolve(); }
         });
@@ -13227,7 +13226,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
              * 白名单等于悄悄降权。迁移只做一次，之后 `permissions` 只读。
              */
             case 'capabilities.init': {
-              const seed = { defaults: {} };
+              const seed: any = { defaults: {} };
               /**
                * 迁移只做一次，之后 `permissions` 只读。
                *
@@ -13329,7 +13328,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 .filter((b) => BUCKETS.includes(String(b)))
                 .map((b) => ({
                   bucket: String(b),
-                  ...resolvePolicy({ pool, bucket: String(b), chatId, store }),
+                  ...(resolvePolicy as (o: any) => any)({ pool, bucket: String(b), chatId, store }),
                 }));
               /**
                * 危险标记由服务端判：`danger` 名单和通配语义都在 `capabilities.js` 里，
@@ -13386,7 +13385,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               const cur = currentPool();
               const pool = cur.pool;
               /** 只下发已上线的开关：staged 项功能还没写，出现在面板上就是「点了没反应」 */
-              const shown = visibleFeatures();
+              const shown: any = visibleFeatures();
               const blocked: any = {};
               for (const f of shown) blocked[f.id] = cannotEnable(cfg, store, f.id);
               return send(res, 200, {
@@ -13444,7 +13443,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
              */
             case 'features.patch': {
               const id = String(arg?.id || '');
-              const def = featureDef(id);
+              const def: any = featureDef(id);
               if (!def) return send(res, 400, { ok: false, message: `没有这个开关：${id || '(空)'}` });
               /** 功能还没上线的开关，连手调 API 也不许写：避免盘上出现无效配置 */
               if (def.staged) return send(res, 409, { ok: false, message: `「${def.label}」还没上线，先别改` });
@@ -14135,7 +14134,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 /** 显示名是锦上添花：panel 读不到就退回原始 extId，不能拖垮主统计 */
                 const labels: any = {};
                 try {
-                  for (const e of extPanel.usageRows()) {
+                  for (const e of extPanel.usageRows() as any) {
                     if (e?.id && e?.name) labels[e.id] = e.name;
                     if (e?.id) labels[`ext:${e.id}`] = e.name;
                   }
@@ -16720,7 +16719,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             const r = await roost.rpc('qq.methods', {});
             channelQqIndex = r?.risks && typeof r.risks === 'object' ? r.risks : {};
           }
-          const entries = Object.entries(channelQqIndex);
+          const entries: [string, any][] = Object.entries(channelQqIndex);
           /**
            * 框架带 group 就按 group 筛；不带（旧框架 / 运行副本没同步）就用
            * 本地兜底名单，并回 `fallback:true` 让面板说明白。
@@ -16762,7 +16761,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
         const meta = channelQqIndex[method];
         /** 与 `/channel/methods` 同口径：有 group 按 group，没有就按兜底名单 */
-        const hasGroup = Object.values(channelQqIndex).some((v) => String(v?.group || '').trim());
+        const hasGroup = Object.values(channelQqIndex).some((v: any) => String(v?.group || '').trim());
         const isChannel = hasGroup
           ? Boolean(meta && String(meta.group || '').startsWith('频道'))
           : Boolean(meta && CHANNEL_QQ_FALLBACK.has(method));
@@ -16810,7 +16809,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             const r = await roost.rpc('qq.methods', {});
             channelQqIndex = r?.risks && typeof r.risks === 'object' ? r.risks : {};
           }
-          for (const [name, row] of Object.entries(methods)) {
+          for (const [name, row] of Object.entries(methods) as [string, any][]) {
             const live = channelQqIndex[name];
             if (!live) continue;
             row.risk = String(live.risk || row.risk);
@@ -16941,7 +16940,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const se = normalizeSelfExpression(cfg.selfExpression);
         /** 新的在前：面板是「最近改了什么」，不是时间线考古 */
         const history = selfHistory.read().slice().reverse();
-        let platform = { ok: false, message: '框架没连上' };
+        let platform: any = { ok: false, message: '框架没连上' };
         try {
           const hello = await roost.rpc('system.hello', {});
           const appid = String(hello?.bot?.appId || '');
@@ -17000,7 +16999,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         else if (kind === 'name') payload = { name: value };
         else {
           /** 面板手动改头像只收地址：本机路径那种事应该由她自己用工具做 */
-          const v = validateAvatarSource({ url: value });
+          const v: any = validateAvatarSource({ url: value });
           if (!v.ok) return send(res, 200, { ok: false, message: v.message });
           payload = { src: v.src, via: v.kind };
         }
@@ -17089,7 +17088,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           const raw = JSON.parse(readFileSync(join(dataDir(), 'sessions.json'), 'utf8'));
           chats = raw?.chats && typeof raw.chats === 'object' ? raw.chats : {};
         } catch { chats = {}; }
-        const items = Object.entries(chats)
+        const items = (Object.entries(chats) as [string, any][])
           .map(([key, e]) => ({
             key,
             chatId: unscopeKey(key),
@@ -17384,7 +17383,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 所以这里直接把唯一实现接上，不留空壳。
        */
       route('/setup/qr/start', async (req, res) => {
-        const impl = registrations.active();
+        const impl: any = registrations.active();
         if (!impl) return send(res, 500, { ok: false, message: '没有可用的注册方式' });
         const r = await impl.start();
         return send(res, r.ok ? 200 : 502, r);
@@ -17392,7 +17391,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
 
       route('/setup/qr/poll', async (req, res) => {
         const body = await readBody(req);
-        const impl = registrations.active();
+        const impl: any = registrations.active();
         if (!impl) return send(res, 500, { ok: false, message: '没有可用的注册方式' });
         const r = await impl.poll(String(body.taskId ?? '').trim());
         return send(res, r.status === 'error' ? 502 : 200, r);
@@ -17856,7 +17855,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         try {
           const cur = currentPool();
           if (Array.isArray(cur?.pool) && cur.pool.length) {
-            const policy = resolvePolicy({ pool: cur.pool, bucket, chatId, store: capStore.get() });
+            const policy = (resolvePolicy as (o: any) => any)({ pool: cur.pool, bucket, chatId, store: capStore.get() });
             /** 算不出来（策略模块报错）就不传工具层，别拿半份数据骗人 */
             if (policy.ok) tools = { pool: cur.pool, denied: policy.deny };
           }
@@ -18452,7 +18451,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        */
       route('/autotelic/decisions', async (req, res) => {
         const file = join(dataDir(), 'decisions.jsonl');
-        let chain = { ok: true, total: 0, brokenAt: null, breaks: [] };
+        let chain: any = { ok: true, total: 0, brokenAt: null, breaks: [] };
         try { chain = await verifyDecisionLog(file); } catch (e) { chain = { ok: false, reason: String(e?.message || e) }; }
         let tail = [];
         try {
@@ -18528,7 +18527,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const rows = autotelic.recent(500).rows.filter((r) =>
           String(r?.id || '') === id || String(r?.taskId || '') === id || String(r?.seq || '') === id);
         if (!rows.length) return send(res, 404, { ok: false, message: '账本里没有这条任务（可能已被修剪）' });
-        const chain = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
         const decisions = Array.isArray(chain?.rows) ? chain.rows.filter((r) => String(r?.taskId || r?.id || '') === id) : [];
         return send(res, 200, { ok: true, rows, decisions, chainOk: chain?.ok !== false });
       }),
@@ -18540,8 +18539,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       route('/autotelic/day', (req, res) => {
         const date = String(new URL(req.url || '/', 'http://x').searchParams.get('date') || '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(res, 400, { ok: false, message: '日期格式要 YYYY-MM-DD' });
-        const journal = typeof journalAdd?.byDay === 'function' ? journalAdd.byDay(date) : null;
-        const chain = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        const journal = typeof (journalAdd as any)?.byDay === 'function' ? (journalAdd as any).byDay(date) : null;
+        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
         const rows = autotelic.recent(500).rows.filter((r) => {
           const t = Number(r?.at || r?.ts) || 0;
           return t > 0 && new Date(t).toISOString().slice(0, 10) === date;
@@ -18908,7 +18907,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             sovitsWeights,
           });
           cfg = patchConfig({ tts: { gptSovits: { model, gptWeights, sovitsWeights } } });
-          tts.markGptWeightsReady({ ...g, model, gptWeights, sovitsWeights });
+          (tts.markGptWeightsReady as (ready?: any) => void)({ ...g, model, gptWeights, sovitsWeights });
           return send(res, 200, { ok: true, ...applied });
         } catch (e) {
           return send(res, 502, { ok: false, message: String(e?.message || e) });
@@ -19878,7 +19877,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
 
         let health = null;
         if (scan) {
-          const prefsNow = personas?.prefs?.read?.() ?? {};
+          const prefsNow: any = personas?.prefs?.read?.() ?? {};
           const usage = prefsNow.usage ?? {};
           const now = Date.now();
           const NINETY = 90 * 24 * 3600 * 1000;
