@@ -6020,7 +6020,7 @@ window.__ModuleLoader__.load({
         const r = await quick('mind.snapshot', { id: 'default' })
         setMindSnap(r?.ok === false ? null : (r?.snapshot || null))
       }
-      const doMindRefresh = async (opts = {}) => {
+      const doMindRefresh = async (opts: any = {}) => {
         setMindBusy(true)
         try {
           const r = await quick('mind.refresh', { id: 'default', mode: opts.mode || 'full', dry: Boolean(opts.dry) })
@@ -8113,7 +8113,7 @@ window.__ModuleLoader__.load({
      * 2D 是同一批 (x,y,z) 的正交投影：忽略透视、忽略近大远小，只留 z 做
      * 前后绘制顺序——所以两版的星的相对位置是对得上的，切模式不会"跳一下"。
      */
-    function projectStars(stars, view = {}, { W = 640, H = 420, mode = '3d', radius = STAR_R } = {}) {
+    function projectStars(stars, view: any = {}, { W = 640, H = 420, mode = '3d', radius = STAR_R } = {}) {
       const yaw = Number(view.yaw) || 0
       const pitch = Number(view.pitch) || 0
       const zoom = Number(view.zoom) > 0 ? Number(view.zoom) : 1
@@ -19107,7 +19107,7 @@ window.__ModuleLoader__.load({
           }, `${label} ↗`)
         : null)
 
-      const btn = (key, label, onClick, opts = {}) => h('button', {
+      const btn = (key, label, onClick, opts: any = {}) => h('button', {
         key, type: 'button',
         className: 'roost-btn' + (opts.primary ? ' roost-btn-primary' : ''),
         disabled: Boolean(opts.busy),
@@ -19758,7 +19758,7 @@ window.__ModuleLoader__.load({
       ]
       const GPT_LANG_ALIAS = { 中文: 'zh', 汉语: 'zh', 普通话: 'zh', 日文: 'ja', 日语: 'ja', 英文: 'en', 英语: 'en', 自动: 'auto', 粤语: 'yue', 韩语: 'ko' }
       const gptLang = (x) => GPT_LANG_ALIAS[String(x ?? '').trim()] || String(x ?? 'zh')
-      const langSelect = (label, path, opts = {}) =>
+      const langSelect = (label, path, opts: any = {}) =>
         h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4, flex: opts.flex || '1 1 200px' } },
           h('span', { className: 'roost-note', style: { margin: 0 } }, label),
           h(Dropdown, {
@@ -20346,7 +20346,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const field = (label, path, opts = {}) =>
+      const field = (label, path, opts: any = {}) =>
         h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4, flex: opts.flex || '1 1 240px' } },
           h('span', { className: 'roost-note', style: { margin: 0 } }, label),
           h('input', {
@@ -20362,7 +20362,7 @@ window.__ModuleLoader__.load({
           }),
         )
 
-      const select = (label, path, options, opts = {}) =>
+      const select = (label, path, options, opts: any = {}) =>
         h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4, flex: opts.flex || '1 1 240px' } },
           h('span', { className: 'roost-note', style: { margin: 0 } }, label),
           h(Dropdown, {
