@@ -16999,7 +16999,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         else if (kind === 'name') payload = { name: value };
         else {
           /** 面板手动改头像只收地址：本机路径那种事应该由她自己用工具做 */
-          const v = validateAvatarSource({ url: value });
+          const v: any = validateAvatarSource({ url: value });
           if (!v.ok) return send(res, 200, { ok: false, message: v.message });
           payload = { src: v.src, via: v.kind };
         }
@@ -17088,7 +17088,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           const raw = JSON.parse(readFileSync(join(dataDir(), 'sessions.json'), 'utf8'));
           chats = raw?.chats && typeof raw.chats === 'object' ? raw.chats : {};
         } catch { chats = {}; }
-        const items = Object.entries(chats)
+        const items = (Object.entries(chats) as [string, any][])
           .map(([key, e]) => ({
             key,
             chatId: unscopeKey(key),
@@ -17383,7 +17383,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 所以这里直接把唯一实现接上，不留空壳。
        */
       route('/setup/qr/start', async (req, res) => {
-        const impl = registrations.active();
+        const impl: any = registrations.active();
         if (!impl) return send(res, 500, { ok: false, message: '没有可用的注册方式' });
         const r = await impl.start();
         return send(res, r.ok ? 200 : 502, r);
@@ -17391,7 +17391,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
 
       route('/setup/qr/poll', async (req, res) => {
         const body = await readBody(req);
-        const impl = registrations.active();
+        const impl: any = registrations.active();
         if (!impl) return send(res, 500, { ok: false, message: '没有可用的注册方式' });
         const r = await impl.poll(String(body.taskId ?? '').trim());
         return send(res, r.status === 'error' ? 502 : 200, r);
@@ -17855,7 +17855,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         try {
           const cur = currentPool();
           if (Array.isArray(cur?.pool) && cur.pool.length) {
-            const policy = resolvePolicy({ pool: cur.pool, bucket, chatId, store: capStore.get() });
+            const policy = (resolvePolicy as (o: any) => any)({ pool: cur.pool, bucket, chatId, store: capStore.get() });
             /** 算不出来（策略模块报错）就不传工具层，别拿半份数据骗人 */
             if (policy.ok) tools = { pool: cur.pool, denied: policy.deny };
           }
@@ -18451,7 +18451,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        */
       route('/autotelic/decisions', async (req, res) => {
         const file = join(dataDir(), 'decisions.jsonl');
-        let chain = { ok: true, total: 0, brokenAt: null, breaks: [] };
+        let chain: any = { ok: true, total: 0, brokenAt: null, breaks: [] };
         try { chain = await verifyDecisionLog(file); } catch (e) { chain = { ok: false, reason: String(e?.message || e) }; }
         let tail = [];
         try {
@@ -18527,7 +18527,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const rows = autotelic.recent(500).rows.filter((r) =>
           String(r?.id || '') === id || String(r?.taskId || '') === id || String(r?.seq || '') === id);
         if (!rows.length) return send(res, 404, { ok: false, message: '账本里没有这条任务（可能已被修剪）' });
-        const chain = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
         const decisions = Array.isArray(chain?.rows) ? chain.rows.filter((r) => String(r?.taskId || r?.id || '') === id) : [];
         return send(res, 200, { ok: true, rows, decisions, chainOk: chain?.ok !== false });
       }),
@@ -18539,8 +18539,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       route('/autotelic/day', (req, res) => {
         const date = String(new URL(req.url || '/', 'http://x').searchParams.get('date') || '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(res, 400, { ok: false, message: '日期格式要 YYYY-MM-DD' });
-        const journal = typeof journalAdd?.byDay === 'function' ? journalAdd.byDay(date) : null;
-        const chain = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        const journal = typeof (journalAdd as any)?.byDay === 'function' ? (journalAdd as any).byDay(date) : null;
+        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
         const rows = autotelic.recent(500).rows.filter((r) => {
           const t = Number(r?.at || r?.ts) || 0;
           return t > 0 && new Date(t).toISOString().slice(0, 10) === date;
@@ -18907,7 +18907,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             sovitsWeights,
           });
           cfg = patchConfig({ tts: { gptSovits: { model, gptWeights, sovitsWeights } } });
-          tts.markGptWeightsReady({ ...g, model, gptWeights, sovitsWeights });
+          (tts.markGptWeightsReady as (ready?: any) => void)({ ...g, model, gptWeights, sovitsWeights });
           return send(res, 200, { ok: true, ...applied });
         } catch (e) {
           return send(res, 502, { ok: false, message: String(e?.message || e) });
