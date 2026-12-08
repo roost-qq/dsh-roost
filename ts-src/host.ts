@@ -2517,7 +2517,11 @@ export function apply(ctx) {
        * 只有「官方额度」这种一次性资源不该被试运行消耗。
        */
       if (r?.dryRun) {
-        (log as any)('试运行：互动召回没真发，不占窗口额度');
+        /**
+         * `log` 是 `{debug,info,warn,error}` 对象，不是函数：直接 `log('…')` 会抛
+         * TypeError，把下面这个 `return` 整段跳过（试运行明明没发，却拿不到「没占额度」的结论）。
+         */
+        log.info('试运行：互动召回没真发，不占窗口额度');
         return {
           ok: true, dryRun: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
           message: `试运行：本来会发（${plan.label}），没真发、没占额度`,
