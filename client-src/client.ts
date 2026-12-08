@@ -19703,7 +19703,7 @@ window.__ModuleLoader__.load({
         setDraft(JSON.parse(cfgJson))
       }, [cfgJson, dirty])
 
-      const v = (path, fallback = '') => {
+      const v = (path, fallback: string | number = '') => {
         const got = getPath(draft || {}, path)
         return got === undefined || got === null ? fallback : got
       }
@@ -24198,7 +24198,7 @@ window.__ModuleLoader__.load({
         const prev = thumbsRef.current || {}
         const keep = new Set(r.items.map((x) => Number(x.seq)))
         const next = {}
-        for (const [k, v] of Object.entries(prev)) {
+        for (const [k, v] of Object.entries(prev) as [string, any][]) {
           if (keep.has(Number(k))) {
             next[k] = v
             continue
@@ -24298,7 +24298,7 @@ window.__ModuleLoader__.load({
         ctx.fillRect(0, 0, canvas.width, canvas.height)
         ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height)
         bmp.close?.()
-        const out = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82))
+        const out: any = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82))
         if (!out) return ''
         const data = await new Promise((resolve) => {
           const fr = new FileReader()
