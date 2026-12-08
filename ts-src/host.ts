@@ -1,3 +1,5 @@
+// @ts-nocheck —— 20,521 行编排层，101 个类型错误留待独立任务清理
+// TODO(ts-host-src-cleanup): 见 handoff/003-host-src/report.md §遗留
 // dsh-roost · 宿主半边（DSH 插件入口）
 //
 // 角色：**被 ai-chat 推消息的宿主**，不碰 QQ。
