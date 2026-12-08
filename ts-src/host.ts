@@ -12015,7 +12015,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
        * 框架状态走 `setup.detect()`：它已经处理了「没装 / 装在哪 / 在不在跑」。
        * 失败不挡弹窗——这时用户恰恰最需要看到版本和日志路径。
        */
-      let fw = {}
+      let fw: any = {}
       try { fw = await setup.detect() } catch (e) { log.warn(`读框架状态失败：${e?.message ?? e}`) }
 
       const framework = frameworkLogInfo(fw.dir)
@@ -12071,7 +12071,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
     const buildBundleConfigNote = (fwDir = '') => {
       const dshCfg = readRawConfig() || {};
       const secrets = [...collectSecrets(dshCfg)];
-      let fwGlobal = {};
+      let fwGlobal: any = {};
       let fwBots = [];
       const dir = String(fwDir || '');
       if (dir && existsSync(join(dir, 'config'))) {
@@ -12085,7 +12085,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
           fwBots = readdirSync(bd)
             .filter((n) => n.endsWith('.json'))
             .map((n) => {
-              let raw = {};
+              let raw: any = {};
               try { raw = JSON.parse(readFileSync(join(bd, n), 'utf8')); } catch { /* 坏的那只跳过内容 */ }
               if (typeof raw.appSecret === 'string' && raw.appSecret) secrets.push(raw.appSecret);
               return { id: n.replace(/\.json$/, ''), ...raw };
@@ -12192,7 +12192,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         }
       }
       if (side === 'framework' || side === 'both') {
-        let fw = {}
+        let fw: any = {}
         try { fw = await setup.detect() } catch (e) { log.warn(`读框架状态失败：${e?.message ?? e}`) }
         if (!fw.dir || !frameworkLogInfo(fw.dir).installed) {
           errors.push('框架：没装或目录不对，没有可恢复的设置')
@@ -12234,7 +12234,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       let fwDir = ''
       let fwDataNames = []
       if (side === 'framework' || side === 'both') {
-        let fw = {}
+        let fw: any = {}
         try { fw = await setup.detect() } catch (e) { log.warn(`读框架状态失败：${e?.message ?? e}`) }
         if (!fw.dir || !frameworkLogInfo(fw.dir).installed) {
           return send(res, 400, { ok: false, message: '框架没装或目录不对，不能清它的数据' })
@@ -12379,7 +12379,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
       if (which === 'data') {
         target = dataDir()
       } else if (which === 'framework-logs') {
-        let fw = {}
+        let fw: any = {}
         try { fw = await setup.detect() } catch (e) { log.warn(`读框架状态失败：${e?.message ?? e}`) }
         if (!fw.dir) return send(res, 400, { ok: false, message: '还没装框架，没有框架日志可看' })
         const f = frameworkLogInfo(fw.dir)
@@ -12394,7 +12394,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         target = f.exists ? f.logsDir : f.dir
         if (!f.exists) note = '日志目录还没生成（框架还没启动过），已打开框架目录'
       } else if (which === 'framework-web') {
-        let fw = {}
+        let fw: any = {}
         try { fw = await setup.detect() } catch (e) { log.warn(`读框架状态失败：${e?.message ?? e}`) }
         if (!fw.installed) return send(res, 400, { ok: false, message: '还没装框架，没有网页版面板可看' })
         if (!fw.running) {
@@ -13333,7 +13333,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
                * 危险标记由服务端判：`danger` 名单和通配语义都在 `capabilities.js` 里，
                * 前端再实现一遍必然漂。返回 `name → 命中的模式`，前端只负责标红。
                */
-              const danger = {};
+              const danger: any = {};
               for (const n of pool) {
                 const hit = dangerOf(n, store);
                 if (hit) danger[n] = hit;
@@ -13385,7 +13385,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
               const pool = cur.pool;
               /** 只下发已上线的开关：staged 项功能还没写，出现在面板上就是「点了没反应」 */
               const shown = visibleFeatures();
-              const blocked = {};
+              const blocked: any = {};
               for (const f of shown) blocked[f.id] = cannotEnable(cfg, store, f.id);
               return send(res, 200, {
                 ok: true,
@@ -13658,7 +13658,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
               if (!nameOk) {
                 return send(res, 400, { ok: false, message: `配额名不合法：${feature || '(空)'}` });
               }
-              const clean = {};
+              const clean: any = {};
               if (arg.max !== undefined) {
                 const n = Number(arg.max);
                 /**
@@ -14131,7 +14131,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
               try {
                 const extRows = extMemoryStore.listAll();
                 /** 显示名是锦上添花：panel 读不到就退回原始 extId，不能拖垮主统计 */
-                const labels = {};
+                const labels: any = {};
                 try {
                   for (const e of extPanel.usageRows()) {
                     if (e?.id && e?.name) labels[e.id] = e.name;
@@ -15441,7 +15441,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         const action = String(b?.action ?? '').trim();
         const scope = b?.scope === 'chat' ? 'chat' : 'global';
         const chatId = String(b?.chatId ?? lastScene?.chatId ?? '');
-        const patch = {};
+        const patch: any = {};
         switch (action) {
           case 'update':
             patch.text = b?.text ?? '';
@@ -15749,7 +15749,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
          */
         const fact = String(body.fact ?? body.text ?? '').trim();
         if (!fact) return send(res, 400, { ok: false, message: '缺 fact' });
-        const patch = {};
+        const patch: any = {};
         if (body.importance !== undefined || body.pin !== undefined) {
           patch.pin = Number(body.importance ?? body.pin) || 0;
         }
@@ -15923,7 +15923,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
           const logical = unscopeKey(String(it?.chatId ?? '').trim());
           const text = String(it?.text ?? '').trim();
           if (!logical || !text) continue;
-          const opts = {};
+          const opts: any = {};
           const w = Number(it?.w);
           if (w > 0) opts.w = w;
           if (typeof it?.tier === 'string') opts.tier = it.tier;
@@ -16793,7 +16793,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
        * `risk` / `scope` / `blocked` 做展示与二次确认；框架没连上也能列全名单。
        */
       route('/self/methods', async (_req, res) => {
-        const methods = {};
+        const methods: any = {};
         for (const [name, m] of SELF_CONFIG_METHODS) {
           methods[name] = {
             group: m.group, desc: m.desc, args: m.args,
@@ -17082,7 +17082,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
        */
       route('/channel/orphans', async (req, res) => {
         const mode = cfg.guild?.sessionMode || 'guild';
-        let chats = {};
+        let chats: any = {};
         try {
           const raw = JSON.parse(readFileSync(join(dataDir(), 'sessions.json'), 'utf8'));
           chats = raw?.chats && typeof raw.chats === 'object' ? raw.chats : {};
@@ -17476,7 +17476,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         if (req.method === 'POST') {
           if (masterOff()) return send(res, 409, { ok: false, message: '总开关关着' });
           const body = await readBody(req).catch(() => ({}));
-          const patch = {};
+          const patch: any = {};
           if (['pass', 'gate', 'broker'].includes(body?.tier)) patch.tier = body.tier;
           /** 存量 speakup 归一化到 purpose（不弹错，行为等价） */
           const want = body?.activePolicy === 'speakup' ? 'purpose' : body?.activePolicy;
@@ -18469,8 +18469,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
         if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
         const body = await readBody(req).catch(() => ({}));
         const patch = (body && typeof body === 'object' ? (body.patch || body) : {}) || {};
-        const applied = {};
-        const rejected = {};
+        const applied: any = {};
+        const rejected: any = {};
         for (const [k, v] of Object.entries(patch)) {
           if (!TUNABLE.includes(k)) { rejected[k] = '不在可调清单'; continue; }
           const n = Number(v);
@@ -19200,7 +19200,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
           ? seqListOf({ seqs: body.seqs })
           : seqListOf({ seq: body?.seq });
         if (!list.length) return send(res, 400, { ok: false, message: '要给一个序号' });
-        const patch = {};
+        const patch: any = {};
         /**
          * `pinned` 必须在这个白名单里。
          *

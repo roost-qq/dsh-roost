@@ -283,7 +283,7 @@ export function checkValue(field, value) {
 
 /** 按声明表校验一整份对象（内部用，也是 validateValues 的实现）。 */
 function validateObject(fields, input) {
-  const values = {};
+  const values: any = {};
   const errors = [];
   for (const f of fields) {
     const raw = input[f.key];
@@ -328,7 +328,7 @@ export function normalizeConfigSpec(raw) {
  * 只补非敏感字段 —— 敏感值面板永远拿不到明文，只拿得到 `secretSet` 布尔。
  */
 export function fillDefaults(spec, values: any = {}) {
-  const out = {};
+  const out: any = {};
   for (const f of spec) {
     if (f.secret) continue;
     /**
@@ -360,7 +360,7 @@ export function fillDefaults(spec, values: any = {}) {
  * @returns {{ok:boolean, values?:object, errors?:string[]}}
  */
 export function validateValues(spec, input, { secretPresent = new Set() } = {}) {
-  const values = {};
+  const values: any = {};
   const errors = [];
   for (const f of spec) {
     if (f.secret) {
@@ -382,7 +382,7 @@ export function secretEnvName(key) {
 
 /** 把校验过的值 + 敏感值拼成子进程 env（只拼接，不读盘）。 */
 export function envOf(spec, values, secrets) {
-  const env = {};
+  const env: any = {};
   // 空 spec 也注入：扩展拿到 `{}` 比拿不到变量更容易判断「宿主有这套机制但没声明字段」。
   env.ROOST_EXT_CONFIG = JSON.stringify(fillDefaults(spec, values));
   for (const f of spec) {

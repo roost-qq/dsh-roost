@@ -138,7 +138,7 @@ const META_KEYS = new Set([
 ]);
 export function dangerScanArgs(exec) {
   if (!exec || typeof exec !== 'object' || Array.isArray(exec)) return exec;
-  const out = {};
+  const out: any = {};
   for (const [k, v] of Object.entries(exec)) {
     if (!META_KEYS.has(k)) out[k] = v;
   }

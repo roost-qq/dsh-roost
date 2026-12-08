@@ -236,7 +236,7 @@ export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = ()
       });
     },
     stats() {
-      const out = {};
+      const out: any = {};
       for (const id of ids()) {
         let bytes = 0;
         try { bytes = fs.statSync(fileOf(id)).size; } catch { /* 已删 */ }

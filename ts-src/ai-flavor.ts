@@ -56,7 +56,7 @@ export const AI_FLAVOR_LIMITS = Object.freeze({ text: 4000 });
 export function detect(text) {
   const s = String(text ?? '').slice(0, AI_FLAVOR_LIMITS.text);
   const hits = [];
-  const counts = {};
+  const counts: any = {};
   let score = 0;
   for (const rule of RULES) {
     rule.re.lastIndex = 0;

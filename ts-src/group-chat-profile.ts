@@ -28,7 +28,7 @@ export function clip(s, max) {
 /** 规范化/校验一条群印象的 patch；没有可写字段返回 ok:false */
 export function normalizeChatPatch(patch: any = {}) {
   const fields = ['vibe', 'topics', 'impression'];
-  const out = {};
+  const out: any = {};
   for (const f of fields) {
     if (!Object.prototype.hasOwnProperty.call(patch, f)) continue;
     out[f] = clip(String(patch[f] ?? '').trim(), f === 'topics' ? TOPICS_MAX : IMPRESSION_MAX);

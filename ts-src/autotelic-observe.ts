@@ -176,8 +176,8 @@ export function createObserve({
   /** 薄统计（面板/自驱轮的「自身状态薄摘要」用）。 */
   function stats() {
     const rows = readAll()
-    const bySource = {}
-    const byTag = {}
+    const bySource: any = {}
+    const byTag: any = {}
     let lastTs = 0
     for (const r of rows) {
       bySource[r.source] = (bySource[r.source] || 0) + 1

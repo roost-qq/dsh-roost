@@ -189,7 +189,7 @@ export function createForgetPerson({
       const m = FORGET_MODES.includes(mode) ? mode : 'unlink';
       const info = resolve(query);
       if (!info) return { ok: false, message: '缺人物' };
-      const steps = {};
+      const steps: any = {};
       const t = now();
       /**
        * 归档快照必须**在立标记之前**取：标记一生效，读路径就按闸门把

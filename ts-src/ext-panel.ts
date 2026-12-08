@@ -144,7 +144,7 @@ export function createRejectionLog({ dir = dataDir(), now = () => Date.now(), ma
 
   function summary() {
     const all = rows();
-    const byLayer = {};
+    const byLayer: any = {};
     for (const id of Object.keys(REJECTION_LAYERS)) {
       const one = all.filter((r) => r.layer === id);
       byLayer[id] = { count: one.length, last: one.length ? one[one.length - 1] : null };
@@ -422,7 +422,7 @@ export function createExtPanel({
      * 而密钥文件是 0600 的私有区。
      */
     const secretKeys = new Set(spec.filter((f) => f.secret).map((f) => f.key));
-    const patch = {};
+    const patch: any = {};
     if (secretPatch && typeof secretPatch === 'object') {
       for (const [k, v] of Object.entries(secretPatch)) {
         if (secretKeys.has(k)) patch[k] = v;

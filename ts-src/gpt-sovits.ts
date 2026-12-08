@@ -51,7 +51,7 @@ export function readCustomSection(file) {
   } catch {
     return null;
   }
-  const out = {};
+  const out: any = {};
   let inCustom = false;
   for (const raw of text.split(/\r?\n/)) {
     if (/^\S/.test(raw)) {

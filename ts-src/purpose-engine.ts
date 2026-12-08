@@ -211,7 +211,7 @@ export function findAffirmative(text, word) {
 
 export function needAffinity(text, roleName = '', roleAliases = []) {
   const t = String(text ?? '').toLowerCase();
-  const out = {};
+  const out: any = {};
   let any = 0;
   for (const need of PURPOSE_NEEDS) {
     let hits = 0;
@@ -842,7 +842,7 @@ export function formGoalHypotheses({
   const obs = updateObservations(observations, materials, now, query);
   const obsMap = new Map(obs.map((o) => [o.key, o]));
   let list = normalizeGoals(goals, now);
-  const feedbackStats = {};
+  const feedbackStats: any = {};
   list = applyGoalFeedback(list, materials, now, feedbackStats);
   const hoursSinceMaster = lastMasterAt > 0 ? Math.max(0, (now - lastMasterAt) / HOUR) : 24;
   let memoryGoals = 0;
@@ -1094,14 +1094,14 @@ export function normalizeEmotions(raw) {
 
 /** 情绪键 → 标签表。 */
 export function emotionLabels(emotions) {
-  const out = {};
+  const out: any = {};
   for (const item of normalizeEmotions(emotions)) out[item.key] = item.label;
   return out;
 }
 
 /** 情绪键 → { valence, arousal }；未知回中性偏弱。 */
 export function emotionProfiles(emotions) {
-  const out = {};
+  const out: any = {};
   for (const item of normalizeEmotions(emotions)) out[item.key] = { valence: item.valence, arousal: item.arousal };
   return out;
 }

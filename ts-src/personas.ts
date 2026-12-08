@@ -449,7 +449,7 @@ export function dupGroups(list) {
     buckets.get(k).push(p.id);
   }
 
-  const out = {};
+  const out: any = {};
   for (const ids of buckets.values()) {
     if (ids.length < 2) continue;
     for (const id of ids) out[id] = ids.filter((x) => x !== id);
@@ -934,7 +934,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => {} }: any) {
       }
 
       /** 记下被删人格占用的会话引用，撤销时一起写回（否则「恢复」只恢复文件） */
-      const keptRefs = {};
+      const keptRefs: any = {};
       for (const [chatId, pid] of Object.entries(refs || {})) {
         if (removed.includes(pid)) keptRefs[chatId] = pid;
       }

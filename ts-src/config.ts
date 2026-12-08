@@ -2004,7 +2004,7 @@ function normalizeChatGroup(group) {
     ? group.responseDefault
     : 'chat';
 
-  const modes = {};
+  const modes: any = {};
   if (group.responseModes && typeof group.responseModes === 'object' && !Array.isArray(group.responseModes)) {
     for (const [chatId, mode] of Object.entries(group.responseModes)) {
       const id = String(chatId ?? '').trim();
@@ -2117,7 +2117,7 @@ export function loadConfig() {
    * 三次都读不出来时**先把坏文件挪走再回落**：留着那份「坏但还能手工救」的
    * 内容，比直接覆盖掉强。新装（ENOENT）是正常情况，不重试、也不备份。
    */
-  let saved = {};
+  let saved: any = {};
   for (let i = 0; i < 3; i++) {
     try {
       const text = readFileSync(FILE(), 'utf8');
@@ -2213,7 +2213,7 @@ function pruneTo(shape, value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return structuredClone(shape);
     const keys = Object.keys(shape);
     if (keys.length === 0) return value;
-    const out = {};
+    const out: any = {};
     for (const k of keys) out[k] = pruneTo(shape[k], value[k]);
     return out;
   }

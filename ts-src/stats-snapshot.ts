@@ -61,8 +61,8 @@ export function statsSnapshot(input: any = {}) {
 
   /** 只数活事实：被取代(until)/归档(archivedAt)的仍占存储，但不该算"她记得的事" */
   const live = all.filter((x) => !Number(x?.until) && !Number(x?.archivedAt));
-  const byTier = {};
-  const byStatus = {};
+  const byTier: any = {};
+  const byStatus: any = {};
   for (const x of live) {
     const t = String(x?.tier || 'long');
     const s = String(x?.status || 'fact');

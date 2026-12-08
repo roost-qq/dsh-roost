@@ -82,7 +82,7 @@ function readChatId(raw, label = 'chatId') {
  */
 export function normalizeModelSpec(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const out = {};
+  const out: any = {};
   const provider = str(raw.provider, 40);
   const model = str(raw.model, 120);
   const effort = str(raw.reasoningEffort, 16);

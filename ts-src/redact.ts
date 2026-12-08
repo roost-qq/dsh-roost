@@ -118,7 +118,7 @@ export function redactValue(value, depth = 0) {
   if (typeof value === 'bigint' || typeof value === 'symbol') return String(value);
   if (Buffer.isBuffer(value) || value instanceof Uint8Array) return `<二进制 ${value.byteLength} 字节>`;
   if (value && typeof value === 'object') {
-    const out = {};
+    const out: any = {};
     let entries;
     /** getter 抛错、Proxy、循环引用：日志参数什么都可能传进来，不能让它拖垮写日志 */
     try { entries = Object.entries(value); } catch { return '(对象不可读)'; }

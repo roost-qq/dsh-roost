@@ -60,7 +60,7 @@ export function redactConfig(value, opts: any = {}) {
       return v.slice(0, 20).map((x) => walk(x, key, depth + 1));
     }
     if (v && typeof v === 'object' && !(v instanceof Date)) {
-      const out = {};
+      const out: any = {};
       for (const [k, child] of Object.entries(v)) {
         const lk = String(k).toLowerCase();
         if (COUNT_KEYS.has(lk) && Array.isArray(child)) { out[k] = maskedArray(child); continue; }

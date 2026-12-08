@@ -63,7 +63,7 @@ function defaultLoadTokenizer(runtimeDir, modelDir) {
   const req = createRequire(join(runtimeDir, 'noop.cjs'));
   const { Tokenizer } = req('@huggingface/tokenizers');
   const json = JSON.parse(readFileSync(join(modelDir, 'tokenizer.json'), 'utf8'));
-  let config = {};
+  let config: any = {};
   try { config = JSON.parse(readFileSync(join(modelDir, 'tokenizer_config.json'), 'utf8')); } catch {}
   return new Tokenizer(json, config);
 }

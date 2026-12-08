@@ -211,7 +211,7 @@ export function createExtGroups({ dir = dataDir(), log = () => {} }: any = {}) {
   function reconcile(store) {
     const s = read();
     if (!Object.keys(s.groups).length && !s.memberAllow.length && !s.adminAllow.length) return null;
-    const patchObj = {};
+    const patchObj: any = {};
     let changed = false;
 
     const groups = { ...(store.groups || {}) };

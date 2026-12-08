@@ -197,7 +197,7 @@ export function findPackage(name, { fresh = false } = {}) {
  */
 export function scan() {
   const dirs = candidateDirs().map((c) => ({ kind: c.kind, id: c.id, dir: c.dir, label: c.label }));
-  const packages = {};
+  const packages: any = {};
   for (const [name, meta] of Object.entries(WHITELIST)) {
     foundCache.delete(name);
     const hits = [];
@@ -473,7 +473,7 @@ let current = null;
  */
 export function status() {
   const s = scan();
-  const packages = {};
+  const packages: any = {};
   for (const [name, info] of Object.entries(s.packages)) {
     /** 版本来自「第一个命中」，不是只看共享目录——扩展里那份也算能用 */
     const version = info.found?.version ?? '';
@@ -545,7 +545,7 @@ const inflight = new Map();
  * 表现是「用户配了代理/源却不生效」，那种问题极难排查。
  */
 function npmEnv() {
-  const out = {};
+  const out: any = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (/^(QQ_|ROOST_SECRET|ROOST_TOKEN|ROOST_PANEL)/i.test(k)) continue;
     out[k] = v;
@@ -674,11 +674,11 @@ export function install(name = FFMPEG, {
        * 会在下次安装时被静默删掉。
        */
       const file = join(dir, 'package.json');
-      let cur = {};
+      let cur: any = {};
       try {
         cur = JSON.parse(readFileSync(file, 'utf8'));
       } catch { /* 首次安装：没有旧文件很正常 */ }
-      const deps = {};
+      const deps: any = {};
       for (const [k, v] of Object.entries(cur?.dependencies ?? {})) {
         if (Object.hasOwn(WHITELIST, k)) deps[k] = String(v);
       }

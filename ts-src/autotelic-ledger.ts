@@ -221,7 +221,7 @@ export function dayStats(rows = [], day = '') {
   const want = String(day || '').trim() || new Date().toISOString().slice(0, 10);
   const list = Array.isArray(rows) ? rows : [];
   const ofDay = list.filter((r) => new Date(Number(r?.at) || 0).toISOString().slice(0, 10) === want);
-  const byKind = {};
+  const byKind: any = {};
   for (const r of ofDay) byKind[r.kind] = (byKind[r.kind] || 0) + 1;
   return {
     day: want,

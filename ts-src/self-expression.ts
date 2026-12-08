@@ -101,7 +101,7 @@ export function normalizeCooldown(v) {
  */
 export function normalizeSelfExpression(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const out = {};
+  const out: any = {};
   for (const kind of SELF_KINDS) {
     const one = src[kind] && typeof src[kind] === 'object' ? src[kind] : {};
     out[kind] = {

@@ -138,8 +138,8 @@ export function createCatalog({ dir, parse, log = () => {} }: any) {
       names = [];
     }
 
-    const items = {};
-    const files = {};
+    const items: any = {};
+    const files: any = {};
     // 没有 catalog 文件（首次运行）也算「变了」：要把目录建出来并写一份，
     // 否则空目录时 `changed` 永远是 false，`personas/` 都不会被创建。
     let changed = Boolean(force) || !existsSync(file());

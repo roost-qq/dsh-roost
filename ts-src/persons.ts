@@ -74,7 +74,7 @@ export function createPersons({
       raw = null;
     }
     const map = raw?.persons && typeof raw.persons === 'object' ? raw.persons : {};
-    const out = {};
+    const out: any = {};
     for (const [k, v] of Object.entries(map)) {
       if (!v || typeof v !== 'object') continue;
       const id = norm(v.id || k);
@@ -95,7 +95,7 @@ export function createPersons({
   function save() {
     try {
       const data = load();
-      const persons = {};
+      const persons: any = {};
       for (const [k, v] of Object.entries(data)) {
         /** 空壳（既没名字也没别名、没标记）不落盘，别把 random id 攒成垃圾 */
         const husk = !v.names?.length && !v.aliases?.length && !v.noMemory && !v.qq;

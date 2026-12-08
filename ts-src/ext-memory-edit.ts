@@ -178,7 +178,7 @@ export function createExtMemoryEdit({ memoryOf, aliasesOf = () => [], log = () =
       if (chatId && BAD_KEYS.has(chatId)) return bad('chatId 不合法');
       if (!chatId) return bad('改记忆要给 chatId（只能改某个会话的那层）');
 
-      const patch = {};
+      const patch: any = {};
       if (b.text !== undefined) {
         /** 同样不 `slice`：按码点判长度，超了报错而不是悄悄截短 */
         const text = String(b.text ?? '').trim();

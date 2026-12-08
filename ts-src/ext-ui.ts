@@ -456,7 +456,7 @@ function normalizeChatCommands(raw, actions, errors) {
  */
 export function projectRow(raw, fields = []) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const out = {};
+  const out: any = {};
   for (const f of fields) {
     const v = src[f.key];
     if (f.type === 'number') {

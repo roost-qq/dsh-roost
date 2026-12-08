@@ -596,7 +596,7 @@ export function createDecider({
 
     /** 面板/测试用：当前攒着的会话数与状态快照 */
     snapshot() {
-      const out = {};
+      const out: any = {};
       for (const [id, s] of state) out[id] = { ...s };
       return out;
     },

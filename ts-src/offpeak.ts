@@ -131,7 +131,7 @@ export function beijingParts(t = Date.now()) {
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', hour12: false, weekday: 'short',
   }).formatToParts(d);
-  const p = {};
+  const p: any = {};
   for (const { type, value } of parts) p[type] = value;
   return {
     date: `${p.year}-${p.month}-${p.day}`,

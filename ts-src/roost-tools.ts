@@ -126,7 +126,7 @@ export function buildRoostToolDefs({ caps, callerOf = () => ({}) }: any = {}) {
     parameters: {},
     output: OUTPUT,
     async execute() {
-      const out = {};
+      const out: any = {};
       for (const m of ['runtime.status', 'gate.get']) {
         try { out[m] = await caps.call(m, {}); }
         catch (e) { out[m] = { ok: false, message: e?.message ?? String(e) }; }

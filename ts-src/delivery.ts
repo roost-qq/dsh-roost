@@ -357,7 +357,7 @@ export function createDeliveryTrack({ file, channelOf, now = () => Date.now(), l
     isSent: (requestId) => load().items.find((x) => x.requestId === String(requestId ?? ''))?.state === 'sent',
     stats: () => {
       const items = load().items;
-      const by = {};
+      const by: any = {};
       for (const x of items) by[x.state] = (by[x.state] || 0) + 1;
       return { total: items.length, by, pending: items.filter((x) => !SETTLED.has(x.state)).length };
     },

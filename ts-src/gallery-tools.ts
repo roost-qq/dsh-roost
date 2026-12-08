@@ -281,7 +281,7 @@ export function buildGalleryToolDefs({
       if (!canWrite(callerOf)) return DENY;
       const seq = seqOf(args.seq);
       if (!seq) return { ok: false, message: '要给一个序号，比如 3' };
-      const patch = {};
+      const patch: any = {};
       for (const k of ['name', 'meaning', 'tags', 'scenes', 'avoid', 'cat']) {
         if (args[k] !== undefined) patch[k] = args[k];
       }

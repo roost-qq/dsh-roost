@@ -150,7 +150,7 @@ export function createExtConfigHooks({ readConfig, applyPatch, log = () => {} }:
       if (want.length > MAX_READ_KEYS) {
         return bad(`一次最多取 ${MAX_READ_KEYS} 项，收到 ${want.length} 项`);
       }
-      const values = {};
+      const values: any = {};
       const missing = [];
       for (const p of want) {
         /** 路径里任何一段是 `__proto__` 之类，一律当「没有」——不给探原型的口子 */

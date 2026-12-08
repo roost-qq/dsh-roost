@@ -156,9 +156,9 @@ export function createQuota({ dir, log = () => {}, now = () => Date.now(), defau
   const file = join(dir, 'quota.json');
 
   /** `{ [bucketKey]: count }` */
-  let counts = {};
+  let counts: any = {};
   /** `{ [dedupeKey]: ts }` —— 幂等键去重，只留最近的 */
-  let seen = {};
+  let seen: any = {};
   let loaded = false;
 
   function load() {
@@ -215,7 +215,7 @@ export function createQuota({ dir, log = () => {}, now = () => Date.now(), defau
    */
   function table() {
     const src = typeof defaults === 'function' ? defaults() : defaults;
-    const out = {};
+    const out: any = {};
     for (const [k, v] of Object.entries(QUOTA_DEFAULTS)) out[k] = { ...v };
     for (const [k, v] of Object.entries(src || {})) {
       if (!v || typeof v !== 'object') continue;

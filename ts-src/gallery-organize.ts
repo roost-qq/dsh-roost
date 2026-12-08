@@ -247,7 +247,7 @@ export function createOrganizeJob({
  * @returns {object} 只含非空字段
  */
 export function onlyFilled(patch) {
-  const out = {};
+  const out: any = {};
   if (!patch || typeof patch !== 'object') return out;
   for (const k of ['name', 'meaning', 'scenes', 'avoid']) {
     if (patch[k]) out[k] = patch[k];

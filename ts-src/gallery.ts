@@ -278,7 +278,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
 
   /** seq → sha 的倒排。存在文件里是为了人能看懂，运行时用内存 Map 更快 */
   const seqIndexOf = (s) => {
-    const out = {};
+    const out: any = {};
     for (const [sha, rec] of Object.entries(s.items)) out[String(rec.seq)] = sha;
     return out;
   };
@@ -767,7 +767,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
   /** `imageId → seq`：面板把池子里的素材对回图库序号（认不出的就是别人传的） */
   const onlineIndex = () => {
     const s = load();
-    const out = {};
+    const out: any = {};
     for (const rec of Object.values(s.items)) {
       const id = rec?.remote?.imageId;
       if (id) out[id] = rec.seq;

@@ -175,7 +175,7 @@ export function parseMoodMark(raw, extraKeys = []) {
   const hits = [...s.matchAll(KEY)];
   if (!hits.length) return { reason: s.slice(0, 60) };
 
-  const out = {};
+  const out: any = {};
   for (let i = 0; i < hits.length; i++) {
     /** 用回配置里的原样键名：CJK 无所谓，但 `Angry` 被 toLowerCase 后就对不上配置了 */
     const key = canon.get(hits[i][1].toLowerCase()) ?? hits[i][1];
@@ -213,7 +213,7 @@ function paramsOf(cfgOf) {
 
 /** 从盘上的原始对象里读自定义情绪值：只留 0..1 的有限数，脏数据直接丢 */
 function readEmotions(raw) {
-  const out = {};
+  const out: any = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
     const n = Number(v);
@@ -279,7 +279,7 @@ export function createMood(opts = null) {
        * 整个键省掉，老部署依旧逐字节不变。
        */
       const allowed = new Set(emotionItemsOf(cfgOf).map((it) => it.key));
-      const kept = {};
+      const kept: any = {};
       for (const [k, v] of Object.entries(m.emotions || {})) {
         if (allowed.has(k)) kept[k] = v;
       }

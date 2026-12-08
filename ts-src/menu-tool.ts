@@ -148,7 +148,7 @@ export function validateMenuText(raw) {
 
 /** 按白名单重建一项（丢掉 GET 回来的未知字段） */
 function rebuildItem(it) {
-  const out = {};
+  const out: any = {};
   for (const k of ITEM_KEYS) {
     if (it && it[k] !== undefined) out[k] = it[k];
   }

@@ -43,7 +43,7 @@ export function collectPurposeMaterials({
     let kind = 'member';
     let source = 'qq';
     let who = str(r?.sender, 40) || '群友';
-    let meta = {};
+    let meta: any = {};
     if (role === 'bot') {
       kind = 'self';
       who = '我';

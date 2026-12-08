@@ -36,7 +36,7 @@ const validId = (v) => (v !== undefined && v !== null && String(v).trim() && ID_
 // ---------- markdown 读写（frontmatter + 正文四要素） ----------
 
 function parseDoc(raw) {
-  const meta = {}
+  const meta: any = {}
   let body = String(raw || '').replace(/^﻿/, '')
   const m = body.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/)
   if (m) {

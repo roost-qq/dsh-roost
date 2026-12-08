@@ -263,7 +263,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }: any) {
     const copied = [];
     const failed = [];
     /** 每个分类收了几张：面板 toast 用「8 张进未分类、4 张进开心」这种说法 */
-    const folders = {};
+    const folders: any = {};
 
     for (const it of picked) {
       if (it.row.reason.includes('已同步')) continue;

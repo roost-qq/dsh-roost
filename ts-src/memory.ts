@@ -758,7 +758,7 @@ export function similarityOf(a, b) {
  */
 export function normalizeSrc(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const out = {};
+  const out: any = {};
 
   const s = (v, max) => {
     const t = String(v ?? '').trim().slice(0, max);
@@ -802,7 +802,7 @@ export function normalizeSrc(raw) {
 function collectChat(m, chatId, aliases) {
   const keys = chatKeys(chatId, aliases);
   const list = [];
-  const meta = {};
+  const meta: any = {};
   const fromAlias = new Set();
   const seen = new Set();
 
@@ -1090,7 +1090,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       return out;
     };
     const mergeMeta = (curMap, baseMap, diskMap, texts) => {
-      const out = {};
+      const out: any = {};
       for (const text of texts) {
         const c = curMap?.[text];
         const b = baseMap?.[text];
@@ -1479,7 +1479,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * `perTier` 是每层额外配额（short/long/core），0 或不填 = 不限。
      * 先按层裁超额的，再按总数裁——这样「临时」那层不会把长期的全挤掉。
      */
-    let cap = {};
+    let cap: any = {};
     try { cap = capacityOf?.() || {}; } catch { cap = {}; }
     const total = Number(cap.total) > 0 ? Math.max(1, Math.floor(Number(cap.total))) : FACTS_MAX;
     const perTier = cap.perTier && typeof cap.perTier === 'object' ? cap.perTier : {};
@@ -2231,7 +2231,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       const want = Array.isArray(texts) ? texts.filter((x) => typeof x === 'string') : [];
       if (!want.length) return {};
       const m = load();
-      const out = {};
+      const out: any = {};
       /**
        * 精确寻址：按 scope/chatId 定位层，不跨群扫。
        * 老库跨群同名 fact 很常见，按 text 全局找会把 A 群热度读到 B 群（串场）。

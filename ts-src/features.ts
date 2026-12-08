@@ -666,7 +666,7 @@ function pick(obj, path) {
 export { isOff, isOn };
 
 export function readFeatures(cfg: any = {}, store: any = {}) {
-  const out = {};
+  const out: any = {};
   for (const f of FEATURES) {
     if (kindOf(f) !== 'toggle') continue;
     const raw = f.source === 'store' ? pick(store, f.path) : pick(cfg, f.path);
@@ -696,7 +696,7 @@ export function rawFeature(cfg: any = {}, store: any = {}, id) {
  * 用户不知道「没配」和「配成空」的区别。
  */
 export function readSettings(cfg: any = {}, store: any = {}) {
-  const out = {};
+  const out: any = {};
   for (const f of FEATURES) {
     if (kindOf(f) === 'toggle') continue;
     const raw = f.source === 'store' ? pick(store, f.path) : pick(cfg, f.path);

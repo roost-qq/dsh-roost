@@ -152,7 +152,7 @@ async function pushGitee({ enc, name, r, fetchImpl, log }) {
       message: `仓库信息查不到（HTTP ${meta.status}）——多半是 token 失效、没权限，或 owner/repo 写错了`,
     };
   }
-  let info = {};
+  let info: any = {};
   try { info = await meta.json(); } catch { /* 拿不到 JSON 按公开处理更保守 */ }
   if (info.private !== true) {
     return {

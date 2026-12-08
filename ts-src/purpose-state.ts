@@ -43,7 +43,7 @@ const num01 = (v, dflt = 0) => {
 /** 归一化驱力：缺失键补默认值，越界夹紧，未知键丢掉（防写坏配置撑爆面板） */
 export function normalizeDrives(raw: any = {}) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const out = {};
+  const out: any = {};
   for (const k of DRIVE_KEYS) out[k] = num01(r[k], DEFAULT_DRIVES[k]);
   return out;
 }

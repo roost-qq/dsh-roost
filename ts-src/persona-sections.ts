@@ -118,7 +118,7 @@ export function splitPersonaText(raw) {
 
   /** ① 固定四段视图：非命名段（含自定义标题段）原样并进 body */
   const sections = { body: '', firstMes: '', demos: '', lore: '' };
-  const titles = {};
+  const titles: any = {};
   const order = [];
   const bodyLines = [];
   const usedKeys = new Set();
@@ -167,7 +167,7 @@ export function splitPersonaText(raw) {
  */
 export function joinPersonaText(snapshot, next: any = {}) {
   const snap = snapshot && typeof snapshot === 'object' ? snapshot : splitPersonaText('');
-  const merged = {};
+  const merged: any = {};
   for (const { key } of PERSONA_SECTIONS) {
     merged[key] = String(next?.[key] ?? snap.sections?.[key] ?? '').trim();
   }

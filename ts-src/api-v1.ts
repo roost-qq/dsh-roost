@@ -488,7 +488,7 @@ export function createApiV1({
       reject({ tool: key, bucket: client.id, rule: `缺少 scope：${route.scope}（403）` });
       return send(403, { ok: false, error: 'forbidden', message: `缺少 scope：${route.scope}` });
     }
-    let body = {};
+    let body: any = {};
     if (req.method === 'POST') {
       const parsed = await readJson(MAX_BODY_BYTES);
       if (parsed?.error === 'too_large') return send(413, { ok: false, error: 'request_too_large' });

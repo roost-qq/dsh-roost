@@ -547,7 +547,7 @@ export function normalizeStore(raw) {
   for (const b of BUCKETS) {
     const v = raw.defaults && typeof raw.defaults === 'object' ? raw.defaults[b] : null;
     const d = D.defaults[b] || {};
-    const one = {};
+    const one: any = {};
     /**
      * 三种情况要**分清**，混掉任何一对都会出大事：
      *

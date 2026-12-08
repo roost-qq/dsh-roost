@@ -904,7 +904,7 @@ export function createOutboundPolicy(opts: any = {}) {
       // 惰性比对主人身份：变了先把旧 pending 作废，面板与判定口径一致
       ensureOwnerFresh(readOwnerQQ(cfg))
       const picked = pickSource()
-      const sourcesOut = {}
+      const sourcesOut: any = {}
       for (const [name, p] of sources.entries()) {
         // 原因文本：设计稿 §8.1 要求面板能显示「为什么不在正常状态」。
         // 策略源按需提供 lastReason（最近一次拒绝的 reason 键）或 stateReason（当前态原因描述）；
@@ -925,7 +925,7 @@ export function createOutboundPolicy(opts: any = {}) {
       // 账本统计前先做一次 TTL 与上限维护（只读调用也不该返回脏数据）
       if (sweepExpired()) saveLedger()
       if (trimLedger()) saveLedger()
-      const byState = {}
+      const byState: any = {}
       for (const s of KNOWN_STATES) byState[s] = 0
       for (const it of items.values()) {
         byState[it.state] = (byState[it.state] || 0) + 1

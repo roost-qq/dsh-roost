@@ -34,7 +34,7 @@ export function createMindModelStore({ log = () => {}, now = () => Date.now() }:
     if (cache) return cache;
     try {
       const raw = JSON.parse(readFileSync(file(), 'utf8'));
-      const models = {};
+      const models: any = {};
       if (raw?.models && typeof raw.models === 'object' && !Array.isArray(raw.models)) {
         for (const [id, m] of Object.entries(raw.models)) {
           if (!m || typeof m !== 'object') continue;

@@ -57,7 +57,7 @@ function normalizeBucket(b) {
  * @returns {{days:object, dropped:string[]}}
  */
 function sanitizeDays(days) {
-  const out = {};
+  const out: any = {};
   const dropped = [];
   for (const [day, b] of Object.entries(days || {})) {
     /** 只认 `YYYY-MM-DD`：`last` 之类的兄弟键不属于天桶 */
@@ -67,7 +67,7 @@ function sanitizeDays(days) {
       dropped.push(day);
       continue;
     }
-    const chats = {};
+    const chats: any = {};
     for (const [cid, v] of Object.entries(b.chats && typeof b.chats === 'object' && !Array.isArray(b.chats) ? b.chats : {})) {
       if (v && typeof v === 'object' && !Array.isArray(v)) chats[cid] = normalizeBucket(v);
     }
@@ -75,7 +75,7 @@ function sanitizeDays(days) {
      * 4.5 人格分桶与 chats 同级：record() 在 day 桶上写 `personas`，
      * 这里漏带等于「重启后第一次 save 就把人格用量洗成 0」。按 chats 同款归一。
      */
-    const personas = {};
+    const personas: any = {};
     for (const [pid, v] of Object.entries(b.personas && typeof b.personas === 'object' && !Array.isArray(b.personas) ? b.personas : {})) {
       if (v && typeof v === 'object' && !Array.isArray(v)) personas[pid] = normalizeBucket(v);
     }

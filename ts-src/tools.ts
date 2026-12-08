@@ -76,7 +76,7 @@ const WRITABLE_LEVELS = ['normal', 'important'];
  * @returns {{type:'object', properties:object, required?:string[]}}
  */
 export function toJsonSchema(params) {
-  const properties = {};
+  const properties: any = {};
   const required = [];
   for (const [name, spec] of Object.entries(params || {})) {
     const { required: req, ...rest } = spec || {};

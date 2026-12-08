@@ -1593,7 +1593,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
     // 面板配置：给个默认端口，已经有的端口不覆盖（用户可能改过）
     const g = join(dir, 'config', 'bot.json');
     mkdirSync(join(dir, 'config'), { recursive: true });
-    let global = {};
+    let global: any = {};
     try {
       global = JSON.parse(readFileSync(g, 'utf8'));
     } catch {}

@@ -162,12 +162,12 @@ export function readDreamSeeds(days = 3) {
 
 function writeDreamSeeds(day, list) {
   try {
-    let all = {};
+    let all: any = {};
     try { all = JSON.parse(readFileSync(seedsFile(), 'utf8')) || {}; } catch { all = {}; }
     all[day] = list;
     /** 只留最近几天 */
     const keep = Object.keys(all).sort().slice(-SEED_DAYS);
-    const trimmed = {};
+    const trimmed: any = {};
     for (const d of keep) trimmed[d] = all[d];
     writeJsonAtomic(seedsFile(), trimmed);
     return true;
