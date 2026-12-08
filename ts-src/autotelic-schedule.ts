@@ -23,7 +23,7 @@ const clampInt = (v, dflt, min, max) => {
 };
 
 /** 配置归一化：醒着窗口/间隔/每日轮次/点火冷却。 */
-export function scheduleConfig(s = {}) {
+export function scheduleConfig(s: any = {}) {
   return {
     /**
      * 默认**开**（老配置没写过这个键也算开），所以用 `!isOff` 而不是 `isOn`：

@@ -120,7 +120,7 @@ export function shouldRegisterQqTools({ cfg, kind } = {}) {
  * @param {{sentTypes?:string[], failedTypes?:string[]}} state 本轮累计
  * @returns {string} 有失败时的回执文案，其余空串
  */
-export function deliveryReceiptNote(state = {}) {
+export function deliveryReceiptNote(state: any = {}) {
   const failed = Array.isArray(state.failedTypes) ? state.failedTypes : [];
   if (!failed.length) return '';
   const sent = Array.isArray(state.sentTypes) ? state.sentTypes : [];

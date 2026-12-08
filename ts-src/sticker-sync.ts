@@ -62,7 +62,7 @@ const STEAL_PREFIX = '偷';
 export { dimsOf, headOf } from './image-size.js';
 
 /** 单张判定。返回 reason 是为了让面板能说清「为什么跳过这张」 */
-export function judge(item, cfg = {}) {
+export function judge(item, cfg: any = {}) {
   const c = { ...SYNC_DEFAULTS, ...cfg };
   const size = Number(item.size) || 0;
   if (size < c.minBytes) return { ok: false, reason: `太小（${(size / 1024).toFixed(0)}KB）` };
@@ -151,7 +151,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }) {
    * `create` 默认 false：**只看一眼不该在盘上建目录**。以前 preview 也建，
    * 结果是用户点开弹窗又关掉，`未分类/` 已经悄悄出现了。
    */
-  const targetDir = (cfg = {}, { create = false } = {}) => {
+  const targetDir = (cfg: any = {}, { create = false } = {}) => {
     const d = join(stickers.dir(cfg), UNCATEGORIZED);
     if (create) {
       try {
@@ -189,7 +189,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }) {
   };
 
   /** 扫一遍缓存，逐张判定。`dir` 是目标目录（= 表情包目录下的 `未分类/`） */
-  const preview = (cfg = {}) => {
+  const preview = (cfg: any = {}) => {
     const dir = targetDir(cfg);
     const done = readLedger();
     const items = [];
@@ -242,7 +242,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }) {
    *        逐张的去向。`folder` 空 = `未分类`；`tags` 空 = 文件名用 `缓存`。
    * @param {string[]} [o.names] 老调用：只给名字，等于「全部进未分类、不打标签」
    */
-  const apply = (cfg = {}, { names = [], picks = [] } = {}) => {
+  const apply = (cfg: any = {}, { names = [], picks = [] } = {}) => {
     const p = preview(cfg);
     if (!p.ok) return { ok: false, message: p.message || '没有可同步的图' };
 
@@ -340,7 +340,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }) {
    *        `source` 写进侧车（哪个会话偷的），`stickersCfg` 用来找表情包根目录
    * @returns {{ ok: boolean, reason?: string, file?: string, w?: number, h?: number }}
    */
-  const absorbOne = (absPath, cfg = {}, { source = '', stickersCfg = {} } = {}) => {
+  const absorbOne = (absPath, cfg: any = {}, { source = '', stickersCfg = {} } = {}) => {
     const name = basename(String(absPath || ''));
     if (!name) return { ok: false, reason: '没有文件名' };
     const ext = extname(name).toLowerCase();

@@ -76,7 +76,7 @@ function locate(rows, key) {
  *  —— 都是**真被取代过**的条目（until>0），相似度只是"大概率是它的上一版"，
  *     没有指针就不写死因果，UI 文案统一用"此前说法"。
  */
-export function historyOf(rows, key, opts = {}) {
+export function historyOf(rows, key, opts: any = {}) {
   const cur = locate(rows, key);
   if (!cur) return null;
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
@@ -149,7 +149,7 @@ export function historyOf(rows, key, opts = {}) {
  * 全层历史视图：把这一层所有被取代过的条目列出来（不配对、不推断）。
  * 给面板"历史"折叠区用——那是板上钉钉的事实，比推断配对更可信。
  */
-export function listSuperseded(rows, opts = {}) {
+export function listSuperseded(rows, opts: any = {}) {
   const limit = Math.min(50, Math.max(1, Number(opts.limit) || 20));
   return (Array.isArray(rows) ? rows : [])
     .filter((r) => r && Number(r.until) > 0)

@@ -22,7 +22,7 @@ export const SEARCH_PRIVILEGED = ['owner', 'admin'];
  *        当前这一轮的调用方（`host.js` 的 `callerOf()`）
  * @returns {{privileged:boolean, selfOpenid:string, ignorePerson:boolean, canSeeOthers:boolean}}
  */
-export function searchScopeOf(caller = {}) {
+export function searchScopeOf(caller: any = {}) {
   const bucket = String(caller?.bucket || '');
   const privileged = SEARCH_PRIVILEGED.includes(bucket);
   const selfOpenid = String(caller?.senderId || caller?.openid || '');

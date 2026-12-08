@@ -27,7 +27,7 @@ export const SOURCE_LABELS = Object.freeze({
 });
 
 /** 显示名：ext:<id> → 扩展 id（若有 label 映射则用）；其它查表，兜底原样 */
-export function sourceLabel(src, labels = {}) {
+export function sourceLabel(src, labels: any = {}) {
   const s = String(src ?? '').trim();
   if (!s) return SOURCE_LABELS[UNKNOWN_SOURCE];
   if (s.startsWith('ext:')) {

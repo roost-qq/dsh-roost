@@ -329,7 +329,7 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
    * 空配置回落到默认目录——**只有它会自动创建**：用户手填的路径应当已经存在，
    * 替他建目录等于在他盘上凭空造东西，填错盘符（`D:\png`）时尤其糟。
    */
-  const rootsOf = (cfg = {}) => {
+  const rootsOf = (cfg: any = {}) => {
     const raw = cfg?.dir;
     const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
     const foldCase = process.platform === 'win32';
@@ -354,7 +354,7 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
   const dirs = (cfg) => rootsOf(cfg);
   const dir = (cfg) => rootsOf(cfg)[0];
 
-  const snapshot = (cfg = {}) => {
+  const snapshot = (cfg: any = {}) => {
     const roots = rootsOf(cfg);
     const maxBytes = Number(cfg.maxBytes) > 0 ? Number(cfg.maxBytes) : MAX_BYTES;
     const key = `${roots.join('|')}|${maxBytes}|${maxScan}`;
@@ -437,10 +437,10 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
   };
 
   /** 扫一遍，返回 [{file, path, rel, cat, tags, usage, size, mtime}] */
-  const list = (cfg = {}, { max = MAX_LIST } = {}) => snapshot(cfg).items.slice(0, max);
+  const list = (cfg: any = {}, { max = MAX_LIST } = {}) => snapshot(cfg).items.slice(0, max);
 
   /** 分类清单：[{name, count, desc, dir}]。空分类不出现 */
-  const categories = (cfg = {}) => snapshot(cfg).cats;
+  const categories = (cfg: any = {}) => snapshot(cfg).cats;
 
   /**
    * 拼给模型看的一段清单。
@@ -449,7 +449,7 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
    * **有分类**时只列分类，具体文件交给 `sticker_pick`——路径不进提示词，
    * 加图也不会换掉系统提示词前缀（缓存不失效）。
    */
-  const prompt = (cfg = {}) => {
+  const prompt = (cfg: any = {}) => {
     if (cfg.enabled === false) return '';
     const { root, roots, items, cats, truncated } = snapshot(cfg);
     if (!items.length) return '';
@@ -535,7 +535,7 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
    * @param {{category?:string, limit?:number}} [o]
    * @returns {{ok:boolean, category?:string, items?:Array, categories?:string[], message?:string}}
    */
-  const pick = (cfg = {}, { category = '', limit = 1 } = {}) => {
+  const pick = (cfg: any = {}, { category = '', limit = 1 } = {}) => {
     const { items, cats } = snapshot(cfg);
     const want = String(category ?? '').trim();
     const rootItems = items.filter((s) => !s.cat);
@@ -622,7 +622,7 @@ export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxSca
    * 匹配分级：**标签全等 > 前缀 > 子串**。以前只有子串匹配，
    * 查「心」会同时命中「开心」「伤心」，命中几个都一样算一分，选谁全看遍历顺序。
    */
-  const resolve = (cfg = {}, want) => {
+  const resolve = (cfg: any = {}, want) => {
     const q = String(want ?? '').trim();
     if (!q) return null;
     const { items } = snapshot(cfg);

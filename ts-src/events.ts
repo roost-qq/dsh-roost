@@ -113,7 +113,7 @@ export function createEvents({
   }
 
   return {
-    push(row = {}) {
+    push(row: any = {}) {
       const kind = String(row.kind ?? '');
       if (!Object.hasOwn(EVENT_LABELS, kind)) return 0;
       const all = prune();

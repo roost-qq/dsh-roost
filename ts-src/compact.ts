@@ -108,7 +108,7 @@ export const DEFAULTS = {
  * `buildOpening` 再 `slice(-3)` ——「这几天」从**最新 3 条**变成**最新 5 条里
  * 的第 3~5 条**，正好把最新那两条丢了）。
  */
-export function compactCfgOf(cfgOf = () => ({})) {
+export function compactCfgOf(cfgOf: any = () => ({})) {
   return () => ({ ...DEFAULTS, ...(cfgOf()?.compact ?? {}) });
 }
 
@@ -226,7 +226,7 @@ export function readUsage(value) {
  * 宁可多压一次也不要"永远不压"，那是会真的撑爆窗口的那个方向。
  * 再夹到 [10, 95]：低于 10 等于不停地换会话，高于 95 就来不及了。
  */
-export function thresholdFor(cfg = {}, scene = 'c2c') {
+export function thresholdFor(cfg: any = {}, scene = 'c2c') {
   const c = { ...DEFAULTS, ...(cfg || {}) };
   const norm = (v, fallback) => {
     const n = Number(v);
@@ -466,7 +466,7 @@ export function createCompact({
    * 反过来的话，中间失败会出现"开场给了但映射还指旧会话"，
    * 下一句话就进到旧窗口里，等于白压。
    */
-  async function compact(chatId, chat = {}, snap = null) {
+  async function compact(chatId, chat: any = {}, snap = null) {
     const sid = sessions.get(chatId);
     if (!sid) return { ok: false, why: '这个会话还没有 DSH 会话' };
 
@@ -544,7 +544,7 @@ export function createCompact({
    * **不抛错**：压缩是优化，不是主链路。压失败最多是上下文长一点，
    * 让它把对话弄挂就是本末倒置。
    */
-  async function maybe(chatId, chat = {}) {
+  async function maybe(chatId, chat: any = {}) {
     const c = cfg();
     /**
      * 只量不压：`autoSwap` 没开（默认，日常压缩交给 DSH 摘要）。

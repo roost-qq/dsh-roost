@@ -123,7 +123,7 @@ export function createPersons({
   }
 
   /** 找或建：写入路径才用（`see` / `setNoMemory` / `bumpForgetVersion`） */
-  function ensure(x, extra = {}) {
+  function ensure(x, extra: any = {}) {
     const q = norm(x);
     if (!q) return null;
     const hit = find(q);

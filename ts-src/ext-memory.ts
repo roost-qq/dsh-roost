@@ -81,13 +81,13 @@ export function createExtMemory({
     try { onReject({ layer, ...entry }); } catch { /* 诊断是旁路 */ }
   };
 
-  const contextOf = (caller = {}) => ({
+  const contextOf = (caller: any = {}) => ({
     bucket: String(caller.bucket ?? 'unknown'),
     kind: String(caller.kind ?? ''),
     chatId: String(caller.chatId ?? ''),
   });
 
-  function visibleExtIds(caller = {}) {
+  function visibleExtIds(caller: any = {}) {
     const ctx = contextOf(caller);
     const list = installedIds();
     return (Array.isArray(list) ? list : []).filter((id) => canReadExt({ extId: id, ...ctx, acl }));
@@ -143,7 +143,7 @@ export function createExtMemory({
    * 「一并清除」时传 true，清本会话 / 彻底删也清 ext 记忆（默认仍不动）。
    * 宿主三个清空 op 不传 opts 时行为与阶段 4 完全一致。
    */
-  async function onClear(action, opts = {}) {
+  async function onClear(action, opts: any = {}) {
     const alsoExt = opts?.clearExtMemory === true;
     if (action === 'memory.clear' || action === 'memory.purge') {
       /**

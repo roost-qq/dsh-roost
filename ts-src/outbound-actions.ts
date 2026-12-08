@@ -348,7 +348,7 @@ export function buildPickKeyboard(picks, nonce, { max = 4, perRow = 2 } = {}) {
  *        不注入时 `#3` 一律按「不是地址」处理——老调用方行为不变。
  * @returns {{text:string, actions:Array<{type:string,value?:string,seq?:number,size?:{w:number,h:number}}>, wantSkip:boolean}}
  */
-export function parseOutboundActions(raw, opts = {}) {
+export function parseOutboundActions(raw, opts: any = {}) {
   const actions = [];
   let out = String(raw ?? '');
   const resolveImage = typeof opts?.resolveImage === 'function' ? opts.resolveImage : null;

@@ -327,7 +327,7 @@ export function normalizeConfigSpec(raw) {
  *
  * 只补非敏感字段 —— 敏感值面板永远拿不到明文，只拿得到 `secretSet` 布尔。
  */
-export function fillDefaults(spec, values = {}) {
+export function fillDefaults(spec, values: any = {}) {
   const out = {};
   for (const f of spec) {
     if (f.secret) continue;
@@ -434,7 +434,7 @@ export function createExtConfig({ dir, log = () => {} } = {}) {
    * 保存：非敏感值整份重写；敏感值按 patch 合并
    * （键不出现 = 不动，`''` / `null` = 清除）。
    */
-  function save(id, spec, values, secretPatch = {}) {
+  function save(id, spec, values, secretPatch: any = {}) {
     try {
       writeAtomic(fileOf(id), fillDefaults(spec, values));
     } catch (e) {

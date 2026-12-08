@@ -323,7 +323,7 @@ const KIND_TEXT = {
   unknown: '包管理器报错',
 };
 
-export function humanFail(code, extra = {}) {
+export function humanFail(code, extra: any = {}) {
   const { kind, failedAt, diagnostic } = extra;
   const base = FAIL_TEXT[code] || REFUSE_TEXT[code]
     || (code

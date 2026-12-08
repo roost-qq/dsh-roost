@@ -255,7 +255,7 @@ async function ensureActions({
  * 预热失败不抛：一个写坏的扩展不该让宿主起不来，也不该让别的扩展跟着失效。
  * 没预热成功时 `readInProcessContext` 返回空串，行为和「这个扩展不提供上下文」一致。
  */
-export async function warmInProcess(opts = {}) {
+export async function warmInProcess(opts: any = {}) {
   if (!opts?.id || !opts?.root || !opts?.entry) return { ok: false, reason: '缺参数' };
   try {
     const r = await ensureActions(opts);

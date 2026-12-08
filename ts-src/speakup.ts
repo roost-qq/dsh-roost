@@ -41,7 +41,7 @@ const MAX_SEGMENT_WAIT = 60_000;
  * @param {{log?:Function}} [opts]
  * @returns {Array<{text:string, waitMs:number}>}
  */
-export function splitSegments(raw, opts = {}) {
+export function splitSegments(raw, opts: any = {}) {
   const text = String(raw ?? '');
   const re = /<<\s*next\s*[:：]\s*([^>]*)>>/gi;
   /** 代码块里的 `<<next:>>` 是「写法示例」不是分隔符，和 outbound-actions 同一口径 */
@@ -311,7 +311,7 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
     save();
   }
 
-  async function fire(reason = '定时', opts = {}) {
+  async function fire(reason = '定时', opts: any = {}) {
     const cfg = cfgNow();
     /**
      * 扩展素材通道（0.4）会带 `material` 进来：把外部素材拼在原有 prompt 后面，

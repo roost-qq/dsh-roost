@@ -288,7 +288,7 @@ export function describeFetchError(e, { url = '', timeoutMs = 0 } = {}) {
  * @param {object} [guard] `marketGuardOpts()` 的结果
  * @param {{retry?:number, timeoutMs?:number, fetchImpl?:Function, waitFn?:Function}} [o]
  */
-export async function defaultFetchText(url, guard = {}, {
+export async function defaultFetchText(url, guard: any = {}, {
   retry = 1, timeoutMs = 30_000, fetchImpl = fetch,
   waitFn = (ms) => new Promise((r) => setTimeout(r, ms)),
 } = {}) {
@@ -619,7 +619,7 @@ export function createExtMarket({
    * foreign / 哈希不符 / 要确认权限…），在外面统一设终态，进度条不会卡在
    * 「下载中」不动。
    */
-  async function install(id, opts = {}) {
+  async function install(id, opts: any = {}) {
     const key = String(id ?? '');
     /** 同 id 已经在装：直接拒，别让两条流程抢同一个暂存目录 */
     if (running.has(key)) {

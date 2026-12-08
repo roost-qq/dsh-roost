@@ -64,7 +64,7 @@ export function normalizeTimelineRows(digestRows = [], impressions = []) {
  * @param {object} input { digestRows, impressions }
  * @param {object} opts { kind, chatId, level, about, q, limit, offset }
  */
-export function projectTimeline(input = {}, opts = {}) {
+export function projectTimeline(input: any = {}, opts: any = {}) {
   const all = normalizeTimelineRows(input?.digestRows, input?.impressions);
   const kind = String(opts?.kind || '');
   const chatId = String(opts?.chatId || '');

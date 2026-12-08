@@ -43,7 +43,7 @@ import { createServer } from 'node:http';
  * @param {boolean} [_done] 已废弃，忽略
  * @param {object} [extra] 透传给发送通道（`requestId` / `files` 等）
  */
-export async function postReply(payload, text, done = true, extra = {}) {
+export async function postReply(payload, text, done = true, extra: any = {}) {
   const send = payload?.__channel?.send;
   if (typeof send !== 'function') {
     throw new Error('payload 里没有回话通道（消息必须经外接协议或 /v1 入站）');

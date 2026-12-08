@@ -186,7 +186,7 @@ export function createProactiveQueue({ dir = '', cfgOf = () => ({}), now = () =>
   function pending() { return st.items.filter((x) => x.state === 'pending'); }
   function awaiting() { return st.items.filter((x) => x.state === 'awaiting'); }
 
-  function submit(input = {}) {
+  function submit(input: any = {}) {
     load(); tidy();
     const extId = clip(input.extId, 40).trim();
     const text = clip(input.text, LIMITS.MAX_TEXT).trim();

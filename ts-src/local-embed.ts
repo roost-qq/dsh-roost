@@ -217,7 +217,7 @@ export function createLocalEmbedder({
      * 本地算向量；不可用返回 null（让调用方回落关键词，同 embed.js 的契约）。
      * 默认按文档编码（passage:）；传 `{asQuery:true}` 按查询编码。
      */
-    async many(texts, opts = {}) {
+    async many(texts, opts: any = {}) {
       const prefix = opts.asQuery ? QUERY_PREFIX : PASSAGE_PREFIX;
       const list = (texts || []).map((t) => withPrefix(t, prefix));
       if (!list.length) return [];
@@ -236,7 +236,7 @@ export function createLocalEmbedder({
     },
 
     /** 单条 = 查询语义（journal 与 vectorRerank 都是拿它算 query 向量） */
-    async one(text, opts = {}) {
+    async one(text, opts: any = {}) {
       const r = await this.many([text], { ...opts, asQuery: true });
       return r?.[0] ?? null;
     },

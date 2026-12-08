@@ -345,5 +345,5 @@ export function createChatCommands({ prefix = () => '/', api, log = () => {} } =
     }
   }
 
-  return { run, specs: (opt = {}) => hostCommandSpecs({ prefix: P(), ...opt }) };
+  return { run, specs: (opt: any = {}) => hostCommandSpecs({ prefix: P(), ...opt }) };
 }

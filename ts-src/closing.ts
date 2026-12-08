@@ -48,7 +48,7 @@ export const DEFAULTS = {
 };
 
 /** 收尾后冷却期（毫秒） */
-export function coolMs(cfg = {}) {
+export function coolMs(cfg: any = {}) {
   const c = { ...DEFAULTS, ...(cfg || {}) };
   return Math.max(0, Number(c.coolMinutes) || 0) * MINUTE;
 }
@@ -131,7 +131,7 @@ function ago(ms) {  const m = Math.round(ms / MINUTE);
   return `${Math.round(h / 24)} 天前`;
 }
 
-export function createClosing(cfg = {}) {
+export function createClosing(cfg: any = {}) {
   const file = () => join(dataDir(), 'closing.json');
   let cache = null;
 
@@ -191,7 +191,7 @@ export function createClosing(cfg = {}) {
      * @param {{ point:string, resume?:string, why?:string, turns?:number, kind?:string }} rec
      * @returns {{ ok:boolean, why:string }}
      */
-    set(chatId, rec = {}) {
+    set(chatId, rec: any = {}) {
       const c = conf();
       if (!c.enabled) return { ok: false, why: '收尾没开' };
       if (!chatId) return { ok: false, why: '没有 chatId' };

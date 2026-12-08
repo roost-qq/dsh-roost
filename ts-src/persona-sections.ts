@@ -165,7 +165,7 @@ export function splitPersonaText(raw) {
  * 老接口：用服务端当前文件当骨架，只替换固定四段。
  * 清空某一段 = 删掉那一段（标题也不留）。
  */
-export function joinPersonaText(snapshot, next = {}) {
+export function joinPersonaText(snapshot, next: any = {}) {
   const snap = snapshot && typeof snapshot === 'object' ? snapshot : splitPersonaText('');
   const merged = {};
   for (const { key } of PERSONA_SECTIONS) {

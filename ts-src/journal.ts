@@ -2132,7 +2132,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
      * 时间线（`chat_look` 用）：只要 user/bot 行、排掉抹除行、支持 before 游标。
      * 同样必须显式把 `aliases` 往下传，否则「号码 → 多个 openid」的会话查不全。
      */
-    recentTimeline: (chatId, opts = {}) => get().recentTimeline(chatId, opts),
+    recentTimeline: (chatId, opts: any = {}) => get().recentTimeline(chatId, opts),
     byDay: (day) => get().byDay(day),
     /** 按会话统计条数（「账号迁移」页扫描用），只读 */
     scanChats: () => get().scanChats(),
@@ -2458,7 +2458,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
      * @param {{at?:number, supersededBy?:string}} opts `supersededBy` 传推翻它的那条消息 id
      * @returns {number} 本次实际作废几条
      */
-    invalidate(ids, opts = {}) {
+    invalidate(ids, opts: any = {}) {
       return get().invalidate(ids, {
         at: opts.at ?? now(),
         supersededBy: String(opts.supersededBy ?? ''),
@@ -2466,7 +2466,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
     },
 
     /** 排查看：列出已失效的行（原文与 supersededBy 都在），默认 50 条 */
-    invalidated: (opts = {}) => get().invalidated(opts),
+    invalidated: (opts: any = {}) => get().invalidated(opts),
     /** D11 retention 的一键恢复：只把本功能作废的行放回；ids 为空 = 全库 */
     restore: (ids) => get().restore(ids),
 

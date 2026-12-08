@@ -467,7 +467,7 @@ export function createRewriter({
    * 包装一层而不是在每个 return 前手动复位——中间有七八个返回点，
    * 漏一个就等于锁永远不释放（比不加锁更糟）。
    */
-  async function apply(opts = {}) {
+  async function apply(opts: any = {}) {
     if (applying) {
       return { ok: false, code: 'BUSY', error: '上一次改写还没结束，等它跑完再点' };
     }

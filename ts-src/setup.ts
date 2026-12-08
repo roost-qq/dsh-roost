@@ -42,7 +42,7 @@ const SOURCES = (v) => [
 ];
 
 /** 跑个命令，返回 {code, out} */
-function run(cmd, args, opts = {}) {  return new Promise((resolve) => {
+function run(cmd, args, opts: any = {}) {  return new Promise((resolve) => {
     let out = '';
     let err = '';
     let child;
@@ -726,7 +726,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
   }
 
   /** 带 key 请求 Roost 的面板 API */
-  async function api(path, init = {}) {
+  async function api(path, init: any = {}) {
     const k = keyOf();
     const url = `${baseUrl()}${path}${k ? `${path.includes('?') ? '&' : '?'}key=${encodeURIComponent(k)}` : ''}`;
     const res = await fetch(url, {
@@ -1571,7 +1571,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
    * 没有就直接退出——所以这时候还没有 API 可调。
    * 只写必需的几个字段，其余由 Roost 自己跟默认值合并。
    */
-  async function createBot(opts = {}) {
+  async function createBot(opts: any = {}) {
     if (busy) throw new Error(`正在${busy}，等它完成`);
     busy = '写机器人配置';
     try {

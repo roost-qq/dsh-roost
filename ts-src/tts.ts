@@ -657,7 +657,7 @@ export function createTts({
     return { enabled: true, provider, ...sherpaState(cfg.sherpa) };
   }
 
-  async function synthesize(text, opts = {}) {
+  async function synthesize(text, opts: any = {}) {
     /**
      * 5.3：试听可以带一份「还没保存的草稿配置」。
      *

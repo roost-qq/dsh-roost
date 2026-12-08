@@ -26,7 +26,7 @@ const MAX_INPUT = 6000;
  * 收集刷新素材：活事实（排除 until/archivedAt）+ 实体名。
  * `listFull` 的输出已经是纯投影，这里只做筛选，不改存储。
  */
-export function collectModelInput(full = {}, entities = [], watermark = 0) {
+export function collectModelInput(full: any = {}, entities = [], watermark = 0) {
   const rows = [...(Array.isArray(full.global) ? full.global : []), ...(Array.isArray(full.chat) ? full.chat : [])];
   const fresh = rows
     .filter((r) => r && !Number(r.until) && !Number(r.archivedAt) && String(r.text ?? '').trim())

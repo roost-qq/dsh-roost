@@ -26,7 +26,7 @@ export function clip(s, max) {
 }
 
 /** 规范化/校验一条群印象的 patch；没有可写字段返回 ok:false */
-export function normalizeChatPatch(patch = {}) {
+export function normalizeChatPatch(patch: any = {}) {
   const fields = ['vibe', 'topics', 'impression'];
   const out = {};
   for (const f of fields) {
@@ -84,7 +84,7 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
      * 写入/更新群印象（面板编辑 + consolidate 自动生成共用）。
      * @returns {{ok:boolean, message:string}}
      */
-    save(chatId, patch = {}) {
+    save(chatId, patch: any = {}) {
       const k = keyOf(chatId);
       if (!k) return { ok: false, message: '缺群 chatId' };
       const n = normalizeChatPatch(patch);

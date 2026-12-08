@@ -52,7 +52,7 @@ export function alignDays(rows = [], { days = DEFAULT_DAYS, now = Date.now() } =
  * @returns {{facts:object, journal:object, graph:object, usage:object,
  *            timeseries:Array, period:number, generatedAt:number}}
  */
-export function statsSnapshot(input = {}) {
+export function statsSnapshot(input: any = {}) {
   const now = Number(input.now) > 0 ? Number(input.now) : Date.now();
   const global = Array.isArray(input.global) ? input.global : [];
   const chat = Array.isArray(input.chat) ? input.chat : [];

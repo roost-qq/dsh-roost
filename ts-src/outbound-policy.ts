@@ -133,7 +133,7 @@ function isGovernedTarget(to, ownerQQ) {
  *                                        条目发出去——模块只调 submit 即可，不必自己管投递与重试；
  *                                        不给则只记账（旧行为，模块自己按 statusOf 跟进）。
  */
-export function createOutboundPolicy(opts = {}) {
+export function createOutboundPolicy(opts: any = {}) {
   const getConfig = opts.getConfig
   const dataDir = opts.dataDir || null
   const log = typeof opts.log === 'function' ? opts.log : () => {}
@@ -235,7 +235,7 @@ export function createOutboundPolicy(opts = {}) {
   }
 
   /** 状态迁移：只改内存，调用方决定何时落盘。 */
-  function setState(item, state, extra = {}) {
+  function setState(item, state, extra: any = {}) {
     if (!item) return null
     item.state = state
     item.updatedAt = now()
@@ -422,7 +422,7 @@ export function createOutboundPolicy(opts = {}) {
    *  6. 策略源 reserve → 失败按原因 deny（quiet/budget/cooldown/busy/error）
    *  7. 成功 → broker 档且 allowDefer 时 defer（进账本排队），否则 allow + reserveId/deliveryId
    */
-  function admit(ask = {}) {
+  function admit(ask: any = {}) {
     try {
       stats.admitted++
       const at = Number.isFinite(ask.at) ? Number(ask.at) : now()
@@ -579,7 +579,7 @@ export function createOutboundPolicy(opts = {}) {
    * outcome: 'sent' | 'queued' | 'uncertain' | 'failed'
    * uncertain 不退款（不调 release）；其余非 sent 走 release。
    */
-  function commit(reserveId, payload = {}) {
+  function commit(reserveId, payload: any = {}) {
     try {
       const id = String(reserveId ?? '')
       if (!id) return { ok: false, reason: 'invalid-reserve' }
@@ -635,7 +635,7 @@ export function createOutboundPolicy(opts = {}) {
    * 释放一次未发送的预占（退款）。
    * uncertain 不退款：若该 reserve 已 commit 成 uncertain，release 只能返回 settled。
    */
-  function release(reserveId, payload = {}) {
+  function release(reserveId, payload: any = {}) {
     try {
       const id = String(reserveId ?? '')
       if (!id) return { ok: false, reason: 'invalid-reserve' }
@@ -675,7 +675,7 @@ export function createOutboundPolicy(opts = {}) {
    * 幂等：同 moduleId+itemId+to+channel 的旧 pending 条目会被新条目顶掉（supersede），
    * 所以模块即使重试提交同一件事，也不会重复打扰主人。
    */
-  async function submit(input = {}, opts = {}) {
+  async function submit(input: any = {}, opts: any = {}) {
     try {
       stats.submitted++
       const at = Number.isFinite(input.at) ? Number(input.at) : now()

@@ -903,7 +903,7 @@ export function createExtSecrets({ dir = dataDir(), log = () => {} } = {}) {
     read: readSecret,
     issue,
     sync,
-    rotate(id, store, opts = {}) {
+    rotate(id, store, opts: any = {}) {
       /**
        * 轮换必须**保持原 scope**：从 api.clients 现有记录读，读不到才用清单/默认。
        * 否则一次轮换会把主人刚授的 `say:write` 悄悄收回去，扩展突然 403。

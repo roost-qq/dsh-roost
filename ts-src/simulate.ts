@@ -55,7 +55,7 @@ function kindLabel(k) {
   return k === 'c2c' ? '私聊' : k === 'dm' ? '频道私信' : k === 'guild' ? '子频道' : '群聊';
 }
 
-export function buildFakeEvent(input = {}) {
+export function buildFakeEvent(input: any = {}) {
   const kind = normalizeKind(input.kind);
   const priv = isPrivateKind(kind);
   const chatId = String(input.chatId ?? '').trim() || (priv ? 'sim:c2c' : 'sim:group');

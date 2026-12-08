@@ -97,7 +97,7 @@ export function createOwnership({ file, log = () => {} } = {}) {
   const get = () => ({ ...data, byChat: { ...data.byChat }, marks: { ...data.marks } });
   return {
     get,
-    save(patch = {}) {
+    save(patch: any = {}) {
       const next = {
         policy: LEGACY_POLICIES.includes(patch.policy) ? patch.policy : data.policy,
         owner: String(patch.owner ?? data.owner ?? ''),

@@ -127,7 +127,7 @@ export function createEmbedder({ cfgOf, log = () => {}, localOf = null } = {}) {
       return cfg ? `http:${cfg.model || 'unknown'}` : '';
     },
 
-    async many(texts, opts = {}) {
+    async many(texts, opts: any = {}) {
       const local = localNow();
       if (local?.enabled?.()) {
         const r = await local.many(texts, opts);
@@ -145,7 +145,7 @@ export function createEmbedder({ cfgOf, log = () => {}, localOf = null } = {}) {
       }
     },
 
-    async one(text, opts = {}) {
+    async one(text, opts: any = {}) {
       const local = localNow();
       if (local?.enabled?.()) {
         try {

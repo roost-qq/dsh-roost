@@ -72,7 +72,7 @@ export function usageText({ id, usage }) {
  * usageCache（零 IO）；预算也每次重算，所以改长的 usage 不会绕过 2 KB 上限。
  * N 个 section 各自调一次 render，纯内存计算，无文件 / 网络访问。
  */
-export function createUsageSections(registry, opts = {}) {
+export function createUsageSections(registry, opts: any = {}) {
   const {
     charLimit = USAGE_CHAR_LIMIT,
     totalBytes = USAGE_TOTAL_BYTE_LIMIT,
@@ -135,7 +135,7 @@ export function createUsageSections(registry, opts = {}) {
 }
 
 /** 官方可用时取官方分配值；取不到才回退 950，并明确记 warn（方案不让把 950 当已验证契约）。 */
-export function resolveUsageOrder(systemPrompt, log = () => {}) {
+export function resolveUsageOrder(systemPrompt, log: any = () => {}) {
   const n = systemPrompt?.getSectionOrder?.('MCP_SERVERS');
   if (Number.isFinite(n)) return n;
   log.warn?.(`getSectionOrder('MCP_SERVERS') 不可用，usage section 回退 order=${USAGE_ORDER_FALLBACK}（非契约值）`);
@@ -147,7 +147,7 @@ export function resolveUsageOrder(systemPrompt, log = () => {}) {
  * 单个 disposer 抛错不能中断整组撤销 —— 否则后面没撤的 listener 会静默
  * 残留在活着的 agent 上（§11 坑 3）。
  */
-export async function invokeDisposer(off, log = () => {}) {
+export async function invokeDisposer(off, log: any = () => {}) {
   if (!off) return;
   try {
     if (typeof off === 'function') return await off();
@@ -196,7 +196,7 @@ export function mountInstructionFilter(agentCtx, { prefix = 'mcp:', log = () => 
  * ① QQ 会话 usage section 注册。关扩展 / 卸载 / 关会话时调用返回的 disposer
  * 整组撤销（§3.5 ①）。这里**不**给独立会话注册 usage（§9-#19 的既有决策）。
  */
-export function mountUsageSections(agentCtx, registry, opts = {}) {
+export function mountUsageSections(agentCtx, registry, opts: any = {}) {
   if (!agentCtx) throw new Error('mountUsageSections 需要会话 agent.ctx');
   const sp = agentCtx.systemPrompt ?? agentCtx.get?.('systemPrompt') ?? null;
   if (!sp || typeof sp.section !== 'function') {
@@ -294,11 +294,11 @@ export function createExtUsage({ registry, log = () => {} } = {}) {
 
   return {
     /** QQ 会话：注册 usage，返回带 dispose() 的句柄。 */
-    mountUsage: (agentCtx, opts = {}) => track(mountUsageSections(agentCtx, registry, { ...opts, log })),
+    mountUsage: (agentCtx, opts: any = {}) => track(mountUsageSections(agentCtx, registry, { ...opts, log })),
     /** 独立会话：注册 B 过滤，返回带 dispose() 的句柄。 */
-    mountFilter: (agentCtx, opts = {}) => track(mountInstructionFilter(agentCtx, { ...opts, log })),
+    mountFilter: (agentCtx, opts: any = {}) => track(mountInstructionFilter(agentCtx, { ...opts, log })),
     /** 工具输出预算：注册在宿主 ctx 上即可（waterfall 自己按 exec.agent 分 scope）。 */
-    mountOutputBudget: (ctx, opts = {}) => track(mountToolOutputBudget(ctx, { ...opts, log })),
+    mountOutputBudget: (ctx, opts: any = {}) => track(mountToolOutputBudget(ctx, { ...opts, log })),
     dispose: () => groupDispose([...offs]),
   };
 }

@@ -33,7 +33,7 @@ export const dayKey = (at = Date.now()) => { const d = new Date(at); return `${d
  * 新口径：**结论先行**——把最值钱的判断放最前面，假设/证据压成半句，格式标签只留一个。
  * 各段截断收紧（结论 90 / 证据 45 / 教训 45），保证 200 字内全文完整。
  */
-export function reflectionText(task, memo = {}) {
+export function reflectionText(task, memo: any = {}) {
   const cut = (s, n) => String(s || '').trim().replace(/\s+/g, ' ').slice(0, n)
   const title = cut(task.title, 30)
   const lesson = cut(memo.lesson, 45)
@@ -47,7 +47,7 @@ export function reflectionText(task, memo = {}) {
 }
 
 /** 反思进长期记忆（P2.4）。memory 没开就静默跳过（她攒本事的路断了，但不炸主流程）。 */
-export function writeReflection(memory, task, memo = {}, log) {
+export function writeReflection(memory, task, memo: any = {}, log) {
   try {
     const text = reflectionText(task, memo)
     const r = memory?.addEvent?.({ text, tags: ['自驱', '反思'], importance: 0.45 })

@@ -116,7 +116,7 @@ export function createCapabilityClient({ rpc, log = () => {}, ready = () => true
    * 调一个白名单能力。插件工具按协议约定把参数包成 `{args}`，
    * 内置只读方法直接透传。
    */
-  async function call(name, params = {}) {
+  async function call(name, params: any = {}) {
     const key = String(name ?? '').trim();
     if (!allowed(key)) {
       throw new Error(`不允许通过 AI 工具调用 ${key}：只允许只读能力与插件工具`);

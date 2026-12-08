@@ -100,7 +100,7 @@ function gramsOf(text) {
  *            punct:object, emoji:Array<{e:string,n:number}>,
  *            styleText:string, warnings:string[]}}
  */
-export function analyzeStyle(rows, opts = {}) {
+export function analyzeStyle(rows, opts: any = {}) {
   const minSamples = Number(opts.minSamples) || MIN_SAMPLES;
   const topN = Math.max(1, Math.min(30, Number(opts.topN) || 12));
   const warnings = [];

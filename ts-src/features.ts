@@ -665,7 +665,7 @@ function pick(obj, path) {
  */
 export { isOff, isOn };
 
-export function readFeatures(cfg = {}, store = {}) {
+export function readFeatures(cfg: any = {}, store: any = {}) {
   const out = {};
   for (const f of FEATURES) {
     if (kindOf(f) !== 'toggle') continue;
@@ -681,7 +681,7 @@ export function readFeatures(cfg = {}, store = {}) {
 }
 
 /** 只有这一项自己的值，不含依赖连带。面板上判断「用户到底配了什么」用 */
-export function rawFeature(cfg = {}, store = {}, id) {
+export function rawFeature(cfg: any = {}, store: any = {}, id) {
   const f = featureDef(id);
   if (!f) return undefined;
   const raw = f.source === 'store' ? pick(store, f.path) : pick(cfg, f.path);
@@ -695,7 +695,7 @@ export function rawFeature(cfg = {}, store = {}, id) {
  * 缺省取 `f.default`，而不是 `undefined`——面板上出现一个空下拉，
  * 用户不知道「没配」和「配成空」的区别。
  */
-export function readSettings(cfg = {}, store = {}) {
+export function readSettings(cfg: any = {}, store: any = {}) {
   const out = {};
   for (const f of FEATURES) {
     if (kindOf(f) === 'toggle') continue;
@@ -711,7 +711,7 @@ export function readSettings(cfg = {}, store = {}) {
  * 返回的是 `pool` 的子集——和 `capabilities` 那条铁律一致：
  * **永远不返回池子里没有的名字**，否则 `tools.restrict` 整批拒绝。
  */
-export function forcedDenyTools(cfg = {}, store = {}, pool) {
+export function forcedDenyTools(cfg: any = {}, store: any = {}, pool) {
   const on = readFeatures(cfg, store);
   /**
    * 不传 pool = 「只要名字，不要过滤」。
@@ -826,7 +826,7 @@ export function normalizeSetting(f, value) {
  * 目前只有一条：依赖项关着。返回一句人话，面板直接显示，
  * 比把按钮禁掉却不说原因要好——用户会以为是坏了。
  */
-export function cannotEnable(cfg = {}, store = {}, id) {
+export function cannotEnable(cfg: any = {}, store: any = {}, id) {
   const f = featureDef(id);
   if (!f) return '没有这个开关';
   /** 非布尔项没有「能不能开」这回事，永远不拦 */

@@ -431,7 +431,7 @@ export function createApiV1({
    * 分发入口。`helpers.send(code, body)` 与 `helpers.readJson(limit)` 由
    * `createInboundServer` 提供，保证响应头 / body 大小限制与既有端点一致。
    */
-  async function handle(req, res, url, helpers = {}) {
+  async function handle(req, res, url, helpers: any = {}) {
     const { send, readJson } = helpers;
     const pathname = url?.pathname ?? new URL(req.url, 'http://127.0.0.1').pathname;
     const key = `${req.method} ${pathname}`;

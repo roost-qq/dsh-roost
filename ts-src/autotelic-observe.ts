@@ -169,7 +169,7 @@ export function createObserve({
   }
 
   /** 按 tag 取（立项须引用 ≥2 条不同时间的观察，§3.2 视野要求的主要取数口）。 */
-  function byTag(tag, opts = {}) {
+  function byTag(tag, opts: any = {}) {
     return list({ ...opts, tag })
   }
 

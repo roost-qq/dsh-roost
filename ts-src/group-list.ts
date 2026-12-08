@@ -62,7 +62,7 @@ export function mergeGroupCandidates(configured, seen) {
  * @param {(chatId: string) => {lastUserAt?: number}} groupStateOf `awake.groupState`
  * @returns {{openid: string, name: string, lastSeenAt: number}[]} 与框架 people.groups 同形态
  */
-export function localGroupCandidates(list, groupStateOf = () => ({})) {
+export function localGroupCandidates(list, groupStateOf: any = () => ({})) {
   const out = [];
   const at = (v) => Math.max(0, Number(v) || 0);
 

@@ -73,7 +73,7 @@ export function normalizeTools(list) {
 }
 
 /** 生成 plugin.json 的对象形态（导出给测试直接断言字段） */
-export function buildManifest(spec = {}, tools = []) {
+export function buildManifest(spec: any = {}, tools = []) {
   const id = str(spec.id, 32);
   const transport = WIZARD_TRANSPORTS.includes(spec.transport) ? spec.transport : 'stdio';
   const name = str(spec.name, 60) || id;
@@ -291,7 +291,7 @@ server.listen(PORT, '127.0.0.1', () => {
  * @returns {{ok:boolean, id:string, transport:string, files:Array<{path:string,content:string}>,
  *            manifest:object|null, errors:string[], warnings:string[]}}
  */
-export function buildExtension(spec = {}) {
+export function buildExtension(spec: any = {}) {
   const id = str(spec.id, 32);
   const errors = [];
   const warnings = [];

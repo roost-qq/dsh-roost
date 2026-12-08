@@ -96,7 +96,7 @@ function normalizeLine(line) {
  * @returns {{rows:Array, total:number, scanned:number, truncated:boolean, error?:string}}
  *   total = **本次窗口内**过滤后的总数（不是全文件总数——只看了末尾，不能撒谎说全量）。
  */
-export function queryAudit(opts = {}) {
+export function queryAudit(opts: any = {}) {
   const since = Number(opts.since) > 0 ? Number(opts.since) : 0;
   const until = Number(opts.until) > 0 ? Number(opts.until) : 0;
   const op = String(opts.op ?? '').trim();

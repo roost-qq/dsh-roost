@@ -86,7 +86,7 @@ export function createCapabilityStore({ dir, log = () => {} }) {
    * 不做深合并是故意的：`defaults.member.allow` 这种数组合并语义说不清，
    * 让调用方传完整值，比猜它的意图安全。
    */
-  function patch(patchObj = {}) {
+  function patch(patchObj: any = {}) {
     const cur = get();
     const next = { ...cur, ...patchObj };
     return write(next);

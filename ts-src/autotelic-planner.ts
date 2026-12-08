@@ -17,7 +17,7 @@ import { join } from 'node:path';
 export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({}), intentTurn = null, gateTurn = null, reviewTurn = null, now = () => Date.now(), rng = Math.random, log = null } = {}) {
   /** 稳定前缀缓存（P3）：人格/本能/约束三样没变就不重拼 */
   const prefixCache = createPrefixCache()
-  const sysTurn = (name, title, key) => async (prompt, opts = {}) => {
+  const sysTurn = (name, title, key) => async (prompt, opts: any = {}) => {
     if (!hub?.runSystemTurn) throw new Error(`决策环没接线：${name} 既没有注入 turn，也没有 hub.runSystemTurn`)
     return hub.runSystemTurn(name, title, prompt, { timeoutMs: 120000, noTools: true, key, ...opts })
   }
@@ -158,7 +158,7 @@ export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({
 
 export async function reviewRound(ticketResult, { decisionFile = '', reviewTurn = null, hub = {}, settings = () => ({}), now = () => Date.now(), log = null } = {}) {
   const t = ticketResult || {}
-  const doReview = reviewTurn || (async (prompt, opts = {}) => {
+  const doReview = reviewTurn || (async (prompt, opts: any = {}) => {
     if (!hub?.runSystemTurn) throw new Error('复盘没接线：既没有注入 reviewTurn，也没有 hub.runSystemTurn')
     return hub.runSystemTurn('autotelic-review', '自驱 · 复盘（我做了什么、下次还做吗）', prompt, { timeoutMs: 60000, noTools: true, key: 'review', ...opts })
   })

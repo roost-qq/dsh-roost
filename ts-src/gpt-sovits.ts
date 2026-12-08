@@ -315,7 +315,7 @@ export function decideSwitch({ wanted = '', character = '', hasManual = false } 
  * 权重一多（实测有人 15 个）很容易把不同 epoch、不同角色的 GPT 和
  * SoVITS 配错一对——能出声，但音色完全不是自己训的那个。
  */
-export function buildWeightUrls(port, name, models = [], opts = {}) {
+export function buildWeightUrls(port, name, models = [], opts: any = {}) {
   const manualGpt = String(opts.gptWeights || '').trim();
   const manualSovits = String(opts.sovitsWeights || '').trim();
   const m = (models || []).find((x) => x.name === name);
@@ -392,7 +392,7 @@ export async function applyWeights({ baseUrl = '', model = '', models = [], gptW
  * 以前只有路由里内联一份，自启动再抄一遍，改了一个字段就漂。
  * `||` 而非 `??` 是刻意沿用原路由语义——前端传空串时回落到已保存配置。
  */
-export function startOptsFromConfig(cfg = {}, body = {}) {
+export function startOptsFromConfig(cfg: any = {}, body: any = {}) {
   const g = cfg?.tts?.gptSovits || {};
   return {
     dir: String(body?.dir || g.installDir || ''),
@@ -414,7 +414,7 @@ export function startOptsFromConfig(cfg = {}, body = {}) {
  * 用户开了自启动、安装目录已填。少一个都不动——尤其不能在用户换了
  * 别的 provider 后还偷偷占着几 GB 显存起一个用不上的服务。
  */
-export function shouldAutoStartGpt(cfg = {}) {
+export function shouldAutoStartGpt(cfg: any = {}) {
   const tts = cfg?.tts || {};
   const g = tts.gptSovits || {};
   return tts.enabled === true
@@ -522,7 +522,7 @@ export function createGptSovits({ log = () => {}, onReady = () => {}, fetchImpl 
    * 权重一多（实测有人 15 个）很容易把不同 epoch / 不同角色的 GPT 和
    * SoVITS 配错，表现是「能出声，但音色完全不是我的模型」。
    */
-  async function switchModel(port, name, models, opts = {}) {
+  async function switchModel(port, name, models, opts: any = {}) {
     const { urls, gptPath, sovitsPath, matched, partial } = buildWeightUrls(port, name, models, opts);
     for (const url of urls) {
       const res = await fetchImpl(url, { signal: AbortSignal.timeout(180_000) });
@@ -544,7 +544,7 @@ export function createGptSovits({ log = () => {}, onReady = () => {}, fetchImpl 
    * @param {string} dir 安装目录
    * @param {{model?: string}} [opts] `model` = 要切换到的角色名（空 = 用配置文件里的）
    */
-  function start(dir, opts = {}) {
+  function start(dir, opts: any = {}) {
     if (state.phase === 'starting' || state.phase === 'running') {
       return { ok: false, reason: 'busy', message: '服务已经在跑了' };
     }

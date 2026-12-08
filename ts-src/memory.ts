@@ -1296,7 +1296,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
    *   调用方拿得到它，才能说「这条没能进库」，而不是让 `save()` 成功
    *   就以为一切正常——写盘成功 ≠ 这条还在库里。
    */
-  function addInto(list, metaMap, fact, opts = {}, dropped = null) {
+  function addInto(list, metaMap, fact, opts: any = {}, dropped = null) {
     const f = clean(fact);
     if (!f) return list;
     const t = Number(opts.at) > 0 ? Number(opts.at) : now();
@@ -1607,7 +1607,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * @param {{annotate?:boolean}} [opts] `annotate:true` 时给 `hearsay` 加「（听说的）」后缀，
      *   只在拼提示词时用；其它调用方要原文
      */
-    listRanked(chatId, aliases = [], opts = {}) {
+    listRanked(chatId, aliases = [], opts: any = {}) {
       const annotate = opts?.annotate === true;
       /**
        * E1：deep 段会单独置顶注入 directive，这里就要跳过，免得同一条说两遍。
@@ -1675,7 +1675,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      *
      * `until` 有值 = 这条被后来的说法取代了，仍然留着但不注入。
      */
-    listFull(chatId, aliases = [], opts = {}) {
+    listFull(chatId, aliases = [], opts: any = {}) {
       const m = load();
       const one = (list, mm) =>
         (Array.isArray(list) ? list : [])
@@ -1806,7 +1806,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      *   `status` 不传 = `fact`（手记、`<<remember>>`、老调用点都是这一档）
      *   `evidence` 传了才累计证据账本（重提=reinforce），老调用点不传行为不变
      */
-    add(chatId, fact, scope = 'global', opts = {}) {
+    add(chatId, fact, scope = 'global', opts: any = {}) {
       const m = load();
       /**
        * A3：调用方可以传 `opts.dropped: []` 进来收"因容量被挤掉的事实"。
@@ -1908,7 +1908,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       return { ok: true, linked: 1 };
     },
 
-    supersede(chatId, needle, opts = {}) {
+    supersede(chatId, needle, opts: any = {}) {
       const w = String(needle ?? '').trim();
       if (!w) return { ok: false, why: '要替换的旧说法不能为空' };
       const m = load();
@@ -2126,7 +2126,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * 改正文时把 meta 键一起搬过去（w、at、src、until、pin、tier
      * 一个不丢），否则编辑一次就把权重和出处洗掉了。
      */
-    editFact(chatId, scope, key, patch = {}, aliases = []) {
+    editFact(chatId, scope, key, patch: any = {}, aliases = []) {
       const m = load();
       const k = String(key ?? '').trim();
       if (!k) return { ok: false, message: '没给要改哪条事实' };
@@ -2470,7 +2470,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * 为什么要记：**群主动消息必须有 `group_push` 授权**，
      * 这是比限频更根本的前置。没这条记录，C7 群聊主动一发就失败。
      */
-    setAuthz(chatId, scope, extra = {}) {
+    setAuthz(chatId, scope, extra: any = {}) {
       if (!chatId || !scope) return;
       const m = load();
       if (!m.authz || typeof m.authz !== 'object') m.authz = {};

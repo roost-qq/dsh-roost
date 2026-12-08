@@ -108,7 +108,7 @@ export function createRejectionLog({ dir = dataDir(), now = () => Date.now(), ma
     } catch { return []; }
   }
 
-  function record(entry = {}) {
+  function record(entry: any = {}) {
     const layer = String(entry?.layer ?? '');
     if (!Object.hasOwn(REJECTION_LAYERS, layer)) return { ok: false, reason: 'unknown_layer' };
     /**
@@ -400,7 +400,7 @@ export function createExtPanel({
    * @param {object} values 非敏感字段（表单原样提交，数字可能是字符串）
    * @param {object} [secretPatch] 敏感字段：键出现即改，`''` 表示清除，不出现表示不动
    */
-  function saveConfig(id, values, secretPatch = {}) {
+  function saveConfig(id, values, secretPatch: any = {}) {
     const key = String(id ?? '');
     if (!EXT_ID_RE.test(key)) return { ok: false, reason: 'bad_id', message: '扩展 id 不合法' };
     /**

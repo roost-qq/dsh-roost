@@ -110,7 +110,7 @@ export function createFeedback({ file = '', decisionsFile = '', settings = () =>
    * @param {object} [opts] { tags:[], at } —— tags 命中的 tag 进表；不给 tags 时尽量从文本里猜不出就不进
    * @returns {{suppressed:[], preferred:[]}}
    */
-  function ingestCorrection(text, opts = {}) {
+  function ingestCorrection(text, opts: any = {}) {
     const t = String(text || '')
     const at = Number(opts.at) || now()
     const tags = Array.isArray(opts.tags) ? opts.tags.filter(Boolean) : []

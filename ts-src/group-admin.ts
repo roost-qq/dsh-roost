@@ -102,7 +102,7 @@ export function createGroupAdmin({
     for (const key of used.keys()) if (!key.startsWith(`${day()}:`)) used.delete(key);
   };
 
-  const fail = (reason, extra = {}) => ({ ok: false, reason, message: reasonText(reason), ...extra });
+  const fail = (reason, extra: any = {}) => ({ ok: false, reason, message: reasonText(reason), ...extra });
 
   /**
    * 框架版本比本模块旧时，协议层没有这个方法，回的是 `NOT_FOUND` +

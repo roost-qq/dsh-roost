@@ -137,7 +137,7 @@ export function createWakeupLedger({ file, log = () => {} } = {}) {
   };
   return {
     used: () => rows.slice(),
-    mark(anchor, cycle, extra = {}) {
+    mark(anchor, cycle, extra: any = {}) {
       const a = Number(anchor), c = Number(cycle);
       if (!a || c < 0 || c > 3) return false;
       if (rows.some((x) => Number(x.anchor) === a && Number(x.cycle) === c)) return false;

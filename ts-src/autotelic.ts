@@ -134,7 +134,7 @@ const clampTime = (v, dflt) => {
 };
 
 /** 读配置段并夹紧到合法范围。配置写坏了不该让引擎崩，也不该让它跑飞 */
-export function normalizeCfg(raw = {}) {
+export function normalizeCfg(raw: any = {}) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const seeds = (Array.isArray(r.seeds) ? r.seeds : [])
     .map((s) => String(s ?? '').trim().slice(0, 200))

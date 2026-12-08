@@ -125,12 +125,12 @@ export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = ()
     fileOf,
     ids,
     /** 单扩展可读行。 */
-    list(id, opts = {}) {
+    list(id, opts: any = {}) {
       const key = validId(id);
       return visibleRows(readData(fileOf(key), log, key), opts);
     },
     /** 全部扩展的可读行，只供 `ext_memory_search` 按需用，不参与自动注入。 */
-    listAll(opts = {}) {
+    listAll(opts: any = {}) {
       const out = [];
       for (const id of ids()) {
         const data = readData(fileOf(id), log, id);
@@ -226,7 +226,7 @@ export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = ()
         return { ok: true, extId: key, archivedAt: data.meta.archivedAt };
       });
     },
-    setMeta(id, patch = {}) {
+    setMeta(id, patch: any = {}) {
       const key = validId(id);
       return withQueue(key, () => {
         const data = readData(fileOf(key), log, key);

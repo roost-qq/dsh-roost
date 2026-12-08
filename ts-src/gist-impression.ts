@@ -83,7 +83,7 @@ export function cleanImpression(raw) {
  * 结晶候选：足够旧 + 被想起次数够多。返回的是候选文本与来源 id，
  * 真正的 memory.add 由 host 做（避免本模块反向依赖 memory）。
  */
-export function crystallizeCandidates(imps = [], now = Date.now(), opts = {}) {
+export function crystallizeCandidates(imps = [], now = Date.now(), opts: any = {}) {
   const minHits = Math.max(1, Number(opts.minHits) || IMPRESSION_MIN_HITS);
   const days = Math.max(0, Number(opts.days) || DEFAULT_IMPRESSION_DAYS);
   const cutoff = now - days * 86400_000;

@@ -163,7 +163,7 @@ function newId(now) {
  * 这和扩展面板「保存方案 → 应用方案」两步走是同一个语义，
  * 免得改个名字就把正在用的音色换掉。
  */
-export function applyProfileOp(cfg, body = {}, deps = {}) {
+export function applyProfileOp(cfg, body: any = {}, deps: any = {}) {
   const g = cfg?.tts?.gptSovits || {};
   const items = normalizeProfiles(g.profiles);
   const op = String(body?.op || 'save');

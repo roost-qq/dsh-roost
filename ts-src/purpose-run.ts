@@ -257,7 +257,7 @@ export function createPurposeRunner({
    * 每分钟 tick：先判定能不能跑，能跑就 runOnce。
    * env 由接线层给（都是便宜状态）。
    */
-  async function tick(env = {}, friend = '') {
+  async function tick(env: any = {}, friend = '') {
     const t = now();
     const c = cfg();
     const s = readState(friend);

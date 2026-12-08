@@ -103,7 +103,7 @@ function composeDoc({ meta, content, origin, kin }) {
  * opts.personaFile：人格卡 md 绝对路径（本能晋升写附加段用；不传则本能晋升只落 instinct/ 文件）。
  * opts.now()：时间源（测试可注入）。
  */
-export function createSkillStore(root, opts = {}) {
+export function createSkillStore(root, opts: any = {}) {
   const now = opts.now || (() => Date.now())
   const distill = opts.distill || null
   const personaFile = opts.personaFile || null
@@ -174,7 +174,7 @@ export function createSkillStore(root, opts = {}) {
   function readIndex() { return readJson(indexFile, { updatedAt: 0, items: [] }) }
 
   /** 迁移文件位置（层间晋升/归档）。 */
-  function moveDoc(fromLayer, toLayer, metaPatch = {}) {
+  function moveDoc(fromLayer, toLayer, metaPatch: any = {}) {
     const doc = readDoc(fromLayer, metaPatch.id)
     if (!doc) return null
     const merged = { ...doc, meta: { ...doc.meta, ...metaPatch, layer: toLayer } }
@@ -474,7 +474,7 @@ export function createSkillStore(root, opts = {}) {
    * 由调用方走探索模板——不硬凑一条不像的技能）。
    * @returns {{mode:'kind'|'match', doc}|null}
    */
-  function resolveMethod(tag, want = {}) {
+  function resolveMethod(tag, want: any = {}) {
     const pool = [...listDocs('instinct'), ...listDocs('skills')].filter((d) => d.layer !== 'archive')
     const wantKind = String(want.kind || tag || '').toLowerCase()
     // 1) kind 精确

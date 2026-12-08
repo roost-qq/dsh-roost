@@ -45,7 +45,7 @@ function setAt(root, path, value) {
  * @param {object} current 当前配置原文
  * @param {object} defaults config.js 的 DEFAULTS（注入，便于单测）
  */
-export function resetDshSettings(current = {}, defaults = {}, keep = RESET_KEEP_PATHS) {
+export function resetDshSettings(current: any = {}, defaults: any = {}, keep = RESET_KEEP_PATHS) {
   const next = structuredClone(defaults);
   for (const p of keep) {
     const v = getAt(current, p);

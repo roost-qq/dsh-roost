@@ -875,7 +875,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => {} }) {
      * `pruneBackups()` 只留最近 5 个目录，会把自己这一批的一部分先删掉。
      * manifest 是撤销的唯一依据，没有它就只能人工去备份目录里翻。
      */
-    removeMany(ids, refs = {}) {
+    removeMany(ids, refs: any = {}) {
       const list = [...new Set((ids || []).map(safeId))].filter((x) => x !== 'default');
       if (!list.length) return { ok: true, batch: null, removed: [], skipped: [] };
       /**
@@ -1035,7 +1035,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => {} }) {
       ensureSeeded();
     },
 
-    resolve(chatId, personaCfg = {}) {
+    resolve(chatId, personaCfg: any = {}) {
       ensureSeeded();
       const items = catalog.scan().items;
       const byChat = personaCfg.byChat ?? {};

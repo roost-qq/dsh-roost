@@ -40,7 +40,7 @@ function maskedArray(v) {
  * @param {unknown} value
  * @param {{secrets?: string[], mask?: string, maxDepth?: number}} opts
  */
-export function redactConfig(value, opts = {}) {
+export function redactConfig(value, opts: any = {}) {
   const { secrets = [], mask = DEFAULT_MASK, maxDepth = 8 } = opts;
   const known = new Set((Array.isArray(secrets) ? secrets : []).filter((s) => typeof s === 'string' && s.length >= 4));
 

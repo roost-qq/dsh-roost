@@ -366,7 +366,7 @@ export function createPrefixCache() {
   let misses = 0;
   return {
     /** 取前缀；输入没变就复用上次结果。 */
-    get(input = {}) {
+    get(input: any = {}) {
       const key = JSON.stringify([
         String(input.personaSummary || ''),
         String(input.instinctExtra || ''),

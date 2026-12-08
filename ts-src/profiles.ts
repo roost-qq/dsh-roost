@@ -353,7 +353,7 @@ export function createProfiles({
      * 清空某字段（传空串）＝交还给自动印象，从 ownerFields 里移除。
      * @returns {{ok:boolean, message:string}}
      */
-    edit(key, patch = {}, { isOwner = false } = {}) {
+    edit(key, patch: any = {}, { isOwner = false } = {}) {
       const k = String(key ?? '').trim().toLowerCase();
       if (!k) return { ok: false, message: '缺人物 key' };
       const all = load();

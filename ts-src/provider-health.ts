@@ -28,7 +28,7 @@ const MAX_KEYS = 32;
  * @param {string} key 服务标识（`tts` / `image` / `embed`）
  * @param {{ok:boolean, code?:string, message?:string, at?:number}} r
  */
-export function recordCall(key, r = {}) {
+export function recordCall(key, r: any = {}) {
   const k = String(key || '').trim();
   if (!k) return;
   /** 超过上限就先丢最旧的一条，避免有 bug 的调用方把 key 撑爆 */

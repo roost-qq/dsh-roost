@@ -585,7 +585,7 @@ export function whoOf(row) {
  * @param {object} cfg   channelPost 配置
  * @param {object} probe 探测结果 `{ guildEnabled, inGuild, forumChannels, perm, permError }`
  */
-export function postSteps(cfg, probe = {}) {
+export function postSteps(cfg, probe: any = {}) {
   const steps = [];
   const forum = Array.isArray(probe.forumChannels) ? probe.forumChannels : null;
 

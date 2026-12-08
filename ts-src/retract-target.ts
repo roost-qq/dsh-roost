@@ -71,7 +71,7 @@ export function pickRetractTarget(list, index, now = Date.now()) {
  * @param {{qqCode?:number, code?:string, message?:string}} [r] 通道返回的失败结果
  * @returns {string}
  */
-export function explainRetractFailure(r = {}) {
+export function explainRetractFailure(r: any = {}) {
   const qq = Number(r?.qqCode) || 0;
   /** 超时：官方 `40064004` */
   if (qq === 40064004) {

@@ -266,7 +266,7 @@ export function createHistory({ dataDir, now = () => Date.now(), log = () => {} 
    * `ok:false` 的记录**也要留**：失败尝试同样是「她在动」的证据，
    * 而且能回答「为什么没改成功」——只留成功记录会让面板看起来一片太平。
    */
-  function push(entry = {}) {
+  function push(entry: any = {}) {
     const kind = SELF_KINDS.includes(entry.kind) ? entry.kind : '';
     if (!kind) return null;
     const rows = read();

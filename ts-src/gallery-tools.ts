@@ -233,7 +233,7 @@ export function buildGalleryToolDefs({
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null, null, 0) }],
     },
-    async execute(args = {}) {
+    async execute(args: any = {}) {
       if (!canWrite(callerOf)) return DENY;
       try {
         /** `await`：网址那条路要先下载（宿主负责），本地路径那条是同步返回 */
@@ -277,7 +277,7 @@ export function buildGalleryToolDefs({
       schema: { type: 'object', additionalProperties: true },
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null, null, 0) }],
     },
-    async execute(args = {}) {
+    async execute(args: any = {}) {
       if (!canWrite(callerOf)) return DENY;
       const seq = seqOf(args.seq);
       if (!seq) return { ok: false, message: '要给一个序号，比如 3' };

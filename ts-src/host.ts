@@ -1868,7 +1868,7 @@ export function apply(ctx) {
      * 返回 `<<skip>>` 就是她的答案：不想说。`speakup.js` 认得这个标记，
      * 会当作正常结局重新排期、不占今日额度（`awake.enabled=false` 时退回老行为）。
      */
-    generate: async (prompt, opts = {}) => {
+    generate: async (prompt, opts: any = {}) => {
       const a = { ...(cfg.awake ?? {}) };
       const owner = ownerId();
       /** 扩展素材：主动搭话分支自己拼模板，得把这份材料显式带进去 */
@@ -2966,7 +2966,7 @@ export function apply(ctx) {
      * 复用 `turns` 而不是另抄一份事件订阅：错误分类、上游重试、总预算、
      * 超时、并发保护、空输出兜底都已经在里面，独立会话白拿同一套保障。
      */
-    promptFn: async (handle, text, onChunk, meta = {}) => {
+    promptFn: async (handle, text, onChunk, meta: any = {}) => {
       const sid = String(meta?.sessionId ?? '');
       let agent = handle?.agent ?? handle;
       /**
@@ -3294,7 +3294,7 @@ export function apply(ctx) {
     stateStore: purposeState,
     collect: collectPurposeAll,
     /** 目的回合走独立会话；noTools：这一轮她只能说话，不能动手 */
-    runTurn: (prompt, opts = {}) => autotelicRun(prompt, {
+    runTurn: (prompt, opts: any = {}) => autotelicRun(prompt, {
       sessionId: String(opts.key || 'purpose'),
     }),
     /** 投递：走 sendOut 的唯一出口（主人私聊）；字段用 scene/target，与既有调用一致 */
@@ -4739,7 +4739,7 @@ export function apply(ctx) {
    * 同一个内部会话（`consolidateChat`），不碰任何 QQ 会话的上下文；
    * `source.kind` 区分用途，日志/审计能看出这一轮是整理还是自省。
    */
-  const backgroundGenerate = async (prompt, opts = {}) => {
+  const backgroundGenerate = async (prompt, opts: any = {}) => {
       const consolidateChat = cfg.memory?.consolidateChat || 'consolidate';
       /**
        * 默认的 `consolidate` 是独立标识，不会和任何真人会话抢锁。
@@ -7735,7 +7735,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
    * 唯一的例外是 `memory.freezeSystem === false` 那条老路径——它是真注入，
    * 由调用方显式传 true。
    */
-  function memoryText(chat = null, deepOverride = null, opts = {}, query = '', commit = false) {
+  function memoryText(chat = null, deepOverride = null, opts: any = {}, query = '', commit = false) {
     /**
      * 这条路径（`memory.freezeSystem === false`）把易变段塞进 **system prompt**，
      * 那一刻手里没有正文，所以不传 `bodyText`——去重对它是关的。
@@ -8003,7 +8003,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
    * 注意 `byChat` 必须整体替换（`saveConfig`）而不是 `patchConfig`：后者是深
    * 合并，删掉的 chatId 会被旧配置「合」回来，`/model off` 等于没生效。
    */
-  function setModelFor(arg = {}) {
+  function setModelFor(arg: any = {}) {
     /** 两件「不针对某个聊天」的事先处理：键和下面两层不一样 */
     if (arg && Object.prototype.hasOwnProperty.call(arg, 'effort')) {
       const effort = String(arg.effort ?? '').trim();
@@ -8731,7 +8731,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             return { ok: true };
           },
           /** `chatId` = 设闹钟的这个私聊，到点就投给它；opts 带重复节奏（工具/面板透传） */
-          add: (at, note, chatId, opts = {}) => reminderStore.add(at, note, {
+          add: (at, note, chatId, opts: any = {}) => reminderStore.add(at, note, {
             limit: cfg.speakUp?.reminderLimit ?? 5,
             chatId: String(chatId || '').trim(),
             repeat: opts.repeat,
@@ -8978,7 +8978,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             taskId: r.taskId || '',
           };
         },
-        searchOf: async (args = {}) => {
+        searchOf: async (args: any = {}) => {
           /** 看上下文是另一条协议方法（要先按 seq 定位会话），别混进搜索参数里 */
           if (args.around) {
             const r = await roost.rpc('ledger.around', {
@@ -8998,7 +8998,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
             note: String(r?.note ?? ''),
           };
         },
-        sendOf: async (raw, opts = {}) => {
+        sendOf: async (raw, opts: any = {}) => {
           const c = cur();
           if (!c.payload) {
             return {
@@ -9486,7 +9486,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false } = {}) {
        * 存图。网址那条路**先下载再入库**（SSRF 判断在 `remote-image.js`），
        * 本地路径 / `last` 直接交给 `gallery.save`——那一层保持同步、不碰网络。
        */
-      const gallerySaveOf = async (o = {}) => {
+      const gallerySaveOf = async (o: any = {}) => {
         const from = String(o?.from ?? '').trim();
         if (!/^https?:\/\//i.test(from)) return gallery.save(o, cfg.stickers);
         const got = await fetchImage(from, { log: (m) => log.warn(m) });

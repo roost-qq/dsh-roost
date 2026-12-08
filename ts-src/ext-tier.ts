@@ -145,7 +145,7 @@ function listOf(v) {
  *   unknownScopes: string[], summary: string, confirm: string,
  * }}
  */
-export function deriveTier(manifest = {}, { verified } = {}) {
+export function deriveTier(manifest: any = {}, { verified } = {}) {
   const declared = Array.isArray(manifest?.scopes) ? manifest.scopes : null;
   /** 没写 scopes 的老扩展会拿到默认权限，展示要按实际会拿到的算，别虚低 */
   const scopes = listOf(declared ?? DEFAULT_SCOPES);

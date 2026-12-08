@@ -106,7 +106,7 @@ export function depUrlOf(indexUrl, rel) {
  * @param {object} [guard] `assertSafeUrl` 的选项（`allowPrivate` / `allowHosts` / `trustedHosts`）
  * @returns {Promise<Buffer>}
  */
-async function fetchTgz(url, guard = {}) {
+async function fetchTgz(url, guard: any = {}) {
   /** 与索引同口径：自建镜像多半是本机回环 http，`allowLoopback` 是有意的 */
   await assertSafeUrl(url, { allowLoopback: true, ...guard });
   const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
@@ -180,7 +180,7 @@ export async function listMirrorDeps(indexUrl, { guard = {}, fetchText = default
  * @param {{guard?:object, fetcher?:Function}} [o]
  * @returns {Promise<{ok:boolean, error:string}>}
  */
-export async function installOneFromMirror(indexUrl, entry, dir, o = {}) {
+export async function installOneFromMirror(indexUrl, entry, dir, o: any = {}) {
   const url = depUrlOf(indexUrl, entry.path);
   if (!url) return { ok: false, error: `镜像地址拼不出来（索引 ${indexUrl}）` };
   try {
@@ -210,7 +210,7 @@ export async function installOneFromMirror(indexUrl, entry, dir, o = {}) {
  * @param {{guard?:object, fetcher?:Function}} [o]
  * @returns {Promise<{ok:boolean, error:string, count:number}>}
  */
-export async function installBundleFromMirror(indexUrl, entry, dir, o = {}) {
+export async function installBundleFromMirror(indexUrl, entry, dir, o: any = {}) {
   const list = Array.isArray(entry.packages) ? entry.packages : [];
   if (!list.length) return { ok: false, error: `${entry.name}：bundle 里没有包`, count: 0 };
   try {

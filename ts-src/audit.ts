@@ -24,7 +24,7 @@ import { redactText } from './redact.js';
  *
  * @param {{op:string, chatId?:string, peer?:string, peerId?:string, note?:string}} entry
  */
-export function audit(entry = {}) {
+export function audit(entry: any = {}) {
   try {
     const dir = dataDir();
     mkdirSync(dir, { recursive: true });

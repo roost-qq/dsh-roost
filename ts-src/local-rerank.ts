@@ -147,7 +147,7 @@ export function createLocalReranker({
      * 给 query 和候选文本打分，返回与 texts 等长的 0..1 分数数组（sigmoid 后）。
      * 不可用返回 null，让 rerank.js 回落规则/向量。
      */
-    async score(query, texts, opts = {}) {
+    async score(query, texts, opts: any = {}) {
       const list = (texts || []).map((t) => String(t ?? ''));
       if (!list.length) return [];
       if (!ready() || !(await ensure())) return null;

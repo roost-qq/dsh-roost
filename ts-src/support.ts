@@ -167,7 +167,7 @@ export function listLogFiles(dir, { limit = 5 } = {}) {
  * `exists` 指目录存在；`latest` 指最近一条记录（崩溃日志）。
  * 从没崩过 = 目录空 = `latest: null`，这是正常状态，UI 不该报红。
  */
-export function dshLogInfo(opts = {}) {
+export function dshLogInfo(opts: any = {}) {
   const candidates = dshLogDirs(opts);
   let fallback = null;
   for (const dir of candidates) {
@@ -354,7 +354,7 @@ export function frameworkWebUrl(webui) {
  * **含本机路径（有用户名）**，UI 上必须提示「发出去前看一眼」——不自动打码：
  * 打掉用户名后开发者反而判断不了路径问题（空格、中文目录、盘符）。
  */
-export function diagnosticsText(info = {}) {
+export function diagnosticsText(info: any = {}) {
   const {
     version = '', frameworkVersion = '', frameworkRunning = false,
     platform = '', arch = '', node = '', dataDir = '',

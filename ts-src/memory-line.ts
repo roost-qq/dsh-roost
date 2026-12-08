@@ -78,7 +78,7 @@ export function memoryLine(row, { bucket = 'member', chatId = '', max = 60 } = {
 }
 
 /** 一批命中行；坏行、空行直接跳过，不让整段注入崩掉 */
-export function memoryLines(rows, opts = {}) {
+export function memoryLines(rows, opts: any = {}) {
   return (Array.isArray(rows) ? rows : [])
     .map((r) => memoryLine(r, opts))
     .filter(Boolean);

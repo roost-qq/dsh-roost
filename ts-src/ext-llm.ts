@@ -35,7 +35,7 @@ export function createLlmVision({
   const MAX_IMAGES = 4;
   const MAX_B64 = 400_000;
 
-  return async function vision(body = {}) {
+  return async function vision(body: any = {}) {
     const prompt = String(body?.prompt ?? '').slice(0, 2000).trim();
     const raw = Array.isArray(body?.images) ? body.images : [];
     const images = raw

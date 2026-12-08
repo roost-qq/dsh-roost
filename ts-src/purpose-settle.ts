@@ -78,7 +78,7 @@ export function satisfyDrives(drives, { need = '', action = '', outcome = 'sent'
 }
 
 /** 模型自报的感受增量（【感受】段），叠加在满足衰减之后。 */
-export function applyFeelingDeltas(drives, deltas = {}) {
+export function applyFeelingDeltas(drives, deltas: any = {}) {
   const next = normalizeDrives(drives);
   for (const need of PURPOSE_NEEDS) {
     const d = Number(deltas?.[need]);

@@ -53,7 +53,7 @@ function dedupeByText(rows) {
  * @param {object} opts 传给 journal.search 的选项（含 limit）
  * @param {string} prev 这个会话上一句用户原话（没有就传空串）
  */
-export async function searchWithShortContext(journal, q, opts = {}, prev = '') {
+export async function searchWithShortContext(journal, q, opts: any = {}, prev = '') {
   const query = String(q ?? '');
   const shortPhrase = [...query].length < 12;
   const limit = Math.max(1, Number(opts.limit) || 3);

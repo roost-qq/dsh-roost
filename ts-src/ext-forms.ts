@@ -39,7 +39,7 @@ export const BUILTIN_CAPABILITIES = Object.freeze([
 ]);
 
 /** 从清单推断运行形态。未知值退回 mcp，并让 deriveTier 抬到 L3。 */
-export function formOf(manifest = {}) {
+export function formOf(manifest: any = {}) {
   const raw = String(manifest?.form ?? '').trim();
   if (FORMS.includes(raw)) return raw;
   if (manifest?.builtin === true || manifest?.kind === 'builtin') return 'builtin';

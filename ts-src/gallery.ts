@@ -349,7 +349,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    * 记录留着（标 `missing`），用户挪回来序号还是原来那个。删记录会让
    * 序号空洞化，而模型记着 `#12` 时图库却说「没有 12 号」，比留着更困惑。
    */
-  const sync = (cfg = {}) => {
+  const sync = (cfg: any = {}) => {
     if (!stickers) return { added: 0, total: 0, missing: 0 };
     const s = load();
     let snap;
@@ -596,7 +596,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    *
    * @returns {{ok:true, items:Array, total:number, cats:Array<{name:string,count:number}>, text:string}}
    */
-  const list = (cfg = {}, { cat = '', n = MAX_LIST, fresh = false } = {}) => {
+  const list = (cfg: any = {}, { cat = '', n = MAX_LIST, fresh = false } = {}) => {
     sync(cfg);
     const s = load();
     const want = String(cat ?? '').trim();
@@ -653,7 +653,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    * 记得序号就能照发——面板上那张图明明已经「停用」，群里却出现，是最难解释的
    * 那种不一致。
    */
-  const pathOf = (seq, cfg = {}) => {
+  const pathOf = (seq, cfg: any = {}) => {
     sync(cfg);
     const hit = bySeq(seq);
     if (!hit) return '';
@@ -725,7 +725,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    * `url` 是 `qqbot-media://` 引用（长期有效，可写进下一条消息）；`ttl` 是
    * 官方给的存活秒数，留着给面板判断「是不是快到期了」，不影响复用。
    */
-  const markRemote = (seq, info = {}) => {
+  const markRemote = (seq, info: any = {}) => {
     const imageId = String(info.imageId ?? '').trim();
     if (!imageId) return false;
     const hit = bySeq(seq);
@@ -897,7 +897,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    *
    * @returns {{ok:boolean, item?:object, message?:string}}
    */
-  const edit = (seq, patch = {}) => {
+  const edit = (seq, patch: any = {}) => {
     const hit = bySeq(seq);
     if (!hit) return { ok: false, message: `没有 ${seq} 号` };
     const { rec } = hit;
@@ -1148,7 +1148,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    * **幂等**：同一张图已在库里就返回原序号，不新建。模型会重复保存同一张图
    * （它不记得上次存过），不幂等的话库里很快堆满一模一样的副本。
    */
-  const save = (o = {}, cfg = {}) => {
+  const save = (o: any = {}, cfg: any = {}) => {
     const from = String(o.from ?? '').trim();
     const injected = Buffer.isBuffer(o.buf) ? o.buf : null;
     if (!from && !injected) {
@@ -1277,7 +1277,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
   };
 
   /** 存图落在哪个根：配置了多个根时用第一个（那是用户最常丢图的目录） */
-  const pickSaveRoot = (cfg = {}) => {
+  const pickSaveRoot = (cfg: any = {}) => {
     try {
       const r = stickers?.dir?.(cfg);
       if (r) return r;

@@ -222,7 +222,7 @@ export function pageOf(items, { page = 1, size = PAGE_SIZE, category = '', q = '
  * @param {string[]} files 前端给的相对路径
  * @param {{confirm?:boolean}} [opts]
  */
-export function removeFiles(dirs, files, opts = {}) {
+export function removeFiles(dirs, files, opts: any = {}) {
   if (opts.confirm !== true) {
     return { ok: false, error: 'need_confirm', message: '删除不可恢复，需要显式确认', removed: [], failed: [] };
   }

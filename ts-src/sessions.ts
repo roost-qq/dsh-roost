@@ -308,7 +308,7 @@ export function createSessions({ dataDir, log = () => {} }) {
      * 面板上就显示成一串 openid 短码（私聊尤其明显，因为群还有个群名兜着）。
      * 每次收到消息时顺手补一次，不用等用户手动清映射。
      */
-    patch(chatId, fields = {}) {
+    patch(chatId, fields: any = {}) {
       const e = map.chats[chatId];
       if (!e) return false;
       let dirty = false;

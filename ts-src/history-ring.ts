@@ -40,7 +40,7 @@ export function createHistoryRing({ file, max = 200, log = () => {} } = {}) {
 
   return {
     /** @param {object} row 结构化字段，调用方负责不塞正文 */
-    push(row = {}) {
+    push(row: any = {}) {
       const all = load();
       all.push({ at: Date.now(), ...row });
       if (all.length > max) all.splice(0, all.length - max);

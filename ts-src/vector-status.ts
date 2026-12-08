@@ -18,7 +18,7 @@
  *   @param {boolean} s.rerankEnabled  cfg.recall.rerank.enabled||useLocal
  *   @param {boolean} s.localRerankReady localReranker.ready()
  */
-export function vectorStatus(s = {}) {
+export function vectorStatus(s: any = {}) {
   const embed = s.embedEnabled === true;
   const localWanted = s.localEmbedWanted === true;
   const localReady = s.localEmbedReady === true;

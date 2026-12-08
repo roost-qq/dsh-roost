@@ -84,7 +84,7 @@ export function isConfirmWord(said) {
  * @param {string} nonce 本次请求的随机串
  * @param {{approveLabel?:string, denyLabel?:string}} [labels]
  */
-export function buildConfirmKeyboard(nonce, labels = {}) {
+export function buildConfirmKeyboard(nonce, labels: any = {}) {
   const n = String(nonce || '');
   if (!n) return null;
   const groupId = `pf-${n}`;

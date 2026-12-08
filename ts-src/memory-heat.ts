@@ -35,7 +35,7 @@ export function dayKey(ts = Date.now()) {
  * @returns { updates: [{text, hitDays, lastHitDay, lastHit}], recent: string[], changed: boolean }
  *   updates 只含"真正涨了"的条目；调用方据此写回 memory meta。
  */
-export function planHeat(input = {}, opts = {}) {
+export function planHeat(input: any = {}, opts: any = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const window = Math.max(1, Math.trunc(Number(opts.window) || DEFAULT_RECENT_WINDOW));
   const today = dayKey(now);

@@ -80,7 +80,7 @@ export function defaultKindWeights() {
 }
 
 /** 只动被反馈的那一类；夹在 [0.5, 1.5]，别让一两次点踩把某类机会彻底掐死 */
-export function adjustKindWeights(weights = {}, kind, delta) {
+export function adjustKindWeights(weights: any = {}, kind, delta) {
   const cur = { ...defaultKindWeights(), ...(weights || {}) };
   if (!KINDS.includes(kind)) return cur;
   const v = Number(cur[kind] ?? 1);
@@ -531,7 +531,7 @@ export function parseVerdict(raw) {
  * @param {number} streak 连续跳过几次（从 1 开始）
  * @param {object} cfg
  */
-export function skipBackoffMs(streak, cfg = {}) {
+export function skipBackoffMs(streak, cfg: any = {}) {
   const base = Math.max(1, Number(cfg.skipBackoffMinutes) || DEFAULTS.skipBackoffMinutes);
   const cap = Math.max(base, Number(cfg.skipBackoffMaxMinutes) || DEFAULTS.skipBackoffMaxMinutes);
   // 上限 20 是为了别让 2**n 溢出成 Infinity（那样也能被 min 兜回来，但没必要）

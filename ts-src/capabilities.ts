@@ -242,7 +242,7 @@ function escapeRe(s) {
  *   - `group:xxx`    → 按 groups 表里的 match 展开，组名不存在则记 warn
  *   - 具体工具名      → 原样返回（是否存在于 pool 由调用方判，进 removed）
  */
-export function expandAllow(list, pool, groups = {}) {
+export function expandAllow(list, pool, groups: any = {}) {
   const out = new Set();
   const warnings = [];
   const unknown = [];
@@ -507,7 +507,7 @@ export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, 
  * `seen` 缺失（老用户第一次升级）时**不能**把所有工具当成「新增」，
  * 否则一升级就弹「新增 34 个能力」。所以 calling code 要传 `initialized`。
  */
-export function diffSeen(seenTools = {}, pool = []) {
+export function diffSeen(seenTools: any = {}, pool = []) {
   const prev = seenTools && typeof seenTools === 'object' ? seenTools : {};
   const poolSet = new Set(pool);
   const added = pool.filter((n) => !Object.hasOwn(prev, n));
@@ -517,7 +517,7 @@ export function diffSeen(seenTools = {}, pool = []) {
 }
 
 /** 更新快照：新增记时间戳，已有的保留首次见到的时间。 */
-export function touchSeen(seenTools = {}, pool = [], now = Date.now()) {
+export function touchSeen(seenTools: any = {}, pool = [], now = Date.now()) {
   const next = { ...(seenTools && typeof seenTools === 'object' ? seenTools : {}) };
   for (const n of pool) if (!Object.hasOwn(next, n)) next[n] = now;
   return next;

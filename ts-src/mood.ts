@@ -427,7 +427,7 @@ export function createMood(opts = null) {
      * 没声明的一律忽略——否则模型随手写个 `<<mood: 随便=1>>` 就能往
      * `mood.json` 里塞没人认识的字段，而 `pruneTo` 管不到这个文件。
      */
-    set(patch = {}) {
+    set(patch: any = {}) {
       const { valence, energy, sociability, reason } = patch || {};
       const m = decay();
       if (Number.isFinite(valence)) m.valence = clamp(Number(valence), -1, 1);

@@ -77,7 +77,7 @@ export function renderEntry(id, { apiUrl, dir, roostDir = ROOST_DIR, depsDir = n
   return lines.join('\n');
 }
 
-export function renderBlock(ids, opts = {}) {
+export function renderBlock(ids, opts: any = {}) {
   const body = ids.length
     ? ['- insert:', ...ids.map((id) => renderEntry(id, opts))].join('\n')
     : '# (暂无已装扩展)';

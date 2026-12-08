@@ -151,7 +151,7 @@ function injectCutIndex(t) {
  * @param {{level?:'full'|'light'}} [opts]
  * @returns {string} 清洗后的文本（可能为空串）
  */
-export function cleanOutbound(raw, opts = {}) {
+export function cleanOutbound(raw, opts: any = {}) {
   const level = opts.level === 'light' ? 'light' : 'full';
   let t = String(raw ?? '');
   if (!t) return '';

@@ -41,7 +41,7 @@ const num01 = (v, dflt = 0) => {
 };
 
 /** 归一化驱力：缺失键补默认值，越界夹紧，未知键丢掉（防写坏配置撑爆面板） */
-export function normalizeDrives(raw = {}) {
+export function normalizeDrives(raw: any = {}) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const out = {};
   for (const k of DRIVE_KEYS) out[k] = num01(r[k], DEFAULT_DRIVES[k]);
@@ -54,7 +54,7 @@ export function normalizeDrives(raw = {}) {
  * 导致本模块存的目标喂进引擎全被静默丢弃（阶段 3 B1）。字段对齐，老数据缺 domain
  * 时兜底为 `connect` 并标 `legacyDomain:true`，不静默丢失。
  */
-const normalizeGoal = (g = {}) => {
+const normalizeGoal = (g: any = {}) => {
   const domain = DRIVE_KEYS.includes(g?.domain) ? g.domain : 'connect';
   const legacyDomain = !DRIVE_KEYS.includes(g?.domain);
   const evidenceIds = Array.isArray(g?.evidenceIds)
@@ -99,7 +99,7 @@ const normalizeGoal = (g = {}) => {
 };
 
 /** 归一化整份状态：无论磁盘上是什么，出去都是四块合法结构 */
-export function normalizeState(raw = {}) {
+export function normalizeState(raw: any = {}) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const int = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
   const str = (v, max = 120) => String(v ?? '').slice(0, max);

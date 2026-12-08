@@ -196,7 +196,7 @@ function hostIn(host, list) {
  * 逐 IP 校验会把它当保留段拒掉，于是「挂了代理的正常用户」插件市场
  * 永远打不开（2026-11-15 报错实录：`域名解析到内网地址 198.18.0.32`）。
  */
-export async function assertSafeUrl(raw, opts = {}) {
+export async function assertSafeUrl(raw, opts: any = {}) {
   const u = checkUrlSync(raw, opts);
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const allowPrivate = opts.allowPrivate === true;

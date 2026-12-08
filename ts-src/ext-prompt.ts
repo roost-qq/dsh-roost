@@ -65,7 +65,7 @@ export function createExtPromptContexts({ log = () => {}, isEnabled = () => true
      * @param {{name?:string, text?:string, chatId?:string}} input
      * @returns {{ok:boolean, reason?:string, chars?:number, total?:number}}
      */
-    set(extId, input = {}) {
+    set(extId, input: any = {}) {
       const id = String(extId ?? '').trim();
       if (!id) return { ok: false, reason: '客户端没有绑定扩展' };
       const name = String(input.name ?? '').trim().slice(0, MAX_NAME_CHARS) || 'default';

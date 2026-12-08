@@ -87,7 +87,7 @@ export function tagPatternMatch(tag, pattern) {
  * @param {{pattern?:string, limit?:number, offset?:number}} [opts]
  * @returns {{items:Array<{tag:string,count:number}>, total:number, limit:number, offset:number}}
  */
-export function tagHistogram(items, opts = {}) {
+export function tagHistogram(items, opts: any = {}) {
   const counts = new Map();
   for (const it of Array.isArray(items) ? items : []) {
     for (const t of normalizeTags(it?.tags)) {

@@ -97,7 +97,7 @@ export const GUEST_KEEP_TOOLS = ['memory_search', 'qq_send', 'qq_close'];
  *   · `guestKeepTools()`（能力策略没启用、走旧白名单时）
  * 两处各写一遍迟早会漂移，而且只有纯函数才单测得到。
  */
-export function memberLookAllowed(cfg = {}, bucket = '') {
+export function memberLookAllowed(cfg: any = {}, bucket = '') {
   return cfg?.chat?.chatLookForMembers === true && bucket !== 'owner';
 }
 
@@ -107,7 +107,7 @@ export function memberLookAllowed(cfg = {}, bucket = '') {
  * 开关打开时补上 `chat_look`；`tools.js` 的 execute 仍按 bucket / kind /
  * 目标群硬拒跨会话，群友永远只能翻当前会话。
  */
-export function guestKeepTools(cfg = {}, bucket = '') {
+export function guestKeepTools(cfg: any = {}, bucket = '') {
   return memberLookAllowed(cfg, bucket)
     ? [...GUEST_KEEP_TOOLS, 'chat_look']
     : [...GUEST_KEEP_TOOLS];
@@ -432,7 +432,7 @@ export function shouldSteerTighten(turnBucket, steererBucket) {
  * @param {object} permissions 配置里的 permissions 表
  * @returns {'all'|'chat'}
  */
-export function modeFor(bucket, permissions = {}) {
+export function modeFor(bucket, permissions: any = {}) {
   const v = permissions[bucket];
   if (MODES.includes(v)) return v;
   // 没配、配错了 → 一律按最严处理（这就是兜底）

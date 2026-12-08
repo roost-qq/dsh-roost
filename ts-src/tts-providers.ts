@@ -353,7 +353,7 @@ export async function windowsSpeech(text, { tmpDir, runImpl } = {}) {
  * @param {function} fetchImpl
  * @param {object} deps { edgeSpeech, dataDir, runImpl }
  */
-export async function extraSpeech(provider, text, cfg, fetchImpl, deps = {}) {
+export async function extraSpeech(provider, text, cfg, fetchImpl, deps: any = {}) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   switch (provider) {
     case 'cosyvoice': return cosyvoiceSpeech(text, cfg, fetchImpl, signal);

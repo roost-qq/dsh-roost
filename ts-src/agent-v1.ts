@@ -356,7 +356,7 @@ export function createAgentV1({
      * 给自驱引擎用（`src/autotelic.js` 的 `run`）：它需要「建会话 → 跑一轮」
      * 但不需要 HTTP/SSE 那套。会话不存在时抛错，由调用方决定要不要先 createOne。
      */
-    async prompt(sessionId, text, onChunk = () => {}) {
+    async prompt(sessionId, text, onChunk: any = () => {}) {
       const rec = sessions.get(String(sessionId ?? ''));
       if (!rec || rec.closed) throw new Error(`会话不存在：${sessionId}`);
       const chunks = [];

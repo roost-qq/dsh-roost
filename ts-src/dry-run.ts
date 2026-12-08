@@ -189,7 +189,7 @@ export const canExpireJournal = (entry) => canExpire(entry, 'journal');
  *            kept:number,items:Array<{id:string,target:string,chatId:string,scope:string,
  *            r:number,ageDays:number,reason:string}>,purge:boolean}}
  */
-export function planRetention(entries = [], opts = {}, now = Date.now()) {
+export function planRetention(entries = [], opts: any = {}, now = Date.now()) {
   const rawMode = String(opts.mode || 'off');
   const mode = RETENTION_MODES.includes(rawMode) ? rawMode : 'off';
   const target = opts.target === 'journal' ? 'journal' : 'facts';
@@ -236,7 +236,7 @@ export function planRetention(entries = [], opts = {}, now = Date.now()) {
  * 两路一起算。`cfg` 传 `config.json` 的 `memory.retention` 段（也接受整个 cfg）。
  * 每路用自己的 mode：只开 facts 时 journal 一步都不会跑，这就是「自由开关」。
  */
-export function planRetentionAll(sources = {}, cfg = {}, now = Date.now()) {
+export function planRetentionAll(sources: any = {}, cfg: any = {}, now = Date.now()) {
   const r = cfg?.retention || cfg || {};
   const common = { thresholdPct: r.thresholdPct, minProtectDays: r.minProtectDays };
   const facts = planRetention(sources.facts || [], { ...common, mode: r.factsMode, target: 'facts' }, now);
@@ -259,7 +259,7 @@ export function planRetentionAll(sources = {}, cfg = {}, now = Date.now()) {
  * `appliedAt` 是**手动确认的凭据**，不是开关，所以这里不用布尔开关，
  * 也不放进 FEATURES（面板上多一个「自动」开关反而让人以为是第三态）。
  */
-export function shouldAutoSweep(rt = {}) {
+export function shouldAutoSweep(rt: any = {}) {
   return Boolean(Number(rt.appliedAt))
     && [rt.factsMode, rt.journalMode].some((m) => m === 'expire' || m === 'purge');
 }
