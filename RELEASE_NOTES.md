@@ -19,6 +19,7 @@
 - 新增 `tsconfig.build.json`、`tsconfig.client.json` 与 `client-src/globals.d.ts`（声明宿主模块加载器与 `require`）。
 - `scripts/build-ts.mjs` 由单域改为域表驱动，同时覆盖 `ts-src → src` 与 `client-src → client`；`npm run build:ts` 与 `npm run check:ts-sync` 的脚本名与语义不变，后者现比对两域共 255 份源码与产物。
 - CI 新增两道门禁：「产物与 TS 源码一致」防止改了源码忘记重编译导致发布物与源码不符；「client 类型检查」保证 `client-src` 自身通过类型检查。
+- `ts-src/host.ts`（20,528 行的编排层）迁移时以 `// @ts-nocheck` 暂时豁免、内部 101 个类型错误留待处理；本版按行段逐批清零并摘除豁免，`ts-src` 全量通过 `tsc -p tsconfig.build.json --noEmit`。101 个错误中七成为「属性在类型上不存在」（`Object.entries` 返回值、对象字面量推窄、联合返回类型），其余为实参个数/类型不符与零散断言；修复一律采用类型标注、可选标记与断言，不使用 `@ts-ignore`，也不改 `tsconfig` 的检查口径。
 
 **测试**
 
@@ -34,6 +35,7 @@
 
 - 将 1.4.12 的源码在未做任何改动的情况下按同一套编译参数重新编译，产物与本版发布的 `client/client.js` 逐字节相同；服务端的差异仅限类型标注在编译期被擦除，导出接口逐一对照无差异。
 - 上述等价性对「修复」中列出的版块下拉一条不适用：那是 1.4.12 就已存在的缺陷（页面调用了不存在的函数），本版为修复而新增了实现与一个 `exports.mergeForumChannels`（供测试断言），其余导出项的名称与顺序不变。测试规模由 5,251 项增至 5,257 项并全部通过。
+- 服务端 `host.ts` 的类型清零同样只做编译期擦除：`src/host.js` 与本版基线逐行对照，差异仅「少一行 `@ts-nocheck` 注释」，导出键集合与顺序完全一致。
 
 ## v1.4.12：上下文压缩交由引擎摘要续聊、群管能力补齐、聊天图片可再发、扩展一键更新
 
