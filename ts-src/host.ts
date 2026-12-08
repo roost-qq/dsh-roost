@@ -9259,7 +9259,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            * 放在占位之前：不通过就别占名额，否则这一轮的名额被一次拒绝白白吃掉。
            * `undo` 留给下面的 catch —— 扣完才 postReply，那一步还可能失败。
            */
-          const q = quota.charge({
+          const q: any = quota.charge({
             feature: 'file',
             per: c.senderId ? 'person' : 'chat',
             id: c.senderId || c.chatId || c.sid,
@@ -9478,7 +9478,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         /** 没指定问题就是在「描述画面」：顺手把能直接写进图库的字段解析出来 */
         if (!q) {
           const patch = parseDescribe(r.text);
-          if (patch) out.suggest = patch;
+          if (patch) (out as any).suggest = patch;
         }
         return out;
       };
@@ -10814,7 +10814,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        */
       compact.noteTurn(chat.chatId);
       try {
-        const cp = await compact.maybe(chat.chatId, chat);
+        const cp: any = await compact.maybe(chat.chatId, chat);
         // 顺带记账：cp.usage 是整份读数，usage.record 自己算增量；
         // 3.1：带模型名，分模型计价用（价目表按子串匹配）
         try {
@@ -11115,7 +11115,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * 都会被当成主人批准。判据统一收到 `isOwnerSender()`（见 `permissions.js`）。
      */
     const replyChat = chatOf(payload, { sessionMode: cfg.guild?.sessionMode });
-    const reply = proactiveQueue.handleOwnerReply({
+    const reply: any = proactiveQueue.handleOwnerReply({
       text: typeof rawText === 'string' ? rawText : '',
       isOwner: isOwnerSender({
         senderId: String(payload?.sender?.id ?? ''),
@@ -11299,7 +11299,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       const atHour = new Date(now).getHours() === hour;
       if (!atHour && !(batch > 0 && pending >= batch)) return;
       log.info(`自驱每日一页：${atHour ? '到点' : `攒够 ${pending} 条`}`);
-      autotelic.review().then((r) => {
+      (autotelic.review() as any).then((r) => {
         /** 每日一页刊物（P3）：机械口径的今天干了什么 + 强制「今天没敢说的」段 */
         try {
           if (r?.ok && r?.day) {
@@ -11404,7 +11404,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const { dir, opts } = startOptsFromConfig(cfg);
         try {
           log.info('gptSovits.autoStart 已开，正在拉起 GPT-SoVITS…');
-          const r = gptLauncher.start(dir, opts);
+          const r: any = gptLauncher.start(dir, opts);
           if (r?.ok === false) log.warn(`自动启动 GPT-SoVITS 未完成：${r.message || r.reason || '未知原因'}`);
         } catch (e) {
           log.warn(`自动启动 GPT-SoVITS 失败（不影响插件）：${e?.message ?? e}`);
@@ -11611,7 +11611,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       });
       const rs = createReadStream(abs);
       rs.on('error', (e) => {
-        log.warn(`发图失败：${abs}（${e?.code || e?.message || '读取中断'}）`);
+        log.warn(`发图失败：${abs}（${(e as any)?.code || e?.message || '读取中断'}）`);
         try { res.destroy?.(); } catch {}
       });
       rs.pipe(res);
@@ -11644,11 +11644,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           bytes += chunk.length;
           if (bytes > UPLOAD_MAX) throw new Error('文件超过 1GB：请改用 node scripts/backup.mjs import 传');
           /** 背压：写不动就等 drain，别把整份备份堆进内存 */
-          if (!ws.write(chunk)) await new Promise((r) => ws.once('drain', r));
+          if (!ws.write(chunk)) await new Promise<void>((r) => ws.once('drain', r));
         }
       } finally {
         /** 出错时也要把它关掉：`end()` 之后再等 `close`，不然句柄悬着 */
-        await new Promise((resolve) => {
+        await new Promise<void>((resolve) => {
           ws.once('close', resolve);
           try { ws.end(); } catch { resolve(); }
         });
@@ -13226,7 +13226,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
              * 白名单等于悄悄降权。迁移只做一次，之后 `permissions` 只读。
              */
             case 'capabilities.init': {
-              const seed = { defaults: {} };
+              const seed: any = { defaults: {} };
               /**
                * 迁移只做一次，之后 `permissions` 只读。
                *
@@ -13328,7 +13328,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 .filter((b) => BUCKETS.includes(String(b)))
                 .map((b) => ({
                   bucket: String(b),
-                  ...resolvePolicy({ pool, bucket: String(b), chatId, store }),
+                  ...(resolvePolicy as (o: any) => any)({ pool, bucket: String(b), chatId, store }),
                 }));
               /**
                * 危险标记由服务端判：`danger` 名单和通配语义都在 `capabilities.js` 里，
@@ -13385,7 +13385,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               const cur = currentPool();
               const pool = cur.pool;
               /** 只下发已上线的开关：staged 项功能还没写，出现在面板上就是「点了没反应」 */
-              const shown = visibleFeatures();
+              const shown: any = visibleFeatures();
               const blocked: any = {};
               for (const f of shown) blocked[f.id] = cannotEnable(cfg, store, f.id);
               return send(res, 200, {
@@ -13443,7 +13443,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
              */
             case 'features.patch': {
               const id = String(arg?.id || '');
-              const def = featureDef(id);
+              const def: any = featureDef(id);
               if (!def) return send(res, 400, { ok: false, message: `没有这个开关：${id || '(空)'}` });
               /** 功能还没上线的开关，连手调 API 也不许写：避免盘上出现无效配置 */
               if (def.staged) return send(res, 409, { ok: false, message: `「${def.label}」还没上线，先别改` });
