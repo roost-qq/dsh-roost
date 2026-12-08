@@ -16,23 +16,18 @@
  *   · 注入块只从**行首**或**明确标记**处截断，不从正文中间剪；
  *   · 清洗后如果什么都不剩，返回空串，由调用方决定是否拒发。
  */
-
 import { INJECT_STRONG, INJECT_LINE, ALL_HEADS } from './inject-heads.js';
 import { codeRanges, inCode } from './outbound-actions.js';
-
 /**
  * 正则转义：标题目前都是中文，但作者以后可能写 `·`、`#`、括号这类字符进来，
  * 不转义就会变成量词/分组，把整条规则改坏。转义只覆盖半角元字符——
  * 全角 `（）` 在正则里本来就不是元字符。
  */
 const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /** 显式包裹的思考块：【思考】…【/思考】、[analysis]…[/analysis] 这类 */
 const THINK_BLOCK_RE = /(?:【|\[)\s*(?:思考|分析|推理|内心|思路|thinking|analysis|reasoning)\s*(?:】|\])[\s\S]*?(?:【|\[)\s*\/\s*(?:思考|分析|推理|内心|思路|thinking|analysis|reasoning)\s*(?:】|\])/gi;
-
 /** 括号里的内心段：（思考：…）/（分析：…），限制长度避免吃掉整段正文 */
 const THINK_PAREN_RE = /[（(]\s*(?:思考|分析|推理|内心活动)\s*[：:][\s\S]{0,1200}?[）)]/g;
-
 /**
  * 单独成行的「思考过程：…」。
  *
@@ -41,13 +36,11 @@ const THINK_PAREN_RE = /[（(]\s*(?:思考|分析|推理|内心活动)\s*[：:][
  */
 const THINK_LINE_RE = /(^|\n)([ \t]{0,4}(?:\*\*)?(?:思考过程|分析过程|推理过程|思考|分析|推理|内心活动|内心|思路|回复策略|回答策略|意图分析|用户意图)\s*[：:][^\n]*)(?=\n|$)/g;
 const META_HINT_RE = /(?:用户|对方|她|他|我|需要|先|然后|回复|回答|意图|情绪|场景|判断|想)/;
-
 /**
  * 「最终回答：」之前全是推理 —— 只在前面确实有元信息时才截。
  */
 const FINAL_LINE_RE = /(?:^|\n)[ \t]*(?:最终回答|最终回复|最终答复|回复用户|答复)\s*[：:][ \t]*/;
 const FINAL_PREFIX_RE = /(?:用户|对方|提问者|需要|让我|首先|接下来|分析|判断|回复|回答)/;
-
 /**
  * 注入块标记：命中就从**这里**截到结尾。
  *
@@ -65,7 +58,6 @@ const FINAL_PREFIX_RE = /(?:用户|对方|提问者|需要|让我|首先|接下�
  * 正常聊天里几乎不会出现这个形状。
  */
 const SPEAKER_TAG_RE = /\[[^\]\n]{1,40}\s*\(\s*[A-Za-z0-9_-]{8,64}\s*\)\]/g;
-
 /**
  * 结构性注入标记：**登记表在 `inject-heads.js`**，这里只负责编译成正则。
  *
@@ -76,11 +68,10 @@ const SPEAKER_TAG_RE = /\[[^\]\n]{1,40}\s*\(\s*[A-Za-z0-9_-]{8,64}\s*\)\]/g;
  * 只在**行首**或**文首**取 `# 场景` 这类；正文里出现的 `#` 不算。
  */
 const INJECT_HEADS = [
-  new RegExp(`【(?:${INJECT_STRONG.map(escRe).join('|')})[^】\\n]*】`),
-  new RegExp(`(?:^|\\n)[ \\t]*【(?:${INJECT_LINE.map(escRe).join('|')})[^】\\n]*】`),
-  /(?:^|\n)[ \t]*#\s*(?:场景|输出协议|输出（当轮）|输出\(当轮\))/,
+    new RegExp(`【(?:${INJECT_STRONG.map(escRe).join('|')})[^】\\n]*】`),
+    new RegExp(`(?:^|\\n)[ \\t]*【(?:${INJECT_LINE.map(escRe).join('|')})[^】\\n]*】`),
+    /(?:^|\n)[ \t]*#\s*(?:场景|输出协议|输出（当轮）|输出\(当轮\))/,
 ];
-
 /**
  * 同一条规则的**全局**版本，给「跳过代码块、继续往后找」用。
  *
@@ -88,7 +79,6 @@ const INJECT_HEADS = [
  * 且 `exec` 会改 `lastIndex`，共用一个带 `g` 的实例会串味。
  */
 const INJECT_SCAN = INJECT_HEADS.map((re) => new RegExp(re.source, 'g'));
-
 /**
  * 第一处注入标记的位置；没有返回 -1。
  *
@@ -105,37 +95,40 @@ const INJECT_SCAN = INJECT_HEADS.map((re) => new RegExp(re.source, 'g'));
  * 不另写一套：两份实现迟早会漂移。
  */
 function injectCutIndex(t) {
-  const ranges = codeRanges(t);
-  let idx = -1;
-  const take = (at) => {
-    if (at < 0 || inCode(at, ranges)) return;
-    if (idx === -1 || at < idx) idx = at;
-  };
-  for (const scan of INJECT_SCAN) {
-    /**
-     * 同一形状可能在代码块里先命中一次、正文里再命中一次，
-     * 只看第一次匹配是不够的——那样围栏里那一处会把正文里的挡掉。
-     */
-    scan.lastIndex = 0;
-    let m;
-    while ((m = scan.exec(t))) {
-      // 行首标记的 index 含前导换行，别把换行一起留成空行
-      const at = m[0].startsWith('\n') ? m.index + 1 : m.index;
-      if (inCode(at, ranges)) continue;
-      take(at);
-      break;
+    const ranges = codeRanges(t);
+    let idx = -1;
+    const take = (at) => {
+        if (at < 0 || inCode(at, ranges))
+            return;
+        if (idx === -1 || at < idx)
+            idx = at;
+    };
+    for (const scan of INJECT_SCAN) {
+        /**
+         * 同一形状可能在代码块里先命中一次、正文里再命中一次，
+         * 只看第一次匹配是不够的——那样围栏里那一处会把正文里的挡掉。
+         */
+        scan.lastIndex = 0;
+        let m;
+        while ((m = scan.exec(t))) {
+            // 行首标记的 index 含前导换行，别把换行一起留成空行
+            const at = m[0].startsWith('\n') ? m.index + 1 : m.index;
+            if (inCode(at, ranges))
+                continue;
+            take(at);
+            break;
+        }
     }
-  }
-  const frag = /【([^】\n]*)$/.exec(t);
-  if (frag) {
-    const body = frag[1].trim();
-    /** 空 = 只截到一个 `【`；非空 = 前缀能对上已知标题才算残片 */
-    const known = body === '' || ALL_HEADS.some((h) => h.startsWith(body));
-    if (known) take(frag.index);
-  }
-  return idx;
+    const frag = /【([^】\n]*)$/.exec(t);
+    if (frag) {
+        const body = frag[1].trim();
+        /** 空 = 只截到一个 `【`；非空 = 前缀能对上已知标题才算残片 */
+        const known = body === '' || ALL_HEADS.some((h) => h.startsWith(body));
+        if (known)
+            take(frag.index);
+    }
+    return idx;
 }
-
 /**
  * 清洗一段要发出去的话。
  *
@@ -152,51 +145,47 @@ function injectCutIndex(t) {
  * @returns {string} 清洗后的文本（可能为空串）
  */
 export function cleanOutbound(raw, opts = {}) {
-  const level = opts.level === 'light' ? 'light' : 'full';
-  let t = String(raw ?? '');
-  if (!t) return '';
-
-  // 1) 注入块：从这里截断。先做这一步，后面的清理才有意义——
-  //    否则「# 输出协议」后面的整段规则会被当成正文保留下来。
-  const cut = injectCutIndex(t);
-  if (cut === 0) return '';        // 出现在最开头 = 整段都是注入内容
-  if (cut > 0) t = t.slice(0, cut);
-
-  // 2) 消息头回显（带 openid 的那种）
-  t = t.replace(SPEAKER_TAG_RE, '').replace(/^[ \t]+/gm, '');
-
-  /**
-   * 2.5) ACP 包装标记：`<acp tokens="86" type="text">正文</acp>` 只留正文。
-   *
-   * DSH 把上下文转给模型时会包一层 `<acp …>`；模型偶尔会把这层标签一起
-   * 抄进正文（`guardOutgoing` 只能拦住「整条只剩标签」那种，混在句子里
-   * 它就判不出来）。这里的处理是**剥壳不剥肉**：标签扔了，里面的字留着。
-   *
-   * 属性里可能有引号和空格，所以只认「acp 开头 + 不含尖括号的属性 + 闭合」。
-   * 不认识的标签一律不动——别为了兜底把正文里的 `<div>` 也吃了。
-   */
-  t = t.replace(/<\s*acp(?:\s[^<>]*)?>([\s\S]*?)<\s*\/\s*acp\s*>/gi, '$1');
-  t = t.replace(/<\s*\/?\s*acp(?:\s[^<>]*)?\/?>/gi, '');
-
-  // 3) 显式思考块
-  t = t.replace(THINK_BLOCK_RE, '');
-  t = t.replace(THINK_PAREN_RE, '');
-
-  // 3.5) 单独成行的「思考过程：…」
-  t = t.replace(THINK_LINE_RE, (full, lead, line) => (META_HINT_RE.test(line) ? lead : full));
-
-  // 4) 「最终回答：」前缀 —— 只保留它后面（light 档不做，见函数头注释）
-  if (level === 'full') {
-    const final = FINAL_LINE_RE.exec(t);
-    if (final) {
-      const prefix = t.slice(0, final.index);
-      /** 在开头（prefix 为空）是模型明显写错了标记；前面是推理时就整段截掉 */
-      if (final.index === 0 || FINAL_PREFIX_RE.test(prefix)) {
-        t = t.slice(final.index + final[0].length);
-      }
+    const level = opts.level === 'light' ? 'light' : 'full';
+    let t = String(raw ?? '');
+    if (!t)
+        return '';
+    // 1) 注入块：从这里截断。先做这一步，后面的清理才有意义——
+    //    否则「# 输出协议」后面的整段规则会被当成正文保留下来。
+    const cut = injectCutIndex(t);
+    if (cut === 0)
+        return ''; // 出现在最开头 = 整段都是注入内容
+    if (cut > 0)
+        t = t.slice(0, cut);
+    // 2) 消息头回显（带 openid 的那种）
+    t = t.replace(SPEAKER_TAG_RE, '').replace(/^[ \t]+/gm, '');
+    /**
+     * 2.5) ACP 包装标记：`<acp tokens="86" type="text">正文</acp>` 只留正文。
+     *
+     * DSH 把上下文转给模型时会包一层 `<acp …>`；模型偶尔会把这层标签一起
+     * 抄进正文（`guardOutgoing` 只能拦住「整条只剩标签」那种，混在句子里
+     * 它就判不出来）。这里的处理是**剥壳不剥肉**：标签扔了，里面的字留着。
+     *
+     * 属性里可能有引号和空格，所以只认「acp 开头 + 不含尖括号的属性 + 闭合」。
+     * 不认识的标签一律不动——别为了兜底把正文里的 `<div>` 也吃了。
+     */
+    t = t.replace(/<\s*acp(?:\s[^<>]*)?>([\s\S]*?)<\s*\/\s*acp\s*>/gi, '$1');
+    t = t.replace(/<\s*\/?\s*acp(?:\s[^<>]*)?\/?>/gi, '');
+    // 3) 显式思考块
+    t = t.replace(THINK_BLOCK_RE, '');
+    t = t.replace(THINK_PAREN_RE, '');
+    // 3.5) 单独成行的「思考过程：…」
+    t = t.replace(THINK_LINE_RE, (full, lead, line) => (META_HINT_RE.test(line) ? lead : full));
+    // 4) 「最终回答：」前缀 —— 只保留它后面（light 档不做，见函数头注释）
+    if (level === 'full') {
+        const final = FINAL_LINE_RE.exec(t);
+        if (final) {
+            const prefix = t.slice(0, final.index);
+            /** 在开头（prefix 为空）是模型明显写错了标记；前面是推理时就整段截掉 */
+            if (final.index === 0 || FINAL_PREFIX_RE.test(prefix)) {
+                t = t.slice(final.index + final[0].length);
+            }
+        }
     }
-  }
-
-  // 5) 收尾：去掉因删除产生的连续空行与首尾空白
-  return t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    // 5) 收尾：去掉因删除产生的连续空行与首尾空白
+    return t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }

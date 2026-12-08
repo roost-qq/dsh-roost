@@ -13,51 +13,50 @@
  * 一律吞掉，行为日志不能把聊天弄挂。
  */
 import { readFileSync } from 'node:fs';
-
 import { writeJsonAtomic } from './atomic.js';
-
-export function createHistoryRing({ file, max = 200, log = () => {} } = {}) {
-  let rows = null;
-
-  function load() {
-    if (rows) return rows;
-    try {
-      const raw = JSON.parse(readFileSync(file, 'utf8'));
-      rows = Array.isArray(raw) ? raw.filter((r) => r && typeof r === 'object') : [];
-    } catch {
-      rows = [];
+export function createHistoryRing({ file, max = 200, log = () => { } } = {}) {
+    let rows = null;
+    function load() {
+        if (rows)
+            return rows;
+        try {
+            const raw = JSON.parse(readFileSync(file, 'utf8'));
+            rows = Array.isArray(raw) ? raw.filter((r) => r && typeof r === 'object') : [];
+        }
+        catch {
+            rows = [];
+        }
+        return rows;
     }
-    return rows;
-  }
-
-  function save() {
-    try {
-      writeJsonAtomic(file, load(), { indent: 0 });
-    } catch (e) {
-      log(`写历史失败（不影响聊天）：${e.message}`);
+    function save() {
+        try {
+            writeJsonAtomic(file, load(), { indent: 0 });
+        }
+        catch (e) {
+            log(`写历史失败（不影响聊天）：${e.message}`);
+        }
     }
-  }
-
-  return {
-    /** @param {object} row 结构化字段，调用方负责不塞正文 */
-    push(row = {}) {
-      const all = load();
-      all.push({ at: Date.now(), ...row });
-      if (all.length > max) all.splice(0, all.length - max);
-      save();
-      return all.length;
-    },
-    /** 最新在前。limit<=0 给全部 */
-    list(limit = 50) {
-      const all = [...load()].reverse();
-      return limit > 0 ? all.slice(0, limit) : all;
-    },
-    clear() {
-      rows = [];
-      save();
-    },
-    get size() {
-      return load().length;
-    },
-  };
+    return {
+        /** @param {object} row 结构化字段，调用方负责不塞正文 */
+        push(row = {}) {
+            const all = load();
+            all.push({ at: Date.now(), ...row });
+            if (all.length > max)
+                all.splice(0, all.length - max);
+            save();
+            return all.length;
+        },
+        /** 最新在前。limit<=0 给全部 */
+        list(limit = 50) {
+            const all = [...load()].reverse();
+            return limit > 0 ? all.slice(0, limit) : all;
+        },
+        clear() {
+            rows = [];
+            save();
+        },
+        get size() {
+            return load().length;
+        },
+    };
 }

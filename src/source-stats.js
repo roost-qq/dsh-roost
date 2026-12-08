@@ -13,43 +13,43 @@
  * ③只读、按来源名排序；④已忘/失效内容不计（由调用方 visibleRows 过滤）。
  */
 export const UNKNOWN_SOURCE = 'unknown';
-
 /** 常见来源显示名。扩展 id 不在表里时原样显示（不编造中文名） */
 export const SOURCE_LABELS = Object.freeze({
-  qq: 'QQ',
-  panel: '面板手记',
-  tool: '工具写入',
-  said: '聊天里记的',
-  auto: '自动提炼',
-  event: '经历过的事',
-  gist: '摘要',
-  [UNKNOWN_SOURCE]: '来源未知',
+    qq: 'QQ',
+    panel: '面板手记',
+    tool: '工具写入',
+    said: '聊天里记的',
+    auto: '自动提炼',
+    event: '经历过的事',
+    gist: '摘要',
+    [UNKNOWN_SOURCE]: '来源未知',
 });
-
 /** 显示名：ext:<id> → 扩展 id（若有 label 映射则用）；其它查表，兜底原样 */
 export function sourceLabel(src, labels = {}) {
-  const s = String(src ?? '').trim();
-  if (!s) return SOURCE_LABELS[UNKNOWN_SOURCE];
-  if (s.startsWith('ext:')) {
-    const id = s.slice(4);
-    return labels[id] || labels[s] || id || SOURCE_LABELS[UNKNOWN_SOURCE];
-  }
-  return labels[s] || SOURCE_LABELS[s] || s;
+    const s = String(src ?? '').trim();
+    if (!s)
+        return SOURCE_LABELS[UNKNOWN_SOURCE];
+    if (s.startsWith('ext:')) {
+        const id = s.slice(4);
+        return labels[id] || labels[s] || id || SOURCE_LABELS[UNKNOWN_SOURCE];
+    }
+    return labels[s] || SOURCE_LABELS[s] || s;
 }
-
 /**
  * 一行属于哪些来源。现在每行只有一个来源（src 或 extId），
  * 但返回数组以便将来多来源时每行各计一次（对齐对方 memoryPlatforms）。
  */
 export function sourcesOf(row) {
-  if (!row || typeof row !== 'object') return [UNKNOWN_SOURCE];
-  const src = String(row.src ?? '').trim();
-  if (src) return [src];
-  const extId = String(row.extId ?? '').trim();
-  if (extId) return [`ext:${extId}`];
-  return [UNKNOWN_SOURCE];
+    if (!row || typeof row !== 'object')
+        return [UNKNOWN_SOURCE];
+    const src = String(row.src ?? '').trim();
+    if (src)
+        return [src];
+    const extId = String(row.extId ?? '').trim();
+    if (extId)
+        return [`ext:${extId}`];
+    return [UNKNOWN_SOURCE];
 }
-
 /**
  * 纯统计。输入都是已读好的数据：
  *   extRows: extMemoryStore.listAll() 的 [{extId, rows:[{src,text,...}]}]
@@ -58,36 +58,37 @@ export function sourcesOf(row) {
  * 输出 [{source, label, extFacts, episodes, digest, total}] 按 source 排序。
  */
 export function sourceStats({ extRows = [], journals = [], labels = {} } = {}) {
-  const counts = new Map();
-  const ensure = (src) => {
-    if (!counts.has(src)) {
-      counts.set(src, { source: src, label: sourceLabel(src, labels), extFacts: 0, episodes: 0, digest: 0, total: 0 });
+    const counts = new Map();
+    const ensure = (src) => {
+        if (!counts.has(src)) {
+            counts.set(src, { source: src, label: sourceLabel(src, labels), extFacts: 0, episodes: 0, digest: 0, total: 0 });
+        }
+        return counts.get(src);
+    };
+    const count = (row, kind) => {
+        for (const src of sourcesOf(row)) {
+            const c = ensure(src);
+            c[kind]++;
+            c.total++;
+        }
+    };
+    for (const group of Array.isArray(extRows) ? extRows : []) {
+        const extId = String(group?.extId ?? '');
+        for (const row of Array.isArray(group?.rows) ? group.rows : []) {
+            if (!row || !String(row.text ?? '').trim())
+                continue;
+            count({ ...row, extId: row.extId || extId }, 'extFacts');
+        }
     }
-    return counts.get(src);
-  };
-  const count = (row, kind) => {
-    for (const src of sourcesOf(row)) {
-      const c = ensure(src);
-      c[kind]++;
-      c.total++;
+    for (const row of Array.isArray(journals) ? journals : []) {
+        if (!row || !String(row.text ?? '').trim())
+            continue;
+        const kind = String(row.kind ?? '');
+        const role = String(row.role ?? '');
+        if (kind === 'digest' || role === 'digest')
+            count(row, 'digest');
+        else if (kind === 'chat' || role === 'user' || role === 'bot')
+            count(row, 'episodes');
     }
-  };
-
-  for (const group of Array.isArray(extRows) ? extRows : []) {
-    const extId = String(group?.extId ?? '');
-    for (const row of Array.isArray(group?.rows) ? group.rows : []) {
-      if (!row || !String(row.text ?? '').trim()) continue;
-      count({ ...row, extId: row.extId || extId }, 'extFacts');
-    }
-  }
-
-  for (const row of Array.isArray(journals) ? journals : []) {
-    if (!row || !String(row.text ?? '').trim()) continue;
-    const kind = String(row.kind ?? '');
-    const role = String(row.role ?? '');
-    if (kind === 'digest' || role === 'digest') count(row, 'digest');
-    else if (kind === 'chat' || role === 'user' || role === 'bot') count(row, 'episodes');
-  }
-
-  return [...counts.values()].sort((a, b) => a.source.localeCompare(b.source));
+    return [...counts.values()].sort((a, b) => a.source.localeCompare(b.source));
 }

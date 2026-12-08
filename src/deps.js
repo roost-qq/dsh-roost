@@ -12,50 +12,48 @@
  *
  * 宿主自己的自更新是另一套（`update.js`，走 DSH 的 pluginManager）。
  */
-
 import { compareVersion } from './version.js';
 import { FW_REPO } from './repo.js';
-
 /** 查一次缓存半小时：面板每次打开都打一遍 GitHub 没必要，也容易撞限额 */
 const TTL_MS = 30 * 60_000;
 const TIMEOUT_MS = 6000;
-
 /**
  * 框架最新版：先走 `releases/latest` 的 302 跳转（不占 API 限额），
  * 拿不到再退回 API。两条都失败就返回 error，不抛。
  */
 async function latestFramework(fetchImpl) {
-  try {
-    const r = await fetchImpl(`https://github.com/${FW_REPO}/releases/latest`, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    const loc = String(r?.headers?.get?.('location') || '');
-    const tag = loc.split('/').filter(Boolean).pop() || '';
-    if (/^v?\d+\.\d+\.\d+/.test(tag)) return { latest: tag.replace(/^v/, '') };
-  } catch {
-    /* 继续走 API */
-  }
-
-  try {
-    const r = await fetchImpl(`https://api.github.com/repos/${FW_REPO}/releases/latest`, {
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    const j = await r.json();
-    const tag = String(j?.tag_name || '').replace(/^v/, '');
-    if (/^\d+\.\d+\.\d+/.test(tag)) return { latest: tag };
-    return { latest: '', error: '仓库里还没有已发布的版本' };
-  } catch (e) {
-    return { latest: '', error: e?.message || '查不到最新版' };
-  }
+    try {
+        const r = await fetchImpl(`https://github.com/${FW_REPO}/releases/latest`, {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        const loc = String(r?.headers?.get?.('location') || '');
+        const tag = loc.split('/').filter(Boolean).pop() || '';
+        if (/^v?\d+\.\d+\.\d+/.test(tag))
+            return { latest: tag.replace(/^v/, '') };
+    }
+    catch {
+        /* 继续走 API */
+    }
+    try {
+        const r = await fetchImpl(`https://api.github.com/repos/${FW_REPO}/releases/latest`, {
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        const j = await r.json();
+        const tag = String(j?.tag_name || '').replace(/^v/, '');
+        if (/^\d+\.\d+\.\d+/.test(tag))
+            return { latest: tag };
+        return { latest: '', error: '仓库里还没有已发布的版本' };
+    }
+    catch (e) {
+        return { latest: '', error: e?.message || '查不到最新版' };
+    }
 }
-
 const pack = (id, name, installed, r) => {
-  const latest = String(r?.latest || '');
-  const hasUpdate = Boolean(installed && latest) && compareVersion(latest, installed) > 0;
-  return { id, name, installed, latest, hasUpdate, error: r?.error || '' };
+    const latest = String(r?.latest || '');
+    const hasUpdate = Boolean(installed && latest) && compareVersion(latest, installed) > 0;
+    return { id, name, installed, latest, hasUpdate, error: r?.error || '' };
 };
-
 /**
  * @param {object} o
  * @param {() => Promise<object>} o.detect   setup.detect()，给 version
@@ -63,31 +61,27 @@ const pack = (id, name, installed, r) => {
  * @param {() => number} [o.now]
  * @param {(m:string)=>void} [o.log]
  */
-export function createDepsCheck({ detect, fetchImpl = globalThis.fetch, now = Date.now, log = () => {} } = {}) {
-  let cache = null;
-
-  return {
-    async check({ force = false } = {}) {
-      if (!force && cache && now() - cache.at < TTL_MS) return cache.value;
-
-      const s = await Promise.resolve()
-        .then(() => detect())
-        .catch((e) => {
-          log(`读安装状态失败：${e.message}`);
-          return {};
-        });
-
-      const installedFw = String(s?.version || '');
-      const fw = await latestFramework(fetchImpl);
-
-      const value = {
-        ok: true,
-        at: now(),
-        framework: pack('qq-bot-roost', '框架', installedFw, fw),
-      };
-      cache = { at: now(), value };
-      return value;
-    },
-
-  };
+export function createDepsCheck({ detect, fetchImpl = globalThis.fetch, now = Date.now, log = () => { } } = {}) {
+    let cache = null;
+    return {
+        async check({ force = false } = {}) {
+            if (!force && cache && now() - cache.at < TTL_MS)
+                return cache.value;
+            const s = await Promise.resolve()
+                .then(() => detect())
+                .catch((e) => {
+                log(`读安装状态失败：${e.message}`);
+                return {};
+            });
+            const installedFw = String(s?.version || '');
+            const fw = await latestFramework(fetchImpl);
+            const value = {
+                ok: true,
+                at: now(),
+                framework: pack('qq-bot-roost', '框架', installedFw, fw),
+            };
+            cache = { at: now(), value };
+            return value;
+        },
+    };
 }

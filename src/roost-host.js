@@ -26,20 +26,16 @@
  * 因为 URL 会进反向代理日志、也会进我们自己的错误信息，而错误信息会被模型
  * 复述给用户。
  */
-
 /** 重连退避。最后两档是「对面可能关了」的节奏，别 1 秒一次打一晚上 */
 const BACKOFF_MS = [500, 1000, 2000, 5000, 10_000, 30_000];
-
 /** RPC 默认超时。媒体上传类方法自己会传更长的值 */
 const RPC_TIMEOUT_MS = 15_000;
-
 function sleep(ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    t.unref?.();
-  });
+    return new Promise((resolve) => {
+        const t = setTimeout(resolve, ms);
+        t.unref?.();
+    });
 }
-
 /**
  * 探「我们真正要连的对端」还在不在。
  *
@@ -56,16 +52,17 @@ function sleep(ms) {
  * @returns {Promise<boolean>}
  */
 export async function protocolAlive({ url = '', fetchImpl = fetch, timeoutMs = 3000 } = {}) {
-  const base = String(url ?? '').trim().replace(/\/+$/, '');
-  if (!base) return false;
-  try {
-    const r = await fetchImpl(`${base}/health`, { signal: AbortSignal.timeout(timeoutMs) });
-    return Boolean(r?.ok);
-  } catch {
-    return false;
-  }
+    const base = String(url ?? '').trim().replace(/\/+$/, '');
+    if (!base)
+        return false;
+    try {
+        const r = await fetchImpl(`${base}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+        return Boolean(r?.ok);
+    }
+    catch {
+        return false;
+    }
 }
-
 /**
  * 默认的 ws 加载器：**动态 import，装没装都不影响启动**。
  *
@@ -73,14 +70,14 @@ export async function protocolAlive({ url = '', fetchImpl = fetch, timeoutMs = 3
  * 所以这里必须把「模块不存在」当成正常情况，而不是错误。
  */
 async function defaultLoadWs() {
-  try {
-    const m = await import('ws');
-    return m?.WebSocket ?? m?.default ?? null;
-  } catch {
-    return null;
-  }
+    try {
+        const m = await import('ws');
+        return m?.WebSocket ?? m?.default ?? null;
+    }
+    catch {
+        return null;
+    }
 }
-
 /**
  * @param {object} o
  * @param {string|(()=>string)} o.baseUrl 例如 `http://127.0.0.1:6801`；传函数则每次现读
@@ -95,572 +92,600 @@ async function defaultLoadWs() {
  * @param {'auto'|'sse'|'ws'} [o.transport] 事件通道；RPC 恒走 HTTP
  * @param {Function} [o.loadWs] 测试注入：返回 ws 模块（默认动态 import）
  */
-export function createRoostHost({
-  baseUrl = () => '',
-  token = () => '',
-  onMessage = () => {},
-  onNotice = () => {},
-  onGap = () => {},
-  onState = () => {},
-  /**
-   * 真正连通后才回调。**不要**把它挂在 onState('online') 上：
-   * pump() 在连接建立之前就把状态置成 online（重连补拉 seq>0 时），
-   * 失败重连也会触发，拿它上报能力清单会刷屏。
-   */
-  onReady = () => {},
-  log = () => {},
-  fetchImpl = fetch,
-  transport = 'auto',
-  loadWs = defaultLoadWs,
-  /** 降级后多久重试 WS；测试可压小，生产用默认 5 分钟 */
-  wsRetryCooldownMs = 5 * 60_000,
-  /**
-   * 连之前先问一句「对端现在能连吗」。返回 false 就**不去撞**，
-   * 状态挂 `waiting` 等它起来——框架没启动时反复 fetch 只会刷一屏
-   * `fetch failed`，既不解决问题也看不出真原因。
-   */
-  canConnect = null,
-  /** 对端没起来时多久问一次（默认 15 秒，够快又不吵） */
-  waitPollMs = 15_000,
-} = {}) {
-  let seq = 0;
-  /**
-   * 真正派发过的 seq（最近若干条）。和 `seq` 分开：
-   * `seq` 给重连的 since 用，会被 welcome 的当前 seq 抬高；
-   * 若拿它做去重，断线补拉回来的旧帧会全被当成重复吞掉。
-   *
-   * 这里只记**已经交给回调**的帧，用于跨连接兜底：同一个 DSH 进程
-   * 可能同时挂着 WS 和 SSE 两条订阅，框架每帧广播给两个 sink，
-   * 下游会收到两份（2026-11-28 真机 connections=2）。
-   */
-  const recentSeq = new Set();
-  const RECENT_SEQ_CAP = 128;
-  let state = 'idle';
-  /**
-   * 实际在用哪条事件通道。
-   * `auto` 下 WS 连不上会一次性降级成 SSE 并**记在这里**，避免每次重连都先撞一遍。
-   */
-  let activeTransport = '';
-  /** ws 模块缓存：`undefined` 未试过、`null` 不可用、对象=可用 */
-  let wsModule;
-  /**
-   * 降级到 SSE 后的**冷却截止时间**。
-   *
-   * 启动顺序经常是「插件先起、框架后起」，那一次 WS 必然失败。
-   * 如果因此永久放弃 WS，用户明明装了 ws 也永远用不上——所以降级只维持
-   * 一段时间，过了就在下次重连时再试一次 WS。
-   */
-  let wsRetryAt = 0;
-  /** 冷却到点主动断开 SSE 用的定时器，以及「这次断开是为了重试」的标记 */
-  let wsRetryTimer = null;
-  let retryNow = false;
-  /** 降级冷却：框架刚起来时端口可能还在绑，5 分钟足够它稳定 */
-  const WS_RETRY_COOLDOWN_MS = Math.max(0, Number(wsRetryCooldownMs) || 0);
-  let lastError = '';
-  let ctrl = null;
-  let running = false;
-  /**
-   * 代次令牌：stop / start 各 +1，pump 捕获自己那一代的 gen。
-   *
-   * 竞态背景（2026-11-28）：面板重连是同步 `stop(); start()`，running 被
-   * stop 置 false 后立刻又被 start 置回 true；而 pump 的重连退避 sleep 不可
-   * 中断，睡着的旧 pump 醒来看到 running 又是 true，就和新 pump 一起各连一条
-   * → connections 虚高、同一帧投两份。布尔 running 区分不了新旧，用代次区分。
-   */
-  let generation = 0;
-  let attempt = 0;
-  let rpcSeq = 0;
-  let welcome = null;
-  let lastAt = 0;
-  let frames = 0;
-  /** 当前 WS 连接（stop 时要主动关，否则会挂着） */
-  let wsClient = null;
-
-  const base = () => String(typeof baseUrl === 'function' ? baseUrl() : baseUrl || '').replace(/\/+$/, '');
-  const tok = () => String(typeof token === 'function' ? token() : token || '').trim();
-  const authHeaders = () => (tok() ? { authorization: `Bearer ${tok()}` } : {});
-
-  function setState(next, detail = '') {
-    if (next === state && detail === lastError) return;
-    state = next;
-    lastError = detail;
-    try {
-      onState(next, detail);
-    } catch (e) {
-      log(`onState 回调抛错（已吞）：${e?.message ?? e}`);
-    }
-  }
-
-  /**
-   * 连通回调和状态回调分开：状态会在「还没连上」时先置 online（见 pump），
-   * 而能力清单上报只该在 welcome / SSE 200 之后做。回调抛错不影响收流。
-   */
-  function notifyReady(frame) {
-    try {
-      onReady(frame);
-    } catch (e) {
-      log(`onReady 回调抛错（已吞）：${e?.message ?? e}`);
-    }
-  }
-
-  /**
-   * 调一个方法。成功返回 `data`，失败抛带 `code` 的 Error。
-   *
-   * 协议的错误码原样带出来（`NO_SCOPE` / `NOT_READY` / `BAD_PARAMS`…），
-   * 上层据此区分「权限没开」「机器人没连上」和「参数写错了」——
-   * 这三种情况的处置完全不同，混成一句「调用失败」等于没报错。
-   *
-   * @param {string} method
-   * @param {object} [params]
-   * @param {{timeout?:number}} [opts]
-   */
-  async function rpc(method, params = {}, { timeout = RPC_TIMEOUT_MS } = {}) {
-    const b = base();
-    if (!b) throw Object.assign(new Error('还没配置 roost 外接地址'), { code: 'NO_ADDR' });
-    const id = `c${++rpcSeq}`;
-    let res;
-    try {
-      res = await fetchImpl(`${b}/rpc`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ id, method, params: params ?? {} }),
-        signal: AbortSignal.timeout(timeout),
-      });
-    } catch (e) {
-      /**
-       * 连接失败单独包一层。`fetch` 的 message 永远只是 `fetch failed`，
-       * 真正原因在 `cause.code` 里，不翻的话排查只能靠猜。
-       */
-      const reason = e?.cause?.code || e?.name || '';
-      const hint = reason === 'ECONNREFUSED' ? '（那个端口没人监听：外接协议没开，或端口填错了）' : '';
-      throw Object.assign(new Error(`连不上 roost（${b}）${hint}`), { code: 'NETWORK', cause: e });
-    }
-    const body = await res.json().catch(() => null);
-    if (!body) {
-      throw Object.assign(new Error(`roost 没回 JSON（HTTP ${res.status}）`), {
-        code: 'BAD_RESPONSE', http: res.status,
-      });
-    }
-    if (body.ok === false) {
-      const e = new Error(body?.error?.message || `HTTP ${res.status}`);
-      e.code = body?.error?.code || '';
-      /**
-       * 官方业务错误码（11253 / 503004 / 304018 …）。框架 2026-11-17 起才带这个字段，
-       * 老框架读不到就是 undefined —— 调用方要能容忍"只有 message"的情况。
-       */
-      if (Number(body?.error?.qqCode) > 0) e.qqCode = Number(body.error.qqCode);
-      e.http = res.status;
-      throw e;
-    }
-    return body.data;
-  }
-
-  /** 解析一个 SSE 块：只认 `data:`，注释行（心跳保活）直接跳过 */
-  function handleBlock(raw) {
-    let data = '';
-    for (const line of raw.split('\n')) {
-      if (!line || line.startsWith(':')) continue;
-      if (line.startsWith('data:')) data += line.slice(5).trimStart();
-    }
-    if (!data) return;
-    let frame;
-    try {
-      frame = JSON.parse(data);
-    } catch {
-      log('事件帧不是合法 JSON（已跳过）');
-      return;
-    }
-    dispatch(frame);
-  }
-
-  /** WS 帧是裸 JSON（没有 `data:` 前缀），和 SSE 共用一个 dispatch */
-  function handleJson(raw) {
-    const text = String(raw ?? '').trim();
-    if (!text) return;
-    let frame;
-    try {
-      frame = JSON.parse(text);
-    } catch {
-      log('WS 帧不是合法 JSON（已跳过）');
-      return;
-    }
-    dispatch(frame);
-  }
-
-  function isSeenSeq(n) {
-    return Number.isFinite(n) && n > 0 && recentSeq.has(n);
-  }
-
-  function markSeenSeq(n) {
-    if (!Number.isFinite(n) || n <= 0) return;
-    recentSeq.add(n);
-    if (recentSeq.size > RECENT_SEQ_CAP) recentSeq.delete(recentSeq.values().next().value);
-  }
-
-  function dispatch(frame) {
-    if (!frame || typeof frame !== 'object') return;
-    frames += 1;
-    lastAt = Date.now();
-    /** seq 只增不减：补拉和实时推送会混在一起，取大的那个才不会倒退 */
-    if (Number.isFinite(frame.seq) && frame.seq > seq) seq = frame.seq;
-
-    if (frame.type === 'welcome') {
-      welcome = frame;
-      setState('online');
-      notifyReady(frame);
-      return;
-    }
-    if (frame.type === 'heartbeat') return;
+export function createRoostHost({ baseUrl = () => '', token = () => '', onMessage = () => { }, onNotice = () => { }, onGap = () => { }, onState = () => { }, 
+/**
+ * 真正连通后才回调。**不要**把它挂在 onState('online') 上：
+ * pump() 在连接建立之前就把状态置成 online（重连补拉 seq>0 时），
+ * 失败重连也会触发，拿它上报能力清单会刷屏。
+ */
+onReady = () => { }, log = () => { }, fetchImpl = fetch, transport = 'auto', loadWs = defaultLoadWs, 
+/** 降级后多久重试 WS；测试可压小，生产用默认 5 分钟 */
+wsRetryCooldownMs = 5 * 60_000, 
+/**
+ * 连之前先问一句「对端现在能连吗」。返回 false 就**不去撞**，
+ * 状态挂 `waiting` 等它起来——框架没启动时反复 fetch 只会刷一屏
+ * `fetch failed`，既不解决问题也看不出真原因。
+ */
+canConnect = null, 
+/** 对端没起来时多久问一次（默认 15 秒，够快又不吵） */
+waitPollMs = 15_000, } = {}) {
+    let seq = 0;
     /**
-     * 跨连接去重兜底。只跳过**已经派发过**的同一个 seq，不用 `seq <= seq`
-     * 那种水位线——welcome 会把 `seq` 抬到对端当前值，断线补拉回来的
-     * 旧帧（seq 小于 welcome）照样要交出去，否则一重连就丢一片消息。
-     * 用有界集合而不是「小于最大值」也保住了乱序：后到的旧帧只要没派过，
-     * 仍会被处理。
+     * 真正派发过的 seq（最近若干条）。和 `seq` 分开：
+     * `seq` 给重连的 since 用，会被 welcome 的当前 seq 抬高；
+     * 若拿它做去重，断线补拉回来的旧帧会全被当成重复吞掉。
+     *
+     * 这里只记**已经交给回调**的帧，用于跨连接兜底：同一个 DSH 进程
+     * 可能同时挂着 WS 和 SSE 两条订阅，框架每帧广播给两个 sink，
+     * 下游会收到两份（2026-11-28 真机 connections=2）。
      */
-    if (frame.type === 'gap') {
-      if (isSeenSeq(frame.seq)) return;
-      markSeenSeq(frame.seq);
-      try {
-        onGap(frame);
-      } catch (e) {
-        log(`onGap 回调抛错（已吞）：${e?.message ?? e}`);
-      }
-      return;
-    }
-    if (frame.type !== 'event') return;
-    if (isSeenSeq(frame.seq)) return;
-    markSeenSeq(frame.seq);
-
-    try {
-      if (frame.event === 'message') onMessage(frame.data, frame);
-      else onNotice(frame.data ?? { event: frame.event, data: frame.data }, frame);
-    } catch (e) {
-      /**
-       * 单条事件处理失败**不能**把事件流带崩——那样后面所有消息都收不到了。
-       * 记日志、继续读下一条。
-       */
-      log(`处理事件 ${frame.event} 出错（已吞）：${e?.message ?? e}`);
-    }
-  }
-
-  /** 加载可选依赖 `ws`，结果缓存（`null` = 本进程内确认不可用） */
-  async function ensureWs() {
-    if (wsModule !== undefined) return wsModule;
-    try {
-      const m = await loadWs();
-      const WS = m?.WebSocket ?? m ?? null;
-      wsModule = WS ? { WebSocket: WS } : null;
-      if (!wsModule) log('没装可选依赖 ws，事件流用 HTTP + SSE');
-    } catch (e) {
-      wsModule = null;
-      log(`加载 ws 失败（改用 SSE）：${e?.message ?? e}`);
-    }
-    return wsModule;
-  }
-
-  /**
-   * 用 WS 收事件。返回的 Promise 在**连接关闭时 resolve**、握手/鉴权失败时 reject。
-   *
-   * 心跳由 ws 库自动处理（服务端 ping，客户端自动 pong），这里不用手写。
-   */
-  async function pumpWs(WebSocket) {
-    const b = base();
-    /** http→ws、https→wss；`since` 带上才能补拉断线期间的事件 */
-    const url = `${b.replace(/^http/i, 'ws')}/ws?since=${seq}`;
-    return await new Promise((resolve, reject) => {
-      let settled = false;
-      let ws;
-      let closedByUs = false;
-      /**
-       * 无论 resolve（对端关）还是 reject（握手/读帧出错）都要把 socket 关掉。
-       *
-       * 2026-11-28 真机：WS 连上并发过 hello 后被框架注册成订阅者，随后出错
-       * 降级到 SSE；旧实现这里只写 `wsClient = null`，没 `ws.close()`，框架那边的
-       * sink 还挂着，同一帧广播两次 → 截图里「同一条消息重复投递，已忽略」。
-       * `stop()` 里有关闭，但那条路已经拿不到这个 ws 了。
-       */
-      const done = (fn, arg) => {
-        if (settled) return;
-        settled = true;
-        if (ws && !closedByUs) {
-          closedByUs = true;
-          try { ws.close?.(); } catch { /* 已经断了 */ }
+    const recentSeq = new Set();
+    const RECENT_SEQ_CAP = 128;
+    let state = 'idle';
+    /**
+     * 实际在用哪条事件通道。
+     * `auto` 下 WS 连不上会一次性降级成 SSE 并**记在这里**，避免每次重连都先撞一遍。
+     */
+    let activeTransport = '';
+    /** ws 模块缓存：`undefined` 未试过、`null` 不可用、对象=可用 */
+    let wsModule;
+    /**
+     * 降级到 SSE 后的**冷却截止时间**。
+     *
+     * 启动顺序经常是「插件先起、框架后起」，那一次 WS 必然失败。
+     * 如果因此永久放弃 WS，用户明明装了 ws 也永远用不上——所以降级只维持
+     * 一段时间，过了就在下次重连时再试一次 WS。
+     */
+    let wsRetryAt = 0;
+    /** 冷却到点主动断开 SSE 用的定时器，以及「这次断开是为了重试」的标记 */
+    let wsRetryTimer = null;
+    let retryNow = false;
+    /** 降级冷却：框架刚起来时端口可能还在绑，5 分钟足够它稳定 */
+    const WS_RETRY_COOLDOWN_MS = Math.max(0, Number(wsRetryCooldownMs) || 0);
+    let lastError = '';
+    let ctrl = null;
+    let running = false;
+    /**
+     * 代次令牌：stop / start 各 +1，pump 捕获自己那一代的 gen。
+     *
+     * 竞态背景（2026-11-28）：面板重连是同步 `stop(); start()`，running 被
+     * stop 置 false 后立刻又被 start 置回 true；而 pump 的重连退避 sleep 不可
+     * 中断，睡着的旧 pump 醒来看到 running 又是 true，就和新 pump 一起各连一条
+     * → connections 虚高、同一帧投两份。布尔 running 区分不了新旧，用代次区分。
+     */
+    let generation = 0;
+    let attempt = 0;
+    let rpcSeq = 0;
+    let welcome = null;
+    let lastAt = 0;
+    let frames = 0;
+    /** 当前 WS 连接（stop 时要主动关，否则会挂着） */
+    let wsClient = null;
+    const base = () => String(typeof baseUrl === 'function' ? baseUrl() : baseUrl || '').replace(/\/+$/, '');
+    const tok = () => String(typeof token === 'function' ? token() : token || '').trim();
+    const authHeaders = () => (tok() ? { authorization: `Bearer ${tok()}` } : {});
+    function setState(next, detail = '') {
+        if (next === state && detail === lastError)
+            return;
+        state = next;
+        lastError = detail;
+        try {
+            onState(next, detail);
         }
-        wsClient = null;
-        fn(arg);
-      };
-      try {
-        ws = new WebSocket(url, { headers: { ...authHeaders() } });
-      } catch (e) {
-        return done(reject, e);
-      }
-      wsClient = ws;
-      ws.on('open', () => {
-        attempt = 0;
-        activeTransport = 'ws';
-        wsRetryAt = 0;
+        catch (e) {
+            log(`onState 回调抛错（已吞）：${e?.message ?? e}`);
+        }
+    }
+    /**
+     * 连通回调和状态回调分开：状态会在「还没连上」时先置 online（见 pump），
+     * 而能力清单上报只该在 welcome / SSE 200 之后做。回调抛错不影响收流。
+     */
+    function notifyReady(frame) {
+        try {
+            onReady(frame);
+        }
+        catch (e) {
+            log(`onReady 回调抛错（已吞）：${e?.message ?? e}`);
+        }
+    }
+    /**
+     * 调一个方法。成功返回 `data`，失败抛带 `code` 的 Error。
+     *
+     * 协议的错误码原样带出来（`NO_SCOPE` / `NOT_READY` / `BAD_PARAMS`…），
+     * 上层据此区分「权限没开」「机器人没连上」和「参数写错了」——
+     * 这三种情况的处置完全不同，混成一句「调用失败」等于没报错。
+     *
+     * @param {string} method
+     * @param {object} [params]
+     * @param {{timeout?:number}} [opts]
+     */
+    async function rpc(method, params = {}, { timeout = RPC_TIMEOUT_MS } = {}) {
+        const b = base();
+        if (!b)
+            throw Object.assign(new Error('还没配置 roost 外接地址'), { code: 'NO_ADDR' });
+        const id = `c${++rpcSeq}`;
+        let res;
+        try {
+            res = await fetchImpl(`${b}/rpc`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', ...authHeaders() },
+                body: JSON.stringify({ id, method, params: params ?? {} }),
+                signal: AbortSignal.timeout(timeout),
+            });
+        }
+        catch (e) {
+            /**
+             * 连接失败单独包一层。`fetch` 的 message 永远只是 `fetch failed`，
+             * 真正原因在 `cause.code` 里，不翻的话排查只能靠猜。
+             */
+            const reason = e?.cause?.code || e?.name || '';
+            const hint = reason === 'ECONNREFUSED' ? '（那个端口没人监听：外接协议没开，或端口填错了）' : '';
+            throw Object.assign(new Error(`连不上 roost（${b}）${hint}`), { code: 'NETWORK', cause: e });
+        }
+        const body = await res.json().catch(() => null);
+        if (!body) {
+            throw Object.assign(new Error(`roost 没回 JSON（HTTP ${res.status}）`), {
+                code: 'BAD_RESPONSE', http: res.status,
+            });
+        }
+        if (body.ok === false) {
+            const e = new Error(body?.error?.message || `HTTP ${res.status}`);
+            e.code = body?.error?.code || '';
+            /**
+             * 官方业务错误码（11253 / 503004 / 304018 …）。框架 2026-11-17 起才带这个字段，
+             * 老框架读不到就是 undefined —— 调用方要能容忍"只有 message"的情况。
+             */
+            if (Number(body?.error?.qqCode) > 0)
+                e.qqCode = Number(body.error.qqCode);
+            e.http = res.status;
+            throw e;
+        }
+        return body.data;
+    }
+    /** 解析一个 SSE 块：只认 `data:`，注释行（心跳保活）直接跳过 */
+    function handleBlock(raw) {
+        let data = '';
+        for (const line of raw.split('\n')) {
+            if (!line || line.startsWith(':'))
+                continue;
+            if (line.startsWith('data:'))
+                data += line.slice(5).trimStart();
+        }
+        if (!data)
+            return;
+        let frame;
+        try {
+            frame = JSON.parse(data);
+        }
+        catch {
+            log('事件帧不是合法 JSON（已跳过）');
+            return;
+        }
+        dispatch(frame);
+    }
+    /** WS 帧是裸 JSON（没有 `data:` 前缀），和 SSE 共用一个 dispatch */
+    function handleJson(raw) {
+        const text = String(raw ?? '').trim();
+        if (!text)
+            return;
+        let frame;
+        try {
+            frame = JSON.parse(text);
+        }
+        catch {
+            log('WS 帧不是合法 JSON（已跳过）');
+            return;
+        }
+        dispatch(frame);
+    }
+    function isSeenSeq(n) {
+        return Number.isFinite(n) && n > 0 && recentSeq.has(n);
+    }
+    function markSeenSeq(n) {
+        if (!Number.isFinite(n) || n <= 0)
+            return;
+        recentSeq.add(n);
+        if (recentSeq.size > RECENT_SEQ_CAP)
+            recentSeq.delete(recentSeq.values().next().value);
+    }
+    function dispatch(frame) {
+        if (!frame || typeof frame !== 'object')
+            return;
+        frames += 1;
+        lastAt = Date.now();
+        /** seq 只增不减：补拉和实时推送会混在一起，取大的那个才不会倒退 */
+        if (Number.isFinite(frame.seq) && frame.seq > seq)
+            seq = frame.seq;
+        if (frame.type === 'welcome') {
+            welcome = frame;
+            setState('online');
+            notifyReady(frame);
+            return;
+        }
+        if (frame.type === 'heartbeat')
+            return;
         /**
-         * 框架协议要求客户端连上后**先发 hello**（带 since）：服务端是在收到
-         * hello/req 时才 `attach()` + `sinks.set()` + 回 welcome 的（见框架
-         * `src/host/server.js` 的 `wss.on('connection')`）。
-         *
-         * 以前这里什么都不发，只把状态置成在线：TCP 连接确实建了，但服务端
-         * 的订阅表里根本没有这个客户端 —— 于是一条事件都收不到、`/health`
-         * 的 connections 恒为 0，而面板显示「已连接」、向导测试也绿。
-         * SSE 分支是连上就注册，所以只有走 WS 时会静默失联。
+         * 跨连接去重兜底。只跳过**已经派发过**的同一个 seq，不用 `seq <= seq`
+         * 那种水位线——welcome 会把 `seq` 抬到对端当前值，断线补拉回来的
+         * 旧帧（seq 小于 welcome）照样要交出去，否则一重连就丢一片消息。
+         * 用有界集合而不是「小于最大值」也保住了乱序：后到的旧帧只要没派过，
+         * 仍会被处理。
          */
+        if (frame.type === 'gap') {
+            if (isSeenSeq(frame.seq))
+                return;
+            markSeenSeq(frame.seq);
+            try {
+                onGap(frame);
+            }
+            catch (e) {
+                log(`onGap 回调抛错（已吞）：${e?.message ?? e}`);
+            }
+            return;
+        }
+        if (frame.type !== 'event')
+            return;
+        if (isSeenSeq(frame.seq))
+            return;
+        markSeenSeq(frame.seq);
         try {
-          ws.send(JSON.stringify({
-            type: 'hello', protocol: 1, client: 'dsh-roost', since: seq,
-          }));
-        } catch (e) {
-          log(`WS hello 发送失败：${e?.message ?? e}`);
+            if (frame.event === 'message')
+                onMessage(frame.data, frame);
+            else
+                onNotice(frame.data ?? { event: frame.event, data: frame.data }, frame);
         }
-        setState('online');
-      });
-      ws.on('message', (data) => {
-        try {
-          handleJson(typeof data === 'string' ? data : Buffer.from(data).toString('utf8'));
-        } catch (e) {
-          log(`处理 WS 帧出错（已吞）：${e?.message ?? e}`);
+        catch (e) {
+            /**
+             * 单条事件处理失败**不能**把事件流带崩——那样后面所有消息都收不到了。
+             * 记日志、继续读下一条。
+             */
+            log(`处理事件 ${frame.event} 出错（已吞）：${e?.message ?? e}`);
         }
-      });
-      /**
-       * `unexpected-response` 是 ws 库对「握手被拒」的回调。
-       * 401/403 要单独标出来，让上层停止重连而不是一直撞。
-       */
-      ws.on('unexpected-response', (_req, res) => {
-        const status = Number(res?.statusCode) || 0;
-        const code = status === 401 || status === 403 ? 'UNAUTHORIZED' : 'HTTP';
-        done(reject, Object.assign(new Error(`WS 事件流被拒（HTTP ${status}）`), { code, status }));
-      });
-      ws.on('error', (e) => done(reject, e));
-      ws.on('close', () => done(resolve, undefined));
-    });
-  }
-
-  async function readStream(stream) {
-    const reader = stream.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let cut;
-        while ((cut = buf.indexOf('\n\n')) >= 0) {
-          handleBlock(buf.slice(0, cut));
-          buf = buf.slice(cut + 2);
-        }
-      }
-    } finally {
-      try {
-        await reader.cancel();
-      } catch {
-        /* 已经断了，取消失败无所谓 */
-      }
     }
-  }
-
-  /** 旧代次的 pump 必须自行退出；每个不可中断的 await 之后都要复核 */
-  const stale = (gen) => gen !== generation;
-
-  async function pump(gen) {
-    while (running && !stale(gen)) {
-      const b = base();
-      if (!b) {
-        setState('error', '还没配置 roost 外接地址');
-        await sleep(BACKOFF_MS.at(-1));
-        if (stale(gen)) break;
-        continue;
-      }
-
-      /**
-       * 对端没启动就别连。
-       *
-       * `waiting` 和 `error` 要分开：前者是「还没轮到它」，用户只要启动 Roost
-       * 就会自己好；后者才是「连了但失败」，需要看原因。混成一句 `fetch failed`
-       * 的话，用户会去查网络和端口，而真相只是框架没开。
-       */
-      if (typeof canConnect === 'function') {
-        let ok = true;
+    /** 加载可选依赖 `ws`，结果缓存（`null` = 本进程内确认不可用） */
+    async function ensureWs() {
+        if (wsModule !== undefined)
+            return wsModule;
         try {
-          ok = await canConnect();
-        } catch {
-          /** 探活本身失败也当作「没就绪」，不要因此把状态打成 error */
-          ok = false;
+            const m = await loadWs();
+            const WS = m?.WebSocket ?? m ?? null;
+            wsModule = WS ? { WebSocket: WS } : null;
+            if (!wsModule)
+                log('没装可选依赖 ws，事件流用 HTTP + SSE');
         }
-        if (!ok) {
-          setState('waiting', 'Roost 没在运行，等它启动后自动连');
-          await sleep(waitPollMs);
-          if (stale(gen)) break;
-          continue;
+        catch (e) {
+            wsModule = null;
+            log(`加载 ws 失败（改用 SSE）：${e?.message ?? e}`);
         }
-      }
-
-      /**
-       * 先按配置决定用哪条事件通道。
-       *
-       * `auto` 下只要 WS 还没被证伪就优先 WS（延迟低、双向），
-       * 一旦连不上就**本进程内改判 SSE**，不会每次重连都先撞一次。
-       */
-      const wsCooling = activeTransport === 'sse' && Date.now() < wsRetryAt;
-      const wantWs = transport === 'ws' || (transport === 'auto' && !wsCooling);
-      if (wantWs) {
-        const mod = await ensureWs();
-        if (stale(gen)) break;
-        if (mod?.WebSocket) {
-          try {
-            if (attempt === 0) setState(seq ? 'online' : 'connecting');
-            await pumpWs(mod.WebSocket);
-            if (!running || stale(gen)) break;
-            setState('reconnecting', 'WS 被服务端关闭');
-          } catch (e) {
-            if (!running || stale(gen)) break;
-            if (e?.code === 'UNAUTHORIZED') {
-              setState('error', 'token 不对（外接页里复制的那串），已停止重连');
-              running = false;
-              break;
+        return wsModule;
+    }
+    /**
+     * 用 WS 收事件。返回的 Promise 在**连接关闭时 resolve**、握手/鉴权失败时 reject。
+     *
+     * 心跳由 ws 库自动处理（服务端 ping，客户端自动 pong），这里不用手写。
+     */
+    async function pumpWs(WebSocket) {
+        const b = base();
+        /** http→ws、https→wss；`since` 带上才能补拉断线期间的事件 */
+        const url = `${b.replace(/^http/i, 'ws')}/ws?since=${seq}`;
+        return await new Promise((resolve, reject) => {
+            let settled = false;
+            let ws;
+            let closedByUs = false;
+            /**
+             * 无论 resolve（对端关）还是 reject（握手/读帧出错）都要把 socket 关掉。
+             *
+             * 2026-11-28 真机：WS 连上并发过 hello 后被框架注册成订阅者，随后出错
+             * 降级到 SSE；旧实现这里只写 `wsClient = null`，没 `ws.close()`，框架那边的
+             * sink 还挂着，同一帧广播两次 → 截图里「同一条消息重复投递，已忽略」。
+             * `stop()` 里有关闭，但那条路已经拿不到这个 ws 了。
+             */
+            const done = (fn, arg) => {
+                if (settled)
+                    return;
+                settled = true;
+                if (ws && !closedByUs) {
+                    closedByUs = true;
+                    try {
+                        ws.close?.();
+                    }
+                    catch { /* 已经断了 */ }
+                }
+                wsClient = null;
+                fn(arg);
+            };
+            try {
+                ws = new WebSocket(url, { headers: { ...authHeaders() } });
             }
-            if (transport === 'auto') {
-              wsRetryAt = Date.now() + WS_RETRY_COOLDOWN_MS;
-              log(`WS 事件流暂时不可用（${e?.message ?? e}），先走 HTTP + SSE，`
-                + `${Math.round(WS_RETRY_COOLDOWN_MS / 60_000)} 分钟后重试 WS`);
-              activeTransport = 'sse';
-              /**
-               * SSE 稳定时不会自己重连，光有冷却时间永远等不到重试。
-               * 到点主动断开一次，让 pump 重新判断通道——这是「装了就一定用上」的关键。
-               */
-              if (wsRetryTimer) clearTimeout(wsRetryTimer);
-              wsRetryTimer = setTimeout(() => {
-                if (!running || activeTransport !== 'sse') return;
-                log('WS 冷却结束，断开 SSE 重试一次');
-                retryNow = true;
-                try { ctrl?.abort(); } catch { /* 已经断了 */ }
-              }, WS_RETRY_COOLDOWN_MS);
-              wsRetryTimer.unref?.();
-            } else {
-              setState('error', e?.message ?? String(e));
+            catch (e) {
+                return done(reject, e);
             }
-          }
-          /** 还在 WS 模式（或 ws 强制模式失败）→ 走退避，不往下走 SSE */
-          if (activeTransport !== 'sse') {
+            wsClient = ws;
+            ws.on('open', () => {
+                attempt = 0;
+                activeTransport = 'ws';
+                wsRetryAt = 0;
+                /**
+                 * 框架协议要求客户端连上后**先发 hello**（带 since）：服务端是在收到
+                 * hello/req 时才 `attach()` + `sinks.set()` + 回 welcome 的（见框架
+                 * `src/host/server.js` 的 `wss.on('connection')`）。
+                 *
+                 * 以前这里什么都不发，只把状态置成在线：TCP 连接确实建了，但服务端
+                 * 的订阅表里根本没有这个客户端 —— 于是一条事件都收不到、`/health`
+                 * 的 connections 恒为 0，而面板显示「已连接」、向导测试也绿。
+                 * SSE 分支是连上就注册，所以只有走 WS 时会静默失联。
+                 */
+                try {
+                    ws.send(JSON.stringify({
+                        type: 'hello', protocol: 1, client: 'dsh-roost', since: seq,
+                    }));
+                }
+                catch (e) {
+                    log(`WS hello 发送失败：${e?.message ?? e}`);
+                }
+                setState('online');
+            });
+            ws.on('message', (data) => {
+                try {
+                    handleJson(typeof data === 'string' ? data : Buffer.from(data).toString('utf8'));
+                }
+                catch (e) {
+                    log(`处理 WS 帧出错（已吞）：${e?.message ?? e}`);
+                }
+            });
+            /**
+             * `unexpected-response` 是 ws 库对「握手被拒」的回调。
+             * 401/403 要单独标出来，让上层停止重连而不是一直撞。
+             */
+            ws.on('unexpected-response', (_req, res) => {
+                const status = Number(res?.statusCode) || 0;
+                const code = status === 401 || status === 403 ? 'UNAUTHORIZED' : 'HTTP';
+                done(reject, Object.assign(new Error(`WS 事件流被拒（HTTP ${status}）`), { code, status }));
+            });
+            ws.on('error', (e) => done(reject, e));
+            ws.on('close', () => done(resolve, undefined));
+        });
+    }
+    async function readStream(stream) {
+        const reader = stream.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        try {
+            for (;;) {
+                const { value, done } = await reader.read();
+                if (done)
+                    break;
+                buf += dec.decode(value, { stream: true });
+                let cut;
+                while ((cut = buf.indexOf('\n\n')) >= 0) {
+                    handleBlock(buf.slice(0, cut));
+                    buf = buf.slice(cut + 2);
+                }
+            }
+        }
+        finally {
+            try {
+                await reader.cancel();
+            }
+            catch {
+                /* 已经断了，取消失败无所谓 */
+            }
+        }
+    }
+    /** 旧代次的 pump 必须自行退出；每个不可中断的 await 之后都要复核 */
+    const stale = (gen) => gen !== generation;
+    async function pump(gen) {
+        while (running && !stale(gen)) {
+            const b = base();
+            if (!b) {
+                setState('error', '还没配置 roost 外接地址');
+                await sleep(BACKOFF_MS.at(-1));
+                if (stale(gen))
+                    break;
+                continue;
+            }
+            /**
+             * 对端没启动就别连。
+             *
+             * `waiting` 和 `error` 要分开：前者是「还没轮到它」，用户只要启动 Roost
+             * 就会自己好；后者才是「连了但失败」，需要看原因。混成一句 `fetch failed`
+             * 的话，用户会去查网络和端口，而真相只是框架没开。
+             */
+            if (typeof canConnect === 'function') {
+                let ok = true;
+                try {
+                    ok = await canConnect();
+                }
+                catch {
+                    /** 探活本身失败也当作「没就绪」，不要因此把状态打成 error */
+                    ok = false;
+                }
+                if (!ok) {
+                    setState('waiting', 'Roost 没在运行，等它启动后自动连');
+                    await sleep(waitPollMs);
+                    if (stale(gen))
+                        break;
+                    continue;
+                }
+            }
+            /**
+             * 先按配置决定用哪条事件通道。
+             *
+             * `auto` 下只要 WS 还没被证伪就优先 WS（延迟低、双向），
+             * 一旦连不上就**本进程内改判 SSE**，不会每次重连都先撞一次。
+             */
+            const wsCooling = activeTransport === 'sse' && Date.now() < wsRetryAt;
+            const wantWs = transport === 'ws' || (transport === 'auto' && !wsCooling);
+            if (wantWs) {
+                const mod = await ensureWs();
+                if (stale(gen))
+                    break;
+                if (mod?.WebSocket) {
+                    try {
+                        if (attempt === 0)
+                            setState(seq ? 'online' : 'connecting');
+                        await pumpWs(mod.WebSocket);
+                        if (!running || stale(gen))
+                            break;
+                        setState('reconnecting', 'WS 被服务端关闭');
+                    }
+                    catch (e) {
+                        if (!running || stale(gen))
+                            break;
+                        if (e?.code === 'UNAUTHORIZED') {
+                            setState('error', 'token 不对（外接页里复制的那串），已停止重连');
+                            running = false;
+                            break;
+                        }
+                        if (transport === 'auto') {
+                            wsRetryAt = Date.now() + WS_RETRY_COOLDOWN_MS;
+                            log(`WS 事件流暂时不可用（${e?.message ?? e}），先走 HTTP + SSE，`
+                                + `${Math.round(WS_RETRY_COOLDOWN_MS / 60_000)} 分钟后重试 WS`);
+                            activeTransport = 'sse';
+                            /**
+                             * SSE 稳定时不会自己重连，光有冷却时间永远等不到重试。
+                             * 到点主动断开一次，让 pump 重新判断通道——这是「装了就一定用上」的关键。
+                             */
+                            if (wsRetryTimer)
+                                clearTimeout(wsRetryTimer);
+                            wsRetryTimer = setTimeout(() => {
+                                if (!running || activeTransport !== 'sse')
+                                    return;
+                                log('WS 冷却结束，断开 SSE 重试一次');
+                                retryNow = true;
+                                try {
+                                    ctrl?.abort();
+                                }
+                                catch { /* 已经断了 */ }
+                            }, WS_RETRY_COOLDOWN_MS);
+                            wsRetryTimer.unref?.();
+                        }
+                        else {
+                            setState('error', e?.message ?? String(e));
+                        }
+                    }
+                    /** 还在 WS 模式（或 ws 强制模式失败）→ 走退避，不往下走 SSE */
+                    if (activeTransport !== 'sse') {
+                        const wait = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+                        attempt += 1;
+                        await sleep(wait);
+                        continue;
+                    }
+                }
+                else if (transport === 'ws') {
+                    setState('error', '配置要求用 WS，但没装可选依赖 ws（npm i ws 或改成 auto）');
+                    running = false;
+                    break;
+                }
+            }
+            try {
+                if (attempt === 0)
+                    setState(seq ? 'online' : 'connecting');
+                activeTransport = 'sse';
+                ctrl = new AbortController();
+                const res = await fetchImpl(`${b}/events?since=${seq}`, {
+                    headers: { accept: 'text/event-stream', ...authHeaders() },
+                    signal: ctrl.signal,
+                });
+                if (!res.ok || !res.body) {
+                    const code = res.status === 401 || res.status === 403 ? 'UNAUTHORIZED' : 'HTTP';
+                    throw Object.assign(new Error(`事件流被拒（HTTP ${res.status}）`), { code });
+                }
+                attempt = 0;
+                setState('online');
+                /** SSE 也会收到 welcome；这里是兜底，极端情况下 welcome 帧丢了仍能上报一次 */
+                notifyReady(welcome);
+                await readStream(res.body);
+                if (!running || stale(gen))
+                    break;
+                setState('reconnecting', '事件流被服务端关闭');
+            }
+            catch (e) {
+                if (!running || stale(gen))
+                    break;
+                /**
+                 * 鉴权失败不重试：token 错了重连一万次也还是错，只会把日志刷满。
+                 * 明确停下来，让面板上「连接状态」显示真实原因。
+                 */
+                if (e?.code === 'UNAUTHORIZED') {
+                    setState('error', 'token 不对（外接页里复制的那串），已停止重连');
+                    running = false;
+                    break;
+                }
+                if (e?.name === 'AbortError') {
+                    /** 主动断开是为了重试 WS：不算错误，直接进下一轮 */
+                    if (retryNow) {
+                        retryNow = false;
+                        continue;
+                    }
+                    break;
+                }
+                setState('error', e?.message ?? String(e));
+            }
             const wait = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
             attempt += 1;
             await sleep(wait);
-            continue;
-          }
-        } else if (transport === 'ws') {
-          setState('error', '配置要求用 WS，但没装可选依赖 ws（npm i ws 或改成 auto）');
-          running = false;
-          break;
         }
-      }
-
-      try {
-        if (attempt === 0) setState(seq ? 'online' : 'connecting');
-        activeTransport = 'sse';
-        ctrl = new AbortController();
-        const res = await fetchImpl(`${b}/events?since=${seq}`, {
-          headers: { accept: 'text/event-stream', ...authHeaders() },
-          signal: ctrl.signal,
-        });
-        if (!res.ok || !res.body) {
-          const code = res.status === 401 || res.status === 403 ? 'UNAUTHORIZED' : 'HTTP';
-          throw Object.assign(new Error(`事件流被拒（HTTP ${res.status}）`), { code });
-        }
-        attempt = 0;
-        setState('online');
-        /** SSE 也会收到 welcome；这里是兜底，极端情况下 welcome 帧丢了仍能上报一次 */
-        notifyReady(welcome);
-        await readStream(res.body);
-        if (!running || stale(gen)) break;
-        setState('reconnecting', '事件流被服务端关闭');
-      } catch (e) {
-        if (!running || stale(gen)) break;
-        /**
-         * 鉴权失败不重试：token 错了重连一万次也还是错，只会把日志刷满。
-         * 明确停下来，让面板上「连接状态」显示真实原因。
-         */
-        if (e?.code === 'UNAUTHORIZED') {
-          setState('error', 'token 不对（外接页里复制的那串），已停止重连');
-          running = false;
-          break;
-        }
-        if (e?.name === 'AbortError') {
-          /** 主动断开是为了重试 WS：不算错误，直接进下一轮 */
-          if (retryNow) {
-            retryNow = false;
-            continue;
-          }
-          break;
-        }
-        setState('error', e?.message ?? String(e));
-      }
-      const wait = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
-      attempt += 1;
-      await sleep(wait);
     }
-  }
-
-  return {
-    rpc,
-    /** 开始收事件。重复调用无害 */
-    start() {
-      if (running) return;
-      running = true;
-      attempt = 0;
-      /** 传当前代次：stop 递增后，旧 pump 醒来发现 gen 不符就退出 */
-      pump(generation).catch((e) => setState('error', e?.message ?? String(e)));
-    },
-    stop() {
-      running = false;
-      /** 递增代次，作废所有还在 await/sleep 里的旧 pump */
-      generation += 1;
-      try {
-        ctrl?.abort();
-      } catch {
-        /* 没连上时 abort 一个未开始的控制器会抛，忽略 */
-      }
-      /** WS 也要主动关：只置 running=false 的话连接会挂到对端超时 */
-      try {
-        wsClient?.close?.();
-      } catch {
-        /* 已经断了 */
-      }
-      wsClient = null;
-      if (wsRetryTimer) {
-        clearTimeout(wsRetryTimer);
-        wsRetryTimer = null;
-      }
-      retryNow = false;
-      setState('stopped');
-    },
-    /** 手动改起点。面板「重连」和测试用；正常重连靠内部的 seq */
-    resetSeq(n) {
-      seq = Math.max(0, Number(n) || 0);
-      /** 手动从头拉要让旧帧重新派发，去重集合必须跟着清 */
-      recentSeq.clear();
-    },
-    status() {
-      return {
-        state,
-        seq,
-        /** 实际在用的通道：`ws` / `sse`；还没连上时给配置意图 */
-        transport: activeTransport || (transport === 'ws' ? 'ws' : 'sse'),
-        /** 配置值，面板可显示「自动（当前 WS）」 */
-        transportPref: transport,
-        lastError,
-        frames,
-        lastAt,
-        bot: welcome?.bot ?? null,
-        methods: Array.isArray(welcome?.methods) ? welcome.methods.length : 0,
-      };
-    },
-    get connected() {
-      return state === 'online';
-    },
-  };
+    return {
+        rpc,
+        /** 开始收事件。重复调用无害 */
+        start() {
+            if (running)
+                return;
+            running = true;
+            attempt = 0;
+            /** 传当前代次：stop 递增后，旧 pump 醒来发现 gen 不符就退出 */
+            pump(generation).catch((e) => setState('error', e?.message ?? String(e)));
+        },
+        stop() {
+            running = false;
+            /** 递增代次，作废所有还在 await/sleep 里的旧 pump */
+            generation += 1;
+            try {
+                ctrl?.abort();
+            }
+            catch {
+                /* 没连上时 abort 一个未开始的控制器会抛，忽略 */
+            }
+            /** WS 也要主动关：只置 running=false 的话连接会挂到对端超时 */
+            try {
+                wsClient?.close?.();
+            }
+            catch {
+                /* 已经断了 */
+            }
+            wsClient = null;
+            if (wsRetryTimer) {
+                clearTimeout(wsRetryTimer);
+                wsRetryTimer = null;
+            }
+            retryNow = false;
+            setState('stopped');
+        },
+        /** 手动改起点。面板「重连」和测试用；正常重连靠内部的 seq */
+        resetSeq(n) {
+            seq = Math.max(0, Number(n) || 0);
+            /** 手动从头拉要让旧帧重新派发，去重集合必须跟着清 */
+            recentSeq.clear();
+        },
+        status() {
+            return {
+                state,
+                seq,
+                /** 实际在用的通道：`ws` / `sse`；还没连上时给配置意图 */
+                transport: activeTransport || (transport === 'ws' ? 'ws' : 'sse'),
+                /** 配置值，面板可显示「自动（当前 WS）」 */
+                transportPref: transport,
+                lastError,
+                frames,
+                lastAt,
+                bot: welcome?.bot ?? null,
+                methods: Array.isArray(welcome?.methods) ? welcome.methods.length : 0,
+            };
+        },
+        get connected() {
+            return state === 'online';
+        },
+    };
 }

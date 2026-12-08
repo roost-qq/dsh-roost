@@ -30,6 +30,19 @@ jobs:
             node --check "$f" || exit 1
           done
 
+      - name: 产物与 TS 源码一致
+        # src/*.js 是 ts-src/*.ts 的编译产物。改了 ts-src 忘了跑 npm run build:ts，
+        # 仓库里就会出现「源码改了、发出去的产物没改」的静默不一致（用户装上去行为不对）。
+        # 只比对源码哈希与构建清单，不需要 tsc。
+        run: npm run check:ts-sync
+
+      - name: client 类型检查
+        # client/client.js 是 client-src/client.ts 的编译产物。check:ts-sync 只保证
+        # 「产物与源码同步」，不保证源码本身能过类型检查——这里单独卡一道。
+        # 必须用 -p 指定 typescript：本 job 零依赖、不跑 npm ci，裸跑 npx tsc 会装到
+        # npm 上同名的 tsc 存根包（"This is not the tsc command you are looking for"）。
+        run: npx --yes -p typescript@5.9.3 tsc -p tsconfig.client.json --noEmit
+
       - name: 单元测试
         run: npm test
 

@@ -88,7 +88,7 @@ test('剥离：steerText（名字前缀）同样逐条判定', () => {
  * ------------------------------------------------------------------ */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOST = readFileSync(join(HERE, '..', 'src', 'host.js'), 'utf8');
+const HOST = readFileSync(join(HERE, '..', 'ts-src', 'host.ts'), 'utf8');
 const lines = HOST.split(/\r?\n/);
 const lineOf = (needle) => lines.findIndex((l) => l.includes(needle));
 
@@ -129,8 +129,8 @@ test('结构：过滤发生在 const said = text 之后', () => {
 });
 
 test('结构：不在 textOf/buildRendered 里过滤（会污染日记与检索）', () => {
-  for (const file of ['roost-payload.js', 'roost-merge.js']) {
-    const src = readFileSync(join(HERE, '..', 'src', file), 'utf8');
+  for (const file of ['roost-payload.ts', 'roost-merge.ts']) {
+    const src = readFileSync(join(HERE, '..', 'ts-src', file), 'utf8');
     assert.ok(!src.includes('stripSystemCards'), `${file} 不该调 stripSystemCards——那里过滤会污染 said/日记`);
   }
 });

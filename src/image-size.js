@@ -17,9 +17,7 @@
  * 项目零依赖，没有 sharp/jimp，全部靠手解文件头的固定偏移。读不出来不报错，
  * 返回 `0/0`，调用方按「不知道尺寸」处理（不猜比例）。
  */
-
 import { openSync, readSync, closeSync } from 'node:fs';
-
 /**
  * 从字节里读宽高。
  *
@@ -27,42 +25,48 @@ import { openSync, readSync, closeSync } from 'node:fs';
  * @returns {{w:number,h:number}} 读不出时两项都是 0
  */
 export function dimsOf(buf) {
-  if (!buf || buf.length < 24) return { w: 0, h: 0 };
-  /** PNG：89 50 4E 47，IHDR 的宽高在 16 / 20，大端 */
-  if (buf[0] === 0x89 && buf[1] === 0x50) {
-    return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
-  }
-  /** GIF：GIF8，逻辑屏幕描述符在 6 / 8，小端 */
-  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
-    return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8) };
-  }
-  /** JPEG：扫到 SOF0/SOF2 才拿到宽高（段里高在前、宽在后） */
-  if (buf[0] === 0xff && buf[1] === 0xd8) {
-    let i = 2;
-    while (i < buf.length - 9) {
-      if (buf[i] !== 0xff) { i++; continue; }
-      const m = buf[i + 1];
-      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
-        return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
-      }
-      const len = buf.readUInt16BE(i + 2);
-      if (len < 2) break;
-      i += 2 + len;
+    if (!buf || buf.length < 24)
+        return { w: 0, h: 0 };
+    /** PNG：89 50 4E 47，IHDR 的宽高在 16 / 20，大端 */
+    if (buf[0] === 0x89 && buf[1] === 0x50) {
+        return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
     }
-  }
-  /** WebP：RIFF....WEBP + 变体标记 */
-  if (buf.length >= 30 && buf[0] === 0x52 && buf[1] === 0x49 && buf[8] === 0x57) {
-    const fmt = buf.toString('ascii', 12, 16);
-    if (fmt === 'VP8X') return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
-    if (fmt === 'VP8 ') return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
-    if (fmt === 'VP8L') {
-      const b = buf.readUInt32LE(21);
-      return { w: (b & 0x3fff) + 1, h: ((b >>> 14) & 0x3fff) + 1 };
+    /** GIF：GIF8，逻辑屏幕描述符在 6 / 8，小端 */
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+        return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8) };
     }
-  }
-  return { w: 0, h: 0 };
+    /** JPEG：扫到 SOF0/SOF2 才拿到宽高（段里高在前、宽在后） */
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+        let i = 2;
+        while (i < buf.length - 9) {
+            if (buf[i] !== 0xff) {
+                i++;
+                continue;
+            }
+            const m = buf[i + 1];
+            if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+                return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+            }
+            const len = buf.readUInt16BE(i + 2);
+            if (len < 2)
+                break;
+            i += 2 + len;
+        }
+    }
+    /** WebP：RIFF....WEBP + 变体标记 */
+    if (buf.length >= 30 && buf[0] === 0x52 && buf[1] === 0x49 && buf[8] === 0x57) {
+        const fmt = buf.toString('ascii', 12, 16);
+        if (fmt === 'VP8X')
+            return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
+        if (fmt === 'VP8 ')
+            return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+        if (fmt === 'VP8L') {
+            const b = buf.readUInt32LE(21);
+            return { w: (b & 0x3fff) + 1, h: ((b >>> 14) & 0x3fff) + 1 };
+        }
+    }
+    return { w: 0, h: 0 };
 }
-
 /**
  * 只读文件头。头 64KB 够用：JPEG 的 SOF 段一般在头几百字节内。
  *
@@ -72,19 +76,24 @@ export function dimsOf(buf) {
  * @returns {Buffer|null} 读不了（占用 / 权限 / 已删）返回 null
  */
 export function headOf(p, n = 64 * 1024) {
-  let fd;
-  try {
-    fd = openSync(p, 'r');
-    const buf = Buffer.alloc(n);
-    const len = readSync(fd, buf, 0, n, 0);
-    return buf.subarray(0, len);
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* 关不掉不影响结果 */ }
-  }
+    let fd;
+    try {
+        fd = openSync(p, 'r');
+        const buf = Buffer.alloc(n);
+        const len = readSync(fd, buf, 0, n, 0);
+        return buf.subarray(0, len);
+    }
+    catch {
+        return null;
+    }
+    finally {
+        if (fd !== undefined)
+            try {
+                closeSync(fd);
+            }
+            catch { /* 关不掉不影响结果 */ }
+    }
 }
-
 /**
  * 路径 → 宽高。文件读不了时返回 `{w:0,h:0}`，**不抛错**。
  *
@@ -92,6 +101,6 @@ export function headOf(p, n = 64 * 1024) {
  * @returns {{w:number,h:number}}
  */
 export function dimsOfPath(p) {
-  const head = headOf(p);
-  return head ? dimsOf(head) : { w: 0, h: 0 };
+    const head = headOf(p);
+    return head ? dimsOf(head) : { w: 0, h: 0 };
 }

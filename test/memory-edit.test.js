@@ -122,7 +122,7 @@ test('editFact：定位只认精确正文或 id，绝不模糊匹配', async () 
 
 test('路由 /memory/fact 已注册，前端确实调用它', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const client = readFileSync(CLIENT, 'utf8');
   assert.ok(host.includes("route('/memory/fact'"), '后端路由要注册');
   assert.ok(client.includes("'/memory/fact'"), '前端要有入口');
@@ -154,7 +154,7 @@ test('加一颗：/memory/add 认 text，且能带重要度与层级（以前恒
   assert.equal(row.pin, 0.8, '重要度要写进 meta');
   assert.equal(row.tier, 'core', '层级要写进 meta');
 
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('body.fact ?? body.text'), '/memory/add 必须兼容前端传的 text');
   assert.ok(host.includes('patch.pin = Number(body.importance'), '要接重要度');
   const client = readFileSync(CLIENT, 'utf8');
@@ -249,7 +249,7 @@ test('非事实节点：档案单条删除、实体连同关系一起删', async
 });
 
 test('路由 /memory/node 与星图非事实按钮都在', async () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const client = readFileSync(CLIENT, 'utf8');
   assert.ok(host.includes("route('/memory/node'"), '后端要有非事实节点路由');
   for (const k of ["'episode'", "'entity'", "'profile'"]) {
@@ -273,7 +273,7 @@ test('记忆页：长分节默认折叠 + 分层统计卡', async () => {
 
 
 test('翻一翻：后端合并事实+日记，前端有搜索/分页/行内改删', async () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const client = readFileSync(CLIENT, 'utf8');
   assert.ok(host.includes("route('/memory/browse'"), '后端要有 /memory/browse');
   for (const must of ['kind: \'fact\'', 'kind: \'journal\'', 'hasMore']) {
@@ -289,7 +289,7 @@ test('重排开关进了配置，默认关（升级前后召回顺序不变）',
   const { DEFAULTS } = await import('../src/config.js');
   assert.equal(DEFAULTS.recall?.rerank?.enabled, false, '默认必须关');
   assert.equal(DEFAULTS.recall?.rerank?.weight, 0.6);
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('rerankHits(q, hits'), '召回入口要接重排');
   assert.ok(host.includes("rerank: rerankMode"), '召回日志要能看出走没走重排');
 });
@@ -299,7 +299,7 @@ test('实体删除的前端调用：传 id 优先，错误原因两个字段都�
   const client = readFileSync(CLIENT, 'utf8');
   assert.ok(client.includes('nodeAct(\'entity\', detail.entityId || detail.text)'), '要优先传实体 id');
   assert.ok(client.includes('r.message || r.why'), '失败原因要兼容 why');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('aliases: aliasesOf(chatId)'), '删除要带别名会话');
 });
 
@@ -334,6 +334,6 @@ test('容量面板：配置段存在，记忆页有总数与三层输入', async
   for (const must of ['保存容量', "'总数'", "num('short'", "num('long'", "num('core'"]) {
     assert.ok(client.includes(must), `容量面板缺「${must}」`);
   }
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('capacityOf: () => cfg.memory?.capacity'), '要接到配置');
 });

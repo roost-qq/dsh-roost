@@ -19,11 +19,11 @@ import { readUiData } from '../src/ext-ui.js';
 import { createGroupAdmin } from '../src/group-admin.js';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
-const HOST = read('../src/host.js');
-const UI = read('../src/ext-ui.js');
-const LLM = read('../src/ext-llm.js');
-const CLIENT = read('../client/client.js');
-const ADMIN = read('../src/group-admin.js');
+const HOST = read('../ts-src/host.ts');
+const UI = read('../ts-src/ext-ui.ts');
+const LLM = read('../ts-src/ext-llm.ts');
+const CLIENT = read('../client-src/client.ts');
+const ADMIN = read('../ts-src/group-admin.ts');
 
 test('符号链接：/ext-pages、readUiData 都解真实路径，与 checkExtFile 同口径', () => {
   assert.match(HOST, /realpathSync\(root\)/, '/ext-pages 要解扩展目录的真实路径');

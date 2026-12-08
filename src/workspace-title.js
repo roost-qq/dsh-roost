@@ -9,31 +9,29 @@
  * 目录仍然是 `<数据目录>/workspace` —— 改目录会动 `send-file.js` 的文件根
  * 白名单和已有数据，跟「只改名字」是两回事。
  */
-
 export const DEFAULT_WORKSPACE_TITLE = 'Roost·QQ';
-
 /**
  * 决定这次要不要给工作区改名，以及改成什么。
  *
  * @returns {string} 目标名字；空串 = 不改名
  */
-export function workspaceTitleFor({
-  configuredName = '', currentTitle = '', dirName = '',
-} = {}) {
-  /** 用户在面板里显式填过名字：它最大，且一直生效 */
-  const want = String(configuredName ?? '').trim();
-  if (want) return want;
-
-  const cur = String(currentTitle ?? '').trim();
-  const auto = String(dirName ?? '').trim();
-  /** 还没建好 / 没拿到 title：按第一次创建处理 */
-  if (!cur) return DEFAULT_WORKSPACE_TITLE;
-  /**
-   * 「没被命名过」的两种形态：
-   *   · DSH 按目录名自动取的（默认目录时就是 `workspace`）
-   *   · 历史版本建成的「QQ」（老代码会把它纠正成 `workspace`）
-   */
-  if (cur === 'QQ' || (auto && cur === auto)) return DEFAULT_WORKSPACE_TITLE;
-  /** 用户自己改过名 → 一个字都不碰 */
-  return '';
+export function workspaceTitleFor({ configuredName = '', currentTitle = '', dirName = '', } = {}) {
+    /** 用户在面板里显式填过名字：它最大，且一直生效 */
+    const want = String(configuredName ?? '').trim();
+    if (want)
+        return want;
+    const cur = String(currentTitle ?? '').trim();
+    const auto = String(dirName ?? '').trim();
+    /** 还没建好 / 没拿到 title：按第一次创建处理 */
+    if (!cur)
+        return DEFAULT_WORKSPACE_TITLE;
+    /**
+     * 「没被命名过」的两种形态：
+     *   · DSH 按目录名自动取的（默认目录时就是 `workspace`）
+     *   · 历史版本建成的「QQ」（老代码会把它纠正成 `workspace`）
+     */
+    if (cur === 'QQ' || (auto && cur === auto))
+        return DEFAULT_WORKSPACE_TITLE;
+    /** 用户自己改过名 → 一个字都不碰 */
+    return '';
 }

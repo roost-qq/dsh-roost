@@ -220,8 +220,8 @@ test('P1：确认词只认强意图，且批准与目标绑定', () => {
 });
 
 test('接线：dChat 三段式、来源过滤、全字段扫描、人格仓库复用统一 SSRF', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  const repo = readFileSync(new URL('../src/persona-repo.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
+  const repo = readFileSync(new URL('../ts-src/persona-repo.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('dangerScanArgs(exec)'), '调用点要扫 exec 全字段');
   assert.ok(host.includes('const askable = Boolean(dChat)'), '伪地址不能直接 ask');
   assert.ok(host.includes('没有确认窗口'), '伪地址上的危险命令要显式拒绝');
@@ -231,8 +231,8 @@ test('接线：dChat 三段式、来源过滤、全字段扫描、人格仓库�
 });
 
 test('接线：guard 拦危险命令、确认在 QQ 里回、出站 URL 有校验', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  const market = readFileSync(new URL('../src/ext-market.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
+  const market = readFileSync(new URL('../ts-src/ext-market.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('confirmGate.ask(dChat, danger)'), 'guard 要问确认');
   assert.ok(host.includes('confirmGate.onMessage(chat.chatId, said)'), '要处理确认回复');
   assert.ok(host.includes('dangerousConfirm !== false'), '默认开、可关');

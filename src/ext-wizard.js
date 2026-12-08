@@ -18,21 +18,15 @@
  *      注册器「这是市场的扩展」，将来市场里出现同名 id 时更新会拒绝覆盖。
  *      向导生成的是**用户自己的**扩展，必须能被当成手写件。
  */
-
 import { EXT_ID_RE, EXT_DEFAULT_SCOPES } from './ext-registry.js';
-
 export const WIZARD_TRANSPORTS = ['stdio', 'streamable-http'];
-
 /** 工具名上限：MCP 客户端会把它拼进 `mcp__<server>__<tool>`，太长会被截断 */
 export const MAX_TOOLS = 30;
 export const MAX_NAME_LEN = 64;
 export const MAX_DESC_LEN = 200;
-
 /** 工具名允许的字符：MCP 里是标识符，带空格/中文会装不上 */
 const TOOL_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
-
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
-
 /**
  * 归一化工具声明。
  *
@@ -40,82 +34,78 @@ const str = (v, max) => String(v ?? '').trim().slice(0, max);
  * 都标红，让用户一趟改完；抛异常只能报第一个。
  */
 export function normalizeTools(list) {
-  const arr = Array.isArray(list) ? list : [];
-  const tools = [];
-  const errors = [];
-  const seen = new Set();
-
-  for (const [i, raw] of arr.entries()) {
-    const name = str(raw?.name, MAX_NAME_LEN);
-    const description = str(raw?.description, MAX_DESC_LEN);
-    /** 整行都空的当「用户加了一行没填」，静默跳过，不报错 */
-    if (!name && !description) continue;
-    if (!name) {
-      errors.push(`第 ${i + 1} 个工具没填名字`);
-      continue;
+    const arr = Array.isArray(list) ? list : [];
+    const tools = [];
+    const errors = [];
+    const seen = new Set();
+    for (const [i, raw] of arr.entries()) {
+        const name = str(raw?.name, MAX_NAME_LEN);
+        const description = str(raw?.description, MAX_DESC_LEN);
+        /** 整行都空的当「用户加了一行没填」，静默跳过，不报错 */
+        if (!name && !description)
+            continue;
+        if (!name) {
+            errors.push(`第 ${i + 1} 个工具没填名字`);
+            continue;
+        }
+        if (!TOOL_NAME_RE.test(name)) {
+            errors.push(`工具名「${name}」不合法：只能用字母开头，字母 / 数字 / 下划线 / 横线，最多 64 位`);
+            continue;
+        }
+        if (seen.has(name)) {
+            errors.push(`工具名「${name}」重复了`);
+            continue;
+        }
+        seen.add(name);
+        tools.push({ name, description: description || name });
     }
-    if (!TOOL_NAME_RE.test(name)) {
-      errors.push(`工具名「${name}」不合法：只能用字母开头，字母 / 数字 / 下划线 / 横线，最多 64 位`);
-      continue;
+    if (tools.length > MAX_TOOLS) {
+        errors.push(`工具最多 ${MAX_TOOLS} 个，现在有 ${tools.length} 个`);
     }
-    if (seen.has(name)) {
-      errors.push(`工具名「${name}」重复了`);
-      continue;
-    }
-    seen.add(name);
-    tools.push({ name, description: description || name });
-  }
-
-  if (tools.length > MAX_TOOLS) {
-    errors.push(`工具最多 ${MAX_TOOLS} 个，现在有 ${tools.length} 个`);
-  }
-  return { ok: errors.length === 0, tools, errors };
+    return { ok: errors.length === 0, tools, errors };
 }
-
 /** 生成 plugin.json 的对象形态（导出给测试直接断言字段） */
 export function buildManifest(spec = {}, tools = []) {
-  const id = str(spec.id, 32);
-  const transport = WIZARD_TRANSPORTS.includes(spec.transport) ? spec.transport : 'stdio';
-  const name = str(spec.name, 60) || id;
-  const base = {
-    api: 1,
-    kind: 'dsh-extension',
-    id,
-    serverName: id,
-    name,
-    description: str(spec.description, MAX_DESC_LEN) || `${name}（向导生成）`,
-    usage: str(spec.usage, 400) || `让模型能调 ${name} 提供的 ${tools.length} 个工具`,
-    transport,
-  };
-
-  if (transport === 'stdio') {
-    base.command = 'node';
-    base.args = ['server.mjs'];
-  } else {
-    const port = Number(spec.port);
-    /** 端口只做范围校验，不查占用：生成时没起服务，查了也不准 */
-    const safePort = Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 18080;
-    base.url = `http://127.0.0.1:${safePort}/mcp`;
-  }
-
-  base.mounts = ['*'];
-  base.memory = {
-    writeTarget: `ext:${id}`,
-    visibility: 'all',
-    onClear: 'keep',
-    maxRows: 100,
-  };
-  /**
-   * `scopes` 显式写默认值而不是省略：省略时注册器也会补成默认，但用户打开
-   * `plugin.json` 看不到自己拿到了什么权限。写出来，改的时候才知道改哪里。
-   */
-  base.scopes = [...EXT_DEFAULT_SCOPES];
-  return base;
+    const id = str(spec.id, 32);
+    const transport = WIZARD_TRANSPORTS.includes(spec.transport) ? spec.transport : 'stdio';
+    const name = str(spec.name, 60) || id;
+    const base = {
+        api: 1,
+        kind: 'dsh-extension',
+        id,
+        serverName: id,
+        name,
+        description: str(spec.description, MAX_DESC_LEN) || `${name}（向导生成）`,
+        usage: str(spec.usage, 400) || `让模型能调 ${name} 提供的 ${tools.length} 个工具`,
+        transport,
+    };
+    if (transport === 'stdio') {
+        base.command = 'node';
+        base.args = ['server.mjs'];
+    }
+    else {
+        const port = Number(spec.port);
+        /** 端口只做范围校验，不查占用：生成时没起服务，查了也不准 */
+        const safePort = Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 18080;
+        base.url = `http://127.0.0.1:${safePort}/mcp`;
+    }
+    base.mounts = ['*'];
+    base.memory = {
+        writeTarget: `ext:${id}`,
+        visibility: 'all',
+        onClear: 'keep',
+        maxRows: 100,
+    };
+    /**
+     * `scopes` 显式写默认值而不是省略：省略时注册器也会补成默认，但用户打开
+     * `plugin.json` 看不到自己拿到了什么权限。写出来，改的时候才知道改哪里。
+     */
+    base.scopes = [...EXT_DEFAULT_SCOPES];
+    return base;
 }
-
 /** 生成 stdio 形态的 server.mjs */
 function stdioServer(id, tools) {
-  return `#!/usr/bin/env node
+    return `#!/usr/bin/env node
 /**
  * ${id} · MCP server（stdio，零依赖）
  *
@@ -131,10 +121,10 @@ function stdioServer(id, tools) {
 import process from 'node:process';
 
 const TOOLS = ${JSON.stringify(tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    inputSchema: { type: 'object', properties: {} },
-  })), null, 2)};
+        name: t.name,
+        description: t.description,
+        inputSchema: { type: 'object', properties: {} },
+    })), null, 2)};
 
 const send = (msg) => process.stdout.write(\`\${JSON.stringify(msg)}\\n\`);
 
@@ -195,10 +185,9 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => process.exit(0));
 `;
 }
-
 /** 生成 streamable-http 形态的 server.mjs */
 function httpServer(id, tools, port) {
-  return `#!/usr/bin/env node
+    return `#!/usr/bin/env node
 /**
  * ${id} · MCP server（streamable-http，零依赖）
  *
@@ -214,10 +203,10 @@ function httpServer(id, tools, port) {
 import http from 'node:http';
 
 const TOOLS = ${JSON.stringify(tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    inputSchema: { type: 'object', properties: {} },
-  })), null, 2)};
+        name: t.name,
+        description: t.description,
+        inputSchema: { type: 'object', properties: {} },
+    })), null, 2)};
 
 function handle(msg) {
   const { id, method, params } = msg ?? {};
@@ -282,7 +271,6 @@ server.listen(PORT, '127.0.0.1', () => {
 });
 `;
 }
-
 /**
  * 生成整份骨架（纯函数，不碰磁盘）。
  *
@@ -292,43 +280,40 @@ server.listen(PORT, '127.0.0.1', () => {
  *            manifest:object|null, errors:string[], warnings:string[]}}
  */
 export function buildExtension(spec = {}) {
-  const id = str(spec.id, 32);
-  const errors = [];
-  const warnings = [];
-
-  if (!id) errors.push('没填扩展 id');
-  else if (!EXT_ID_RE.test(id)) {
-    errors.push('扩展 id 只能用小写字母开头，小写字母 / 数字 / 横线，2–32 位（比如 weather-lite）');
-  }
-
-  const transport = WIZARD_TRANSPORTS.includes(spec.transport) ? spec.transport : 'stdio';
-  const t = normalizeTools(spec.tools);
-  errors.push(...t.errors);
-
-  if (!t.tools.length) warnings.push('一个工具都没声明——扩展装上后模型看不到任何能力，先跑通链路也可以这样');
-
-  if (errors.length) {
-    return { ok: false, id, transport, files: [], manifest: null, errors, warnings };
-  }
-
-  const manifest = buildManifest({ ...spec, id, transport }, t.tools);
-  const files = [
-    { path: 'plugin.json', content: `${JSON.stringify(manifest, null, 2)}\n` },
-  ];
-  if (transport === 'stdio') {
-    files.push({ path: 'server.mjs', content: stdioServer(id, t.tools) });
-  } else {
-    const port = Number(String(manifest.url).match(/:(\d+)\//)?.[1]) || 18080;
-    files.push({ path: 'server.mjs', content: httpServer(id, t.tools, port) });
-    warnings.push(`HTTP 形态要自己把服务跑起来（${manifest.url}），宿主不会替你启动`);
-  }
-
-  return { ok: true, id, transport, files, manifest, errors, warnings };
+    const id = str(spec.id, 32);
+    const errors = [];
+    const warnings = [];
+    if (!id)
+        errors.push('没填扩展 id');
+    else if (!EXT_ID_RE.test(id)) {
+        errors.push('扩展 id 只能用小写字母开头，小写字母 / 数字 / 横线，2–32 位（比如 weather-lite）');
+    }
+    const transport = WIZARD_TRANSPORTS.includes(spec.transport) ? spec.transport : 'stdio';
+    const t = normalizeTools(spec.tools);
+    errors.push(...t.errors);
+    if (!t.tools.length)
+        warnings.push('一个工具都没声明——扩展装上后模型看不到任何能力，先跑通链路也可以这样');
+    if (errors.length) {
+        return { ok: false, id, transport, files: [], manifest: null, errors, warnings };
+    }
+    const manifest = buildManifest({ ...spec, id, transport }, t.tools);
+    const files = [
+        { path: 'plugin.json', content: `${JSON.stringify(manifest, null, 2)}\n` },
+    ];
+    if (transport === 'stdio') {
+        files.push({ path: 'server.mjs', content: stdioServer(id, t.tools) });
+    }
+    else {
+        const port = Number(String(manifest.url).match(/:(\d+)\//)?.[1]) || 18080;
+        files.push({ path: 'server.mjs', content: httpServer(id, t.tools, port) });
+        warnings.push(`HTTP 形态要自己把服务跑起来（${manifest.url}），宿主不会替你启动`);
+    }
+    return { ok: true, id, transport, files, manifest, errors, warnings };
 }
-
 /** 生成完给人看的一句话（面板 toast 用） */
 export function formatScaffold(result) {
-  if (!result?.ok) return result?.errors?.join('；') || '生成失败';
-  const what = result.transport === 'stdio' ? 'stdio（宿主拉起子进程）' : 'streamable-http（自己起端口）';
-  return `已生成 ${result.id}：${result.files.length} 个文件，形态 ${what}`;
+    if (!result?.ok)
+        return result?.errors?.join('；') || '生成失败';
+    const what = result.transport === 'stdio' ? 'stdio（宿主拉起子进程）' : 'streamable-http（自己起端口）';
+    return `已生成 ${result.id}：${result.files.length} 个文件，形态 ${what}`;
 }

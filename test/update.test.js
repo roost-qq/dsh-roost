@@ -1580,7 +1580,7 @@ test('版本落实：从 listVersions 的返回里挑最新可用版本', () => 
 });
 
 test('版本落实：升级路径里不再有 installBundle 调用（那条路必然 already-installed）', () => {
-  const src = readFileSync(new URL('../src/update.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/update.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /manager\.installBundle\s*\(/, '升级绝不能调 installBundle：它按包名拒绝已存在的包');
   assert.match(src, /manager\.updateBundle\s*\(/);
   /** 注释里还留着那句「installBundle 装不了升级」的来龙去脉，这是有意的 */

@@ -17,23 +17,20 @@
  * 价格会过期。覆盖口在 `config.usage.pricing`：键是「模型名含这个子串」
  * （小写包含匹配），值同内置行；面板写「价格以官网为准」。
  */
-
 /** 元 / 百万 tokens。来源见文件头注 */
 export const PRICING_BUILTIN = Object.freeze({
-  'deepseek-v4-pro': Object.freeze({
-    label: 'DeepSeek V4 Pro',
-    peak: Object.freeze({ uncached: 9.0, cacheRead: 0.30, cacheWrite: 9.0, output: 27.0 }),
-    idle: Object.freeze({ uncached: 4.5, cacheRead: 0.15, cacheWrite: 4.5, output: 13.5 }),
-  }),
-  'deepseek': Object.freeze({
-    label: 'DeepSeek',
-    peak: Object.freeze({ uncached: 2, cacheRead: 0.04, cacheWrite: 2, output: 8 }),
-    idle: Object.freeze({ uncached: 1, cacheRead: 0.02, cacheWrite: 1, output: 4 }),
-  }),
+    'deepseek-v4-pro': Object.freeze({
+        label: 'DeepSeek V4 Pro',
+        peak: Object.freeze({ uncached: 9.0, cacheRead: 0.30, cacheWrite: 9.0, output: 27.0 }),
+        idle: Object.freeze({ uncached: 4.5, cacheRead: 0.15, cacheWrite: 4.5, output: 13.5 }),
+    }),
+    'deepseek': Object.freeze({
+        label: 'DeepSeek',
+        peak: Object.freeze({ uncached: 2, cacheRead: 0.04, cacheWrite: 2, output: 8 }),
+        idle: Object.freeze({ uncached: 1, cacheRead: 0.02, cacheWrite: 1, output: 4 }),
+    }),
 });
-
 const num = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
-
 /**
  * 按模型名找价目行。子串匹配、**最长的键优先**
  * （`deepseek-v4-pro` 必须赢过 `deepseek`，不然 pro 会按 flash 价算）。
@@ -43,21 +40,23 @@ const num = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0)
  * @returns {{key:string,label?:string,peak:object,idle:object}|null} 找不到 = 未定价
  */
 export function priceRowFor(model, userPricing = null) {
-  const s = String(model ?? '').toLowerCase();
-  if (!s) return null;
-  const table = {
-    ...PRICING_BUILTIN,
-    ...(userPricing && typeof userPricing === 'object' && !Array.isArray(userPricing) ? userPricing : {}),
-  };
-  const key = Object.keys(table)
-    .filter((k) => s.includes(String(k).toLowerCase()))
-    .sort((a, b) => b.length - a.length)[0];
-  if (!key) return null;
-  const row = table[key];
-  if (!row || typeof row !== 'object') return null;
-  return { key, ...row };
+    const s = String(model ?? '').toLowerCase();
+    if (!s)
+        return null;
+    const table = {
+        ...PRICING_BUILTIN,
+        ...(userPricing && typeof userPricing === 'object' && !Array.isArray(userPricing) ? userPricing : {}),
+    };
+    const key = Object.keys(table)
+        .filter((k) => s.includes(String(k).toLowerCase()))
+        .sort((a, b) => b.length - a.length)[0];
+    if (!key)
+        return null;
+    const row = table[key];
+    if (!row || typeof row !== 'object')
+        return null;
+    return { key, ...row };
 }
-
 /**
  * 一桶 token 折成金额。
  *
@@ -67,17 +66,17 @@ export function priceRowFor(model, userPricing = null) {
  * @returns {{yuan:number, tier:string}|null}
  */
 export function costOf(tokens, row, tier = 'idle') {
-  if (!row) return null;
-  const p = tier === 'peak' ? row.peak : row.idle;
-  if (!p) return null;
-  const t = tokens ?? {};
-  const yuan =
-    ((num(t.uncached) + num(t.cacheWrite)) * num(p.uncached)
-      + num(t.cacheRead) * num(p.cacheRead)
-      + num(t.output) * num(p.output)) / 1e6;
-  return { yuan: Number(yuan.toFixed(6)), tier };
+    if (!row)
+        return null;
+    const p = tier === 'peak' ? row.peak : row.idle;
+    if (!p)
+        return null;
+    const t = tokens ?? {};
+    const yuan = ((num(t.uncached) + num(t.cacheWrite)) * num(p.uncached)
+        + num(t.cacheRead) * num(p.cacheRead)
+        + num(t.output) * num(p.output)) / 1e6;
+    return { yuan: Number(yuan.toFixed(6)), tier };
 }
-
 /**
  * 一批「分模型 × 分档」的 token 桶折成金额（usage.summary 用）。
  *
@@ -89,27 +88,33 @@ export function costOf(tokens, row, tier = 'idle') {
  *   如实报数量，不猜价格。
  */
 export function costOfModels(models, pricing = null) {
-  const out = { yuan: 0, priced: false, unpricedTokens: 0, byModel: {} };
-  if (!models || typeof models !== 'object') return out;
-  for (const [model, tiers] of Object.entries(models)) {
-    const row = priceRowFor(model, pricing);
-    for (const [tier, t] of Object.entries(tiers || {})) {
-      const toks = num(t?.uncached) + num(t?.cacheRead) + num(t?.cacheWrite) + num(t?.output);
-      if (!toks) continue;
-      if (!row || (tier !== 'peak' && tier !== 'idle')) {
-        out.unpricedTokens += toks;
-        continue;
-      }
-      const c = costOf(t, row, tier);
-      if (!c) { out.unpricedTokens += toks; continue; }
-      out.yuan += c.yuan;
-      out.priced = true;
-      const bm = (out.byModel[model] = out.byModel[model] || { yuan: 0, tokens: 0 });
-      bm.yuan += c.yuan;
-      bm.tokens += toks;
+    const out = { yuan: 0, priced: false, unpricedTokens: 0, byModel: {} };
+    if (!models || typeof models !== 'object')
+        return out;
+    for (const [model, tiers] of Object.entries(models)) {
+        const row = priceRowFor(model, pricing);
+        for (const [tier, t] of Object.entries(tiers || {})) {
+            const toks = num(t?.uncached) + num(t?.cacheRead) + num(t?.cacheWrite) + num(t?.output);
+            if (!toks)
+                continue;
+            if (!row || (tier !== 'peak' && tier !== 'idle')) {
+                out.unpricedTokens += toks;
+                continue;
+            }
+            const c = costOf(t, row, tier);
+            if (!c) {
+                out.unpricedTokens += toks;
+                continue;
+            }
+            out.yuan += c.yuan;
+            out.priced = true;
+            const bm = (out.byModel[model] = out.byModel[model] || { yuan: 0, tokens: 0 });
+            bm.yuan += c.yuan;
+            bm.tokens += toks;
+        }
     }
-  }
-  out.yuan = Number(out.yuan.toFixed(2));
-  for (const bm of Object.values(out.byModel)) bm.yuan = Number(bm.yuan.toFixed(2));
-  return out;
+    out.yuan = Number(out.yuan.toFixed(2));
+    for (const bm of Object.values(out.byModel))
+        bm.yuan = Number(bm.yuan.toFixed(2));
+    return out;
 }

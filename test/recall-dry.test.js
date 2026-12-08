@@ -181,7 +181,7 @@ test('A3 撤回级联：activeIds 只留未失效的日记 id，失效的行不�
 });
 
 test('A3 接线：图谱联想（一跳/二跳）都经过 activeIds 过滤', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const filtered = (host.match(/journal\.activeIds\(/g) || []).length;
   assert.ok(filtered >= 2, `一跳和二跳都要过滤失效日记，实际 ${filtered} 处`);
   assert.match(host, /A3 撤回级联/, '要有说明为什么过滤');

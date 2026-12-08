@@ -163,7 +163,7 @@ test('countFiles：只数文件，不把目录算进去', () => {
 });
 
 test('前端：引导卡排在已装清单之前，三个动作与教程都在，空状态提到「自己写」', () => {
-  const src = fs.readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  const src = fs.readFileSync(join(ROOT, 'client-src', 'client.ts'), 'utf8');
   const extTab = src.slice(src.indexOf('function ExtTab('), src.indexOf('function ExtMarketTab('));
   assert.ok(extTab.includes('h(ExtAuthoringCard'), '已装页要有引导卡');
   assert.ok(extTab.indexOf('ExtAuthoringCard') < extTab.indexOf('ExtSettingsBlock'),
@@ -184,7 +184,7 @@ test('前端：引导卡排在已装清单之前，三个动作与教程都在�
 });
 
 test('宿主：四条引导路由都经 regAuthor 注册（清理时才会被注销）', () => {
-  const src = fs.readFileSync(join(ROOT, 'src', 'host.js'), 'utf8');
+  const src = fs.readFileSync(join(ROOT, 'ts-src', 'host.ts'), 'utf8');
   for (const p of ['guide', 'prompt', 'open', 'fork']) {
     assert.ok(src.includes(`regAuthor('/extensions/${p}'`), `${p} 路由要用 regAuthor，否则重载会重复注册`);
   }
@@ -220,7 +220,7 @@ test('教程里出现的 scopes 值都在允许列表里（写错一个字母就
 });
 
 test('市场页的教程卡前面有引导语（不然用户不知道这张卡跟自己有关）', () => {
-  const src = fs.readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  const src = fs.readFileSync(join(ROOT, 'client-src', 'client.ts'), 'utf8');
   const marketTab = src.slice(src.indexOf('function ExtMarketTab('), src.indexOf('function ExtUiPage('));
   assert.match(marketTab, /没有想要的|自己写/, '市场页要有一句「没找到就自己写」的引导');
   assert.ok(marketTab.indexOf('没有想要的') < marketTab.indexOf('ExtGuideBlock'),
@@ -234,7 +234,7 @@ test('市场页的教程卡前面有引导语（不然用户不知道这张卡�
  * 之后，任何一端退回单向都会让 Gitee 静默消失——这里把两端都钉住。
  */
 test('教程路由同时给两个地址，前端两个都画出来', () => {
-  const host = fs.readFileSync(join(ROOT, 'src', 'host.js'), 'utf8');
+  const host = fs.readFileSync(join(ROOT, 'ts-src', 'host.ts'), 'utf8');
   const at = host.indexOf("regAuthor('/extensions/guide'");
   assert.ok(at > 0, '教程路由要在');
   const seg = host.slice(at, at + 900);
@@ -242,7 +242,7 @@ test('教程路由同时给两个地址，前端两个都画出来', () => {
     '路由要同时回 GitHub 与 Gitee');
   assert.ok(seg.split('urls').length - 1 >= 2, '成功与失败分支都要带 urls，否则出错时链接也没了');
 
-  const src = fs.readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  const src = fs.readFileSync(join(ROOT, 'client-src', 'client.ts'), 'utf8');
   const from = src.indexOf('function ExtGuideBlock');
   const block = src.slice(from, src.indexOf('function ExtAuthoringCard', from));
   assert.match(block, /setUrls\(r\?\.urls \|\| \{\}\)/, '前端要读 urls，别再读单条 url');

@@ -5,11 +5,12 @@
  * （`0.10.10` > `0.10.9`，字符串比较会得出反的结论）。
  */
 export function compareVersion(a, b) {
-  const pa = String(a).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
-  const pb = String(b).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d) return d > 0 ? 1 : -1;
-  }
-  return 0;
+    const pa = String(a).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+    const pb = String(b).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+        if (d)
+            return d > 0 ? 1 : -1;
+    }
+    return 0;
 }

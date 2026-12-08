@@ -11,7 +11,6 @@
 //
 // 抽成纯函数不是为了好看：`mount()` 埋在 `apply()` 闭包里，假 ctx 到不了那一层，
 // 这段逻辑留在闭包里就只能靠真机碰运气（见 `test/live-chat.test.js`）。
-
 /**
  * 把 `prev` 原地变成 `next` 的**浅拷贝**——值对齐，形状也要对齐。
  *
@@ -40,24 +39,27 @@
  *   属性锁住，调用方按旧值继续（与引入本函数之前的行为一致），不该当成错误抛出。
  */
 export function refreshLiveChat(prev, next) {
-  if (!prev || !next || prev === next) return true;
-  try {
-    /**
-     * 先删多余键、再覆盖值。
-     *
-     * 顺序不能反：反过来的话，`next` 里值为 `undefined` 的键和「本来没有这个键」
-     * 在结果上长得一样，`delete` 删不干净也无从判断。先删一遍等于把 `prev` 的
-     * 形状收成 `next` 的子集，`Object.assign` 之后两者就是同一个形状。
-     *
-     * 只遍历自有可枚举键：`chat` 全是字面量，没有原型链上的东西要清。
-     */
-    for (const key of Object.keys(prev)) {
-      if (!Object.hasOwn(next, key)) delete prev[key];
+    if (!prev || !next || prev === next)
+        return true;
+    try {
+        /**
+         * 先删多余键、再覆盖值。
+         *
+         * 顺序不能反：反过来的话，`next` 里值为 `undefined` 的键和「本来没有这个键」
+         * 在结果上长得一样，`delete` 删不干净也无从判断。先删一遍等于把 `prev` 的
+         * 形状收成 `next` 的子集，`Object.assign` 之后两者就是同一个形状。
+         *
+         * 只遍历自有可枚举键：`chat` 全是字面量，没有原型链上的东西要清。
+         */
+        for (const key of Object.keys(prev)) {
+            if (!Object.hasOwn(next, key))
+                delete prev[key];
+        }
+        Object.assign(prev, next);
+        return true;
     }
-    Object.assign(prev, next);
-    return true;
-  } catch {
-    /** 冻结 / 密封对象：严格模式下 `delete` 与赋值都会抛 TypeError，退化成旧行为 */
-    return false;
-  }
+    catch {
+        /** 冻结 / 密封对象：严格模式下 `delete` 与赋值都会抛 TypeError，退化成旧行为 */
+        return false;
+    }
 }

@@ -21,10 +21,8 @@
  *   `<<remember：内容>>`    **全角冒号**——中文输入法下很容易打出来
  *   `<<remember: 内容`      没闭合（截断、模型手滑）
  */
-
 /** 带值的标记名。`clear` 没有值，不在此列。 */
 export const VALUE_MARKERS = ['remember-here', 'remember', 'replace', 'persona', 'mood', 'forget', 'close'];
-
 /**
  * 出站动作层负责执行的标记，记忆标记清洗这一步必须原样放行闭合写法。
  *
@@ -43,7 +41,6 @@ export const VALUE_MARKERS = ['remember-here', 'remember', 'replace', 'persona',
  * 加新动作标记时只改这一处，漏改任何一层都会让标记原样进群。
  */
 export const DOWNSTREAM_MARKERS = ['image', 'image-alone', 'card', 'voice', 'button', 'say', 'silence', 'retract'];
-
 /**
  * 一个标记的匹配式。**半角冒号和全角冒号都认**。
  *
@@ -54,9 +51,8 @@ export const DOWNSTREAM_MARKERS = ['image', 'image-alone', 'card', 'voice', 'but
  * @returns {RegExp}
  */
 export function markerRe(name) {
-  return new RegExp(`<<${name}[:：]\\s*([\\s\\S]*?)>>`, 'gi');
+    return new RegExp(`<<${name}[:：]\\s*([\\s\\S]*?)>>`, 'gi');
 }
-
 /**
  * 清掉「未闭合」的已知标记：从 `<<name[:：]` 一直吞到行尾。
  *
@@ -68,10 +64,9 @@ export function markerRe(name) {
  * @param {string} text
  */
 export function stripUnclosed(text) {
-  const names = [...VALUE_MARKERS, ...DOWNSTREAM_MARKERS].map((n) => n.replace(/-/g, '\\-')).join('|');
-  return String(text ?? '').replace(new RegExp(`<<(?:${names})[:：](?![^\\n]*>>)[^\\n]*`, 'gi'), '');
+    const names = [...VALUE_MARKERS, ...DOWNSTREAM_MARKERS].map((n) => n.replace(/-/g, '\\-')).join('|');
+    return String(text ?? '').replace(new RegExp(`<<(?:${names})[:：](?![^\\n]*>>)[^\\n]*`, 'gi'), '');
 }
-
 /**
  * 解析 `<<replace: 旧说法 | 新说法>>` 的值。
  *
@@ -82,15 +77,16 @@ export function stripUnclosed(text) {
  * @returns {{old:string, next:string}|null} 格式不对返回 null（调用方负责提示）
  */
 export function parseReplace(value) {
-  const raw = String(value ?? '').trim();
-  const sep = raw.search(/[|｜]/);
-  if (sep < 0) return null;
-  const oldNeedle = raw.slice(0, sep).trim();
-  const next = raw.slice(sep + 1).trim();
-  if (!oldNeedle || !next) return null;
-  return { old: oldNeedle, next };
+    const raw = String(value ?? '').trim();
+    const sep = raw.search(/[|｜]/);
+    if (sep < 0)
+        return null;
+    const oldNeedle = raw.slice(0, sep).trim();
+    const next = raw.slice(sep + 1).trim();
+    if (!oldNeedle || !next)
+        return null;
+    return { old: oldNeedle, next };
 }
-
 /**
  * 兜底：剩下的 `<<名字>>` / `<<名字: 值>>` 一律摘掉。
  *
@@ -104,10 +100,7 @@ export function parseReplace(value) {
  * @param {string} text
  */
 export function stripUnknown(text) {
-  const preserve = DOWNSTREAM_MARKERS.map((n) => n.replace(/-/g, '\\-')).join('|');
-  const re = new RegExp(
-    `<<(?!${preserve})\\b[a-z][a-z-]{0,20}(?:[:：][^<>]{0,2000})?>>`,
-    'gi',
-  );
-  return String(text ?? '').replace(re, '');
+    const preserve = DOWNSTREAM_MARKERS.map((n) => n.replace(/-/g, '\\-')).join('|');
+    const re = new RegExp(`<<(?!${preserve})\\b[a-z][a-z-]{0,20}(?:[:：][^<>]{0,2000})?>>`, 'gi');
+    return String(text ?? '').replace(re, '');
 }

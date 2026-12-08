@@ -153,14 +153,14 @@ test('A3：不传 dropped 时行为与以前完全一样（老调用点零改动
 });
 
 test('A3：apply-markers 在库满时把「挤掉了谁」说出来', () => {
-  const src = readFileSync(new URL('../src/apply-markers.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/apply-markers.ts', import.meta.url), 'utf8');
   assert.match(src, /const dropped = \[\];/, '要有收集数组');
   assert.match(src, /withDrop\('记住了'\)/, '「记住了」要能带上挤掉提示');
   assert.match(src, /status: 'fact', dropped \}/, 'add 要真的把 dropped 递进去');
 });
 
 test('A1 守门：load 里必须有版本校验，save 里必须有写前比对', () => {
-  const src = readFileSync(new URL('../src/memory.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/memory.ts', import.meta.url), 'utf8');
   assert.match(src, /if \(cache && !ioFailed\) \{\s*\n\s*if \(cacheInSync\(\)\) return cache;/, 'load 要先比较版本戳');
   assert.match(src, /if \(!cacheInSync\(\) && !mergeWithDisk\(m\)\) return false;/, 'save 写前要比对');
   assert.match(src, /markSynced\(\);\s*\n\s*return true;/, '写完要重记版本戳');

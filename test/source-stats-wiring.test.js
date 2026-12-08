@@ -98,7 +98,7 @@ test('scope 登记：stats.sources = state:read', () => {
 });
 
 test('审计排除：stats.sources 纯读不写审计噪音', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const m = src.match(/if \(op && op !== 'memory\.list'[\s\S]*?\) audit\(\{ op,/);
   assert.ok(m, '找到审计条件');
   assert.match(m[0], /op !== 'stats\.sources'/, '纯读来源统计排除审计');

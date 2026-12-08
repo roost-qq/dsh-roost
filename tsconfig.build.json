@@ -1,0 +1,21 @@
+{
+  "//": "Phase A：ts-src/*.ts 编译到 src/*.js。源码入库不发布，产物入库且发布；路径不变，main 字段无需改。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "rootDir": "ts-src",
+    "outDir": "src",
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "skipLibCheck": true,
+    "noEmitOnError": false,
+    "removeComments": false,
+    "typeRoots": ["node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["ts-src/**/*.ts"],
+  "exclude": []
+}

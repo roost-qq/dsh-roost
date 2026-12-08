@@ -22,64 +22,54 @@
  *   2. **可作废**：外部条件变了（重启、成功、卸载）旧队列必须清掉，
  *      否则过期的重试会把状态改回去。
  */
-
-export function createSyncRetry({
-  run,
-  log = () => {},
-  maxMs = 30 * 60_000,
-  fastTimes = 6,
-  fastMs = 5_000,
-  slowMs = 60_000,
-  now = Date.now,
-  setT = (fn, ms) => setTimeout(fn, ms),
-  clearT = (t) => clearTimeout(t),
-} = {}) {
-  let timer = null;
-  let tries = 0;
-  /**
-   * 用 `null` 而不是 `0` 当「还没开始」的哨兵。
-   *
-   * 写 `if (!startedAt) startedAt = now()` 在真机上碰不到问题（Date.now()
-   * 不可能是 0），但它把「时间源返回 0」和「还没开始」混成一个值——
-   * 假时钟一跑就露馅：第一次记为 0，第二次又被当成没开始，重新计时，
-   * 于是「30 分钟封顶」永远不触发，队列无限重试。
-   */
-  let startedAt = null;
-
-  /** 作废整个队列（重启、成功、卸载时都要调） */
-  function reset() {
-    if (timer) clearT(timer);
-    timer = null;
-    tries = 0;
-    startedAt = null;
-  }
-
-  /**
-   * 排下一次尝试。已经在排队就什么都不做。
-   * @returns {number|null} 本次延迟毫秒；没排（已在排队 / 已放弃）返回 null
-   */
-  function schedule(actual) {
-    if (startedAt === null) startedAt = now();
-    if (now() - startedAt > maxMs) {
-      reset();
-      log(`重试一直没成功（试了 ${maxMs / 60_000} 分钟），不再自动重试，交给上层处理`);
-      return null;
+export function createSyncRetry({ run, log = () => { }, maxMs = 30 * 60_000, fastTimes = 6, fastMs = 5_000, slowMs = 60_000, now = Date.now, setT = (fn, ms) => setTimeout(fn, ms), clearT = (t) => clearTimeout(t), } = {}) {
+    let timer = null;
+    let tries = 0;
+    /**
+     * 用 `null` 而不是 `0` 当「还没开始」的哨兵。
+     *
+     * 写 `if (!startedAt) startedAt = now()` 在真机上碰不到问题（Date.now()
+     * 不可能是 0），但它把「时间源返回 0」和「还没开始」混成一个值——
+     * 假时钟一跑就露馅：第一次记为 0，第二次又被当成没开始，重新计时，
+     * 于是「30 分钟封顶」永远不触发，队列无限重试。
+     */
+    let startedAt = null;
+    /** 作废整个队列（重启、成功、卸载时都要调） */
+    function reset() {
+        if (timer)
+            clearT(timer);
+        timer = null;
+        tries = 0;
+        startedAt = null;
     }
-    if (timer) return null;
-    tries += 1;
-    const delay = tries <= fastTimes ? fastMs : slowMs;
-    timer = setT(() => {
-      timer = null;
-      try {
-        run(actual);
-      } catch (e) {
-        log(`重试同步出错：${e?.message ?? e}`);
-      }
-    }, delay);
-    // 定时器不该拖着进程不退出
-    timer?.unref?.();
-    return delay;
-  }
-
-  return { schedule, reset, get tries() { return tries; }, get pending() { return Boolean(timer); } };
+    /**
+     * 排下一次尝试。已经在排队就什么都不做。
+     * @returns {number|null} 本次延迟毫秒；没排（已在排队 / 已放弃）返回 null
+     */
+    function schedule(actual) {
+        if (startedAt === null)
+            startedAt = now();
+        if (now() - startedAt > maxMs) {
+            reset();
+            log(`重试一直没成功（试了 ${maxMs / 60_000} 分钟），不再自动重试，交给上层处理`);
+            return null;
+        }
+        if (timer)
+            return null;
+        tries += 1;
+        const delay = tries <= fastTimes ? fastMs : slowMs;
+        timer = setT(() => {
+            timer = null;
+            try {
+                run(actual);
+            }
+            catch (e) {
+                log(`重试同步出错：${e?.message ?? e}`);
+            }
+        }, delay);
+        // 定时器不该拖着进程不退出
+        timer?.unref?.();
+        return delay;
+    }
+    return { schedule, reset, get tries() { return tries; }, get pending() { return Boolean(timer); } };
 }

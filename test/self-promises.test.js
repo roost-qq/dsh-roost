@@ -116,7 +116,7 @@ test('B-lite：接线守门（quick op + 边界注入 + 面板 + 权限登记）
   assert.match(host, /case 'self\.keep':/, '要有 quick op');
   assert.match(host, /const pr = self\.promises\(3\);/, '会话边界要注入承诺段');
   assert.match(host, /kept: n\.kept === true/, '/memory 要把勾选状态给面板');
-  const cli = readFileSync(new URL('client/client.js', root), 'utf8');
+  const cli = readFileSync(new URL('client-src/client.ts', root), 'utf8');
   assert.match(cli, /quick\('self\.keep', \{ day: n2\.day, text: n2\.text, on: !n2\.kept \}\)/, '面板要能勾');
   const scopes = readFileSync(new URL('src/ext-quick-scopes.js', root), 'utf8');
   assert.match(scopes, /'self\.keep': 'prompt:write'/, '权限要登记');

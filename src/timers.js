@@ -23,114 +23,109 @@
  * teardown 与「某个异步回调恰好在此刻决定排个定时器」是会撞车的，撞上就该
  * 拒掉，而不是让它在卸载后偷偷跑起来。
  */
-
 /** 定时器回调里抛错不该带崩进程；日志走调用方传进来的 logger */
 function messageOf(e) {
-  return String(e?.message ?? e).slice(0, 200);
+    return String(e?.message ?? e).slice(0, 200);
 }
-
 /**
  * @param {object} [opts]
  * @param {{ warn?: (m: string) => void }} [opts.log]
  */
 export function createTimers({ log } = {}) {
-  /** @type {Set<{ handle: any, kind: 'i'|'t', label: string }>} */
-  const live = new Set();
-  let closed = false;
-
-  const warn = (m) => {
-    try {
-      log?.warn?.(m);
-    } catch {}
-  };
-
-  function drop(handle) {
+    /** @type {Set<{ handle: any, kind: 'i'|'t', label: string }>} */
+    const live = new Set();
+    let closed = false;
+    const warn = (m) => {
+        try {
+            log?.warn?.(m);
+        }
+        catch { }
+    };
+    function drop(handle) {
+        /**
+         * 不提前 `return`：Node 的 `Timeout` 是唯一对象，正常不会撞；但桩实现
+         * （测试里把 `setInterval` 换成恒返回同一个数字的）会出现两个条目共用
+         * 一个句柄，那时要一起摘掉，否则 `size()` 永远少一。
+         */
+        for (const e of live) {
+            if (e.handle === handle)
+                live.delete(e);
+        }
+    }
+    function kill(entry) {
+        try {
+            if (entry.kind === 'i')
+                clearInterval(entry.handle);
+            else
+                clearTimeout(entry.handle);
+        }
+        catch { }
+    }
     /**
-     * 不提前 `return`：Node 的 `Timeout` 是唯一对象，正常不会撞；但桩实现
-     * （测试里把 `setInterval` 换成恒返回同一个数字的）会出现两个条目共用
-     * 一个句柄，那时要一起摘掉，否则 `size()` 永远少一。
+     * 跑一次回调。
+     *
+     * 同步抛错以前是**未捕获异常**——`setInterval` 的回调里抛出去没人接，直接把
+     * 进程带走。这里接住并 warn：定时任务失败不该等于机器人下线。
+     * 返回 Promise 的，顺手挂一个 catch（调用方自己已 `.catch` 的不会被重复处理）。
      */
-    for (const e of live) {
-      if (e.handle === handle) live.delete(e);
+    function fire(fn, label) {
+        let out;
+        try {
+            out = fn();
+        }
+        catch (e) {
+            warn(`${label}异常：${messageOf(e)}`);
+            return;
+        }
+        if (out && typeof out.then === 'function' && typeof out.catch === 'function') {
+            out.catch((e) => warn(`${label}失败：${messageOf(e)}`));
+        }
     }
-  }
-
-  function kill(entry) {
-    try {
-      if (entry.kind === 'i') clearInterval(entry.handle);
-      else clearTimeout(entry.handle);
-    } catch {}
-  }
-
-  /**
-   * 跑一次回调。
-   *
-   * 同步抛错以前是**未捕获异常**——`setInterval` 的回调里抛出去没人接，直接把
-   * 进程带走。这里接住并 warn：定时任务失败不该等于机器人下线。
-   * 返回 Promise 的，顺手挂一个 catch（调用方自己已 `.catch` 的不会被重复处理）。
-   */
-  function fire(fn, label) {
-    let out;
-    try {
-      out = fn();
-    } catch (e) {
-      warn(`${label}异常：${messageOf(e)}`);
-      return;
+    function register(handle, kind, label) {
+        if (closed) {
+            kill({ handle, kind });
+            warn(`${label}在 teardown 之后才登记，已丢弃`);
+            return null;
+        }
+        live.add({ handle, kind, label });
+        return handle;
     }
-    if (out && typeof out.then === 'function' && typeof out.catch === 'function') {
-      out.catch((e) => warn(`${label}失败：${messageOf(e)}`));
+    /**
+     * 周期任务。
+     * @param {() => any} fn
+     * @param {number} ms
+     * @param {string} label 出错时进日志的名字
+     */
+    function every(fn, ms, label = '定时任务') {
+        const handle = setInterval(() => fire(fn, label), ms);
+        handle.unref?.();
+        return register(handle, 'i', label);
     }
-  }
-
-  function register(handle, kind, label) {
-    if (closed) {
-      kill({ handle, kind });
-      warn(`${label}在 teardown 之后才登记，已丢弃`);
-      return null;
+    /**
+     * 一次性延时任务（启动补跑那一类）。
+     * @param {() => any} fn
+     * @param {number} ms
+     * @param {string} label
+     */
+    function after(fn, ms, label = '延时任务') {
+        const handle = setTimeout(() => {
+            /** 先摘掉再跑：`size()` 要能反映「还挂着几个」 */
+            drop(handle);
+            fire(fn, label);
+        }, ms);
+        handle.unref?.();
+        return register(handle, 't', label);
     }
-    live.add({ handle, kind, label });
-    return handle;
-  }
-
-  /**
-   * 周期任务。
-   * @param {() => any} fn
-   * @param {number} ms
-   * @param {string} label 出错时进日志的名字
-   */
-  function every(fn, ms, label = '定时任务') {
-    const handle = setInterval(() => fire(fn, label), ms);
-    handle.unref?.();
-    return register(handle, 'i', label);
-  }
-
-  /**
-   * 一次性延时任务（启动补跑那一类）。
-   * @param {() => any} fn
-   * @param {number} ms
-   * @param {string} label
-   */
-  function after(fn, ms, label = '延时任务') {
-    const handle = setTimeout(() => {
-      /** 先摘掉再跑：`size()` 要能反映「还挂着几个」 */
-      drop(handle);
-      fire(fn, label);
-    }, ms);
-    handle.unref?.();
-    return register(handle, 't', label);
-  }
-
-  /** 清空并永久关闭。重复调用安全。 */
-  function clearAll() {
-    closed = true;
-    for (const entry of live) kill(entry);
-    live.clear();
-  }
-
-  /** 当前还挂着的定时器数量（测试与自检用） */
-  function size() {
-    return live.size;
-  }
-
-  return { every, after, clearAll, size };
+    /** 清空并永久关闭。重复调用安全。 */
+    function clearAll() {
+        closed = true;
+        for (const entry of live)
+            kill(entry);
+        live.clear();
+    }
+    /** 当前还挂着的定时器数量（测试与自检用） */
+    function size() {
+        return live.size;
+    }
+    return { every, after, clearAll, size };
 }

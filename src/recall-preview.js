@@ -18,18 +18,15 @@
  *   · 0.3 权重只在 dry 预览由 recallFor 带出（entityWeights），正常召回不带。
  *   · why 字符串（journal.search 产出）按 '+' 拆成数组，保留原文。
  */
-
 /** 从 journal.search 的 why 文本里抽"经「X」联想"（实体联想的 via） */
 export function viaOf(why = '') {
-  const m = String(why || '').match(/经「([^」]+)」联想/);
-  return m ? m[1] : '';
+    const m = String(why || '').match(/经「([^」]+)」联想/);
+    return m ? m[1] : '';
 }
-
 /** why 字符串拆成来源数组；空串给空数组，不塞占位 */
 export function reasonsOf(why = '') {
-  return String(why || '').split('+').map((s) => s.trim()).filter(Boolean);
+    return String(why || '').split('+').map((s) => s.trim()).filter(Boolean);
 }
-
 /**
  * 把 dry 召回结果投影成预览行。
  *
@@ -39,38 +36,39 @@ export function reasonsOf(why = '') {
  * @returns {{items:Array, counts:object, direct:number, hop1:number, total:number}}
  */
 export function projectRecallPreview(preview = {}, { limit = 6 } = {}) {
-  const hits = Array.isArray(preview?.hits) ? preview.hits : [];
-  const cap = Math.max(1, Math.trunc(Number(limit) || 6));
-  /** dry 预览带出的实体路权重：0.3=邻接二跳，其余=直接关联一跳 */
-  const weights = preview?.entityWeights && typeof preview.entityWeights === 'object' ? preview.entityWeights : {};
-  const items = hits.filter((h) => h && typeof h === 'object').slice(0, cap).map((h) => {
-    const why = String(h?.why || '');
-    const via = viaOf(why);
-    const id = String(h?.id ?? '');
-    /** 只有带 via（实体路）且权重是 0.3 才标二跳；否则 via=实体名但权重缺省=一跳 */
-    const isAdjacent = Boolean(via) && Math.abs(Number(weights[id]) - 0.3) < 1e-6;
-    const hop = !via ? 0 : isAdjacent ? 2 : 1;
-    const reasons = reasonsOf(why);
-    if (isAdjacent && !reasons.some((r) => r.includes('2 跳'))) reasons.push(`联想·2 跳（经「${via}」）`);
+    const hits = Array.isArray(preview?.hits) ? preview.hits : [];
+    const cap = Math.max(1, Math.trunc(Number(limit) || 6));
+    /** dry 预览带出的实体路权重：0.3=邻接二跳，其余=直接关联一跳 */
+    const weights = preview?.entityWeights && typeof preview.entityWeights === 'object' ? preview.entityWeights : {};
+    const items = hits.filter((h) => h && typeof h === 'object').slice(0, cap).map((h) => {
+        const why = String(h?.why || '');
+        const via = viaOf(why);
+        const id = String(h?.id ?? '');
+        /** 只有带 via（实体路）且权重是 0.3 才标二跳；否则 via=实体名但权重缺省=一跳 */
+        const isAdjacent = Boolean(via) && Math.abs(Number(weights[id]) - 0.3) < 1e-6;
+        const hop = !via ? 0 : isAdjacent ? 2 : 1;
+        const reasons = reasonsOf(why);
+        if (isAdjacent && !reasons.some((r) => r.includes('2 跳')))
+            reasons.push(`联想·2 跳（经「${via}」）`);
+        return {
+            id,
+            text: String(h?.text ?? h?.digest ?? '').slice(0, 80),
+            score: Math.round(Number(h?.score) * 100) / 100 || 0,
+            hop,
+            via,
+            why: reasons,
+        };
+    });
+    const count = (hop) => items.filter((r) => r.hop === hop).length;
+    const direct = count(0);
+    const hop1 = count(1);
+    const hop2 = count(2);
     return {
-      id,
-      text: String(h?.text ?? h?.digest ?? '').slice(0, 80),
-      score: Math.round(Number(h?.score) * 100) / 100 || 0,
-      hop,
-      via,
-      why: reasons,
+        items,
+        counts: { direct, hop1, hop2 },
+        direct,
+        hop1,
+        hop2,
+        total: items.length,
     };
-  });
-  const count = (hop) => items.filter((r) => r.hop === hop).length;
-  const direct = count(0);
-  const hop1 = count(1);
-  const hop2 = count(2);
-  return {
-    items,
-    counts: { direct, hop1, hop2 },
-    direct,
-    hop1,
-    hop2,
-    total: items.length,
-  };
 }

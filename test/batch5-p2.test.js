@@ -21,7 +21,7 @@ import { buildToolDefs } from '../src/tools.js';
 import { cleanBotText, pickRevocationTargets } from '../src/journal-bridge.js';
 import { createJournal } from '../src/journal.js';
 
-const clientSrc = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+const clientSrc = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
 /* ---------- 批次 4：手动巩固 toast ---------- */
 

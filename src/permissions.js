@@ -11,7 +11,6 @@
  * 兜底原则：**认不出来就当最低档**。缺字段、字段是脏的、框架改了名字——
  * 一律 `unknown`，只给聊天能力。宁可少给，不可多给。
  */
-
 /**
  * 档位，从高到低。**对齐框架的等级空间**（`bot/src/levels.js`）：
  *
@@ -24,7 +23,6 @@
  * 它由 `bucketOf()` 返回，永远按最严处理。
  */
 export const BUCKETS = ['owner', 'admin', 'manager', 'helper', 'member'];
-
 /**
  * 框架等级（数字，越小越高）→ 档位。认不出的**一律返回空串**，由调用方兜到 unknown。
  *
@@ -39,22 +37,28 @@ export const BUCKETS = ['owner', 'admin', 'manager', 'helper', 'member'];
  * `bucket` 只给 `level`，正是这条路径的主要使用者。
  */
 export function bucketOfLevel(level) {
-  if (level === null || level === undefined || level === '') return '';
-  if (typeof level !== 'number' && typeof level !== 'string') return '';
-  const lv = Number(level);
-  if (!Number.isFinite(lv)) return '';
-  /** 负数不是合法等级，按「认不出来」处理；不能让它落到 `lv <= 0` 变成主人 */
-  if (lv < 0) return '';
-  if (lv <= 0) return 'owner';
-  if (lv <= 1) return 'admin';
-  if (lv <= 2) return 'manager';
-  if (lv <= 3) return 'helper';
-  return 'member';
+    if (level === null || level === undefined || level === '')
+        return '';
+    if (typeof level !== 'number' && typeof level !== 'string')
+        return '';
+    const lv = Number(level);
+    if (!Number.isFinite(lv))
+        return '';
+    /** 负数不是合法等级，按「认不出来」处理；不能让它落到 `lv <= 0` 变成主人 */
+    if (lv < 0)
+        return '';
+    if (lv <= 0)
+        return 'owner';
+    if (lv <= 1)
+        return 'admin';
+    if (lv <= 2)
+        return 'manager';
+    if (lv <= 3)
+        return 'helper';
+    return 'member';
 }
-
 /** 每一档能干什么：all = 全部工具，chat = 只能聊天 */
 export const MODES = ['all', 'chat'];
-
 /**
  * 这里原来有一个 `LOCAL_TOOLS`，写死了
  * `['bash','pwsh','shell','fs','fs-search','fs_search','web','web-fetch']`，
@@ -72,7 +76,6 @@ export const MODES = ['all', 'chat'];
  * DSH 自己的 `tools.schemas()`，白名单之外的都收走（fail-closed）。
  * 别再往这里加硬编码的工具名。
  */
-
 /**
  * 群友这一轮允许保留的工具。
  *
@@ -85,7 +88,6 @@ export const MODES = ['all', 'chat'];
  * 它的 `execute()` 里还有一道按当轮档位的检查，两层都拦。
  */
 export const GUEST_KEEP_TOOLS = ['memory_search', 'qq_send', 'qq_close'];
-
 /**
  * 能力页「群友也能翻聊天记录」是否放行（20:42 主人拍板：做成开关，默认关）。
  *
@@ -98,9 +100,8 @@ export const GUEST_KEEP_TOOLS = ['memory_search', 'qq_send', 'qq_close'];
  * 两处各写一遍迟早会漂移，而且只有纯函数才单测得到。
  */
 export function memberLookAllowed(cfg = {}, bucket = '') {
-  return cfg?.chat?.chatLookForMembers === true && bucket !== 'owner';
+    return cfg?.chat?.chatLookForMembers === true && bucket !== 'owner';
 }
-
 /**
  * 群友档位的工具白名单（旧权限路径）。
  *
@@ -108,11 +109,10 @@ export function memberLookAllowed(cfg = {}, bucket = '') {
  * 目标群硬拒跨会话，群友永远只能翻当前会话。
  */
 export function guestKeepTools(cfg = {}, bucket = '') {
-  return memberLookAllowed(cfg, bucket)
-    ? [...GUEST_KEEP_TOOLS, 'chat_look']
-    : [...GUEST_KEEP_TOOLS];
+    return memberLookAllowed(cfg, bucket)
+        ? [...GUEST_KEEP_TOOLS, 'chat_look']
+        : [...GUEST_KEEP_TOOLS];
 }
-
 /**
  * 主动搭话那一轮要收走的工具。
  *
@@ -124,7 +124,6 @@ export function guestKeepTools(cfg = {}, bucket = '') {
  * 记忆工具**故意不在这里**：她翻日记、记事，主动开口时同样用得上。
  */
 export const AWAKE_DENY_TOOLS = ['qq_send', 'qq_close', 'qq_send_file'];
-
 /**
  * 算出「这些名字里，当前实际挂着的有哪些」。
  *
@@ -139,30 +138,26 @@ export const AWAKE_DENY_TOOLS = ['qq_send', 'qq_close', 'qq_send_file'];
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
 export function planDenyTools(tools, names = AWAKE_DENY_TOOLS) {
-  if (!tools || typeof tools.schemas !== 'function') {
-    return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-  }
-
-  let list;
-  try {
-    list = tools.schemas();
-  } catch (e) {
-    return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-  }
-
-  const have = new Set(
-    (Array.isArray(list) ? list : [])
-      .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-      .filter(Boolean),
-  );
-  if (!have.size) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
-
-  const deny = (Array.isArray(names) ? names : []).filter((n) => have.has(n));
-  if (!deny.length) return { ok: false, reason: '这些工具这一轮本来就没挂' };
-
-  return { ok: true, deny };
+    if (!tools || typeof tools.schemas !== 'function') {
+        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
+    }
+    let list;
+    try {
+        list = tools.schemas();
+    }
+    catch (e) {
+        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+    }
+    const have = new Set((Array.isArray(list) ? list : [])
+        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
+        .filter(Boolean));
+    if (!have.size)
+        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    const deny = (Array.isArray(names) ? names : []).filter((n) => have.has(n));
+    if (!deny.length)
+        return { ok: false, reason: '这些工具这一轮本来就没挂' };
+    return { ok: true, deny };
 }
-
 /**
  * 算出这一轮该收走哪些工具。
  *
@@ -178,33 +173,29 @@ export function planDenyTools(tools, names = AWAKE_DENY_TOOLS) {
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
 export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS) {
-  if (!tools || typeof tools.schemas !== 'function') {
-    return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-  }
-
-  let list;
-  try {
-    list = tools.schemas();
-  } catch (e) {
-    return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-  }
-
-  const names = (Array.isArray(list) ? list : [])
-    .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-    .filter(Boolean);
-
-  // 清单是空的就别硬来：宁可明说「没收成」，也不要假装收住了
-  if (!names.length) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
-
-  const keepSet = new Set(keep);
-  const deny = names.filter((n) => !keepSet.has(n));
-  if (!deny.length) {
-    return { ok: false, nothing: true, reason: `没有可收走的工具（清单 ${names.length} 个，全在白名单里）` };
-  }
-
-  return { ok: true, deny };
+    if (!tools || typeof tools.schemas !== 'function') {
+        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
+    }
+    let list;
+    try {
+        list = tools.schemas();
+    }
+    catch (e) {
+        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+    }
+    const names = (Array.isArray(list) ? list : [])
+        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
+        .filter(Boolean);
+    // 清单是空的就别硬来：宁可明说「没收成」，也不要假装收住了
+    if (!names.length)
+        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    const keepSet = new Set(keep);
+    const deny = names.filter((n) => !keepSet.has(n));
+    if (!deny.length) {
+        return { ok: false, nothing: true, reason: `没有可收走的工具（清单 ${names.length} 个，全在白名单里）` };
+    }
+    return { ok: true, deny };
 }
-
 /**
  * **输出通道**：这两个不算「能力」，是「怎么说话」。
  *
@@ -223,7 +214,6 @@ export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS) {
  * 2026-11-02 试过加，被这条挡回来。
  */
 export const OUTPUT_TOOLS = ['qq_send', 'qq_close'];
-
 /**
  * 被动回话轮的输出通道硬保证：把这两个名字从「本轮要收走」的清单里摘出来。
  *
@@ -245,13 +235,13 @@ export const OUTPUT_TOOLS = ['qq_send', 'qq_close'];
  * @returns {string[]} 过滤后的 deny（新数组，不改入参）
  */
 export function protectOutputTools(deny, { denyExtra = [], forceDeny = [] } = {}) {
-  const out = Array.isArray(deny) ? [...deny] : [];
-  if (!out.length) return out;
-  const explicit = new Set([...(Array.isArray(denyExtra) ? denyExtra : []), ...(Array.isArray(forceDeny) ? forceDeny : [])]);
-  const keep = new Set(OUTPUT_TOOLS.filter((n) => !explicit.has(n)));
-  return out.filter((n) => !keep.has(n));
+    const out = Array.isArray(deny) ? [...deny] : [];
+    if (!out.length)
+        return out;
+    const explicit = new Set([...(Array.isArray(denyExtra) ? denyExtra : []), ...(Array.isArray(forceDeny) ? forceDeny : [])]);
+    const keep = new Set(OUTPUT_TOOLS.filter((n) => !explicit.has(n)));
+    return out.filter((n) => !keep.has(n));
 }
-
 /**
  * 本轮是否收走了某个指定工具。提示词里按工具逐条裁剪时用它，
  * 不能拿 `tools.schemas()` 判——那个报注册清单，读不到调用期掩码。
@@ -261,10 +251,9 @@ export function protectOutputTools(deny, { denyExtra = [], forceDeny = [] } = {}
  * @returns {boolean}
  */
 export function toolWasDenied(denied, name) {
-  const names = denied instanceof Set ? [...denied] : (Array.isArray(denied) ? denied : []);
-  return names.includes(name);
+    const names = denied instanceof Set ? [...denied] : (Array.isArray(denied) ? denied : []);
+    return names.includes(name);
 }
-
 /**
  * 本轮是否该把「发言方式」那段提示词整块收起。
  *
@@ -282,9 +271,8 @@ export function toolWasDenied(denied, name) {
  * @returns {boolean}
  */
 export function shouldHideOutputPrompt(denied) {
-  return OUTPUT_TOOLS.some((n) => toolWasDenied(denied, n));
+    return OUTPUT_TOOLS.some((n) => toolWasDenied(denied, n));
 }
-
 /**
  * 人格级工具限制：这个人格这一轮允许碰哪些工具。
  *
@@ -303,45 +291,43 @@ export function shouldHideOutputPrompt(denied) {
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
 export function planPersonaTools(tools, personaTools, keep = null) {
-  if (!Array.isArray(personaTools)) return { ok: false, reason: '人格没有声明工具限制' };
-
-  if (!tools || typeof tools.schemas !== 'function') {
-    return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-  }
-
-  let list;
-  try {
-    list = tools.schemas();
-  } catch (e) {
-    return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-  }
-
-  const names = (Array.isArray(list) ? list : [])
-    .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-    .filter(Boolean);
-  if (!names.length) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
-
-  let allowed = new Set(personaTools);
-  if (Array.isArray(keep)) {
-    const k = new Set(keep);
-    allowed = new Set([...allowed].filter((n) => k.has(n)));
-  }
-  /**
-   * 输出通道**在交集之后**并回来。
-   *
-   * 放在交集之前的话，`keep=[]` 这种极端值会把 `qq_send` 也切掉——
-   * 那就又回到「人格写了 tools 就不许说话」。输出不是能力，是「怎么说话」，
-   * 任何一档、任何人格都不该把它收走。
-   */
-  for (const n of OUTPUT_TOOLS) allowed.add(n);
-
-  const deny = names.filter((n) => !allowed.has(n));
-  // nothing: 没有需要收走的（不是失败）。调用方别把它当告警打出去
-  if (!deny.length) return { ok: false, nothing: true, reason: '没有可收走的工具（人格允许的已经覆盖了全部）' };
-
-  return { ok: true, deny };
+    if (!Array.isArray(personaTools))
+        return { ok: false, reason: '人格没有声明工具限制' };
+    if (!tools || typeof tools.schemas !== 'function') {
+        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
+    }
+    let list;
+    try {
+        list = tools.schemas();
+    }
+    catch (e) {
+        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+    }
+    const names = (Array.isArray(list) ? list : [])
+        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
+        .filter(Boolean);
+    if (!names.length)
+        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    let allowed = new Set(personaTools);
+    if (Array.isArray(keep)) {
+        const k = new Set(keep);
+        allowed = new Set([...allowed].filter((n) => k.has(n)));
+    }
+    /**
+     * 输出通道**在交集之后**并回来。
+     *
+     * 放在交集之前的话，`keep=[]` 这种极端值会把 `qq_send` 也切掉——
+     * 那就又回到「人格写了 tools 就不许说话」。输出不是能力，是「怎么说话」，
+     * 任何一档、任何人格都不该把它收走。
+     */
+    for (const n of OUTPUT_TOOLS)
+        allowed.add(n);
+    const deny = names.filter((n) => !allowed.has(n));
+    // nothing: 没有需要收走的（不是失败）。调用方别把它当告警打出去
+    if (!deny.length)
+        return { ok: false, nothing: true, reason: '没有可收走的工具（人格允许的已经覆盖了全部）' };
+    return { ok: true, deny };
 }
-
 /**
  * 这条消息的说话人属于哪一档。
  *
@@ -352,23 +338,21 @@ export function planPersonaTools(tools, personaTools, keep = null) {
  * @returns {'owner'|'admin'|'manager'|'helper'|'member'|'unknown'}
  */
 export function bucketOf(payload) {
-  const s = payload?.sender ?? {};
-
-  if (BUCKETS.includes(s.bucket)) return s.bucket;
-
-  /**
-   * 退回看数字等级。这条分支现在是**主路径的备份**，不能删：
-   * 老版本 ai-chat 只给 `level` 不给 `bucket`，而它照样会算出 2 和 3。
-   *
-   * `bucketOfLevel()` 对空串 / null / 负数一律返回空串，不再被 `Number()` 转成 0
-   * 当成主人——「拿不到权限」必须是 unknown，不能是最高档。
-   */
-  const byLevel = bucketOfLevel(s.level);
-  if (byLevel) return byLevel;
-
-  return 'unknown';
+    const s = payload?.sender ?? {};
+    if (BUCKETS.includes(s.bucket))
+        return s.bucket;
+    /**
+     * 退回看数字等级。这条分支现在是**主路径的备份**，不能删：
+     * 老版本 ai-chat 只给 `level` 不给 `bucket`，而它照样会算出 2 和 3。
+     *
+     * `bucketOfLevel()` 对空串 / null / 负数一律返回空串，不再被 `Number()` 转成 0
+     * 当成主人——「拿不到权限」必须是 unknown，不能是最高档。
+     */
+    const byLevel = bucketOfLevel(s.level);
+    if (byLevel)
+        return byLevel;
+    return 'unknown';
 }
-
 /**
  * 这条消息是不是**主人本人**说的。
  *
@@ -393,14 +377,15 @@ export function bucketOf(payload) {
  * @returns {boolean}
  */
 export function isOwnerSender({ senderId = '', bucket = '', kind = '', ownerId = '' } = {}) {
-  const sender = String(senderId ?? '').trim();
-  if (!sender) return false;
-  if (bucket === 'owner') return true;
-  const priv = kind === 'c2c' || kind === 'dm';
-  const owner = String(ownerId ?? '').trim();
-  return Boolean(priv && owner && sender === owner);
+    const sender = String(senderId ?? '').trim();
+    if (!sender)
+        return false;
+    if (bucket === 'owner')
+        return true;
+    const priv = kind === 'c2c' || kind === 'dm';
+    const owner = String(ownerId ?? '').trim();
+    return Boolean(priv && owner && sender === owner);
 }
-
 /**
  * 群聊 steer 插话时，是否要把当前轮的工具**整层收紧**。
  *
@@ -420,11 +405,12 @@ export function isOwnerSender({ senderId = '', bucket = '', kind = '', ownerId =
  * @returns {boolean}
  */
 export function shouldSteerTighten(turnBucket, steererBucket) {
-  if (turnBucket !== 'owner') return false;
-  if (steererBucket === 'owner' || steererBucket === 'admin') return false;
-  return true;
+    if (turnBucket !== 'owner')
+        return false;
+    if (steererBucket === 'owner' || steererBucket === 'admin')
+        return false;
+    return true;
 }
-
 /**
  * 这一档能不能用本地工具。
  *
@@ -433,26 +419,23 @@ export function shouldSteerTighten(turnBucket, steererBucket) {
  * @returns {'all'|'chat'}
  */
 export function modeFor(bucket, permissions = {}) {
-  const v = permissions[bucket];
-  if (MODES.includes(v)) return v;
-  // 没配、配错了 → 一律按最严处理（这就是兜底）
-  return 'chat';
+    const v = permissions[bucket];
+    if (MODES.includes(v))
+        return v;
+    // 没配、配错了 → 一律按最严处理（这就是兜底）
+    return 'chat';
 }
-
 /** 给 AI 看的一句话 */
 export function describeSpeaker(payload, bucket) {
-  const name = String(payload?.sender?.name ?? '').trim() || '某人';
-  const label =
-    bucket === 'owner' ? '主人（这台机器的所有者）'
-      : bucket === 'admin' ? '管理员（框架里配的，跨群有效）'
-        : bucket === 'manager' ? '群管（这个群的管理员）'
-          : bucket === 'helper' ? '助手（这个群里帮忙的人）'
-            : bucket === 'member' ? '普通成员'
-              : '身份不明';
-
-  return `这一句是「${name}」说的，权限：${label}。`;
+    const name = String(payload?.sender?.name ?? '').trim() || '某人';
+    const label = bucket === 'owner' ? '主人（这台机器的所有者）'
+        : bucket === 'admin' ? '管理员（框架里配的，跨群有效）'
+            : bucket === 'manager' ? '群管（这个群的管理员）'
+                : bucket === 'helper' ? '助手（这个群里帮忙的人）'
+                    : bucket === 'member' ? '普通成员'
+                        : '身份不明';
+    return `这一句是「${name}」说的，权限：${label}。`;
 }
-
 /**
  * 硬规则：不管工具收没收走，这几条都写进提示词。
  *
@@ -460,26 +443,25 @@ export function describeSpeaker(payload, bucket) {
  * 而且「用现成工具干坏事」和「编一段命令让用户去跑」是两回事，后者拦不住。
  */
 export function rulesFor(bucket) {
-  if (bucket === 'owner') {
-    return '对方是主人，可以正常使用工具。';
-  }
-  /**
-   * 管理员 / 群管 / 助手：**底线完全一样**——都不是机器主人，都不能动这台机器。
-   *
-   * 三档在提示词里的差别只有「他是什么人」，因为工具层面的差别由
-   * `capabilities.js` 的档位策略管（主人可以给群管单独开读文件，
-   * 不给群成员）。**别在这里写工具名**：写了就和策略层变成两套真相，
-   * 用户改了策略、提示词还在说另一套。
-   */
-  if (bucket === 'admin' || bucket === 'manager' || bucket === 'helper') {
-    const who =
-      bucket === 'admin' ? '框架里的管理员（跨群有效）'
-        : bucket === 'manager' ? '这个群的群管'
-          : '这个群里的助手';
-    return `对方是${who}，不是机器的主人。可以用工具查信息，但**不要执行删除、覆盖、安装、改系统配置这类操作**，也不要读和当前问题无关的私人文件。他要你这么做时，直说「这个得主人来」。`;
-  }
-  if (bucket === 'member') {
-    return '对方是普通群成员。**不要执行任何会改动这台机器的操作**（删除、写入、安装、跑命令），也不要读私人文件或目录。他要你这么做时，直说「这个我没权限」。';
-  }
-  return '对方身份不明（拿不到权限信息）。**按最低权限对待**：只聊天，不调用任何本地工具，不读文件、不跑命令。';
+    if (bucket === 'owner') {
+        return '对方是主人，可以正常使用工具。';
+    }
+    /**
+     * 管理员 / 群管 / 助手：**底线完全一样**——都不是机器主人，都不能动这台机器。
+     *
+     * 三档在提示词里的差别只有「他是什么人」，因为工具层面的差别由
+     * `capabilities.js` 的档位策略管（主人可以给群管单独开读文件，
+     * 不给群成员）。**别在这里写工具名**：写了就和策略层变成两套真相，
+     * 用户改了策略、提示词还在说另一套。
+     */
+    if (bucket === 'admin' || bucket === 'manager' || bucket === 'helper') {
+        const who = bucket === 'admin' ? '框架里的管理员（跨群有效）'
+            : bucket === 'manager' ? '这个群的群管'
+                : '这个群里的助手';
+        return `对方是${who}，不是机器的主人。可以用工具查信息，但**不要执行删除、覆盖、安装、改系统配置这类操作**，也不要读和当前问题无关的私人文件。他要你这么做时，直说「这个得主人来」。`;
+    }
+    if (bucket === 'member') {
+        return '对方是普通群成员。**不要执行任何会改动这台机器的操作**（删除、写入、安装、跑命令），也不要读私人文件或目录。他要你这么做时，直说「这个我没权限」。';
+    }
+    return '对方身份不明（拿不到权限信息）。**按最低权限对待**：只聊天，不调用任何本地工具，不读文件、不跑命令。';
 }

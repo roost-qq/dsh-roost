@@ -20,9 +20,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { deriveTier, installNotice } from '../src/ext-tier.js';
 
-const CLIENT = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
-const MARKET = readFileSync(new URL('../src/ext-market.js', import.meta.url), 'utf8');
-const PANEL = readFileSync(new URL('../src/ext-panel.js', import.meta.url), 'utf8');
+const CLIENT = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
+const MARKET = readFileSync(new URL('../ts-src/ext-market.ts', import.meta.url), 'utf8');
+const PANEL = readFileSync(new URL('../ts-src/ext-panel.ts', import.meta.url), 'utf8');
 
 /** marketAct 里「收到确认回执 → 弹窗 → return」这一段（用相对锚点，别被前面的同名 toast 截胡） */
 const ASK_START = CLIENT.indexOf("r?.reason === 'needs_scope_confirm'");

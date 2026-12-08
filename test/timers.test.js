@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { createTimers } from '../src/timers.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOST = join(HERE, '..', 'src', 'host.js');
+const HOST = join(HERE, '..', 'ts-src', 'host.ts');
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 

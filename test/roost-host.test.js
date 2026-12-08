@@ -1220,7 +1220,7 @@ test('protocolAlive：地址为空 / 非 200 / 网络异常都返回 false，绝
 
 test('接线：canConnect 先探外接协议 /health，6807 不通才退回面板探活', async () => {
   const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const i = src.indexOf('canConnect: async () => {');
   assert.ok(i > 0, 'host.js 里要有 canConnect');
   const block = src.slice(i, i + 1400);

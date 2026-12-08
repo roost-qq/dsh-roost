@@ -18,32 +18,33 @@
  * 判据是 bigram Dice（和记忆那套 `similarityOf` 同源思路）：中文短句的
  * 字符二元组足够区分"改了个称呼"和"整句重发"，不需要分词。
  */
-
 /** 短于这个字数一律不判重：应答类短句重复是自然的 */
 export const DUP_MIN_LEN = 8;
 /** 默认时间窗：只跟十分钟内的上一条比 */
 export const DUP_WINDOW_MS = 10 * 60 * 1000;
 /** 默认阈值（0 = 关）。0.9 相当严：几乎要一字不差才算重复 */
 export const DUP_DEFAULT_SIMILARITY = 0.9;
-
 function bigrams(s) {
-  const t = String(s ?? '').replace(/\s+/g, '');
-  const out = new Set();
-  for (let i = 0; i < t.length - 1; i += 1) out.add(t.slice(i, i + 2));
-  if (!out.size && t) out.add(t);
-  return out;
+    const t = String(s ?? '').replace(/\s+/g, '');
+    const out = new Set();
+    for (let i = 0; i < t.length - 1; i += 1)
+        out.add(t.slice(i, i + 2));
+    if (!out.size && t)
+        out.add(t);
+    return out;
 }
-
 /** bigram Dice；和记忆侧 `similarityOf` 同口径，便于两边判据一致 */
 export function diceOf(a, b) {
-  const A = bigrams(a);
-  const B = bigrams(b);
-  if (!A.size || !B.size) return 0;
-  let hit = 0;
-  for (const g of A) if (B.has(g)) hit += 1;
-  return hit / (A.size + B.size - hit);
+    const A = bigrams(a);
+    const B = bigrams(b);
+    if (!A.size || !B.size)
+        return 0;
+    let hit = 0;
+    for (const g of A)
+        if (B.has(g))
+            hit += 1;
+    return hit / (A.size + B.size - hit);
 }
-
 /**
  * @param {object} o
  * @param {() => number} [o.similarityOf] 阈值（热读，0 = 关）
@@ -51,43 +52,37 @@ export function diceOf(a, b) {
  * @param {() => number} [o.now]
  * @param {number} [o.minLen]
  */
-export function createOutboundDedupe({
-  similarityOf = () => 0,
-  windowMs = DUP_WINDOW_MS,
-  now = () => Date.now(),
-  minLen = DUP_MIN_LEN,
-} = {}) {
-  /** target → { text, at }：只留每个目标的上一条，不做历史 */
-  const last = new Map();
-
-  /**
-   * 判这一条要不要发。
-   * 返回 `{ skip, score }`；不 skip 时**顺手把这条记成新的上一条**——
-   * 调用方只调这一个方法，不用记得再 note 一次（少一个漏调的机会）。
-   */
-  function check(target, text, { hasCard = false } = {}) {
-    const key = String(target || '');
-    const t = String(text ?? '').trim();
-    /** 卡片不参与：它自带标题/描述，正文常常是空的，判重没有意义 */
-    if (!key || !t || hasCard) return { skip: false, score: 0 };
-
-    const threshold = Number(similarityOf()) || 0;
-    const prev = last.get(key);
-    const at = now();
-    /** 先记上一条（无论拦不拦），这样"连发三遍"能一直拦住第二、三条 */
-    last.set(key, { text: t, at });
-
-    if (threshold <= 0) return { skip: false, score: 0 };
-    if (!prev || t.length < minLen || prev.text.length < minLen) return { skip: false, score: 0 };
-    if (at - prev.at > windowMs) return { skip: false, score: 0 };
-    const score = diceOf(prev.text, t);
-    return { skip: score >= threshold, score };
-  }
-
-  /** 换目标/换账号后清账，避免旧目标的上一条误伤新目标 */
-  function reset() {
-    last.clear();
-  }
-
-  return { check, reset, _size: () => last.size };
+export function createOutboundDedupe({ similarityOf = () => 0, windowMs = DUP_WINDOW_MS, now = () => Date.now(), minLen = DUP_MIN_LEN, } = {}) {
+    /** target → { text, at }：只留每个目标的上一条，不做历史 */
+    const last = new Map();
+    /**
+     * 判这一条要不要发。
+     * 返回 `{ skip, score }`；不 skip 时**顺手把这条记成新的上一条**——
+     * 调用方只调这一个方法，不用记得再 note 一次（少一个漏调的机会）。
+     */
+    function check(target, text, { hasCard = false } = {}) {
+        const key = String(target || '');
+        const t = String(text ?? '').trim();
+        /** 卡片不参与：它自带标题/描述，正文常常是空的，判重没有意义 */
+        if (!key || !t || hasCard)
+            return { skip: false, score: 0 };
+        const threshold = Number(similarityOf()) || 0;
+        const prev = last.get(key);
+        const at = now();
+        /** 先记上一条（无论拦不拦），这样"连发三遍"能一直拦住第二、三条 */
+        last.set(key, { text: t, at });
+        if (threshold <= 0)
+            return { skip: false, score: 0 };
+        if (!prev || t.length < minLen || prev.text.length < minLen)
+            return { skip: false, score: 0 };
+        if (at - prev.at > windowMs)
+            return { skip: false, score: 0 };
+        const score = diceOf(prev.text, t);
+        return { skip: score >= threshold, score };
+    }
+    /** 换目标/换账号后清账，避免旧目标的上一条误伤新目标 */
+    function reset() {
+        last.clear();
+    }
+    return { check, reset, _size: () => last.size };
 }

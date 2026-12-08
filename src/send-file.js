@@ -14,10 +14,8 @@
  * 而不是「能发哪种后缀」。按扩展名拦会把 `.csv`、`.zip`、无扩展名的文件
  * 全挡掉，那些恰恰是最常要发的。
  */
-
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
-
 /**
  * 发文件的硬上限。跟框架的 `MEDIA_HARD_LIMIT` 对齐（200MB）——
  * 那是官方绝对上限（`file_type=4` 的软限也是 200MB），超了连分片上传都救不了。
@@ -26,7 +24,6 @@ import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
  * 放过去的话，失败只会出现在 ai-chat 的日志里，而模型已经跟人说了「发你了」。
  */
 export const MAX_FILE_BYTES = 200 * 1024 * 1024;
-
 /**
  * 解析出「尽量真实」的路径。
  *
@@ -38,24 +35,25 @@ export const MAX_FILE_BYTES = 200 * 1024 * 1024;
  * C 盘根——前缀就整个错位了。所以这里用 `parse().root` 拿真正的根。
  */
 export function realishPath(p) {
-  const abs = resolve(p);
-  try {
-    return realpathSync(abs);
-  } catch {
-    /* 不存在就走下面的逐级回退 */
-  }
-  const { root } = parse(abs);
-  const segs = abs.slice(root.length).split(sep).filter(Boolean);
-  for (let i = segs.length; i > 0; i -= 1) {
+    const abs = resolve(p);
     try {
-      return join(realpathSync(join(root, ...segs.slice(0, i))), ...segs.slice(i));
-    } catch {
-      /* 再往上退一级 */
+        return realpathSync(abs);
     }
-  }
-  return abs;
+    catch {
+        /* 不存在就走下面的逐级回退 */
+    }
+    const { root } = parse(abs);
+    const segs = abs.slice(root.length).split(sep).filter(Boolean);
+    for (let i = segs.length; i > 0; i -= 1) {
+        try {
+            return join(realpathSync(join(root, ...segs.slice(0, i))), ...segs.slice(i));
+        }
+        catch {
+            /* 再往上退一级 */
+        }
+    }
+    return abs;
 }
-
 /**
  * filePath 是否位于 root 之内（含 root 本身）。
  *
@@ -64,24 +62,26 @@ export function realishPath(p) {
  * 否则「文件不存在」会被误报成「路径不允许」，排查时方向全错。
  */
 export function isWithinRoot(filePath, root) {
-  let realRoot;
-  try {
-    realRoot = realpathSync(root);
-  } catch {
-    return false;
-  }
-  const rel = relative(realRoot, realishPath(filePath));
-  if (rel === '') return true;
-  if (isAbsolute(rel)) return false;
-  /**
-   * 逃逸判断不能只写 `startsWith('..')`：`root/..资料/a.txt` 的 relative 是
-   * `..资料\a.txt`，那是 root **里面**一个以两个点开头的目录，不是越权。
-   * 按官方的 `startsWith('..')` 写会把它拒掉——文件名以点开头在 Windows 上
-   * 虽不常见，但 `..` 后面直接跟分隔符才是唯一的真逃逸形态。
-   */
-  return rel !== '..' && !rel.startsWith(`..${sep}`);
+    let realRoot;
+    try {
+        realRoot = realpathSync(root);
+    }
+    catch {
+        return false;
+    }
+    const rel = relative(realRoot, realishPath(filePath));
+    if (rel === '')
+        return true;
+    if (isAbsolute(rel))
+        return false;
+    /**
+     * 逃逸判断不能只写 `startsWith('..')`：`root/..资料/a.txt` 的 relative 是
+     * `..资料\a.txt`，那是 root **里面**一个以两个点开头的目录，不是越权。
+     * 按官方的 `startsWith('..')` 写会把它拒掉——文件名以点开头在 Windows 上
+     * 虽不常见，但 `..` 后面直接跟分隔符才是唯一的真逃逸形态。
+     */
+    return rel !== '..' && !rel.startsWith(`..${sep}`);
 }
-
 /**
  * 这个路径能不能发。
  *
@@ -93,16 +93,18 @@ export function isWithinRoot(filePath, root) {
  * @returns {{ok:true} | {ok:false, reason:'denied', message:string}}
  */
 export function pathAllowed(filePath, { restrictPaths = false, extraRoots = [], roots = [] } = {}) {
-  if (!restrictPaths) return { ok: true };
-  const all = [...(roots || []), ...(extraRoots || [])].map(String).filter(Boolean);
-  if (all.some((root) => isWithinRoot(filePath, root))) return { ok: true };
-  return {
-    ok: false,
-    reason: 'denied',
-    /**
-     * 报错只说「不在允许的目录内」，**不列具体白名单**——
-     * 这句话会进模型的工具结果，再被它复述到群里。
-     */
-    message: `这个路径不在允许发送的目录内：${filePath}`,
-  };
+    if (!restrictPaths)
+        return { ok: true };
+    const all = [...(roots || []), ...(extraRoots || [])].map(String).filter(Boolean);
+    if (all.some((root) => isWithinRoot(filePath, root)))
+        return { ok: true };
+    return {
+        ok: false,
+        reason: 'denied',
+        /**
+         * 报错只说「不在允许的目录内」，**不列具体白名单**——
+         * 这句话会进模型的工具结果，再被它复述到群里。
+         */
+        message: `这个路径不在允许发送的目录内：${filePath}`,
+    };
 }

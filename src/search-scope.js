@@ -13,32 +13,29 @@
  *
  * 抽成纯函数是为了单测：这类判断写错不会报错，只会**静默多给一点**。
  */
-
 /** 能看别人消息的档位。`owner` 是主人，`admin` 是管理员（群主/管理员或面板里指定） */
 export const SEARCH_PRIVILEGED = ['owner', 'admin'];
-
 /**
  * @param {{bucket?:string, senderId?:string, openid?:string, chatId?:string}} caller
  *        当前这一轮的调用方（`host.js` 的 `callerOf()`）
  * @returns {{privileged:boolean, selfOpenid:string, ignorePerson:boolean, canSeeOthers:boolean}}
  */
 export function searchScopeOf(caller = {}) {
-  const bucket = String(caller?.bucket || '');
-  const privileged = SEARCH_PRIVILEGED.includes(bucket);
-  const selfOpenid = String(caller?.senderId || caller?.openid || '');
-  return {
-    privileged,
-    /** 非特权档强制按这个 openid 过滤；空串表示「拿不到身份，应该直接拒」 */
-    selfOpenid: privileged ? '' : selfOpenid,
-    /** 非特权档一律忽略 `person` 参数（否则就是「按昵称搜别人」的后门） */
-    ignorePerson: !privileged,
-    /**
-     * 能不能看别人的消息。
-     *
-     * **不再锁会话**：跨会话本身不泄露「别人的话」，只泄露「这个群存在」——
-     * 而群名/群存在对群里的人本来就不是秘密。真正的边界是「谁的消息」。
-     */
-    canSeeOthers: privileged,
-  };
+    const bucket = String(caller?.bucket || '');
+    const privileged = SEARCH_PRIVILEGED.includes(bucket);
+    const selfOpenid = String(caller?.senderId || caller?.openid || '');
+    return {
+        privileged,
+        /** 非特权档强制按这个 openid 过滤；空串表示「拿不到身份，应该直接拒」 */
+        selfOpenid: privileged ? '' : selfOpenid,
+        /** 非特权档一律忽略 `person` 参数（否则就是「按昵称搜别人」的后门） */
+        ignorePerson: !privileged,
+        /**
+         * 能不能看别人的消息。
+         *
+         * **不再锁会话**：跨会话本身不泄露「别人的话」，只泄露「这个群存在」——
+         * 而群名/群存在对群里的人本来就不是秘密。真正的边界是「谁的消息」。
+         */
+        canSeeOthers: privileged,
+    };
 }
-

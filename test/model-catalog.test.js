@@ -182,7 +182,7 @@ test('测速：流里报错要抛出来，参数缺失 / 宿主没 stream 也不
 });
 
 test('接线：quick 有 model.list / model.ping，且按聊天改不会被当成改全部', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /case 'model\.list'/);
   assert.match(src, /case 'model\.ping'/);
   assert.match(src, /modelCatalog\.list\(\{ refresh/, '清单要支持 refresh');

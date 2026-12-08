@@ -9,7 +9,6 @@
  */
 export const GH_OWNER = 'roost-qq';
 export const GITEE_OWNER = 'tdcq9594';
-
 /**
  * 本仓（dsh-roost 自己）。
  *
@@ -19,17 +18,15 @@ export const GITEE_OWNER = 'tdcq9594';
  */
 export const SELF_REPO = `${GH_OWNER}/dsh-roost`;
 export const GITEE_SELF_REPO = `${GITEE_OWNER}/dsh-roost`;
-
 export const FW_REPO = `${GH_OWNER}/qq-bot-roost`;
 export const GITEE_FW_REPO = `${GITEE_OWNER}/qq-bot-roost`;
 export const EXT_REPO = `${GH_OWNER}/qq-bot-roost-plugins`;
 export const PERSONA_REPO = `${GH_OWNER}/dsh-roost-personas`;
 export const GITEE_PERSONA_REPO = `${GITEE_OWNER}/dsh-roost-personas`;
-
 /** GitHub slug（owner/name）→ Gitee 同名仓库的 slug */
 export function giteeRepoOf(repo) {
-  const slug = String(repo ?? '');
-  return slug.startsWith(`${GH_OWNER}/`)
-    ? `${GITEE_OWNER}/${slug.slice(GH_OWNER.length + 1)}`
-    : slug;
+    const slug = String(repo ?? '');
+    return slug.startsWith(`${GH_OWNER}/`)
+        ? `${GITEE_OWNER}/${slug.slice(GH_OWNER.length + 1)}`
+        : slug;
 }

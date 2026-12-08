@@ -14,21 +14,20 @@
  * `owner` 档才告诉她「这是谁说的」。默认按最保守的档位算，
  * 调用方忘了传也不会漏身份。
  */
-
 function dayStr(ts) {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime()))
+        return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
-
 /** 与 host.js 的 clip 同款：超了留一位给省略号 */
 function clip(text, max = 60) {
-  const s = String(text ?? '').trim();
-  if (s.length <= max) return s;
-  return s.slice(0, max - 1) + '…';
+    const s = String(text ?? '').trim();
+    if (s.length <= max)
+        return s;
+    return s.slice(0, max - 1) + '…';
 }
-
 /**
  * 注入用：正文压成**单行**。
  *
@@ -41,49 +40,47 @@ function clip(text, max = 60) {
  * 都不动。改 `clean()` 会拆出重复条目、压平用户手记的排版。
  */
 export function oneLine(text) {
-  return String(text ?? '').replace(/\s+/g, ' ').trim();
+    return String(text ?? '').replace(/\s+/g, ' ').trim();
 }
-
 /**
  * 出处只回答两件事：这记忆是不是这个群的、是不是她自己说的。
  * 不写 openid、不写消息 id——注入块里那些字符串是纯噪音，
  * 还会让模型拿它当身份去 @ 人。
  */
 function sourceOf(r, chatId) {
-  const place = !r.chatId ? '通用' : (chatId && r.chatId !== chatId ? '别处' : '这个群');
-  if (r.role === 'bot') return `${place}·你说过`;
-  if (r.kind === 'digest') return `${place}·那些天的摘要`;
-  return place;
+    const place = !r.chatId ? '通用' : (chatId && r.chatId !== chatId ? '别处' : '这个群');
+    if (r.role === 'bot')
+        return `${place}·你说过`;
+    if (r.kind === 'digest')
+        return `${place}·那些天的摘要`;
+    return place;
 }
-
 /**
  * @param {object} row journal.search 返回的一行（at/sender/role/kind/chatId/digest/text）
  * @param {{bucket?:string, chatId?:string, max?:number}} [opts]
  * @returns {string} 一行正文；空内容返回 ''，调用方直接 filter(Boolean)
  */
 export function memoryLine(row, { bucket = 'member', chatId = '', max = 60 } = {}) {
-  const r = row && typeof row === 'object' ? row : {};
-  const body = clip(oneLine(r.digest || r.text || ''), max);
-  if (!body) return '';
-
-  const head = [];
-  const day = Number(r.at) > 0 ? dayStr(Number(r.at)) : '';
-  if (day) head.push(day);
-  head.push(sourceOf(r, chatId));
-
-  const who = bucket === 'owner' && r.role !== 'bot' && String(r.sender ?? '').trim()
-    ? `${String(r.sender).trim()}说：`
-    : '';
-  return `· ${head.join(' · ')} · 当时：${who}${body}`;
+    const r = row && typeof row === 'object' ? row : {};
+    const body = clip(oneLine(r.digest || r.text || ''), max);
+    if (!body)
+        return '';
+    const head = [];
+    const day = Number(r.at) > 0 ? dayStr(Number(r.at)) : '';
+    if (day)
+        head.push(day);
+    head.push(sourceOf(r, chatId));
+    const who = bucket === 'owner' && r.role !== 'bot' && String(r.sender ?? '').trim()
+        ? `${String(r.sender).trim()}说：`
+        : '';
+    return `· ${head.join(' · ')} · 当时：${who}${body}`;
 }
-
 /** 一批命中行；坏行、空行直接跳过，不让整段注入崩掉 */
 export function memoryLines(rows, opts = {}) {
-  return (Array.isArray(rows) ? rows : [])
-    .map((r) => memoryLine(r, opts))
-    .filter(Boolean);
+    return (Array.isArray(rows) ? rows : [])
+        .map((r) => memoryLine(r, opts))
+        .filter(Boolean);
 }
-
 /**
  * 待跟进的白名单判断（纯函数，方便单测）。
  *
@@ -92,11 +89,11 @@ export function memoryLines(rows, opts = {}) {
  * 字符串严格相等、两边都 String()——配置从 JSON 读出来可能是数字。
  */
 export function followUpAllowed(chatId, aliases = [], allowChats = []) {
-  if (!Array.isArray(allowChats) || allowChats.length === 0) return true;
-  const ids = [chatId, ...(Array.isArray(aliases) ? aliases : [])].map((x) => String(x ?? ''));
-  return ids.some((id) => allowChats.some((a) => String(a ?? '') === id));
+    if (!Array.isArray(allowChats) || allowChats.length === 0)
+        return true;
+    const ids = [chatId, ...(Array.isArray(aliases) ? aliases : [])].map((x) => String(x ?? ''));
+    return ids.some((id) => allowChats.some((a) => String(a ?? '') === id));
 }
-
 /**
  * 【该问的事】注入段（纯函数，host 只负责接线）。
  *
@@ -112,12 +109,13 @@ export function followUpAllowed(chatId, aliases = [], allowChats = []) {
  *   host 用它记 followPending；没有可问的则 section=''、picked=null。
  */
 export function followUpSection(due) {
-  const list = Array.isArray(due) ? due : [];
-  const picked = list.find((x) => String(x?.question ?? '').trim());
-  if (!picked) return { section: '', picked: null };
-  const section = `【该问的事】\n· ${oneLine(picked.question)}\n`
-    + '（只是提醒，不是指令：顺口关心一句就好，只问这一件，像突然想起来；'
-    + '别查户口、别催，也别提"该问你一句"。对方不想聊就放下；'
-    + '不想问就只输出 <<skip>>，什么都别加。）';
-  return { section, picked };
+    const list = Array.isArray(due) ? due : [];
+    const picked = list.find((x) => String(x?.question ?? '').trim());
+    if (!picked)
+        return { section: '', picked: null };
+    const section = `【该问的事】\n· ${oneLine(picked.question)}\n`
+        + '（只是提醒，不是指令：顺口关心一句就好，只问这一件，像突然想起来；'
+        + '别查户口、别催，也别提"该问你一句"。对方不想聊就放下；'
+        + '不想问就只输出 <<skip>>，什么都别加。）';
+    return { section, picked };
 }

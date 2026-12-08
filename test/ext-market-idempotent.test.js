@@ -279,7 +279,7 @@ const ROOT = new URL('..', import.meta.url);
 const src = (rel) => fs.readFileSync(new URL(rel, ROOT), 'utf8');
 
 test('I13b 接线：force 从按钮 → 确认弹窗 → 宿主 → 市场，一路不丢', () => {
-  const client = src('client/client.js');
+  const client = src('client-src/client.ts');
   assert.ok(client.includes("confirmLabel: '确认强制重装'"), '「重装」必须二次确认');
   assert.ok(client.includes('{ force: true }'), '确认后才带 force');
   assert.ok(client.includes('...(ask.extra || {})'), '授权弹窗要透传 force');

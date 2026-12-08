@@ -14,12 +14,10 @@
  *
  * 本模块是纯函数：不读文件、不碰 store，输入什么返回什么，便于单测。
  */
-
 /** 单标签长度上限：超长标签基本是误粘贴，挡住免得悄悄撑大 memory.json */
 export const TAG_MAX_LEN = 40;
 /** 一条事实最多挂几个标签：与证据账本 EVIDENCE_MAX 同量级 */
 export const TAG_MAX_COUNT = 12;
-
 /**
  * 归一化标签数组：trim、限长、去空、按小写去重（保留首次出现的原样）。
  *
@@ -28,21 +26,24 @@ export const TAG_MAX_COUNT = 12;
  * 让直方图出现两行同一个标签。
  */
 export function normalizeTags(raw) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  const seen = new Set();
-  for (const v of raw) {
-    const t = String(v ?? '').trim().slice(0, TAG_MAX_LEN);
-    if (!t) continue;
-    const k = t.toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(t);
-    if (out.length >= TAG_MAX_COUNT) break;
-  }
-  return out;
+    if (!Array.isArray(raw))
+        return [];
+    const out = [];
+    const seen = new Set();
+    for (const v of raw) {
+        const t = String(v ?? '').trim().slice(0, TAG_MAX_LEN);
+        if (!t)
+            continue;
+        const k = t.toLowerCase();
+        if (seen.has(k))
+            continue;
+        seen.add(k);
+        out.push(t);
+        if (out.length >= TAG_MAX_COUNT)
+            break;
+    }
+    return out;
 }
-
 /**
  * 一条事实的标签是否命中查询条件。
  *
@@ -55,28 +56,29 @@ export function normalizeTags(raw) {
  * @param {'any'|'all'} [mode] any=命中其一（默认，同 Hindsight 的 tags_match='any'）；all=全部命中
  */
 export function matchTags(tags, wanted, mode = 'any') {
-  const w = normalizeTags(wanted);
-  if (!w.length) return true;
-  const have = new Set(normalizeTags(tags).map((t) => t.toLowerCase()));
-  const keys = w.map((t) => t.toLowerCase());
-  return mode === 'all'
-    ? keys.every((k) => have.has(k))
-    : keys.some((k) => have.has(k));
+    const w = normalizeTags(wanted);
+    if (!w.length)
+        return true;
+    const have = new Set(normalizeTags(tags).map((t) => t.toLowerCase()));
+    const keys = w.map((t) => t.toLowerCase());
+    return mode === 'all'
+        ? keys.every((k) => have.has(k))
+        : keys.some((k) => have.has(k));
 }
-
 /**
  * 通配符匹配：`*` 匹配任意字符（大小写不敏感），对标 Hindsight `/tags?q=user:*`。
  * 没有 `*` 时是大小写不敏感的包含匹配——比精确匹配好用，用户不必记全名。
  */
 export function tagPatternMatch(tag, pattern) {
-  const p = String(pattern ?? '').trim().toLowerCase();
-  if (!p) return true;
-  const text = String(tag ?? '').toLowerCase();
-  if (!p.includes('*')) return text.includes(p);
-  const re = new RegExp('^' + p.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
-  return re.test(text);
+    const p = String(pattern ?? '').trim().toLowerCase();
+    if (!p)
+        return true;
+    const text = String(tag ?? '').toLowerCase();
+    if (!p.includes('*'))
+        return text.includes(p);
+    const re = new RegExp('^' + p.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+    return re.test(text);
 }
-
 /**
  * 标签直方图：从一批带 tags 的对象里统计用量。
  *
@@ -88,28 +90,30 @@ export function tagPatternMatch(tag, pattern) {
  * @returns {{items:Array<{tag:string,count:number}>, total:number, limit:number, offset:number}}
  */
 export function tagHistogram(items, opts = {}) {
-  const counts = new Map();
-  for (const it of Array.isArray(items) ? items : []) {
-    for (const t of normalizeTags(it?.tags)) {
-      const k = t.toLowerCase();
-      const hit = counts.get(k);
-      if (hit) hit.count += 1;
-      else counts.set(k, { tag: t, count: 1 });
+    const counts = new Map();
+    for (const it of Array.isArray(items) ? items : []) {
+        for (const t of normalizeTags(it?.tags)) {
+            const k = t.toLowerCase();
+            const hit = counts.get(k);
+            if (hit)
+                hit.count += 1;
+            else
+                counts.set(k, { tag: t, count: 1 });
+        }
     }
-  }
-  const matched = [...counts.values()]
-    .filter((x) => tagPatternMatch(x.tag, opts?.pattern))
-    /** tag 升序也按小写比：大小写不敏感的标签，排序不该让大写全排前面 */
-    .sort((a, b) => b.count - a.count || (a.tag.toLowerCase() < b.tag.toLowerCase() ? -1
-      : a.tag.toLowerCase() > b.tag.toLowerCase() ? 1 : 0));
-  const rawLimit = Number(opts?.limit);
-  const rawOffset = Number(opts?.offset);
-  const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? Math.min(400, Math.floor(rawLimit)) : 100;
-  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
-  return {
-    items: matched.slice(offset, offset + limit),
-    total: matched.length,
-    limit,
-    offset,
-  };
+    const matched = [...counts.values()]
+        .filter((x) => tagPatternMatch(x.tag, opts?.pattern))
+        /** tag 升序也按小写比：大小写不敏感的标签，排序不该让大写全排前面 */
+        .sort((a, b) => b.count - a.count || (a.tag.toLowerCase() < b.tag.toLowerCase() ? -1
+        : a.tag.toLowerCase() > b.tag.toLowerCase() ? 1 : 0));
+    const rawLimit = Number(opts?.limit);
+    const rawOffset = Number(opts?.offset);
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? Math.min(400, Math.floor(rawLimit)) : 100;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+    return {
+        items: matched.slice(offset, offset + limit),
+        total: matched.length,
+        limit,
+        offset,
+    };
 }

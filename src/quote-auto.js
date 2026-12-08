@@ -8,12 +8,9 @@
  * 只管「要不要、引用谁」，不碰发送——挂到哪个字段是 `outbound-actions.js`
  * 的事，取哪个索引是调用方的事。
  */
-
 import { isOff } from './features.js';
-
 /** 概率缺省值。改这里要同步 `config.js` 的 `qqTools.quote.percent` */
 export const DEFAULT_QUOTE_PERCENT = 40;
-
 /**
  * 引用索引（`REFIDX_…`）的最大长度。**别改回 128。**
  *
@@ -26,7 +23,6 @@ export const DEFAULT_QUOTE_PERCENT = 40;
  * 128 位」去卡，就会把合法索引切坏。
  */
 export const MAX_REF_IDX = 512;
-
 /**
  * @param {object} o
  * @param {boolean|string} [o.enabled] 开关；`false` / `"false"` 都算关
@@ -36,24 +32,27 @@ export const MAX_REF_IDX = 512;
  * @returns {string} 要挂的 `REFIDX`；空串 = 这一轮不引用
  */
 export function pickQuoteRef({ enabled, percent, refIdx, rand = Math.random } = {}) {
-  /**
-   * 判据走 `isOff` 而不是 `!== false`：手改 `config.json` 写成字符串
-   * `"false"` 也要能关掉（同 `host.js` 的 `masterOff` 那条口径）。
-   */
-  if (isOff(enabled)) return '';
-  /**
-   * 非数字（手改 `config.json` 写成 `"abc"`）退回缺省值，而不是「静默关掉」。
-   * 静默关掉的表现是「明明开着却从不引用」，比一个明显不对的值更难查。
-   */
-  const raw = Number(percent ?? DEFAULT_QUOTE_PERCENT);
-  const pct = Math.min(100, Math.max(0, Number.isFinite(raw) ? raw : DEFAULT_QUOTE_PERCENT));
-  /** `0` = 永不引用 */
-  if (!pct) return '';
-  const ref = String(refIdx ?? '').trim().slice(0, MAX_REF_IDX);
-  /**
-   * 没有索引就不挂。频道消息、主动搭话轮、以及部分事件都没有 `msgIdx`——
-   * 这时候**不猜、不拿别的 id 凑**：引用错了比不引用糟得多。
-   */
-  if (!ref) return '';
-  return rand() * 100 < pct ? ref : '';
+    /**
+     * 判据走 `isOff` 而不是 `!== false`：手改 `config.json` 写成字符串
+     * `"false"` 也要能关掉（同 `host.js` 的 `masterOff` 那条口径）。
+     */
+    if (isOff(enabled))
+        return '';
+    /**
+     * 非数字（手改 `config.json` 写成 `"abc"`）退回缺省值，而不是「静默关掉」。
+     * 静默关掉的表现是「明明开着却从不引用」，比一个明显不对的值更难查。
+     */
+    const raw = Number(percent ?? DEFAULT_QUOTE_PERCENT);
+    const pct = Math.min(100, Math.max(0, Number.isFinite(raw) ? raw : DEFAULT_QUOTE_PERCENT));
+    /** `0` = 永不引用 */
+    if (!pct)
+        return '';
+    const ref = String(refIdx ?? '').trim().slice(0, MAX_REF_IDX);
+    /**
+     * 没有索引就不挂。频道消息、主动搭话轮、以及部分事件都没有 `msgIdx`——
+     * 这时候**不猜、不拿别的 id 凑**：引用错了比不引用糟得多。
+     */
+    if (!ref)
+        return '';
+    return rand() * 100 < pct ? ref : '';
 }

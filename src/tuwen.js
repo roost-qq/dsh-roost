@@ -13,7 +13,6 @@
  *
  * 所以把**纯函数**单独放这里：不 import 任何东西，两边都能直接引。
  */
-
 /**
  * 卡片参数是否合格。
  *
@@ -28,24 +27,31 @@
  * @returns {string} 空串 = 没问题
  */
 export function tuwenProblem(card) {
-  const t = String(card?.title ?? '').trim();
-  const d = String(card?.description ?? '').trim();
-  const u = String(card?.url ?? '').trim();
-  /** `picUrl` 是扩展写的，`pic_url` 是官方字段名，两个都认 */
-  const p = String(card?.picUrl ?? card?.pic_url ?? '').trim();
-  if (!t) return '缺 title';
-  if (!d) return '缺 description';
-  if (!u) return '缺 url';
-  if (!p) return '缺 picUrl';
-  if ([...t].length > 50) return `title 最多 50 字（现在 ${[...t].length} 字）`;
-  if ([...d].length > 200) return `description 最多 200 字（现在 ${[...d].length} 字）`;
-  for (const [name, v] of [['url', u], ['picUrl', p]]) {
-    if (!/^https:\/\//i.test(v)) return `${name} 必须是 https 地址`;
-    if (v.length > 1024) return `${name} 最多 1024 字符`;
-  }
-  return '';
+    const t = String(card?.title ?? '').trim();
+    const d = String(card?.description ?? '').trim();
+    const u = String(card?.url ?? '').trim();
+    /** `picUrl` 是扩展写的，`pic_url` 是官方字段名，两个都认 */
+    const p = String(card?.picUrl ?? card?.pic_url ?? '').trim();
+    if (!t)
+        return '缺 title';
+    if (!d)
+        return '缺 description';
+    if (!u)
+        return '缺 url';
+    if (!p)
+        return '缺 picUrl';
+    if ([...t].length > 50)
+        return `title 最多 50 字（现在 ${[...t].length} 字）`;
+    if ([...d].length > 200)
+        return `description 最多 200 字（现在 ${[...d].length} 字）`;
+    for (const [name, v] of [['url', u], ['picUrl', p]]) {
+        if (!/^https:\/\//i.test(v))
+            return `${name} 必须是 https 地址`;
+        if (v.length > 1024)
+            return `${name} 最多 1024 字符`;
+    }
+    return '';
 }
-
 /**
  * `<<card: 标题|描述|https://链接|https://图片>>` → `{title, description, url, picUrl}`。
  *
@@ -62,12 +68,13 @@ export function tuwenProblem(card) {
  * @returns {{title:string, description:string, url:string, picUrl:string}|null}
  */
 export function parseCardValue(value) {
-  const parts = String(value ?? '').trim().split(/\s*[|｜]\s*/).map((s) => s.trim());
-  if (parts.length < 4) return null;
-  return {
-    title: parts[0],
-    description: parts.slice(1, -2).join(' | ').trim(),
-    url: parts[parts.length - 2],
-    picUrl: parts[parts.length - 1],
-  };
+    const parts = String(value ?? '').trim().split(/\s*[|｜]\s*/).map((s) => s.trim());
+    if (parts.length < 4)
+        return null;
+    return {
+        title: parts[0],
+        description: parts.slice(1, -2).join(' | ').trim(),
+        url: parts[parts.length - 2],
+        picUrl: parts[parts.length - 1],
+    };
 }

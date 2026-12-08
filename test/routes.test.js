@@ -656,7 +656,7 @@ test('复习：memory.reviewMany 批量只落一次盘，回一条样例', async
  * 变异后照样绿，所以这里只钉「调用方确实把旧键补进去了」这件事。
  */
 test('接线：逐条事实写入点都带人格旧键，不是只修读路径', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('const factAliasesOf = (chatId) =>'), '缺统一入口');
   assert.ok(host.includes('personaScope.legacyKeys(chatId)'), '没把归属允许的旧键并进来');
   const uses = (host.match(/factAliasesOf\(chatId\)/g) || []).length;
@@ -1202,8 +1202,8 @@ test('账号迁移：/account/attach 走的是同一个绑定实现（语义是�
  */
 test('对齐：后端每条路由在前端都有入口', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   /**
    * 面板上**故意没有入口**的路由。
@@ -1243,8 +1243,8 @@ test('对齐：后端每条路由在前端都有入口', async () => {
 
 test('对齐：前端调用的每个路径后端都存在', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   /**
    * `regAuthor` / `regSupport` 都是 `route` 的包装（注册 + 收进各自的注销数组）。
@@ -1263,7 +1263,7 @@ test('对齐：前端调用的每个路径后端都存在', async () => {
 test('对齐：设置页列出的配置段后端都有', async () => {
   const { readFileSync } = await import('node:fs');
   const { DEFAULTS } = await import('../src/config.js');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   const block = client.slice(client.indexOf('const JSON_SECTIONS'), client.indexOf('function ConfigTab'));
   const keys = [...block.matchAll(/\['([a-zA-Z]+)',/g)].map((m) => m[1]);
@@ -1282,7 +1282,7 @@ test('对齐：设置页列出的配置段后端都有', async () => {
 test('对齐：后端有的配置段，设置页也要列出来', async () => {
   const { readFileSync } = await import('node:fs');
   const { DEFAULTS } = await import('../src/config.js');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   const block = client.slice(client.indexOf('const JSON_SECTIONS'), client.indexOf('function ConfigTab'));
   const keys = [...block.matchAll(/\['([a-zA-Z]+)',/g)].map((m) => m[1]);
@@ -1442,7 +1442,7 @@ test('字段：/logs 返回 entries，前端读的也是 entries', async () => {
   assert.ok(Array.isArray(r.json.entries), '后端必须返回 entries');
 
   const { readFileSync } = await import('node:fs');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   assert.ok(client.includes('r.entries'), '前端必须读 entries');
   assert.ok(!/r\.logs\s*\|\|/.test(client), '前端不能读不存在的 r.logs');
   off?.();
@@ -1464,7 +1464,7 @@ test('字段：/setup 的判据都在且是布尔，且不再探测 ai-chat', as
   }
 
   const { readFileSync } = await import('node:fs');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   for (const k of ['installed', 'hasBot', 'hasCreds', 'dirHow']) {
     assert.ok(client.includes(k), `前端应该用到 ${k}`);
   }
@@ -2897,7 +2897,7 @@ test('features.patch：没有这个开关就 400，不许静默通过', async ()
  */
 test('全停：八个长期定时器 + 自驱心跳 + 投递回查都挂了 paused() 判据', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const lines = host.split('\n');
   /**
    * 每个 key 的判据可能隔几行（有的中间夹着注释），窗口按 key 给，
@@ -2982,7 +2982,7 @@ test('全停：八个长期定时器 + 自驱心跳 + 投递回查都挂了 paus
  */
 test('试运行：不扣发送类额度、不占用官方召回窗口（源码级接线）', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
 
   /** quota 必须被包一层，把 `shouldCharge` 接上 */
   assert.match(
@@ -3014,7 +3014,7 @@ test('试运行：不扣发送类额度、不占用官方召回窗口（源码�
  */
 test('试运行：sendOut 的事件统计与「等他回」让开，日记照写', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const lines = host.split('\n');
 
   const defIdx = lines.findIndex((l) => l.includes('const delivered = Boolean(r?.ok)'));
@@ -3046,7 +3046,7 @@ test('试运行：sendOut 的事件统计与「等他回」让开，日记照写
  */
 test('总开关：确认按钮在 handleInteraction 之前让开（否则关着也改资料）', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const lines = host.split('\n');
 
   const regIdx = lines.findIndex((l) => l.includes('interactionRouter.register('));
@@ -3072,7 +3072,7 @@ test('总开关：确认按钮在 handleInteraction 之前让开（否则关着�
  */
 test('总开关：扩展 /v1/agent.prompt 也拒绝，agent.list 不受影响', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
 
   assert.match(
     host,
@@ -3555,8 +3555,8 @@ test('路由：/gallery/organize 的 seqs 全是垃圾时明确说「都不能�
 
 test('路由：/faces 已下线（不再发小黄脸，面板也没有入口）', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   /** 留着这张表只会让用户以为「有 108 个可选」，实际一个也发不出去 */
   assert.doesNotMatch(host, /route\('\/faces'/, '码表路由该删干净');
   assert.doesNotMatch(client, /get\('\/faces'/, '面板不该再去要码表');
@@ -3727,7 +3727,7 @@ test('路由：/setup/owner/bind 在框架没起/不支持时回 426，不写 ds
 });
 
 test('路由：/setup/owner/bind 保留「最后一人不能解绑」与 404 降级守卫', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /LAST_OWNER/, '要有最后一人保护的错误码');
   assert.match(host, /current\.length === 1/, '只留一个主人时拒绝解绑');
   assert.match(host, /OWNERS_API_UNSUPPORTED/, '旧框架要有明确降级码');

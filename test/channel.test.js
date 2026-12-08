@@ -53,7 +53,7 @@ test('能力表：不存在的名字判 false，不抛错', () => {
  *   2. 老配置残留 `qq` 时，注册表仍能拿到唯一实现——升级不会变哑巴。
  */
 test('移除 ai-chat：通道源码里不再有中间层的 /r/* 路由', () => {
-  const src = readFileSync(new URL('../src/channel.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/channel.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /api\/plugins\/ai-chat/);
   assert.doesNotMatch(src, /createQqChannel/);
   assert.doesNotMatch(src, /\/r\/(send|delivery|status|reply)/);

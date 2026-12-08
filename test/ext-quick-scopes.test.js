@@ -18,7 +18,7 @@ import {
 } from '../src/ext-quick-scopes.js';
 import { EXT_ALLOWED_SCOPES, EXT_SENSITIVE_SCOPES } from '../src/ext-registry.js';
 
-const HOST = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+const HOST = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
 
 /** 从 host.js 里抠出 `/quick` 的所有 `case 'xxx':` */
 function quickOps() {

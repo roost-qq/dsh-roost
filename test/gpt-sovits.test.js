@@ -392,7 +392,7 @@ test('自启动参数从配置取，和一键启动同一套；body 可覆盖且
 });
 
 test('host 接线：自启动走同一套参数，且只走 gptLauncher 一个入口', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('shouldAutoStartGpt, startOptsFromConfig'), 'host 要导入自启动判定与参数函数');
   assert.ok(host.includes('if (shouldAutoStartGpt(cfg))'), '启动时要判定自启动开关');
   assert.ok(host.includes('gptLauncher.start(dir, opts)'), '自启动必须走同一个启动器');

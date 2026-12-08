@@ -16,34 +16,35 @@
  * @returns {{chatId: string, name: string, source: 'awake'|'seen', lastSeenAt: number}[]}
  */
 export function mergeGroupCandidates(configured, seen) {
-  const out = [];
-  const norm = (v) => String(v ?? '').trim();
-  const at = (v) => Math.max(0, Number(v) || 0);
-
-  for (const g of Array.isArray(configured) ? configured : []) {
-    const chatId = norm(g?.chatId);
-    if (!chatId) continue;
-    /** 同一个群配了两遍只留第一条 */
-    if (out.some((x) => x.chatId === chatId)) continue;
-    out.push({ chatId, name: norm(g?.name), source: 'awake', lastSeenAt: at(g?.lastSeenAt) });
-  }
-
-  for (const g of Array.isArray(seen) ? seen : []) {
-    const chatId = norm(g?.openid);
-    if (!chatId) continue;
-    const hit = out.find((x) => x.chatId === chatId);
-    if (hit) {
-      if (!hit.name) hit.name = norm(g?.name);
-      /** 已配置的群本来没有活跃时间，从「见过消息」那边补上 */
-      if (!hit.lastSeenAt) hit.lastSeenAt = at(g?.lastSeenAt);
-      continue;
+    const out = [];
+    const norm = (v) => String(v ?? '').trim();
+    const at = (v) => Math.max(0, Number(v) || 0);
+    for (const g of Array.isArray(configured) ? configured : []) {
+        const chatId = norm(g?.chatId);
+        if (!chatId)
+            continue;
+        /** 同一个群配了两遍只留第一条 */
+        if (out.some((x) => x.chatId === chatId))
+            continue;
+        out.push({ chatId, name: norm(g?.name), source: 'awake', lastSeenAt: at(g?.lastSeenAt) });
     }
-    out.push({ chatId, name: norm(g?.name), source: 'seen', lastSeenAt: at(g?.lastSeenAt) });
-  }
-
-  return out;
+    for (const g of Array.isArray(seen) ? seen : []) {
+        const chatId = norm(g?.openid);
+        if (!chatId)
+            continue;
+        const hit = out.find((x) => x.chatId === chatId);
+        if (hit) {
+            if (!hit.name)
+                hit.name = norm(g?.name);
+            /** 已配置的群本来没有活跃时间，从「见过消息」那边补上 */
+            if (!hit.lastSeenAt)
+                hit.lastSeenAt = at(g?.lastSeenAt);
+            continue;
+        }
+        out.push({ chatId, name: norm(g?.name), source: 'seen', lastSeenAt: at(g?.lastSeenAt) });
+    }
+    return out;
 }
-
 /**
  * 从**宿主自己**的会话表里列「收到过消息的群」。
  *
@@ -63,30 +64,30 @@ export function mergeGroupCandidates(configured, seen) {
  * @returns {{openid: string, name: string, lastSeenAt: number}[]} 与框架 people.groups 同形态
  */
 export function localGroupCandidates(list, groupStateOf = () => ({})) {
-  const out = [];
-  const at = (v) => Math.max(0, Number(v) || 0);
-
-  for (const e of Array.isArray(list) ? list : []) {
-    /** 私聊、以及早期没写 kind 的记录，一律不当群推 */
-    if (String(e?.kind || '') !== 'group') continue;
-    const openid = String(e?.chatId || '').trim();
-    if (!openid) continue;
-    /** title 是宿主加的 `QQ · xxx`，剥掉前缀更好认 */
-    const name = String(e?.title || '').replace(/^QQ\s*[·:：-]\s*/i, '').trim();
-
-    let lastUserAt = 0;
-    try {
-      lastUserAt = at(groupStateOf(openid)?.lastUserAt);
-    } catch { /* 单个群查不到不影响别的 */ }
-    /**
-     * 没有觉醒记录（比如那个群从来没人发过言、只有系统消息）就退回会话
-     * 建立时间：总比 0 强，至少能排在「完全没时间」的前面。
-     */
-    out.push({ openid, name, lastSeenAt: lastUserAt || at(e?.at) });
-  }
-  return out;
+    const out = [];
+    const at = (v) => Math.max(0, Number(v) || 0);
+    for (const e of Array.isArray(list) ? list : []) {
+        /** 私聊、以及早期没写 kind 的记录，一律不当群推 */
+        if (String(e?.kind || '') !== 'group')
+            continue;
+        const openid = String(e?.chatId || '').trim();
+        if (!openid)
+            continue;
+        /** title 是宿主加的 `QQ · xxx`，剥掉前缀更好认 */
+        const name = String(e?.title || '').replace(/^QQ\s*[·:：-]\s*/i, '').trim();
+        let lastUserAt = 0;
+        try {
+            lastUserAt = at(groupStateOf(openid)?.lastUserAt);
+        }
+        catch { /* 单个群查不到不影响别的 */ }
+        /**
+         * 没有觉醒记录（比如那个群从来没人发过言、只有系统消息）就退回会话
+         * 建立时间：总比 0 强，至少能排在「完全没时间」的前面。
+         */
+        out.push({ openid, name, lastSeenAt: lastUserAt || at(e?.at) });
+    }
+    return out;
 }
-
 /**
  * 合并两路「见过消息的群」：本地会话表为主，框架 identity 补名字/时间。
  *
@@ -95,22 +96,24 @@ export function localGroupCandidates(list, groupStateOf = () => ({})) {
  * `people().groups` 一致（`openid`），可以直接喂给 `mergeGroupCandidates`。
  */
 export function mergeSeenGroups(local, remote) {
-  const out = [];
-  const at = (v) => Math.max(0, Number(v) || 0);
-
-  for (const g of [
-    ...(Array.isArray(local) ? local : []),
-    ...(Array.isArray(remote) ? remote : []),
-  ]) {
-    const openid = String(g?.openid || '').trim();
-    if (!openid) continue;
-    const hit = out.find((x) => x.openid === openid);
-    if (hit) {
-      if (!hit.name) hit.name = String(g?.name || '').trim();
-      if (!hit.lastSeenAt) hit.lastSeenAt = at(g?.lastSeenAt);
-      continue;
+    const out = [];
+    const at = (v) => Math.max(0, Number(v) || 0);
+    for (const g of [
+        ...(Array.isArray(local) ? local : []),
+        ...(Array.isArray(remote) ? remote : []),
+    ]) {
+        const openid = String(g?.openid || '').trim();
+        if (!openid)
+            continue;
+        const hit = out.find((x) => x.openid === openid);
+        if (hit) {
+            if (!hit.name)
+                hit.name = String(g?.name || '').trim();
+            if (!hit.lastSeenAt)
+                hit.lastSeenAt = at(g?.lastSeenAt);
+            continue;
+        }
+        out.push({ openid, name: String(g?.name || '').trim(), lastSeenAt: at(g?.lastSeenAt) });
     }
-    out.push({ openid, name: String(g?.name || '').trim(), lastSeenAt: at(g?.lastSeenAt) });
-  }
-  return out;
+    return out;
 }

@@ -13,7 +13,6 @@
  * 这段脚本由宿主**注入到页面最前面**（`/ext-pages` 发 HTML 时拼进去），
  * 所以它一定先于页面自己的脚本执行。
  */
-
 export const PAGE_SHIM = `<script>(function(){
 "use strict";
 if (window.__roostBridge) return;
@@ -138,11 +137,12 @@ if (typeof XMLHttpRequest === "function" && XMLHttpRequest.prototype && XMLHttpR
   };
 }
 })();</script>`;
-
 /** 把垫片插到页面最前面：有 `<head>` 就紧跟其后，没有就直接拼在最前。 */
 export function injectShim(html) {
-  const s = String(html ?? '');
-  if (!s) return s;
-  if (/<head[^>]*>/i.test(s)) return s.replace(/<head[^>]*>/i, (m) => m + PAGE_SHIM);
-  return PAGE_SHIM + s;
+    const s = String(html ?? '');
+    if (!s)
+        return s;
+    if (/<head[^>]*>/i.test(s))
+        return s.replace(/<head[^>]*>/i, (m) => m + PAGE_SHIM);
+    return PAGE_SHIM + s;
 }

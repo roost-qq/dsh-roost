@@ -145,7 +145,7 @@ test('C2：面板把「库存 / 平时可见」摊开，/memory 也在后端给�
   assert.match(host, /const INJECT_FACTS_GLOBAL = 6;/);
   assert.match(host, /const INJECT_FACTS_CHAT = 3;/);
   assert.match(host, /inject: \{\s*\n\s*global: INJECT_FACTS_GLOBAL,/, '/memory 要回同一组数');
-  const cli = readFileSync(new URL('client/client.js', root), 'utf8');
+  const cli = readFileSync(new URL('client-src/client.ts', root), 'utf8');
   assert.match(cli, /平时注 \$\{mem\.inject\.global\} \+ \$\{mem\.inject\.chat\} 条/, '面板要说清平时只注几条');
 });
 

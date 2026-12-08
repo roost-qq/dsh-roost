@@ -15,17 +15,12 @@
  *      当成市场资产，更新时拒绝覆盖。
  */
 import { basename, join } from 'node:path';
-import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, readdirSync, statSync,
-} from 'node:fs';
-
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, readdirSync, statSync, } from 'node:fs';
 import { MANIFEST_FILE, SOURCE_FILE } from './ext-registry.js';
 import { SELF_REPO, GITEE_SELF_REPO } from './repo.js';
-
 /** 随包投放的接口文档。`API.md` 由 `scripts/build-ext-docs.mjs` 从源码生成。 */
 export const AUTHOR_DOCS = ['API.md', 'extension.d.ts'];
 export const AUTHOR_GUIDE = '写一个扩展.md';
-
 /**
  * 教程在线地址。**本仓是 dsh-roost，不是框架 qq-bot-roost。**
  *
@@ -39,7 +34,6 @@ const GUIDE_BRANCH = 'main';
 const GUIDE_PATH = `docs/${encodeURIComponent(AUTHOR_GUIDE)}`;
 export const GUIDE_URL = `https://github.com/${SELF_REPO}/blob/${GUIDE_BRANCH}/${GUIDE_PATH}`;
 export const GUIDE_URL_GITEE = `https://gitee.com/${GITEE_SELF_REPO}/blob/${GUIDE_BRANCH}/${GUIDE_PATH}`;
-
 /**
  * 复制目录时跳过的名字。
  *
@@ -49,35 +43,35 @@ export const GUIDE_URL_GITEE = `https://gitee.com/${GITEE_SELF_REPO}/blob/${GUID
  * - `docs`：旧版本残留的文档，新目录由 `plantAuthorDocs` 重新放一份。
  */
 export const FORK_SKIP = new Set(['node_modules', '.git', 'deps', 'docs']);
-
 /**
  * 把接口文档放到扩展根目录。内容没变就不写（每次点按钮都动盘没有必要，
  * 也会把用户的文件时间戳刷成「刚改过」）。
  *
  * @returns {string[]} 实际写出（或已是最新）的文件名
  */
-export function plantAuthorDocs({
-  extRoot, docsSrc, files = AUTHOR_DOCS, log = () => {},
-} = {}) {
-  const done = [];
-  if (!extRoot || !docsSrc) return done;
-  try {
-    mkdirSync(extRoot, { recursive: true });
-    for (const name of files) {
-      const from = join(docsSrc, name);
-      if (!existsSync(from)) continue;
-      const to = join(extRoot, name);
-      const body = readFileSync(from, 'utf8');
-      if (!existsSync(to) || readFileSync(to, 'utf8') !== body) writeFileSync(to, body, 'utf8');
-      done.push(name);
+export function plantAuthorDocs({ extRoot, docsSrc, files = AUTHOR_DOCS, log = () => { }, } = {}) {
+    const done = [];
+    if (!extRoot || !docsSrc)
+        return done;
+    try {
+        mkdirSync(extRoot, { recursive: true });
+        for (const name of files) {
+            const from = join(docsSrc, name);
+            if (!existsSync(from))
+                continue;
+            const to = join(extRoot, name);
+            const body = readFileSync(from, 'utf8');
+            if (!existsSync(to) || readFileSync(to, 'utf8') !== body)
+                writeFileSync(to, body, 'utf8');
+            done.push(name);
+        }
     }
-  } catch (e) {
-    /** 投放失败不该挡「复制话术」：文档读不到，DSH 还能去仓库里找 */
-    log.warn?.(`扩展文档投放失败：${e?.message ?? e}`);
-  }
-  return done;
+    catch (e) {
+        /** 投放失败不该挡「复制话术」：文档读不到，DSH 还能去仓库里找 */
+        log.warn?.(`扩展文档投放失败：${e?.message ?? e}`);
+    }
+    return done;
 }
-
 /**
  * 给 DSH 的一段话。
  *
@@ -86,14 +80,13 @@ export function plantAuthorDocs({
  * 会被覆盖，用户也找不到原因。
  */
 export function authorPrompt({ dir, doc } = {}) {
-  return `帮我写 / 改一个 dsh-roost 扩展：${dir ?? ''}\n`
-    + `先完整读一遍 ${doc ?? ''}（清单字段、scope、端点、错误码都在里面），再按我的要求改：\n`
-    + '【这里写你想让它多会什么、改成什么样】\n'
-    + '只改这个目录里的文件，不要动 dsh-roost 宿主的代码；'
-    + '改完告诉我怎么让它生效（改代码要重启 DSH 或重连 MCP，改设置的保存后等宿主重连），'
-    + '再告诉我怎么试。';
+    return `帮我写 / 改一个 dsh-roost 扩展：${dir ?? ''}\n`
+        + `先完整读一遍 ${doc ?? ''}（清单字段、scope、端点、错误码都在里面），再按我的要求改：\n`
+        + '【这里写你想让它多会什么、改成什么样】\n'
+        + '只改这个目录里的文件，不要动 dsh-roost 宿主的代码；'
+        + '改完告诉我怎么让它生效（改代码要重启 DSH 或重连 MCP，改设置的保存后等宿主重连），'
+        + '再告诉我怎么试。';
 }
-
 /**
  * 整目录复制成一个新 id。
  *
@@ -104,44 +97,50 @@ export function authorPrompt({ dir, doc } = {}) {
  * @returns {{ files: number, manifest: object }}
  */
 export function forkExtension({ from, to, newId, name, skip = FORK_SKIP } = {}) {
-  if (!from || !to) throw new Error('fork 需要源目录与目标目录');
-  cpSync(from, to, {
-    recursive: true,
-    filter: (p) => !skip.has(basename(p)),
-  });
-  try {
-    const mf = join(to, MANIFEST_FILE);
-    const m = JSON.parse(readFileSync(mf, 'utf8'));
-    m.id = newId;
-    /** serverName 必须等于 id，否则 DSH 那边的工具前缀会对不上 */
-    m.serverName = newId;
-    if (name) m.name = String(name).trim().slice(0, 64) || newId;
-    /** 校验和盖的是旧内容，复制后必然不对；不清掉会永远显示「校验和无效」 */
-    delete m.sha256;
-    delete m.locallyModified;
-    delete m.modifiedAt;
-    writeFileSync(mf, `${JSON.stringify(m, null, 2)}\n`, 'utf8');
-    /** 市场来源标记必须删：留着新目录会被当成市场资产，更新时拒绝覆盖用户改动 */
-    rmSync(join(to, SOURCE_FILE), { force: true });
-    return { files: countFiles(to), manifest: m };
-  } catch (e) {
+    if (!from || !to)
+        throw new Error('fork 需要源目录与目标目录');
+    cpSync(from, to, {
+        recursive: true,
+        filter: (p) => !skip.has(basename(p)),
+    });
     try {
-      rmSync(to, { recursive: true, force: true });
-    } catch { /* 清不掉就留着，错误信息里带路径 */ }
-    throw e;
-  }
+        const mf = join(to, MANIFEST_FILE);
+        const m = JSON.parse(readFileSync(mf, 'utf8'));
+        m.id = newId;
+        /** serverName 必须等于 id，否则 DSH 那边的工具前缀会对不上 */
+        m.serverName = newId;
+        if (name)
+            m.name = String(name).trim().slice(0, 64) || newId;
+        /** 校验和盖的是旧内容，复制后必然不对；不清掉会永远显示「校验和无效」 */
+        delete m.sha256;
+        delete m.locallyModified;
+        delete m.modifiedAt;
+        writeFileSync(mf, `${JSON.stringify(m, null, 2)}\n`, 'utf8');
+        /** 市场来源标记必须删：留着新目录会被当成市场资产，更新时拒绝覆盖用户改动 */
+        rmSync(join(to, SOURCE_FILE), { force: true });
+        return { files: countFiles(to), manifest: m };
+    }
+    catch (e) {
+        try {
+            rmSync(to, { recursive: true, force: true });
+        }
+        catch { /* 清不掉就留着，错误信息里带路径 */ }
+        throw e;
+    }
 }
-
 /** 目录里有多少个文件（给面板显示「复制了几个文件」，不递归进 node_modules） */
 export function countFiles(dir) {
-  try {
-    if (!statSync(dir).isDirectory()) return 0;
-    let n = 0;
-    for (const ent of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-      if (ent.isFile()) n += 1;
+    try {
+        if (!statSync(dir).isDirectory())
+            return 0;
+        let n = 0;
+        for (const ent of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+            if (ent.isFile())
+                n += 1;
+        }
+        return n;
     }
-    return n;
-  } catch {
-    return 0;
-  }
+    catch {
+        return 0;
+    }
 }

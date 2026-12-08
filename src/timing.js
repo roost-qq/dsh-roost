@@ -19,7 +19,6 @@
  * 2. **时钟回拨**：`recv`/`start` 来自另一台机器的进程（插件和宿主可能不同机），
  *    系统时间不同步时差值可能是负的。负值一律夹到 0，不输出「-3ms」。
  */
-
 /**
  * @param {object} payload 入站载荷（可能带 `t: { recv, start }`）
  * @param {number} started 宿主开始处理这一轮的时间
@@ -27,18 +26,18 @@
  * @returns {{queue:number|null, prep:number|null, gen:number}}
  */
 export function segmentsOf(payload, started, now = Date.now()) {
-  const t = payload?.t || {};
-  /**
-   * 只认**正数**。`Number(-1) || 0` 会得到 -1（truthy），于是两个负数相减
-   * 得到 0，输出「0ms」——又是一个把「没有」显示成「0」的坑。
-   */
-  const num = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
-  const recv = num(t.recv);
-  const prep = num(t.start);
-  return {
-    // 两个时间点都有才敢算：只拿一个，差值就是「从 1970 年到现在」
-    queue: recv && prep ? Math.max(0, prep - recv) : null,
-    prep: prep ? Math.max(0, started - prep) : null,
-    gen: Math.max(0, now - started),
-  };
+    const t = payload?.t || {};
+    /**
+     * 只认**正数**。`Number(-1) || 0` 会得到 -1（truthy），于是两个负数相减
+     * 得到 0，输出「0ms」——又是一个把「没有」显示成「0」的坑。
+     */
+    const num = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
+    const recv = num(t.recv);
+    const prep = num(t.start);
+    return {
+        // 两个时间点都有才敢算：只拿一个，差值就是「从 1970 年到现在」
+        queue: recv && prep ? Math.max(0, prep - recv) : null,
+        prep: prep ? Math.max(0, started - prep) : null,
+        gen: Math.max(0, now - started),
+    };
 }

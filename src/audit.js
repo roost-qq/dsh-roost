@@ -15,7 +15,6 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir } from './config.js';
 import { redactText } from './redact.js';
-
 /**
  * 写一行审计。
  *
@@ -25,34 +24,33 @@ import { redactText } from './redact.js';
  * @param {{op:string, chatId?:string, peer?:string, peerId?:string, note?:string}} entry
  */
 export function audit(entry = {}) {
-  try {
-    const dir = dataDir();
-    mkdirSync(dir, { recursive: true });
-
-    /**
-     * **白名单字段**，不是把 entry 整个展开。
-     *
-     * 调用方哪天顺手多传一个 `arg`（比如被清掉的那条记忆原文），
-     * 整段展开就会把它写进日志——审计日志就变成了第二个记忆库。
-     * 只认这几个键，多传的直接丢弃。
-     */
-    const row = { at: Date.now() };
-    for (const k of ['op', 'chatId', 'peer', 'peerId', 'note']) {
-      const v = entry[k];
-      /**
-       * E7：别只护 `note` —— `op` / `chatId` 同样来自面板请求、能自报
-       * （实测 `POST /quick {op:'Bearer …', chatId:'token=…'}` 会原样落盘）。
-       * 白名单里的字段都是字符串，整行走一遍脱敏。
-       */
-      if (v !== undefined && v !== '') row[k] = typeof v === 'string' ? redactText(v) : v;
+    try {
+        const dir = dataDir();
+        mkdirSync(dir, { recursive: true });
+        /**
+         * **白名单字段**，不是把 entry 整个展开。
+         *
+         * 调用方哪天顺手多传一个 `arg`（比如被清掉的那条记忆原文），
+         * 整段展开就会把它写进日志——审计日志就变成了第二个记忆库。
+         * 只认这几个键，多传的直接丢弃。
+         */
+        const row = { at: Date.now() };
+        for (const k of ['op', 'chatId', 'peer', 'peerId', 'note']) {
+            const v = entry[k];
+            /**
+             * E7：别只护 `note` —— `op` / `chatId` 同样来自面板请求、能自报
+             * （实测 `POST /quick {op:'Bearer …', chatId:'token=…'}` 会原样落盘）。
+             * 白名单里的字段都是字符串，整行走一遍脱敏。
+             */
+            if (v !== undefined && v !== '')
+                row[k] = typeof v === 'string' ? redactText(v) : v;
+        }
+        appendFileSync(join(dir, 'audit.log'), `${JSON.stringify(row)}\n`, 'utf8');
     }
-
-    appendFileSync(join(dir, 'audit.log'), `${JSON.stringify(row)}\n`, 'utf8');
-  } catch {
-    // 审计是旁路，坏了不阻断业务
-  }
+    catch {
+        // 审计是旁路，坏了不阻断业务
+    }
 }
-
 /**
  * 把宿主交回的 Peer 压成可记录的一行。
  *
@@ -65,7 +63,8 @@ export function audit(entry = {}) {
  * @returns {{kind:string, id:string}}
  */
 export function peerSummary(peer) {
-  if (!peer) return { kind: 'unknown', id: '' };
-  const kind = peer?.principal?.kind ?? 'owner';
-  return { kind: String(kind), id: String(peer?.id ?? '').slice(0, 8) };
+    if (!peer)
+        return { kind: 'unknown', id: '' };
+    const kind = peer?.principal?.kind ?? 'owner';
+    return { kind: String(kind), id: String(peer?.id ?? '').slice(0, 8) };
 }

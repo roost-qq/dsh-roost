@@ -316,7 +316,7 @@ test('前端渲染：安全防护页要有能点的开关，不是两行只读�
 })
 
 test('接线：进安全防护页要先拉 config，否则开关和输入框全是 disabled', () => {
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   /**
    * 面板按需拉配置，`security` 一开始不在名单里：开关与白名单框都挂着
    * `disabled: !config`，于是用户看到的是「点了没反应、填不进去」，
@@ -1484,7 +1484,7 @@ test('页内页签：记忆页 / 主动搭话页各分四段，每段不超过 5
  * 这里补记忆页与主动搭话页，外加「没传 subHint 时落默认段」的渲染断言。
  */
 test('三级跳转：记忆页 / 主动搭话页也接住 subHint，默认落第一段', () => {
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   /** 两个组件都要有同样的消费句；数出现次数而不是只看包含，防止只改了一处 */
   const guard = "if (subHint && VIEWS.some(([id]) => id === subHint)) setView(subHint)"
   assert.equal(src.split(guard).length - 1, 3,
@@ -2919,7 +2919,7 @@ test('查找 P1：行级项带归属页与锚点，同页同名去重', () => {
 })
 
 test('查找 P1：公共组件写锚点，切页后补扫 DOM，命中后聚焦', () => {
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   assert.ok(src.includes("'data-roost-setting': title ? settingRowId"), 'Sec 要带锚点')
   assert.ok(src.includes("'data-roost-setting': label ? settingRowId"), 'GRow 要带锚点')
   assert.ok(src.includes('scanSettingRows(body, tab)'), '切页后要扫当前页 DOM')
@@ -3224,7 +3224,7 @@ test('5.2 排障页：级别 / 模块筛选与自动刷新开关', () => {
   const empty = textOf(expand(h(mod.LogsTab, { logs: [], auto: true }), rt))
   assert.ok(empty.includes('还没有日志'));
 
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   assert.ok(src.includes("localStorage.setItem('roost.logs.auto'"), '开关要记住');
   assert.ok(src.includes('if (!logAuto) return'), '关掉就不轮询');
 })
@@ -3825,7 +3825,7 @@ test('已安装页每行有停用/卸载入口；市场 danger 按钮文字不�
 })
 
 test('装/卸扩展后立即重拉扩展页清单，不等整页刷新', () => {
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   assert.ok(src.includes('const reloadExtPages = useCallback(async () => {'),
     '扩展页清单要抽成可复用的刷新函数')
   const reload = src.slice(src.indexOf('const reloadExtPages'), src.indexOf('useEffect(() => { reloadExtPages() }'))
@@ -3924,7 +3924,7 @@ test('闹钟追问：配置在主动搭话页，操作在自驱页，标题不�
 
 test('出站策略：不写我方没做的扩展名，不抄对方空下拉', () => {
   const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
-  const view = readFileSync(new URL('../src/outbound-panel-view.js', import.meta.url), 'utf8');
+  const view = readFileSync(new URL('../ts-src/outbound-panel-view.ts', import.meta.url), 'utf8');
   const start = src.indexOf('function OutboundPolicyCard');
   const end = src.indexOf('function AwakeTab', start);
   const card = src.slice(start, end);
@@ -4179,7 +4179,7 @@ test('设置页弹窗：有未保存改动时只提示不关；点段名会先�
 })
 
 test('三级跳转：goTab 能带子页签，且提示只对刚跳到的那一页有效', () => {
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   assert.ok(src.includes('const goTab = useCallback((id, sub) => {'),
     '要有统一的二级 + 三级跳转入口')
   assert.ok(src.includes('setTabHint(sub ? { tab:'),
@@ -4513,7 +4513,7 @@ test('触屏 Dropdown：滚动锁与外部关闭监听真的挂上、关弹窗�
 })
 
 test('移动端适配护栏：底部弹窗/触控口径/身份卡/图谱 pointer', () => {
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   for (const m of [
     '.cap-modal.roost-sheet', 'env(safe-area-inset-bottom)', 'min-height:44px',
     '@media (hover:none),(pointer:coarse)', 'font-size:16px', '.pv-name-sec{',
@@ -4535,7 +4535,7 @@ test('移动端适配护栏：底部弹窗/触控口径/身份卡/图谱 pointer
 })
 
 test('未发版复核护栏：情绪保留键/列表刷新、地址归一、身份卡透明、拖拽卸载', () => {
-  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   for (const m of [
     "'__proto__', 'constructor', 'prototype']",
     'key.startsWith(\'__\') || EMO_RESERVED.includes(key)',
@@ -4556,7 +4556,7 @@ test('密钥路径在面板上都有中文名（后端回的是 tts.apiKey 这�
    * 面板里那张 `SECRET_LABELS` 必须覆盖后端 `SECRET_IDENTITY` 的每一条 ——
    * 以后新增一个密钥路径，忘了配中文名就会退化成 `xxx.yyy`，这条测试会红。
    */
-  const cfg = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8')
+  const cfg = readFileSync(new URL('../ts-src/config.ts', import.meta.url), 'utf8')
   const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const paths = [...cfg.matchAll(/secret: \[([^\]]+?)\]/g)]
     .map((m) => m[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')).join('.'))

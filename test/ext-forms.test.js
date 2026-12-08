@@ -104,7 +104,7 @@ test('停用的扩展在 refresh 后仍保持停用状态', () => {
 });
 
 test('宿主接了四形态注册表，且只暴露只读总览（静态守门）', () => {
-  const src = fs.readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /createFormRegistry\(\{/, '注册表要在 host.js 里真建实例，不能只留个模块');
   assert.match(src, /listInstalled: \(\) => extRegistry\.list\(\)/, '已装扩展要从注册表读，不能另造一份清单');
   assert.match(src, /case 'extensions\.forms'/, '面板要有总览 op');

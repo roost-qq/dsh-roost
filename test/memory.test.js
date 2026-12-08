@@ -3103,7 +3103,7 @@ test('待跟进：默认关、扩展接口有登记、注入只在 live 时记�
   assert.equal(s.scope, 'memory:write', '只要求记忆写权限');
 
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /\{ live: true \}/, '真实回复路径要带 live');
   assert.match(host, /memory\.markFollowUpAsked\(/, '出站成功后要记账');
   /** 面板预览那条路不能带 live：预览一次就烧一次机会是不可接受的 */

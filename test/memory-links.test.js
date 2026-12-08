@@ -224,6 +224,6 @@ test('默认关：config 里是 false，宿主把开关热读接进巩固，面�
   assert.match(cfg, /links: \{ enabled: false \}/, '默认必须关（关着不多发请求）');
   const host = readFileSync(new URL('src/host.js', root), 'utf8');
   assert.match(host, /linksEnabled: \(\) => cfg\.memory\?\.links\?\.enabled === true/, '开关要热读');
-  const cli = readFileSync(new URL('client/client.js', root), 'utf8');
+  const cli = readFileSync(new URL('client-src/client.ts', root), 'utf8');
   assert.match(cli, /parts\.push\(`相关 \$\{d\.links\.length\}`\)/, '面板要能看到「相关 N」');
 })

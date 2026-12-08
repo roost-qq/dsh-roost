@@ -10,10 +10,8 @@
  *
  * 现在只在这里定义一次：要改口径就改这一处，别再在调用点写 `=== false` / `=== true`。
  */
-
 /** 关的判据：`false` 与字符串 `'false'`（大小写、空白容忍）都算关。 */
 export const isOff = (v) => v === false || (typeof v === 'string' && v.trim().toLowerCase() === 'false');
-
 /**
  * 开的判据，**不是 `isOff` 取反**。
  *
@@ -26,7 +24,6 @@ export const isOff = (v) => v === false || (typeof v === 'string' && v.trim().to
  * 判错会真的发出去时用 `isExplicitOn`。
  */
 export const isOn = (v) => (v === undefined ? false : !isOff(v));
-
 /**
  * 显式「开」：只认 `true` 与字符串 `'true'`。
  *

@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 test('接线：sendOut 只在明确送达时写 proactive，C1 取数合并两个 kind', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const at = src.indexOf('const sendOut = async');
   assert.ok(at > 0, '没找到 sendOut');
   const block = src.slice(at, src.indexOf('return r;', at));
@@ -23,13 +23,13 @@ test('接线：sendOut 只在明确送达时写 proactive，C1 取数合并两�
   assert.match(block, /journalAdd\(/, '要复用写日记的关口（剥标记 + 记忆开关）');
   /** 取数已抽到 `wake-context.js`（纯函数，有真库测试），host 只负责调用 */
   assert.match(src, /wakeContext\(/, 'host 要走统一的取数函数');
-  const wc = readFileSync(new URL('../src/wake-context.js', import.meta.url), 'utf8');
+  const wc = readFileSync(new URL('../ts-src/wake-context.ts', import.meta.url), 'utf8');
   assert.match(wc, /'chat'/, 'C1 仍要取对话原文');
   assert.match(wc, /'proactive'/, 'C1 必须同时取主动话，否则防复读仍然看不到');
 });
 
 test('巩固只取 kind=chat，主动话不会被提炼成事实/摘要', () => {
-  const src = readFileSync(new URL('../src/consolidate.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/consolidate.ts', import.meta.url), 'utf8');
   assert.ok(src.includes("r.kind === 'chat' && r.role === 'user'"), '用户素材只认 chat');
   assert.ok(src.includes("r.role === 'bot' && r.kind === 'chat'"), 'bot 回声只认 chat');
 });

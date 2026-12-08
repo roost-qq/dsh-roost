@@ -14,14 +14,11 @@
  * `memory.vector.status` 已返回 `lastError/lastErrorAt`——这里只把它们
  * 对齐成同一形状，不新建第二套判断。
  */
-
 /** key → { at, ok, code, message } */
 const rows = new Map();
-
 /** 错误摘要的上限：面板只显示一行，长堆栈没有意义，还会把状态接口撑大 */
 const MAX_MESSAGE = 200;
 const MAX_KEYS = 32;
-
 /**
  * 记一次调用结果。
  *
@@ -29,34 +26,37 @@ const MAX_KEYS = 32;
  * @param {{ok:boolean, code?:string, message?:string, at?:number}} r
  */
 export function recordCall(key, r = {}) {
-  const k = String(key || '').trim();
-  if (!k) return;
-  /** 超过上限就先丢最旧的一条，避免有 bug 的调用方把 key 撑爆 */
-  if (!rows.has(k) && rows.size >= MAX_KEYS) {
-    let oldestKey = null;
-    let oldestAt = Infinity;
-    for (const [kk, v] of rows) if (v.at < oldestAt) { oldestAt = v.at; oldestKey = kk; }
-    if (oldestKey) rows.delete(oldestKey);
-  }
-  rows.set(k, {
-    at: Number(r.at) || Date.now(),
-    ok: r.ok === true,
-    code: String(r.code || ''),
-    message: String(r.message || '').slice(0, MAX_MESSAGE),
-  });
+    const k = String(key || '').trim();
+    if (!k)
+        return;
+    /** 超过上限就先丢最旧的一条，避免有 bug 的调用方把 key 撑爆 */
+    if (!rows.has(k) && rows.size >= MAX_KEYS) {
+        let oldestKey = null;
+        let oldestAt = Infinity;
+        for (const [kk, v] of rows)
+            if (v.at < oldestAt) {
+                oldestAt = v.at;
+                oldestKey = kk;
+            }
+        if (oldestKey)
+            rows.delete(oldestKey);
+    }
+    rows.set(k, {
+        at: Number(r.at) || Date.now(),
+        ok: r.ok === true,
+        code: String(r.code || ''),
+        message: String(r.message || '').slice(0, MAX_MESSAGE),
+    });
 }
-
 /** 某个服务最近一次结果；没有调用过返回 null */
 export function callStatus(key) {
-  return rows.get(String(key || '').trim()) || null;
+    return rows.get(String(key || '').trim()) || null;
 }
-
 /** 全量快照（面板一次拿全，少一次往返） */
 export function healthSnapshot() {
-  return Object.fromEntries(rows);
+    return Object.fromEntries(rows);
 }
-
 /** 测试与「换机器人」用：清空 */
 export function resetHealth() {
-  rows.clear();
+    rows.clear();
 }

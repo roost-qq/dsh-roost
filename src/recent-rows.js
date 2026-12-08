@@ -21,10 +21,8 @@
  *
  * 合并后按时间正序返回：注入块读起来必须是时间顺序，否则「刚才」就成了乱的。
  */
-
 /** 压掉空白再比：账本原文与拼进正文的那份，只差渲染出来的换行和缩进 */
 export const normText = (s) => String(s ?? '').replace(/\s+/g, '');
-
 /**
  * 少于这个字数不参与原文去重。
  *
@@ -32,7 +30,6 @@ export const normText = (s) => String(s ?? '').replace(/\s+/g, '');
  * 只会把真正的上下文剔掉。宁可多重复一条短语，也别丢一条有用的。
  */
 export const DEDUP_MIN_CHARS = 4;
-
 /**
  * 这句是不是已经在本轮正文里了。
  *
@@ -40,12 +37,13 @@ export const DEDUP_MIN_CHARS = 4;
  * @param {string} bodyNorm **已经压过空白**的本轮正文（见 `normText`）
  */
 export function inBody(text, bodyNorm) {
-  if (!bodyNorm) return false;
-  const t = normText(text);
-  if (t.length < DEDUP_MIN_CHARS) return false;
-  return bodyNorm.includes(t);
+    if (!bodyNorm)
+        return false;
+    const t = normText(text);
+    if (t.length < DEDUP_MIN_CHARS)
+        return false;
+    return bodyNorm.includes(t);
 }
-
 /**
  * 合并缺口与日记，凑到 `limit` 条。
  *
@@ -56,39 +54,47 @@ export function inBody(text, bodyNorm) {
  * @returns {object[]} 正序（老的在前），最多 `limit` 条
  */
 export function mergeRecentRows({ gap = [], journalRows = [], limit = 8, bodyText = '' } = {}) {
-  const max = Math.max(0, Math.trunc(Number(limit) || 0));
-  if (!max) return [];
-  const bodyNorm = normText(bodyText);
-  /**
-   * 去重键用「时间 + 原文」而不是 eventId：日记行没有 eventId（只有
-   * `eventIds` 数组，且合并批那条本来就不全），账本行有；两边凑不出一个
-   * 共同键。时间和原文同时相同，才是同一条。
-   */
-  const seen = new Set();
-  const take = (r) => {
-    if (!r) return false;
-    if (inBody(r.text, bodyNorm)) return false;
-    const key = `${Number(r.at) || 0}|${normText(r.text)}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  };
-
-  /**
-   * 缺口先全过一遍再截断：`gap` 是正序，缺口比 `limit` 多时该丢的是**最老**
-   * 那几条（模型对「刚才」最敏感），所以不能在攒够 `limit` 条时就提前返回。
-   */
-  const picked = [];
-  for (const r of Array.isArray(gap) ? gap : []) if (take(r)) picked.push(r);
-  /** 缺口自己就够数：日记不用再查（调用方据 `gap.length >= limit` 省一次查询） */
-  if (picked.length >= max) return picked.slice(-max);
-  /**
-   * 补足：日记是**倒序**（新→旧），从最近的往回拿；已经被缺口拿走的同一条
-   * 会被 `take` 的 seen 挡掉。
-   */
-  for (const r of Array.isArray(journalRows) ? journalRows : []) {
-    if (picked.length >= max) break;
-    if (take(r)) picked.push(r);
-  }
-  return picked.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
+    const max = Math.max(0, Math.trunc(Number(limit) || 0));
+    if (!max)
+        return [];
+    const bodyNorm = normText(bodyText);
+    /**
+     * 去重键用「时间 + 原文」而不是 eventId：日记行没有 eventId（只有
+     * `eventIds` 数组，且合并批那条本来就不全），账本行有；两边凑不出一个
+     * 共同键。时间和原文同时相同，才是同一条。
+     */
+    const seen = new Set();
+    const take = (r) => {
+        if (!r)
+            return false;
+        if (inBody(r.text, bodyNorm))
+            return false;
+        const key = `${Number(r.at) || 0}|${normText(r.text)}`;
+        if (seen.has(key))
+            return false;
+        seen.add(key);
+        return true;
+    };
+    /**
+     * 缺口先全过一遍再截断：`gap` 是正序，缺口比 `limit` 多时该丢的是**最老**
+     * 那几条（模型对「刚才」最敏感），所以不能在攒够 `limit` 条时就提前返回。
+     */
+    const picked = [];
+    for (const r of Array.isArray(gap) ? gap : [])
+        if (take(r))
+            picked.push(r);
+    /** 缺口自己就够数：日记不用再查（调用方据 `gap.length >= limit` 省一次查询） */
+    if (picked.length >= max)
+        return picked.slice(-max);
+    /**
+     * 补足：日记是**倒序**（新→旧），从最近的往回拿；已经被缺口拿走的同一条
+     * 会被 `take` 的 seen 挡掉。
+     */
+    for (const r of Array.isArray(journalRows) ? journalRows : []) {
+        if (picked.length >= max)
+            break;
+        if (take(r))
+            picked.push(r);
+    }
+    return picked.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
 }

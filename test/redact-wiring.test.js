@@ -76,7 +76,7 @@ async function boot({ token = 'SERVERTOKEN-ABCDEFG' } = {}) {
 }
 
 test('五个接线点都在：addLog / log 四档 / fmtLog 对象 / provider / audit.note', () => {
-  const host = read('../src/host.js');
+  const host = read('../ts-src/host.ts');
   assert.ok(host.includes('text: redactText(text) }'), 'addLog 入口没脱敏');
   assert.ok(host.includes('debug: (...a) => { const m = redactText(joinLog(a)); raw.debug(m); }'),
     'debug 以前是裸引用，最容易漏');
@@ -90,7 +90,7 @@ test('五个接线点都在：addLog / log 四档 / fmtLog 对象 / provider / a
   assert.ok(host.includes('OUTBOUND_TEXT_KEY.test(k)'), '面板回显没脱敏');
   assert.ok(host.includes('safeOutbound(v, depth + 1)'), '面板回显只护顶层，嵌套文案没递归');
   assert.ok(host.includes('redactText((e && e.stack) || e)'), '激活错误日志没脱敏');
-  const audit = read('../src/audit.js');
+  const audit = read('../ts-src/audit.ts');
   assert.ok(audit.includes("typeof v === 'string' ? redactText(v) : v"), 'audit 整行没脱敏');
 });
 

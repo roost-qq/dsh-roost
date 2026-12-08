@@ -25,7 +25,6 @@
  * 默认等价：`mode: 'self'` 时行为与 3.2 之前逐字节一致。
  */
 export const OFFPEAK_DEFAULTS = Object.freeze({ startHour: 0, endHour: 6, quietMinutes: 20 });
-
 /**
  * 中国法定节假日表（3.2）。
  *
@@ -39,39 +38,37 @@ export const OFFPEAK_DEFAULTS = Object.freeze({ startHour: 0, endHour: 6, quietM
  * 覆盖，键结构与本表一致。
  */
 export const CN_HOLIDAY_TABLE = Object.freeze({
-  2026: Object.freeze({
-    holidays: Object.freeze([
-      '2026-01-01', '2026-01-02', '2026-01-03',
-      ...['2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23'],
-      '2026-04-04', '2026-04-05', '2026-04-06',
-      ...['2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05'],
-      '2026-06-19', '2026-06-20', '2026-06-21',
-      '2026-09-25', '2026-09-26', '2026-09-27',
-      ...['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07'],
-    ]),
-    workdays: Object.freeze([
-      '2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10',
-    ]),
-  }),
+    2026: Object.freeze({
+        holidays: Object.freeze([
+            '2026-01-01', '2026-01-02', '2026-01-03',
+            ...['2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23'],
+            '2026-04-04', '2026-04-05', '2026-04-06',
+            ...['2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05'],
+            '2026-06-19', '2026-06-20', '2026-06-21',
+            '2026-09-25', '2026-09-26', '2026-09-27',
+            ...['2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07'],
+        ]),
+        workdays: Object.freeze([
+            '2026-01-04', '2026-02-14', '2026-02-28', '2026-05-09', '2026-09-20', '2026-10-10',
+        ]),
+    }),
 });
-
 const MINUTE = 60_000;
-
 function clampHour(h) {
-  const n = Number(h);
-  if (!Number.isFinite(n)) return 0;
-  return Math.min(23, Math.max(0, Math.trunc(n)));
+    const n = Number(h);
+    if (!Number.isFinite(n))
+        return 0;
+    return Math.min(23, Math.max(0, Math.trunc(n)));
 }
-
 /** 小时是否落在谷时窗口里；start > end 表示跨午夜 */
 export function hourIsOffpeak(hour, startHour = OFFPEAK_DEFAULTS.startHour, endHour = OFFPEAK_DEFAULTS.endHour) {
-  const h = ((Number(hour) % 24) + 24) % 24;
-  const s = clampHour(startHour);
-  const e = clampHour(endHour);
-  if (s === e) return false;
-  return s < e ? (h >= s && h < e) : (h >= s || h < e);
+    const h = ((Number(hour) % 24) + 24) % 24;
+    const s = clampHour(startHour);
+    const e = clampHour(endHour);
+    if (s === e)
+        return false;
+    return s < e ? (h >= s && h < e) : (h >= s || h < e);
 }
-
 /**
  * @param {{now?:number, lastActiveAt?:number, startHour?:number,
  *          endHour?:number, quietMinutes?:number, mode?:string, holidays?:object|null}} o
@@ -81,42 +78,34 @@ export function hourIsOffpeak(hour, startHour = OFFPEAK_DEFAULTS.startHour, endH
  *   `mode`: 'self'（默认，原判据）| 'official'（官方峰时）。
  *   `holidays`: 用户覆盖的节假日表，结构同 `CN_HOLIDAY_TABLE`。
  */
-export function offpeakState({
-  now = Date.now(),
-  lastActiveAt = 0,
-  startHour = OFFPEAK_DEFAULTS.startHour,
-  endHour = OFFPEAK_DEFAULTS.endHour,
-  quietMinutes = OFFPEAK_DEFAULTS.quietMinutes,
-  mode = 'self',
-  holidays = null,
-} = {}) {
-  const t = Number(now) || Date.now();
-  const hour = new Date(t).getHours();
-  const mins = Math.max(0, Number(quietMinutes) || 0);
-  const last = Number(lastActiveAt) || 0;
-  const quiet = mins > 0 && last > 0 && (t - last) >= mins * MINUTE;
-  const base = { hour, quiet, quietMinutes: mins, startHour: clampHour(startHour), endHour: clampHour(endHour), mode };
-  if (mode === 'official') {
-    const bj = beijingParts(t);
-    const peak = officialIsPeak(bj, mergedTable(holidays));
-    if (quiet) return { ...base, bjDate: bj.date, bjHour: bj.hour, offpeak: true, reason: '安静期' };
-    if (!peak) return { ...base, bjDate: bj.date, bjHour: bj.hour, offpeak: true, reason: '官方空闲时段' };
-    return { ...base, bjDate: bj.date, bjHour: bj.hour, offpeak: false, reason: '官方高峰' };
-  }
-  if (hourIsOffpeak(hour, startHour, endHour)) return { ...base, offpeak: true, reason: '谷时窗口' };
-  if (quiet) return { ...base, offpeak: true, reason: '安静期' };
-  return { ...base, offpeak: false, reason: '高峰' };
+export function offpeakState({ now = Date.now(), lastActiveAt = 0, startHour = OFFPEAK_DEFAULTS.startHour, endHour = OFFPEAK_DEFAULTS.endHour, quietMinutes = OFFPEAK_DEFAULTS.quietMinutes, mode = 'self', holidays = null, } = {}) {
+    const t = Number(now) || Date.now();
+    const hour = new Date(t).getHours();
+    const mins = Math.max(0, Number(quietMinutes) || 0);
+    const last = Number(lastActiveAt) || 0;
+    const quiet = mins > 0 && last > 0 && (t - last) >= mins * MINUTE;
+    const base = { hour, quiet, quietMinutes: mins, startHour: clampHour(startHour), endHour: clampHour(endHour), mode };
+    if (mode === 'official') {
+        const bj = beijingParts(t);
+        const peak = officialIsPeak(bj, mergedTable(holidays));
+        if (quiet)
+            return { ...base, bjDate: bj.date, bjHour: bj.hour, offpeak: true, reason: '安静期' };
+        if (!peak)
+            return { ...base, bjDate: bj.date, bjHour: bj.hour, offpeak: true, reason: '官方空闲时段' };
+        return { ...base, bjDate: bj.date, bjHour: bj.hour, offpeak: false, reason: '官方高峰' };
+    }
+    if (hourIsOffpeak(hour, startHour, endHour))
+        return { ...base, offpeak: true, reason: '谷时窗口' };
+    if (quiet)
+        return { ...base, offpeak: true, reason: '安静期' };
+    return { ...base, offpeak: false, reason: '高峰' };
 }
-
 /** 给重后台任务用：非谷时返回 true，调用方自己决定推迟还是降级 */
 export function shouldDeferHeavy(state) {
-  return !state?.offpeak;
+    return !state?.offpeak;
 }
-
 /* ============ 官方峰时判据（3.2，DeepSeek 官方口径） ============ */
-
 const WEEKDAY_NUM = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-
 /**
  * 把时间戳换成北京时间的 { date, hour, weekday }。
  *
@@ -125,27 +114,27 @@ const WEEKDAY_NUM = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
  * `hour % 24` 防个别 ICU 把午夜输出成 '24'。
  */
 export function beijingParts(t = Date.now()) {
-  const d = new Date(Number(t) || Date.now());
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', hour12: false, weekday: 'short',
-  }).formatToParts(d);
-  const p = {};
-  for (const { type, value } of parts) p[type] = value;
-  return {
-    date: `${p.year}-${p.month}-${p.day}`,
-    hour: Number(p.hour) % 24,
-    weekday: WEEKDAY_NUM[p.weekday] ?? d.getDay(),
-  };
+    const d = new Date(Number(t) || Date.now());
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', hour12: false, weekday: 'short',
+    }).formatToParts(d);
+    const p = {};
+    for (const { type, value } of parts)
+        p[type] = value;
+    return {
+        date: `${p.year}-${p.month}-${p.day}`,
+        hour: Number(p.hour) % 24,
+        weekday: WEEKDAY_NUM[p.weekday] ?? d.getDay(),
+    };
 }
-
 /** 用户传的覆盖表（对象，键是年份）浅合并进内置表；传了哪年用哪年 */
 function mergedTable(holidays) {
-  if (!holidays || typeof holidays !== 'object' || Array.isArray(holidays)) return CN_HOLIDAY_TABLE;
-  return { ...CN_HOLIDAY_TABLE, ...holidays };
+    if (!holidays || typeof holidays !== 'object' || Array.isArray(holidays))
+        return CN_HOLIDAY_TABLE;
+    return { ...CN_HOLIDAY_TABLE, ...holidays };
 }
-
 /**
  * 官方口径：这一刻是不是高峰。
  *
@@ -153,21 +142,22 @@ function mergedTable(holidays) {
  * > 工作日 9–12 / 14–18 高峰，其余空闲。表里没有的年份退回「只看周末」。
  */
 export function officialIsPeak({ date, hour, weekday }, table = CN_HOLIDAY_TABLE) {
-  const t = table && typeof table === 'object' ? table : {};
-  const year = Number(String(date ?? '').slice(0, 4));
-  const y = year ? t[year] : null;
-  if (y?.holidays?.includes(date)) return false;
-  const weekend = weekday === 0 || weekday === 6;
-  if (weekend && !y?.workdays?.includes(date)) return false;
-  const h = Number(hour) % 24;
-  return (h >= 9 && h < 12) || (h >= 14 && h < 18);
+    const t = table && typeof table === 'object' ? table : {};
+    const year = Number(String(date ?? '').slice(0, 4));
+    const y = year ? t[year] : null;
+    if (y?.holidays?.includes(date))
+        return false;
+    const weekend = weekday === 0 || weekday === 6;
+    if (weekend && !y?.workdays?.includes(date))
+        return false;
+    const h = Number(hour) % 24;
+    return (h >= 9 && h < 12) || (h >= 14 && h < 18);
 }
-
 /**
  * 计价档位（3.1 用）：'peak' 高峰价 / 'idle' 空闲价。
  * 与错峰判据同一份表、同一个函数——账单和调度不能两套真相。
  */
 export function priceTierOf({ now = Date.now(), holidays = null } = {}) {
-  const bj = beijingParts(now);
-  return officialIsPeak(bj, mergedTable(holidays)) ? 'peak' : 'idle';
+    const bj = beijingParts(now);
+    return officialIsPeak(bj, mergedTable(holidays)) ? 'peak' : 'idle';
 }

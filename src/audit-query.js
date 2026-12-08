@@ -16,22 +16,17 @@
  *
  * 不改 `audit.js` 的行为：写侧逐字不变，本模块纯读。
  */
-
 import { openSync, closeSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir } from './config.js';
 import { redactText } from './redact.js';
-
 /** 与 ext-panel.js 的 TAIL_BYTES 同口径：一次滚动窗口够排查了 */
 export const TAIL_BYTES = 256 * 1024;
-
 /** 单次最多返回多少条——和 Hindsight 的 limit 上限 500 对齐，但默认更小 */
 export const MAX_LIMIT = 500;
 export const DEFAULT_LIMIT = 50;
-
 /** 白名单字段，和 audit.js 的写侧白名单一致；读侧只透出这些，多一个都不给 */
 const FIELDS = ['at', 'op', 'chatId', 'peer', 'peerId', 'note'];
-
 /**
  * 读文件末尾一段（`ext-panel.js:577` readAuditTail 的同款实现，抽成纯函数以便测试）。
  *
@@ -40,25 +35,32 @@ const FIELDS = ['at', 'op', 'chatId', 'peer', 'peerId', 'note'];
  * @returns {string}
  */
 function readTail(file, tailBytes = TAIL_BYTES) {
-  let fd = null;
-  try {
-    const st = statSync(file);
-    const start = Math.max(0, st.size - tailBytes);
-    const len = st.size - start;
-    if (len <= 0) return '';
-    const buf = Buffer.alloc(len);
-    fd = openSync(file, 'r');
-    readSync(fd, buf, 0, len, start);
-    const text = buf.toString('utf8');
-    // 从中间截断时第一行多半是半截 JSON，丢掉
-    return start > 0 ? text.slice(text.indexOf('\n') + 1) : text;
-  } catch {
-    return ''; // 没有审计文件 = 没有事件，不是错误
-  } finally {
-    if (fd !== null) { try { closeSync(fd); } catch { /* 已关 */ } }
-  }
+    let fd = null;
+    try {
+        const st = statSync(file);
+        const start = Math.max(0, st.size - tailBytes);
+        const len = st.size - start;
+        if (len <= 0)
+            return '';
+        const buf = Buffer.alloc(len);
+        fd = openSync(file, 'r');
+        readSync(fd, buf, 0, len, start);
+        const text = buf.toString('utf8');
+        // 从中间截断时第一行多半是半截 JSON，丢掉
+        return start > 0 ? text.slice(text.indexOf('\n') + 1) : text;
+    }
+    catch {
+        return ''; // 没有审计文件 = 没有事件，不是错误
+    }
+    finally {
+        if (fd !== null) {
+            try {
+                closeSync(fd);
+            }
+            catch { /* 已关 */ }
+        }
+    }
 }
-
 /**
  * 把一行 JSON 归一成可返回的行：白名单字段 + 读侧再脱敏 + 类型收敛。
  * 坏行返回 null（日志里可能有手工塞的东西，不该让整个查询挂掉）。
@@ -67,19 +69,26 @@ function readTail(file, tailBytes = TAIL_BYTES) {
  * @returns {object|null}
  */
 function normalizeLine(line) {
-  if (!line) return null;
-  let row = null;
-  try { row = JSON.parse(line); } catch { return null; }
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-  const out = { at: Number(row.at) || 0 };
-  for (const k of FIELDS) {
-    if (k === 'at' || row[k] === undefined || row[k] === '') continue;
-    const v = row[k];
-    out[k] = typeof v === 'string' ? redactText(v) : v;
-  }
-  return out;
+    if (!line)
+        return null;
+    let row = null;
+    try {
+        row = JSON.parse(line);
+    }
+    catch {
+        return null;
+    }
+    if (!row || typeof row !== 'object' || Array.isArray(row))
+        return null;
+    const out = { at: Number(row.at) || 0 };
+    for (const k of FIELDS) {
+        if (k === 'at' || row[k] === undefined || row[k] === '')
+            continue;
+        const v = row[k];
+        out[k] = typeof v === 'string' ? redactText(v) : v;
+    }
+    return out;
 }
-
 /**
  * 查询审计日志（最新在前）。
  *
@@ -97,47 +106,60 @@ function normalizeLine(line) {
  *   total = **本次窗口内**过滤后的总数（不是全文件总数——只看了末尾，不能撒谎说全量）。
  */
 export function queryAudit(opts = {}) {
-  const since = Number(opts.since) > 0 ? Number(opts.since) : 0;
-  const until = Number(opts.until) > 0 ? Number(opts.until) : 0;
-  const op = String(opts.op ?? '').trim();
-  /**
-   * 前缀匹配（2026-12-03）：群管面板要「所有群管操作」这一屏，
-   * 而 op 是 `group.mute` / `group.kick` / `group.ban_all` 这种分动作命名。
-   * 用精确匹配得让调用方枚举全部动作名，加一个动作就漏一条。
-   */
-  const opPrefix = String(opts.opPrefix ?? '').trim();
-  const chatId = String(opts.chatId ?? '').trim();
-  const limit = Math.min(MAX_LIMIT, Math.max(1, Number(opts.limit) || DEFAULT_LIMIT));
-  const offset = Math.max(0, Number(opts.offset) || 0);
-
-  const file = String(opts.file ?? '') || join(dataDir(), 'audit.log');
-  let text = '';
-  try { text = readTail(file); } catch (e) {
-    return { rows: [], total: 0, scanned: 0, truncated: false, error: String(e?.message ?? e) };
-  }
-  if (!text) return { rows: [], total: 0, scanned: 0, truncated: false };
-
-  const lines = text.split(/\r?\n/);
-  const matched = [];
-  let scanned = 0;
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const row = normalizeLine(lines[i]);
-    if (!row) continue;
-    scanned += 1;
-    if (since && row.at < since) continue;
-    if (until && row.at >= until) continue;
-    if (op && String(row.op ?? '') !== op) continue;
-    if (opPrefix && !String(row.op ?? '').startsWith(opPrefix)) continue;
-    if (chatId && String(row.chatId ?? '') !== chatId) continue;
-    matched.push(row);
-  }
-  return {
-    rows: matched.slice(offset, offset + limit),
-    total: matched.length,
-    scanned,
-    // 文件比窗口大 = 老日志看不到，明说，别让用户以为查到了全部
-    truncated: (() => {
-      try { return statSync(file).size > TAIL_BYTES; } catch { return false; }
-    })(),
-  };
+    const since = Number(opts.since) > 0 ? Number(opts.since) : 0;
+    const until = Number(opts.until) > 0 ? Number(opts.until) : 0;
+    const op = String(opts.op ?? '').trim();
+    /**
+     * 前缀匹配（2026-12-03）：群管面板要「所有群管操作」这一屏，
+     * 而 op 是 `group.mute` / `group.kick` / `group.ban_all` 这种分动作命名。
+     * 用精确匹配得让调用方枚举全部动作名，加一个动作就漏一条。
+     */
+    const opPrefix = String(opts.opPrefix ?? '').trim();
+    const chatId = String(opts.chatId ?? '').trim();
+    const limit = Math.min(MAX_LIMIT, Math.max(1, Number(opts.limit) || DEFAULT_LIMIT));
+    const offset = Math.max(0, Number(opts.offset) || 0);
+    const file = String(opts.file ?? '') || join(dataDir(), 'audit.log');
+    let text = '';
+    try {
+        text = readTail(file);
+    }
+    catch (e) {
+        return { rows: [], total: 0, scanned: 0, truncated: false, error: String(e?.message ?? e) };
+    }
+    if (!text)
+        return { rows: [], total: 0, scanned: 0, truncated: false };
+    const lines = text.split(/\r?\n/);
+    const matched = [];
+    let scanned = 0;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const row = normalizeLine(lines[i]);
+        if (!row)
+            continue;
+        scanned += 1;
+        if (since && row.at < since)
+            continue;
+        if (until && row.at >= until)
+            continue;
+        if (op && String(row.op ?? '') !== op)
+            continue;
+        if (opPrefix && !String(row.op ?? '').startsWith(opPrefix))
+            continue;
+        if (chatId && String(row.chatId ?? '') !== chatId)
+            continue;
+        matched.push(row);
+    }
+    return {
+        rows: matched.slice(offset, offset + limit),
+        total: matched.length,
+        scanned,
+        // 文件比窗口大 = 老日志看不到，明说，别让用户以为查到了全部
+        truncated: (() => {
+            try {
+                return statSync(file).size > TAIL_BYTES;
+            }
+            catch {
+                return false;
+            }
+        })(),
+    };
 }

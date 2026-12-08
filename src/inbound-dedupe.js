@@ -33,58 +33,58 @@
  * @param {() => number} [o.now]
  */
 export function createInboundDedupe({ ttlMs = 10 * 60_000, max = 500, now = () => Date.now() } = {}) {
-  /** key → 首次见到的时间。Map 按插入序，过期清理可以从头 break */
-  const seen = new Map();
-  const ttl = Math.max(0, Number(ttlMs) || 0);
-  const cap = Math.max(1, Number(max) || 1);
-
-  /**
-   * 这条消息的稳定标识。两个都拿不到就返回空串——**空串不做去重**：
-   * 拿一个假键去比对，会把后面所有同样「没有 id」的消息全吞掉。
-   */
-  function keyOf(evt) {
-    const eventId = String(evt?.eventId ?? '').trim();
-    if (eventId) return `e:${eventId}`;
-    const msgId = String(evt?.msgId ?? '').trim();
-    if (msgId) return `m:${String(evt?.chat?.chatId ?? '')}:${msgId}`;
-    return '';
-  }
-
-  /** 先按 TTL 从头清（插入有序），再按上限淘汰最旧 */
-  function prune(t) {
-    for (const [k, at] of seen) {
-      if (t - at < ttl) break;
-      seen.delete(k);
-    }
-    while (seen.size > cap) seen.delete(seen.keys().next().value);
-  }
-
-  return {
-    keyOf,
-
+    /** key → 首次见到的时间。Map 按插入序，过期清理可以从头 break */
+    const seen = new Map();
+    const ttl = Math.max(0, Number(ttlMs) || 0);
+    const cap = Math.max(1, Number(max) || 1);
     /**
-     * @param {object} evt 宿主协议的 message 事件
-     * @returns {boolean} true = 这个窗口内已经见过，别再处理
+     * 这条消息的稳定标识。两个都拿不到就返回空串——**空串不做去重**：
+     * 拿一个假键去比对，会把后面所有同样「没有 id」的消息全吞掉。
      */
-    isDuplicate(evt) {
-      const key = keyOf(evt);
-      if (!key) return false;
-      const t = now();
-      const at = seen.get(key);
-      if (at !== undefined && t - at < ttl) return true;
-      /** 过期后重新计时：把键移到队尾，后面的 prune 才能按时间 break */
-      seen.delete(key);
-      seen.set(key, t);
-      prune(t);
-      return false;
-    },
-
-    get size() {
-      return seen.size;
-    },
-
-    clear() {
-      seen.clear();
-    },
-  };
+    function keyOf(evt) {
+        const eventId = String(evt?.eventId ?? '').trim();
+        if (eventId)
+            return `e:${eventId}`;
+        const msgId = String(evt?.msgId ?? '').trim();
+        if (msgId)
+            return `m:${String(evt?.chat?.chatId ?? '')}:${msgId}`;
+        return '';
+    }
+    /** 先按 TTL 从头清（插入有序），再按上限淘汰最旧 */
+    function prune(t) {
+        for (const [k, at] of seen) {
+            if (t - at < ttl)
+                break;
+            seen.delete(k);
+        }
+        while (seen.size > cap)
+            seen.delete(seen.keys().next().value);
+    }
+    return {
+        keyOf,
+        /**
+         * @param {object} evt 宿主协议的 message 事件
+         * @returns {boolean} true = 这个窗口内已经见过，别再处理
+         */
+        isDuplicate(evt) {
+            const key = keyOf(evt);
+            if (!key)
+                return false;
+            const t = now();
+            const at = seen.get(key);
+            if (at !== undefined && t - at < ttl)
+                return true;
+            /** 过期后重新计时：把键移到队尾，后面的 prune 才能按时间 break */
+            seen.delete(key);
+            seen.set(key, t);
+            prune(t);
+            return false;
+        },
+        get size() {
+            return seen.size;
+        },
+        clear() {
+            seen.clear();
+        },
+    };
 }

@@ -13,18 +13,16 @@
  * 安全：rebuild 必须分批、失败不写半批；不碰 journal 正文，只改 vec 列。
  */
 export const TEST_TEXT = '今天想吃白米饭';
-
 /** test 结果：真向量回 dims/ms，空向量回失败提示（对齐对方 test 返回） */
 export function testResult(vec, ms) {
-  const dims = Array.isArray(vec) ? vec.length : 0;
-  return {
-    ok: dims > 0,
-    dims,
-    ms: Math.max(0, Number(ms) || 0),
-    ...(dims > 0 ? {} : { message: '没有返回向量（检查模型是否装好、服务地址与 Key）' }),
-  };
+    const dims = Array.isArray(vec) ? vec.length : 0;
+    return {
+        ok: dims > 0,
+        dims,
+        ms: Math.max(0, Number(ms) || 0),
+        ...(dims > 0 ? {} : { message: '没有返回向量（检查模型是否装好、服务地址与 Key）' }),
+    };
 }
-
 /**
  * rebuild 一批：把 noVec() 拿到的行交给 embedder 补算，成功才 setVec。
  * 返回 { done, failed }。纯编排，具体 noVec/embed/setVec 由 host 注入。
@@ -35,25 +33,36 @@ export function testResult(vec, ms) {
  *   - setVec 带 model 指纹落库。
  */
 export async function rebuildBatch({ rows, embed, setVec, model }) {
-  const pending = Array.isArray(rows) ? rows.filter((r) => r && r.id && String(r.text || '').trim()) : [];
-  if (!pending.length) return { done: 0, failed: 0 };
-  if (typeof embed?.many !== 'function' || typeof setVec !== 'function') return { done: 0, failed: pending.length };
-  let vecs = null;
-  try {
-    vecs = await embed.many(pending.map((r) => String(r.text || '')));
-  } catch {
-    return { done: 0, failed: pending.length };
-  }
-  /** 长度不一致 = 整批作废，绝不写半批（向量和正文错位比没有向量更糟） */
-  if (!Array.isArray(vecs) || vecs.length !== pending.length) {
-    return { done: 0, failed: pending.length };
-  }
-  let done = 0;
-  let failed = 0;
-  for (let i = 0; i < pending.length; i++) {
-    if (Array.isArray(vecs[i]) && vecs[i].length) {
-      try { setVec(pending[i].id, vecs[i], model); done++; } catch { failed++; }
-    } else failed++;
-  }
-  return { done, failed };
+    const pending = Array.isArray(rows) ? rows.filter((r) => r && r.id && String(r.text || '').trim()) : [];
+    if (!pending.length)
+        return { done: 0, failed: 0 };
+    if (typeof embed?.many !== 'function' || typeof setVec !== 'function')
+        return { done: 0, failed: pending.length };
+    let vecs = null;
+    try {
+        vecs = await embed.many(pending.map((r) => String(r.text || '')));
+    }
+    catch {
+        return { done: 0, failed: pending.length };
+    }
+    /** 长度不一致 = 整批作废，绝不写半批（向量和正文错位比没有向量更糟） */
+    if (!Array.isArray(vecs) || vecs.length !== pending.length) {
+        return { done: 0, failed: pending.length };
+    }
+    let done = 0;
+    let failed = 0;
+    for (let i = 0; i < pending.length; i++) {
+        if (Array.isArray(vecs[i]) && vecs[i].length) {
+            try {
+                setVec(pending[i].id, vecs[i], model);
+                done++;
+            }
+            catch {
+                failed++;
+            }
+        }
+        else
+            failed++;
+    }
+    return { done, failed };
 }

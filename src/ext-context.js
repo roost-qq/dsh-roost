@@ -25,7 +25,6 @@
  * 字符串。所以「没热过」这一轮只能跳过，同时踢一次异步预热，下一轮自然就有。
  * 这个判断不能靠「读回来是空串」——扩展完全可能热好了但这一轮就是不想注入。
  */
-
 /**
  * @param {object} deps
  * @param {() => Array<{id:string, manifest:object, dir:string}>} deps.listOf
@@ -43,75 +42,76 @@
  *   留着这个口子是为了后面接上时不用再改这里的结构。
  * @returns {(chatId:string) => string}
  */
-export function createExtContextJoiner({
-  listOf,
-  readContext,
-  isWarm,
-  onCold,
-  renderStatic,
-  userTextOf,
-} = {}) {
-  if (typeof listOf !== 'function' || typeof readContext !== 'function') {
-    throw new TypeError('createExtContextJoiner 需要 listOf 与 readContext');
-  }
-
-  return function join(chatId) {
-    const cid = String(chatId ?? '');
-    const parts = [];
-
-    /** 本轮正文：拿不到就是空串，不能是 undefined（扩展可能直接拼字符串） */
-    let userText = '';
-    if (typeof userTextOf === 'function') {
-      try { userText = String(userTextOf(cid) ?? ''); } catch { userText = ''; }
+export function createExtContextJoiner({ listOf, readContext, isWarm, onCold, renderStatic, userTextOf, } = {}) {
+    if (typeof listOf !== 'function' || typeof readContext !== 'function') {
+        throw new TypeError('createExtContextJoiner 需要 listOf 与 readContext');
     }
-
-    let list = [];
-    try {
-      const raw = listOf();
-      /**
-       * 必须判 `Array.isArray`：`for...of` 遇到 `{}` 会抛
-       * `list is not iterable`，而这里在**每轮 prompt 组装**的路径上——
-       * 抛出去就是她的回话直接失败。宿主传的 `extRegistry.list()` 正常返回
-       * 数组，但注入点不该假设上游永远正确。
-       */
-      list = Array.isArray(raw) ? raw : [];
-    } catch { list = []; }
-
-    for (const ext of list) {
-      const ui = ext?.manifest?.ui;
-      /** 只有声明了 inprocess 入口的扩展才有 `__context` 可言 */
-      if (!ui || ui.runtime !== 'inprocess' || !ui.entry) continue;
-
-      /**
-       * 没热过 → 本轮跳过并踢一次预热。
-       * 这里 `continue` 而不是读空串：`isWarm` 看的是「动作表建好没有」，
-       * 比「读回来是不是空」准。
-       */
-      if (typeof isWarm === 'function' && !isWarm(ext.id)) {
-        if (typeof onCold === 'function') {
-          try { onCold(ext); } catch { /* 预热调度失败不该影响这一轮 */ }
+    return function join(chatId) {
+        const cid = String(chatId ?? '');
+        const parts = [];
+        /** 本轮正文：拿不到就是空串，不能是 undefined（扩展可能直接拼字符串） */
+        let userText = '';
+        if (typeof userTextOf === 'function') {
+            try {
+                userText = String(userTextOf(cid) ?? '');
+            }
+            catch {
+                userText = '';
+            }
         }
-        continue;
-      }
-
-      let text = '';
-      try {
-        text = readContext(ext.id, { chatId: cid, userText });
-      } catch {
-        /** 单个扩展读崩了，别的扩展还得注入 */
-        text = '';
-      }
-      const s = String(text ?? '').trim();
-      if (s) parts.push(s);
-    }
-
-    if (typeof renderStatic === 'function') {
-      try {
-        const s = String(renderStatic(cid) ?? '').trim();
-        if (s) parts.push(s);
-      } catch { /* 静态段读崩了也不影响现算段 */ }
-    }
-
-    return parts.join('\n\n');
-  };
+        let list = [];
+        try {
+            const raw = listOf();
+            /**
+             * 必须判 `Array.isArray`：`for...of` 遇到 `{}` 会抛
+             * `list is not iterable`，而这里在**每轮 prompt 组装**的路径上——
+             * 抛出去就是她的回话直接失败。宿主传的 `extRegistry.list()` 正常返回
+             * 数组，但注入点不该假设上游永远正确。
+             */
+            list = Array.isArray(raw) ? raw : [];
+        }
+        catch {
+            list = [];
+        }
+        for (const ext of list) {
+            const ui = ext?.manifest?.ui;
+            /** 只有声明了 inprocess 入口的扩展才有 `__context` 可言 */
+            if (!ui || ui.runtime !== 'inprocess' || !ui.entry)
+                continue;
+            /**
+             * 没热过 → 本轮跳过并踢一次预热。
+             * 这里 `continue` 而不是读空串：`isWarm` 看的是「动作表建好没有」，
+             * 比「读回来是不是空」准。
+             */
+            if (typeof isWarm === 'function' && !isWarm(ext.id)) {
+                if (typeof onCold === 'function') {
+                    try {
+                        onCold(ext);
+                    }
+                    catch { /* 预热调度失败不该影响这一轮 */ }
+                }
+                continue;
+            }
+            let text = '';
+            try {
+                text = readContext(ext.id, { chatId: cid, userText });
+            }
+            catch {
+                /** 单个扩展读崩了，别的扩展还得注入 */
+                text = '';
+            }
+            const s = String(text ?? '').trim();
+            if (s)
+                parts.push(s);
+        }
+        if (typeof renderStatic === 'function') {
+            try {
+                const s = String(renderStatic(cid) ?? '').trim();
+                if (s)
+                    parts.push(s);
+            }
+            catch { /* 静态段读崩了也不影响现算段 */ }
+        }
+        return parts.join('\n\n');
+    };
 }

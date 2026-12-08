@@ -25,15 +25,11 @@
  * 历史里存的是**正文**（简介可能带个人信息）。所以：文件权限 0600、只在数据目录、
  * 面板可一键清空、随备份走（备份是全目录打包）。审计那边仍然不记内容。
  */
-
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-
 import { writeJsonAtomic } from './atomic.js';
-
 /** 四个出口。顺序 = 面板上的展示顺序，也是「由轻到重」的顺序 */
 export const SELF_KINDS = Object.freeze(['menu', 'sign', 'name', 'avatar']);
-
 /**
  * 支持「主人确认」的三个出口。
  *
@@ -41,7 +37,6 @@ export const SELF_KINDS = Object.freeze(['menu', 'sign', 'name', 'avatar']);
  * 只是让「换个说法」变得比说话还麻烦。
  */
 export const CONFIRM_KINDS = Object.freeze(['sign', 'name', 'avatar']);
-
 /**
  * 「没人看着的轮次（主动搭话 / 夜间巩固）允不允许改」的默认值。
  *
@@ -50,7 +45,6 @@ export const CONFIRM_KINDS = Object.freeze(['sign', 'name', 'avatar']);
  * 这里只是**新装/升级后的初始值**，不替用户做长期决定。
  */
 export const UNATTENDED_DEFAULTS = Object.freeze({ sign: true, name: false, avatar: false });
-
 /**
  * 头像「本机图片路径」能不能超出数据目录。
  *
@@ -61,15 +55,13 @@ export const UNATTENDED_DEFAULTS = Object.freeze({ sign: true, name: false, avat
  * 只认数据目录里的文件（软链接按 `realpath` 判，绕不过去）。
  */
 export const AVATAR_ANY_PATH_DEFAULT = true;
-
 /** 面板文案用；解析时不用 */
 export const KIND_LABELS = Object.freeze({
-  menu: '菜单',
-  sign: '简介',
-  name: '昵称',
-  avatar: '头像',
+    menu: '菜单',
+    sign: '简介',
+    name: '昵称',
+    avatar: '头像',
 });
-
 /**
  * 冷却上限：一周。
  *
@@ -77,18 +69,17 @@ export const KIND_LABELS = Object.freeze({
  * 又不会让一个十进制错误变成「永远改不了」。0 = 不限，单独处理。
  */
 export const MAX_COOLDOWN_MIN = 7 * 24 * 60;
-
 /** 历史保留条数。够回滚到「上上个版本」，又不至于变成一本相册 */
 export const MAX_HISTORY = 20;
-
 /** 冷却归一：非数字 / 负数 / NaN 一律当 0（不限），不做「默认 30 分钟」这种暗默认 */
 export function normalizeCooldown(v) {
-  if (v === null || v === undefined || v === '') return 0;
-  const n = Number(v);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.min(Math.round(n), MAX_COOLDOWN_MIN);
+    if (v === null || v === undefined || v === '')
+        return 0;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0)
+        return 0;
+    return Math.min(Math.round(n), MAX_COOLDOWN_MIN);
 }
-
 /**
  * 把配置里的这一段整理成**结构完整**的形状。
  *
@@ -100,59 +91,58 @@ export function normalizeCooldown(v) {
  * @returns {{menu:object, sign:object, name:object, avatar:object, awareness:object, proactive:object}}
  */
 export function normalizeSelfExpression(raw) {
-  const src = raw && typeof raw === 'object' ? raw : {};
-  const out = {};
-  for (const kind of SELF_KINDS) {
-    const one = src[kind] && typeof src[kind] === 'object' ? src[kind] : {};
-    out[kind] = {
-      /** 只有明确 `false` 才算关；缺键按开（默认能用） */
-      enabled: one.enabled !== false,
-      cooldownMin: normalizeCooldown(one.cooldownMin),
-      /**
-       * 是否需要「私聊主人确认」。**默认关**：开着等于给每次改动加一轮来回，
-       * 那是用户明确要的才开，不是我们替他决定。
-       * 菜单没有这个字段（见 `CONFIRM_KINDS`）。
-       */
-      ...(CONFIRM_KINDS.includes(kind) ? {
-        confirm: one.confirm === true,
-        /**
-         * 没人看着的轮次（主动搭话 / 夜间巩固）允不允许改。
-         * 缺键时取 `UNATTENDED_DEFAULTS`：简介允许、昵称头像不允许。
-         */
-        unattended: 'unattended' in one ? one.unattended === true : UNATTENDED_DEFAULTS[kind] === true,
-      } : {}),
-      /**
-       * 只有头像有这一项：`path` 分支能不能读数据目录之外的文件。
-       * 缺键按「允许」（见 `AVATAR_ANY_PATH_DEFAULT`），明确 `false` 才收窄。
-       */
-      ...(kind === 'avatar' ? {
-        anyPath: 'anyPath' in one ? one.anyPath !== false : AVATAR_ANY_PATH_DEFAULT,
-      } : {}),
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const out = {};
+    for (const kind of SELF_KINDS) {
+        const one = src[kind] && typeof src[kind] === 'object' ? src[kind] : {};
+        out[kind] = {
+            /** 只有明确 `false` 才算关；缺键按开（默认能用） */
+            enabled: one.enabled !== false,
+            cooldownMin: normalizeCooldown(one.cooldownMin),
+            /**
+             * 是否需要「私聊主人确认」。**默认关**：开着等于给每次改动加一轮来回，
+             * 那是用户明确要的才开，不是我们替他决定。
+             * 菜单没有这个字段（见 `CONFIRM_KINDS`）。
+             */
+            ...(CONFIRM_KINDS.includes(kind) ? {
+                confirm: one.confirm === true,
+                /**
+                 * 没人看着的轮次（主动搭话 / 夜间巩固）允不允许改。
+                 * 缺键时取 `UNATTENDED_DEFAULTS`：简介允许、昵称头像不允许。
+                 */
+                unattended: 'unattended' in one ? one.unattended === true : UNATTENDED_DEFAULTS[kind] === true,
+            } : {}),
+            /**
+             * 只有头像有这一项：`path` 分支能不能读数据目录之外的文件。
+             * 缺键按「允许」（见 `AVATAR_ANY_PATH_DEFAULT`），明确 `false` 才收窄。
+             */
+            ...(kind === 'avatar' ? {
+                anyPath: 'anyPath' in one ? one.anyPath !== false : AVATAR_ANY_PATH_DEFAULT,
+            } : {}),
+        };
+    }
+    const aw = src.awareness && typeof src.awareness === 'object' ? src.awareness : {};
+    out.awareness = {
+        mood: aw.mood !== false,
+        silence: aw.silence !== false,
     };
-  }
-  const aw = src.awareness && typeof src.awareness === 'object' ? src.awareness : {};
-  out.awareness = {
-    mood: aw.mood !== false,
-    silence: aw.silence !== false,
-  };
-  const pro = src.proactive && typeof src.proactive === 'object' ? src.proactive : {};
-  /**
-   * `fields` 只留合法出口。
-   *
-   * 这里**故意允许 name**：工具实现会自己的拒绝（改昵称要有人在场），
-   * 在这一层过滤掉会让人以为「开了却没生效」，而配置回显又看不出原因。
-   * 面板上会明确写「昵称只有在主人说话那一轮才改得成」。
-   */
-  const fields = Array.isArray(pro.fields)
-    ? [...new Set(pro.fields.map((x) => String(x ?? '').trim()).filter((x) => SELF_KINDS.includes(x)))]
-    : ['menu'];
-  out.proactive = {
-    enabled: pro.enabled === true,
-    fields,
-  };
-  return out;
+    const pro = src.proactive && typeof src.proactive === 'object' ? src.proactive : {};
+    /**
+     * `fields` 只留合法出口。
+     *
+     * 这里**故意允许 name**：工具实现会自己的拒绝（改昵称要有人在场），
+     * 在这一层过滤掉会让人以为「开了却没生效」，而配置回显又看不出原因。
+     * 面板上会明确写「昵称只有在主人说话那一轮才改得成」。
+     */
+    const fields = Array.isArray(pro.fields)
+        ? [...new Set(pro.fields.map((x) => String(x ?? '').trim()).filter((x) => SELF_KINDS.includes(x)))]
+        : ['menu'];
+    out.proactive = {
+        enabled: pro.enabled === true,
+        fields,
+    };
+    return out;
 }
-
 /**
  * 把面板提交的 patch 合进当前配置。
  *
@@ -165,38 +155,42 @@ export function normalizeSelfExpression(raw) {
  * @returns {object} 新的完整结构
  */
 export function patchSelfExpression(cur, patch) {
-  const base = normalizeSelfExpression(cur);
-  const p = patch && typeof patch === 'object' ? patch : {};
-  const next = normalizeSelfExpression(base);
-
-  for (const kind of SELF_KINDS) {
-    const one = p[kind];
-    if (!one || typeof one !== 'object') continue;
-    if ('enabled' in one) next[kind].enabled = one.enabled !== false;
-    if ('cooldownMin' in one) next[kind].cooldownMin = normalizeCooldown(one.cooldownMin);
-    if ('confirm' in one && CONFIRM_KINDS.includes(kind)) next[kind].confirm = one.confirm === true;
-    if ('unattended' in one && CONFIRM_KINDS.includes(kind)) next[kind].unattended = one.unattended === true;
-    if ('anyPath' in one && kind === 'avatar') next[kind].anyPath = one.anyPath !== false;
-  }
-
-  if (p.awareness && typeof p.awareness === 'object') {
-    if ('mood' in p.awareness) next.awareness.mood = p.awareness.mood !== false;
-    if ('silence' in p.awareness) next.awareness.silence = p.awareness.silence !== false;
-  }
-
-  if (p.proactive && typeof p.proactive === 'object') {
-    if ('enabled' in p.proactive) next.proactive.enabled = p.proactive.enabled === true;
-    if ('fields' in p.proactive && Array.isArray(p.proactive.fields)) {
-      const list = p.proactive.fields
-        .map((x) => String(x ?? '').trim())
-        .filter((x) => SELF_KINDS.includes(x));
-      next.proactive.fields = [...new Set(list)];
+    const base = normalizeSelfExpression(cur);
+    const p = patch && typeof patch === 'object' ? patch : {};
+    const next = normalizeSelfExpression(base);
+    for (const kind of SELF_KINDS) {
+        const one = p[kind];
+        if (!one || typeof one !== 'object')
+            continue;
+        if ('enabled' in one)
+            next[kind].enabled = one.enabled !== false;
+        if ('cooldownMin' in one)
+            next[kind].cooldownMin = normalizeCooldown(one.cooldownMin);
+        if ('confirm' in one && CONFIRM_KINDS.includes(kind))
+            next[kind].confirm = one.confirm === true;
+        if ('unattended' in one && CONFIRM_KINDS.includes(kind))
+            next[kind].unattended = one.unattended === true;
+        if ('anyPath' in one && kind === 'avatar')
+            next[kind].anyPath = one.anyPath !== false;
     }
-  }
-
-  return next;
+    if (p.awareness && typeof p.awareness === 'object') {
+        if ('mood' in p.awareness)
+            next.awareness.mood = p.awareness.mood !== false;
+        if ('silence' in p.awareness)
+            next.awareness.silence = p.awareness.silence !== false;
+    }
+    if (p.proactive && typeof p.proactive === 'object') {
+        if ('enabled' in p.proactive)
+            next.proactive.enabled = p.proactive.enabled === true;
+        if ('fields' in p.proactive && Array.isArray(p.proactive.fields)) {
+            const list = p.proactive.fields
+                .map((x) => String(x ?? '').trim())
+                .filter((x) => SELF_KINDS.includes(x));
+            next.proactive.fields = [...new Set(list)];
+        }
+    }
+    return next;
 }
-
 /**
  * 这一轮还能不能写（冷却）。
  *
@@ -210,26 +204,27 @@ export function patchSelfExpression(cur, patch) {
  * @returns {{ok:boolean, waitMs:number}}
  */
 export function cooldownCheck(lastAt, cooldownMin, now = Date.now()) {
-  const mins = normalizeCooldown(cooldownMin);
-  if (!mins) return { ok: true, waitMs: 0 };
-  const last = Number(lastAt) || 0;
-  if (!last) return { ok: true, waitMs: 0 };
-  const waitMs = last + mins * 60_000 - now;
-  return waitMs > 0 ? { ok: false, waitMs } : { ok: true, waitMs: 0 };
+    const mins = normalizeCooldown(cooldownMin);
+    if (!mins)
+        return { ok: true, waitMs: 0 };
+    const last = Number(lastAt) || 0;
+    if (!last)
+        return { ok: true, waitMs: 0 };
+    const waitMs = last + mins * 60_000 - now;
+    return waitMs > 0 ? { ok: false, waitMs } : { ok: true, waitMs: 0 };
 }
-
 /** 「还要等 37 分钟」→ 给模型/面板看的人话。不足一分钟按一分钟说，别报 0.4 分钟 */
 export function waitText(waitMs) {
-  const mins = Math.max(1, Math.ceil((Number(waitMs) || 0) / 60_000));
-  if (mins < 60) return `${mins} 分钟`;
-  const hours = Math.ceil(mins / 60);
-  if (hours < 48) return `${hours} 小时`;
-  return `${Math.ceil(hours / 24)} 天`;
+    const mins = Math.max(1, Math.ceil((Number(waitMs) || 0) / 60_000));
+    if (mins < 60)
+        return `${mins} 分钟`;
+    const hours = Math.ceil(mins / 60);
+    if (hours < 48)
+        return `${hours} 小时`;
+    return `${Math.ceil(hours / 24)} 天`;
 }
-
 /** 历史文件的路径。抽出来是为了测试能指到临时目录 */
 export const historyFileOf = (dir) => join(dir, 'profile-history.json');
-
 /**
  * 变更历史：读 / 追加 / 清空。
  *
@@ -242,90 +237,91 @@ export const historyFileOf = (dir) => join(dir, 'profile-history.json');
  * 写文件用 temp + rename：不是防并发（并发在工具层用锁），是防「写到一半断电」
  * 把整份历史变成空文件——那才是真正回不去的情况。
  */
-export function createHistory({ dataDir, now = () => Date.now(), log = () => {} } = {}) {
-  const file = () => historyFileOf(dataDir());
-
-  function read() {
-    try {
-      const raw = JSON.parse(readFileSync(file(), 'utf8'));
-      const rows = Array.isArray(raw?.entries) ? raw.entries : [];
-      return rows.filter((r) => r && typeof r === 'object').slice(-MAX_HISTORY);
-    } catch {
-      /** 文件不存在 / 坏掉都当空。坏文件不该让整个面板打不开 */
-      return [];
+export function createHistory({ dataDir, now = () => Date.now(), log = () => { } } = {}) {
+    const file = () => historyFileOf(dataDir());
+    function read() {
+        try {
+            const raw = JSON.parse(readFileSync(file(), 'utf8'));
+            const rows = Array.isArray(raw?.entries) ? raw.entries : [];
+            return rows.filter((r) => r && typeof r === 'object').slice(-MAX_HISTORY);
+        }
+        catch {
+            /** 文件不存在 / 坏掉都当空。坏文件不该让整个面板打不开 */
+            return [];
+        }
     }
-  }
-
-  function writeAll(rows) {
-    writeJsonAtomic(file(), { version: 1, entries: rows.slice(-MAX_HISTORY) }, { mode: 0o600 });
-  }
-
-  /**
-   * 追加一条。
-   *
-   * `ok:false` 的记录**也要留**：失败尝试同样是「她在动」的证据，
-   * 而且能回答「为什么没改成功」——只留成功记录会让面板看起来一片太平。
-   */
-  function push(entry = {}) {
-    const kind = SELF_KINDS.includes(entry.kind) ? entry.kind : '';
-    if (!kind) return null;
-    const rows = read();
+    function writeAll(rows) {
+        writeJsonAtomic(file(), { version: 1, entries: rows.slice(-MAX_HISTORY) }, { mode: 0o600 });
+    }
     /**
-     * `at` 是回滚时的定位键（`{kind, at}`），**同一毫秒两条同类型记录**会让
-     * 「点第 2 条」指到第 1 条上去。面板连点两下、或一次批量改动都可能撞上，
-     * 所以这里撞了就往后挪 1ms —— 时间戳差 1ms 对任何展示都无感。
+     * 追加一条。
+     *
+     * `ok:false` 的记录**也要留**：失败尝试同样是「她在动」的证据，
+     * 而且能回答「为什么没改成功」——只留成功记录会让面板看起来一片太平。
      */
-    let at = Number(entry.at) || now();
-    const last = rows[rows.length - 1];
-    if (last && last.kind === kind && Number(last.at) === at) at += 1;
-    const row = {
-      at,
-      kind,
-      via: entry.via === 'proactive' ? 'proactive' : 'manual',
-      by: String(entry.by || ''),
-      ok: entry.ok !== false,
-      before: entry.before ?? null,
-      after: entry.after ?? null,
-      note: entry.note == null ? '' : String(entry.note).slice(0, 200),
-    };
-    rows.push(row);
-    try {
-      writeAll(rows);
-    } catch (e) {
-      /** 历史写不进去不该让操作失败——但一定要留痕，否则「回滚不了」查不出原因 */
-      log(`写变更历史失败：${e?.message ?? e}`);
+    function push(entry = {}) {
+        const kind = SELF_KINDS.includes(entry.kind) ? entry.kind : '';
+        if (!kind)
+            return null;
+        const rows = read();
+        /**
+         * `at` 是回滚时的定位键（`{kind, at}`），**同一毫秒两条同类型记录**会让
+         * 「点第 2 条」指到第 1 条上去。面板连点两下、或一次批量改动都可能撞上，
+         * 所以这里撞了就往后挪 1ms —— 时间戳差 1ms 对任何展示都无感。
+         */
+        let at = Number(entry.at) || now();
+        const last = rows[rows.length - 1];
+        if (last && last.kind === kind && Number(last.at) === at)
+            at += 1;
+        const row = {
+            at,
+            kind,
+            via: entry.via === 'proactive' ? 'proactive' : 'manual',
+            by: String(entry.by || ''),
+            ok: entry.ok !== false,
+            before: entry.before ?? null,
+            after: entry.after ?? null,
+            note: entry.note == null ? '' : String(entry.note).slice(0, 200),
+        };
+        rows.push(row);
+        try {
+            writeAll(rows);
+        }
+        catch (e) {
+            /** 历史写不进去不该让操作失败——但一定要留痕，否则「回滚不了」查不出原因 */
+            log(`写变更历史失败：${e?.message ?? e}`);
+        }
+        return row;
     }
-    return row;
-  }
-
-  /** 某一类最近一条成功的记录（回滚用） */
-  function lastOf(kind) {
-    const rows = read();
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      if (rows[i].kind === kind && rows[i].ok !== false) return rows[i];
+    /** 某一类最近一条成功的记录（回滚用） */
+    function lastOf(kind) {
+        const rows = read();
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+            if (rows[i].kind === kind && rows[i].ok !== false)
+                return rows[i];
+        }
+        return null;
     }
-    return null;
-  }
-
-  /** 最近一次写入时间（冷却用，四类共用一个时间轴时传 kind = null） */
-  function lastAt(kind = null) {
-    const rows = read();
-    for (let i = rows.length - 1; i >= 0; i -= 1) {
-      if (rows[i].ok === false) continue;
-      if (!kind || rows[i].kind === kind) return Number(rows[i].at) || 0;
+    /** 最近一次写入时间（冷却用，四类共用一个时间轴时传 kind = null） */
+    function lastAt(kind = null) {
+        const rows = read();
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+            if (rows[i].ok === false)
+                continue;
+            if (!kind || rows[i].kind === kind)
+                return Number(rows[i].at) || 0;
+        }
+        return 0;
     }
-    return 0;
-  }
-
-  function clear() {
-    try {
-      writeAll([]);
-      return true;
-    } catch (e) {
-      log(`清空变更历史失败：${e?.message ?? e}`);
-      return false;
+    function clear() {
+        try {
+            writeAll([]);
+            return true;
+        }
+        catch (e) {
+            log(`清空变更历史失败：${e?.message ?? e}`);
+            return false;
+        }
     }
-  }
-
-  return { read, push, lastOf, lastAt, clear, file };
+    return { read, push, lastOf, lastAt, clear, file };
 }

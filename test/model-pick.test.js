@@ -88,7 +88,7 @@ test('接线：DEFAULTS 有 model.byChat；applyDefaultModel 用纯函数 + 官�
   /** 2026-11-13 新增的两层：默认模型 + 全局思考强度 */
   assert.deepEqual(DEFAULTS.model.default, {}, '没设默认模型 = 跟随 DSH 全局');
   assert.equal(DEFAULTS.model.effort, '', '默认不传思考强度（保持直连后的旧行为）');
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const at = src.indexOf('async function applyDefaultModel');
   assert.ok(at > 0);
   const block = src.slice(at, src.indexOf('async function agentFor', at));
@@ -103,7 +103,7 @@ test('接线：DEFAULTS 有 model.byChat；applyDefaultModel 用纯函数 + 官�
 });
 
 test('E10：quick 有 model.get / model.set，写 byChat 用整体替换并清缓存', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /case 'model\.get'/);
   assert.match(src, /case 'model\.set'/);
   /** 必须是整体替换：patchConfig 是深合并，删掉的 chatId 会被合回来 */
@@ -137,7 +137,7 @@ test('5.4 配置与接线：推荐开关默认开，applyDefaultModel 用纯函�
   const { DEFAULTS } = await import('../src/config.js');
   assert.equal(DEFAULTS.model?.effortByKind, true);
   assert.deepEqual(DEFAULTS.model.byKind, { c2c: {}, group: {} }, '不偷偷改既有默认值');
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(src.includes('pickEffortFor({'), 'applyDefaultModel 要走纯函数');
   assert.ok(src.includes('recommendByKind: cfg.model?.effortByKind'), '开关要接上');
 });

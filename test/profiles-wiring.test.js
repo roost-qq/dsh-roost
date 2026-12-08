@@ -254,7 +254,7 @@ test('T3：没设称呼的人不产生这一段（空串，不占预算）', asy
 });
 
 test('T2：宿主已经把 profiles.addNickname 接进收消息链路（静态守门）', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /profiles\.addNickname\?\.\(id, name, \{ scope: chat\.chatId \}\)/, 'mentions 要登记到档案');
   assert.match(src, /addressSec = profiles\.addressText\(\{ chatId \}\)/, '称呼段要按当前会话现算');
   assert.match(src, /profilesSec, addressSec/, '两个分支都要带上称呼段');
