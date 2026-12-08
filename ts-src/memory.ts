@@ -980,7 +980,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
   }
 
   function normalizeMemory(raw) {
-    const meta = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
+    const meta: any = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
     return {
       ...raw,
       global: Array.isArray(raw.global) ? raw.global.filter((x) => typeof x === 'string' && x) : [],
@@ -1648,7 +1648,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
             /** 标签过滤：不传 opts.tags 时 matchTags 恒 true，注入路径逐字不变 */
             && matchTags(mm?.[text]?.tags, opts?.tags, opts?.tagsMode))
           .map((text, i) => {
-            const meta = mm?.[text];
+            const meta: any = mm?.[text];
             const alias = Boolean(noDecay?.has(text));
             const s = alias ? scoreOfAliasFact(meta, t) : scoreOfFact(meta, t);
             return { text, i, s, alias, st: statusOf(meta) };
@@ -2151,7 +2151,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       if (patch.tier !== undefined && !FACT_TIERS.includes(patch.tier)) {
         return { ok: false, message: '层级只能是 short / long / core' };
       }
-      const meta = { ...(mm[text] || {}) };
+      const meta: any = { ...(mm[text] || {}) };
       if (patch.pin !== undefined) meta.pin = clamp01(patch.pin);
       if (patch.tier !== undefined) meta.tier = patch.tier;
       /**
@@ -2376,7 +2376,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       const collect = (list, mm, scope, cid) => {
         if (!Array.isArray(list) || !mm) return;
         for (const text of list) {
-          const meta = mm[text];
+          const meta: any = mm[text];
           const f = meta?.followUp;
           if (!f || !(Number(f.at) > 0) || Number(f.at) > t) continue;
           if (Number(f.tries) >= FOLLOW_UP_MAX) continue;
@@ -2414,7 +2414,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       const m = load();
       const hit = findFact(m, chatId, 'chat', fact, aliases) || findFact(m, chatId, 'global', fact, aliases);
       if (!hit) return { ok: false, message: '没找到这条事实' };
-      const meta = { ...(hit.mm[hit.text] || {}) };
+      const meta: any = { ...(hit.mm[hit.text] || {}) };
       const f = meta.followUp;
       if (!f) return { ok: false, message: '这条没有待跟进' };
       const tries = Number(f.tries || 0) + 1;
@@ -2430,7 +2430,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       const m = load();
       const hit = findFact(m, chatId, 'chat', fact, aliases) || findFact(m, chatId, 'global', fact, aliases);
       if (!hit) return { ok: false, message: '没找到这条事实' };
-      const meta = { ...(hit.mm[hit.text] || {}) };
+      const meta: any = { ...(hit.mm[hit.text] || {}) };
       if (!meta.followUp) return { ok: false, message: '这条没有待跟进' };
       delete meta.followUp;
       hit.mm[hit.text] = meta;
@@ -2820,7 +2820,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
       const list = scope === 'global' ? m.global : (m.chats[cid] || (m.chats[cid] = []));
       const mm = scope === 'global' ? m.meta.global : (m.meta.chats[cid] || (m.meta.chats[cid] = {}));
       if (list.includes(text)) return false;
-      const meta = { w: Number(row.w) || 1, at: Number(row.at) || 0 };
+      const meta: any = { w: Number(row.w) || 1, at: Number(row.at) || 0 };
       if (row.src != null) meta.src = row.src;
       if (Number(row.until) > 0) meta.until = Number(row.until);
       if (row.expiredBy) meta.expiredBy = String(row.expiredBy);

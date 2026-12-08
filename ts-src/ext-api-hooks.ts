@@ -1106,7 +1106,7 @@ export function createExtApiHooks({
     async 'ext.data.write'({ body, client }) {
       const extId = String(client?.extId ?? '').trim();
       if (!extId) return bad('这个令牌没有绑定扩展，写不了数据目录', 403, 'forbidden');
-      const p = resolveDataPath(extId, body?.path, { forWrite: true });
+      const p: any = resolveDataPath(extId, body?.path, { forWrite: true });
       if (!p.ok) return bad(p.reason, p.internal ? 500 : 400, p.internal ? 'internal' : 'bad_request');
 
       const ext = extname(p.abs).toLowerCase();

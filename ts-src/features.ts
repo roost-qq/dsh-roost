@@ -827,7 +827,7 @@ export function normalizeSetting(f, value) {
  * 比把按钮禁掉却不说原因要好——用户会以为是坏了。
  */
 export function cannotEnable(cfg: any = {}, store: any = {}, id) {
-  const f = featureDef(id);
+  const f: any = featureDef(id);
   if (!f) return '没有这个开关';
   /** 非布尔项没有「能不能开」这回事，永远不拦 */
   if (kindOf(f) !== 'toggle') return '';

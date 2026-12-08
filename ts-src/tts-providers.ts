@@ -390,7 +390,7 @@ export async function probeGptFeatures(base, fetchImpl = fetch) {
   try {
     const res = await fetchImpl(`${root}/openapi.json`, { signal, redirect: 'error' });
     if (!res.ok) return { ok: false, semanticFreeze: false, message: `openapi.json HTTP ${res.status}` };
-    const json = await res.json();
+    const json: any = await res.json();
     const paths = json?.paths && typeof json.paths === 'object' ? json.paths : {};
     const needed = ['/tts', '/set_sovits_weights', '/set_gpt_weights'];
     const missing = needed.filter((p) => !Object.hasOwn(paths, p));

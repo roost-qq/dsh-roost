@@ -957,7 +957,7 @@ export function createActionRunner({
     );
 
     /** 3. 发正文（含 Markdown / keyboard / 静默） */
-    let r = { ok: true, sent: false };
+    let r: any = { ok: true, sent: false };
     const skipOnly = wantSkip && !body.trim();
     if (!skipOnly && (body.trim() || silenceMs > 0)) {
       r = await ch.send({

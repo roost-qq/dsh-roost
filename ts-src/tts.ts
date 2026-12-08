@@ -849,7 +849,7 @@ function langCode(value) {
     }
     const version = String(gpt.apiVersion || 'v1').toLowerCase();
     if (!['v1', 'v2'].includes(version)) throw new TtsError('invalid_config', 'GPT-SoVITS apiVersion 只支持 v1 或 v2', 400);
-    const headers = { 'content-type': 'application/json', accept: 'audio/*' };
+    const headers: any = { 'content-type': 'application/json', accept: 'audio/*' };
     const key = String(gpt.apiKey || cfg.apiKey || '');
     if (key) headers.authorization = `Bearer ${key}`;
 

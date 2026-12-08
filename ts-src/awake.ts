@@ -918,7 +918,7 @@ export function createAwake({
         results.push(cand);
         continue;
       }
-      const v = await compose({ kind: 'group', chatId: cand.chatId });
+      const v: any = await compose({ kind: 'group', chatId: cand.chatId });
       if (!v.speak) {
         /**
          * 她决定不说 —— 记一笔退避，别原地重问。

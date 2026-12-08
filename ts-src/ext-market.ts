@@ -991,7 +991,7 @@ export function createExtMarket({
     const local = localById();
     const rows = [];
     for (const e of pickExtensions(idx)) {
-      const mine = local.get(e.id);
+      const mine: any = local.get(e.id);
       if (!mine) continue;
       if (isRevoked(idx, e)) { try { revoke(e.id, { reason: '索引标记 revoked' }); } catch { /* 旁路 */ } continue; }
       const cur = mine.source?.sha256 ?? '';

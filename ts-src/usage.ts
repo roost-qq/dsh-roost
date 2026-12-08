@@ -282,7 +282,7 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
     const want = Math.max(1, Math.min(Number(days) || 7, 400));
     const keys = [];
     for (let i = want - 1; i >= 0; i--) keys.push(dayOf(now - i * 86400000));
-    const out = {
+    const out: any = {
       days: keys.map((d) => {
         const b = m.days[d];
         if (!b) return { day: d, ...EMPTY(), cost: costOfModels(null, pricing) };

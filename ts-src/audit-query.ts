@@ -121,7 +121,7 @@ export function queryAudit(opts: any = {}) {
   const matched = [];
   let scanned = 0;
   for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const row = normalizeLine(lines[i]);
+    const row: any = normalizeLine(lines[i]);
     if (!row) continue;
     scanned += 1;
     if (since && row.at < since) continue;

@@ -131,7 +131,7 @@ export function createExtAct({
         payload = { name: v.text };
         summary = `名字改成「${v.text}」`;
       } else if (kind === 'sign') {
-        const v = validateProfileText(value, { field: '签名', max: MAX_DESC_LEN });
+        const v: any = validateProfileText(value, { field: '签名', max: MAX_DESC_LEN });
         if (!v.ok) return bad(v.message);
         payload = { text: v.text };
         summary = `签名改成「${v.text}」`;
@@ -140,7 +140,7 @@ export function createExtAct({
         if (value.length > MAX_AVATAR_URL) {
           return bad(`图片地址太长了（${value.length} 字符，上限 ${MAX_AVATAR_URL}）`);
         }
-        const v = validateAvatarSource({ url: value });
+        const v: any = validateAvatarSource({ url: value });
         if (!v.ok) return bad(v.message);
         payload = { src: v.src, via: v.kind };
         summary = '换一张头像';

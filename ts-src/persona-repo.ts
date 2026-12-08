@@ -715,7 +715,7 @@ export function createPersonaRepo({
     /** 预览一份人格的正文（只读，不落盘） */
     async preview(id) {
       const index = await loadIndex();
-      const p = index.personas.find((x) => x.id === id);
+      const p: any = index.personas.find((x) => x.id === id);
       if (!p) throw new Error(`仓库里没有「${id}」这个人格`);
       const text = await getText(`${index.base}/${safeFile(p.file)}`);
       return { ok: true, id: p.id, label: p.label || p.name, name: p.label || p.name, text, chars: text.length, risky: scanPersona(text) };
@@ -781,7 +781,7 @@ export function createPersonaRepo({
           continue;
         }
 
-        const p = byId.get(r.id);
+        const p: any = byId.get(r.id);
         try {
           /**
            * 索引里的 file 可以随便写，而 sync 直接拿它当本地文件名——

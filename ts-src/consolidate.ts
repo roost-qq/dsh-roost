@@ -1148,7 +1148,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
   }
 
   function apply({ day, chatId, list, plan, dry, revocation = null }) {
-    const out = { ranked: 0, compressed: 0, triples: 0, agreements: 0, closed: 0, revoked: 0, digests: 0, suppressed: 0, agreementOps: [], fallback: 0, outdated: 0, updated: 0, profiles: 0, followUps: 0 };
+    const out: any = { ranked: 0, compressed: 0, triples: 0, agreements: 0, closed: 0, revoked: 0, digests: 0, suppressed: 0, agreementOps: [], fallback: 0, outdated: 0, updated: 0, profiles: 0, followUps: 0 };
     const byId = new Map(list.map((r) => [r.id, r]));
     const at = list.length ? list[list.length - 1].at : now();
 
@@ -1180,7 +1180,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
       const id = String(item?.id ?? '');
       const digest = String(item?.digest ?? '').trim();
       if (!id || !digest || seen.has(id)) continue;
-      const row = byId.get(id);
+      const row: any = byId.get(id);
       if (!row || row.level === 'critical') continue;
       seen.add(id);
       if (dry) {
@@ -1457,7 +1457,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
         /** 一次最多作废一条：模型判错的代价远大于多留一条旧约定 */
         if (picked.length >= 1) break;
         const id = String(raw ?? '');
-        const row = byId.get(id);
+        const row: any = byId.get(id);
         if (!row || !allow.has(id)) continue;              // 只认本轮候选集里的 id
         if (revocation.before > 0 && row.at >= revocation.before) continue; // 只作废改口之前的旧行
         picked.push(id);
@@ -1492,7 +1492,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * @returns {Promise<{ok: boolean, compressed: number, due: number, remaining: number, reason?: string}>}
    */
   async function compressDue({ limit = 500, dry = false }: any = {}) {
-    const out = { ok: true, compressed: 0, due: 0, remaining: 0 };
+    const out: any = { ok: true, compressed: 0, due: 0, remaining: 0 };
     try {
       const rows = journal.dueToCompress(now(), limit);
       out.due = rows.length;

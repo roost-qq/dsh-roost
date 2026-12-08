@@ -395,7 +395,7 @@ export function buildProfileTools({
   }
 
   async function applyName(name, { sid = '' }: any = {}) {
-    const v = validateProfileText(name, { field: '昵称', max: MAX_NAME_LEN });
+    const v: any = validateProfileText(name, { field: '昵称', max: MAX_NAME_LEN });
     if (!v.ok) return { ok: false, message: v.message };
 
     /** 人格卡里写死的自称：只用来在结果里提醒「资料卡名和她自称不一样」，不拦写入 */
@@ -521,7 +521,7 @@ export function buildProfileTools({
       }
 
       /** 先做免费校验：为一个明显不合法的文本去打扰主人很没礼貌 */
-      const v = validateProfileText(text, { field: '简介', max: MAX_DESC_LEN });
+      const v: any = validateProfileText(text, { field: '简介', max: MAX_DESC_LEN });
       if (!v.ok) return { ok: false, message: v.message };
 
       const gate = await precheck('sign');
@@ -563,7 +563,7 @@ export function buildProfileTools({
         }
       }
 
-      const v = validateProfileText(name, { field: '昵称', max: MAX_NAME_LEN });
+      const v: any = validateProfileText(name, { field: '昵称', max: MAX_NAME_LEN });
       if (!v.ok) return { ok: false, message: v.message };
 
       /**
@@ -605,7 +605,7 @@ export function buildProfileTools({
         }
       }
 
-      const v = validateAvatarSource({ url, dataUrl, path }, { roots: avatarRoots() });
+      const v: any = validateAvatarSource({ url, dataUrl, path }, { roots: avatarRoots() });
       if (!v.ok) return { ok: false, message: v.message };
 
       const gate = await precheck('avatar');

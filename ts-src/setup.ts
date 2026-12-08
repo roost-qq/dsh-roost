@@ -740,7 +740,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
       json = text ? JSON.parse(text) : null;
     } catch {}
     if (!res.ok) {
-      const err = new Error(json?.error || json?.message || `HTTP ${res.status}`);
+      const err: any = new Error(json?.error || json?.message || `HTTP ${res.status}`);
       /**
        * 状态码和响应体都带上。
        *

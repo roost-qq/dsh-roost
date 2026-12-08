@@ -1810,7 +1810,7 @@ function createJsonlStore(file, log) {
 
     noVec(limit = 64, opts = 0) {
       /** 同 SQLite 后端：占位符不补算；传 dim/model 时连"有向量但不可用"的一起收 */
-      const o = typeof opts === 'object' && opts !== null ? opts : { dim: opts };
+      const o: any = typeof opts === 'object' && opts !== null ? opts : { dim: opts };
       const wantDim = Number(o.dim) || 0;
       const wantModel = String(o.model || '');
       const dimOf = (r) => { const v = toVec(r.vec); return v ? v.length : 0; };
@@ -2347,7 +2347,7 @@ export function createJournal({ file, embed = null, log = () => {}, now = () => 
       const vecRank = new Map(vecHits.map(({ r }, i) => [r.id, i]));
       const out = [...ranks.entries()]
         .map(([id, score]) => {
-          const r = byId.get(id);
+          const r: any = byId.get(id);
           /** 兜底：万一路径里还有别处塞进来的死 id，也不能让整段检索炸掉 */
           if (!r) return null;
           return {
