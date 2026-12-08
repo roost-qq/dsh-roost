@@ -2197,7 +2197,13 @@ export function apply(ctx) {
       if (masterOff()) return { ok: false, message: '插件总开关没开启' };
       const bin = await pythonBin();
       if (!bin) return { ok: false, message: '本机没探测到 Python；面板「自驱引擎」页可手填解释器路径' };
-      const r = runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 }) as any;
+      /**
+       * `runPython` 主路径返回 Promise（`return new Promise(...)`）：
+       * 少一个 await 拿到的是 Promise 本身，`r.ok` / `r.ms` 全是 undefined，
+       * 面板永远显示「没跑成（undefinedms）」——脚本其实跑了，输出也丢了。
+       * 早退分支返回普通对象，await 普通值是安全的。
+       */
+      const r: any = await runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 });
       return {
         ok: r.ok,
         message: `${r.ok ? '跑完了' : '没跑成'}（${r.ms}ms）${r.error ? '：' + r.error : ''}${r.stdout ? '\n输出：' + String(r.stdout).slice(0, 3000) : ''}`,
