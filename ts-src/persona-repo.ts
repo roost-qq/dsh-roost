@@ -505,7 +505,7 @@ export function createPersonaRepo({
 
   /** 本地这份有没有声明 tools（sync/restore 靠它决定要不要保留） */
   function localDeclaresTools(id, file, inst) {
-    const p = join(dir(), localNameFor(id, file, inst));
+    const p: any = join(dir(), localNameFor(id, file, inst));
     if (!existsSync(p)) return false;
     try {
       return toolsDeclared(readFileSync(p, 'utf8'));

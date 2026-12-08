@@ -707,7 +707,7 @@ export function install(name = FFMPEG, {
      * 「在装」和「没动」——用户要的就是这个。
      */
     current = { name: pkg, startedAt: Date.now(), step: '' };
-    const npmResult = await new Promise((resolve) => {
+    const npmResult: any = await new Promise((resolve) => {
       const child = execFile(
         npm,
         /**

@@ -159,7 +159,7 @@ export function createSelf({ log = () => {}, now = () => Date.now(), hideText = 
       const m = load();
 
       const i = m.notes.findIndex((n) => n.day === d && n.kind === kind);
-      const rec = { at: ts, day: d, text: t, kind };
+      const rec: any = { at: ts, day: d, text: t, kind };
       /**
        * B-lite：主人勾过「算数」的那条，重写时**只在正文没变**才保留标记。
        * 正文变了就说明她想改的话变了，原来批准的不是这一句——标记作废，

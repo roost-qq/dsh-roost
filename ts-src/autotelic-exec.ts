@@ -405,7 +405,7 @@ export function createExecV5({
       status = 'aborted'; why = '全部发言步被频控/自查降级，没有实际动作'
     }
 
-    const outcome = { status, why, results, plan }
+    const outcome: any = { status, why, results, plan }
     auditNote?.({ kind: 'autotelic/ticket-run', tool: 'exec-v5', args: { ticket: ticket.id, tag: ticket.tag }, outcome: `${status} ${why}`.trim() })
     // score 只锚真实复用终态（§3.4，lead 裁决 2026-11-17）：执行器是第一见证人，
     // 终态落账时调用成员 D 的 skills.recordOutcome；失败同权重沉淀，aborted/rejected 不计分不调。

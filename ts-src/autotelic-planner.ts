@@ -48,7 +48,7 @@ export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({
      * @returns {{outcome:'tickets'|'all-dead'|'error', candidates, deadReasons, verdicts, whys, tickets, dropped}}
      */
     async decideRound({ round = 0, persona = {}, constraintRulesText = '', observations = [], selfState = '', skillIndex = '', backgroundHistory = '', ticketBudget = {}, systemPrefix = '', maxCandidates = 4 }: any = {}) {
-      const out = { outcome: 'all-dead', candidates: [], deadReasons: [], verdicts: [], whys: [], tickets: [], dropped: [] }
+      const out: any = { outcome: 'all-dead', candidates: [], deadReasons: [], verdicts: [], whys: [], tickets: [], dropped: [] }
       const logLine = createDecisionLog({ file: decisionFile, now })
       try {
         // —— ① 意图生成 ——

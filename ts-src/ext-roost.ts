@@ -177,7 +177,7 @@ export function narrowMsgSend(input, { scene, target, ownerAlias }: any = {}) {
   }
   if (!target) return { ok: false, why: '解析不出发送目标' };
 
-  const params = {
+  const params: any = {
     kind: scene === 'group' ? 'group' : 'c2c',
     chatId: String(target),
     /** 卡片消息的正文必须是空的，官方 msg_type=8 不带 content */

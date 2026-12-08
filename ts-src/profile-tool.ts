@@ -362,7 +362,7 @@ export function buildProfileTools({
   /* ---------------- 真正写入（工具与"确认后执行"共用） ---------------- */
 
   async function applySign(text, { sid = '' }: any = {}) {
-    const v = validateProfileText(text, { field: '简介', max: MAX_DESC_LEN });
+    const v: any = validateProfileText(text, { field: '简介', max: MAX_DESC_LEN });
     if (!v.ok) return { ok: false, message: v.message };
 
     const tg = turnGuard(sid);

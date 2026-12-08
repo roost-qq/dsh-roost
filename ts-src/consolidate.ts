@@ -168,7 +168,7 @@ export function pickRows(rows, { maxRows = MAX_ROWS, maxChars = MAX_INPUT_CHARS,
   const sorted = [...rows].filter((r) => !chatter(r)).sort(
     (a, b) => (W[b.level] ?? 1) - (W[a.level] ?? 1) || b.at - a.at,
   );
-  const out = [];
+  const out: any = [];
   let used = 0;
   for (const r of sorted) {
     const line = `[${r.id}] ${hhmm(r.at)} ${r.role === 'bot' ? '她' : r.sender || '某人'}(${r.level}): ${r.text}`;
@@ -389,7 +389,7 @@ export function normalizeAgreement(raw) {
    */
   const fu = o.followUp && typeof o.followUp === 'object' ? o.followUp : null;
   const inDays = Number(fu?.inDays);
-  const res = { text, op, old, status };
+  const res: any = { text, op, old, status };
   if (Number.isFinite(inDays) && inDays > 0 && inDays <= 365) {
     /**
      * question 空时用约定文本兜底（对齐借鉴"必须有明确问题才问"）：
@@ -729,7 +729,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     if (running) return { ok: false, reason: '上一次巩固还没跑完' };
     running = true;
 
-    const stats = {
+    const stats: any = {
       ok: true,
       day: target,
       at: t,
@@ -1158,7 +1158,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     for (const item of ranks) {
       if (changed >= MAX_RANK_CHANGES) break;
       const [id, level] = Array.isArray(item) ? item : [item?.id, item?.level];
-      const row = byId.get(String(id ?? ''));
+      const row: any = byId.get(String(id ?? ''));
       if (!row || !['critical', 'important', 'normal'].includes(level)) continue;
       if (row.level === level) continue;
       if (dry) {
@@ -1263,7 +1263,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     const agreements = Array.isArray(plan?.agreements) ? plan.agreements : [];
     const factsNow = factsForApply(chatId);
     for (const a of agreements) {
-      const item = normalizeAgreement(a);
+      const item: any = normalizeAgreement(a);
       if (!item.text) continue;
       const preview = planAgreementOp(item, factsNow);
       out.agreementOps.push(preview);

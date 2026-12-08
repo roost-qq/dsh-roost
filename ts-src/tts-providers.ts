@@ -185,7 +185,7 @@ async function volcanoSpeech(text, cfg, fetchImpl, signal) {
   const speaker = trim(c.voiceType) || 'zh_female_vv_uranus_bigtts';
   const resourceId = trim(c.resourceId) || volcanoResourceFor(speaker);
   const speed = Number(c.speedRatio) || 1;
-  const audioParams = { format: 'mp3', sample_rate: 24000 };
+  const audioParams: any = { format: 'mp3', sample_rate: 24000 };
   if (Math.abs(speed - 1) > 0.001) audioParams.speech_rate = Math.round((speed - 1) * 100);
   const res = await fetchWith(fetchImpl, 'https://openspeech.bytedance.com/api/v3/tts/unidirectional', {
     method: 'POST',
@@ -262,7 +262,7 @@ async function breezeSpeech(text, cfg, fetchImpl, signal) {
   const format = trim(c.outputFormat) || 'mp3_24000_128';
   const url = `${base}/v1/text-to-speech/${encodeURIComponent(voiceId)}`
     + `?output_format=${encodeURIComponent(format)}&delivery=sync`;
-  const body = { text, model_id: trim(c.model) || 'breeze-tts-2' };
+  const body: any = { text, model_id: trim(c.model) || 'breeze-tts-2' };
   if (trim(c.languageCode)) body.language_code = trim(c.languageCode);
   const res = await fetchWith(fetchImpl, url, {
     method: 'POST',
@@ -280,7 +280,7 @@ async function minimaxSpeech(text, cfg, fetchImpl, signal) {
   const key = trim(c.apiKey);
   if (!key) throw new Error('MiniMax 需要 API Key');
   const base = baseUrl(c.baseUrl || 'https://api.minimax.cn', 'MiniMax');
-  const voiceSetting = {
+  const voiceSetting: any = {
     voice_id: trim(c.voiceId) || 'Chinese (Mandarin)_Soft_Girl',
     speed: Number(c.speed) || 1,
     vol: 1,
@@ -302,7 +302,7 @@ async function minimaxSpeech(text, cfg, fetchImpl, signal) {
     }),
   }, signal);
   if (!res.ok) throw httpError(res, 'MiniMax');
-  const json = await res.json();
+  const json: any = await res.json();
   const status = Number(json?.base_resp?.status_code);
   if (status) throw new Error(`MiniMax 返回错误码 ${status}`);
   const hex = String(json?.data?.audio || '');

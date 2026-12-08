@@ -590,7 +590,7 @@ function createSqliteStore(file, log) {
     get(id) {
       const d = open();
       if (!d) return null;
-      const r = d.prepare('SELECT * FROM journal WHERE id=?').get(id);
+      const r: any = d.prepare('SELECT * FROM journal WHERE id=?').get(id);
       return r ? normRow(r) : null;
     },
 
@@ -1170,7 +1170,7 @@ function createSqliteStore(file, log) {
        * @param {number} limit 一次最多取几条
        * @param {number|{dim?:number, model?:string}} opts 第二参传数字按 dim 兼容老调用
        */
-      const o = typeof opts === 'object' && opts !== null ? opts : { dim: opts };
+      const o: any = typeof opts === 'object' && opts !== null ? opts : { dim: opts };
       const dim = Number(o.dim) || 0;
       const model = String(o.model || '');
       const conds = ['vec IS NULL'];

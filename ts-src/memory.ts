@@ -71,7 +71,7 @@ export const MEMORY_SCHEMA_VERSION = 3;
  */
 const SCHEMA_MIGRATIONS = Object.freeze({
   1: (raw) => {
-    const meta = raw?.meta && typeof raw.meta === 'object' ? raw.meta : {};
+    const meta: any = raw?.meta && typeof raw.meta === 'object' ? raw.meta : {};
     const fill = (list, mm) => {
       if (!mm || typeof mm !== 'object') return;
       for (const text of Array.isArray(list) ? list : []) {

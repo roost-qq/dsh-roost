@@ -537,7 +537,7 @@ export function createRewriter({
     } catch (e) {
       const why = e?.message || e;
       log(`一键改写失败，自动回退：${why}`);
-      let rolled = { ok: false };
+      let rolled: any = { ok: false };
       try {
         rolled = rollback({ backup: bak.dir });
       } catch (r) {

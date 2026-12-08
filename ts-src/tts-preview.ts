@@ -18,7 +18,7 @@ import { Buffer } from 'node:buffer';
 export const PREVIEW_TEXT_LIMIT = 500;
 
 function previewError(status, code, message) {
-  const e = new Error(message);
+  const e: any = new Error(message);
   e.status = status;
   e.code = code;
   return e;

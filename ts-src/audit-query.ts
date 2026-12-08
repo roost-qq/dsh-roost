@@ -68,7 +68,7 @@ function readTail(file, tailBytes = TAIL_BYTES) {
  */
 function normalizeLine(line) {
   if (!line) return null;
-  let row = null;
+  let row: any = null;
   try { row = JSON.parse(line); } catch { return null; }
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const out = { at: Number(row.at) || 0 };

@@ -539,7 +539,7 @@ export function createExtMarket({
       }
     }
     const rows = pickExtensions(idx).map((e) => {
-      const mine = local.get(e.id);
+      const mine: any = local.get(e.id);
       const installedHash = mine?.source?.sha256 ?? '';
       const declaredHash = entryHash(e);
       /**

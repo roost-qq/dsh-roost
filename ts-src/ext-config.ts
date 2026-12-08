@@ -78,7 +78,7 @@ function normalizeField(key, raw, depth, errors) {
     errors.push(`${at}: type 必须是 ${CONFIG_TYPES.join(' / ')} 之一`);
     return null;
   }
-  const out = {
+  const out: any = {
     key,
     type: raw.type,
     label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 40) : key,

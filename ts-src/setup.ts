@@ -44,7 +44,7 @@ const SOURCES = (v) => [
 /** 跑个命令，返回 {code, out} */
 function run(cmd, args, opts: any = {}) {  return new Promise((resolve) => {
     let out = '';
-    let err = '';
+    let err: any = '';
     let child;
     try {
       child = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -87,7 +87,7 @@ async function unzip(zipPath, dest, kind = 'zip') {
 
   const errs = [];
   for (const [cmd, args] of tries) {
-    const r = await run(cmd, args);
+    const r: any = await run(cmd, args);
     if (r.code === 0) return;
     errs.push(`${cmd}: ${(r.err || r.out || '').trim().split('\n')[0] || `退出码 ${r.code}`}`);
   }

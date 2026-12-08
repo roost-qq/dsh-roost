@@ -406,7 +406,7 @@ function buildSearchDef({ caller, searchOf }) {
         }
       }
 
-      const args = {
+      const args: any = {
         q: String(q ?? '').trim(),
         kind: String(kind ?? '').trim(),
         limit: Math.max(1, Math.min(50, Number(limit) || 20)),

@@ -90,7 +90,7 @@ export function makeEntry({
   sessionId = '', tag = '', evidence = null, verdict = '', source = '',
 }: any = {}) {
   const k = KINDS.includes(kind) ? kind : 'step';
-  const body = { seq: Number(seq) || 1, at: Number(at) || 0, kind: k, note: String(note ?? '').slice(0, 2000), payload };
+  const body: any = { seq: Number(seq) || 1, at: Number(at) || 0, kind: k, note: String(note ?? '').slice(0, 2000), payload };
   if (sessionId) body.sessionId = String(sessionId).slice(0, 120);
   if (tag) body.tag = String(tag).slice(0, 80);
   if (Array.isArray(evidence)) body.evidence = evidence.slice(0, 20).map((x) => ({
@@ -126,7 +126,7 @@ export function verifyChain(rows = []) {
       return { ok: false, total: list.length, brokenAt: i + 1, reason: `第 ${i + 1} 条的前序哈希对不上（被改过或中间缺了一条）` };
     }
     /** 与 makeEntry 同样的字段集：可选字段只在真有值时纳入，旧账本没有这些字段就跳过 */
-    const body = { seq: r.seq, at: r.at, kind: r.kind, note: r.note, payload: r.payload };
+    const body: any = { seq: r.seq, at: r.at, kind: r.kind, note: r.note, payload: r.payload };
     if (r.sessionId) body.sessionId = r.sessionId;
     if (r.tag) body.tag = r.tag;
     if (Array.isArray(r.evidence)) body.evidence = r.evidence;

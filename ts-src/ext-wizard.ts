@@ -77,7 +77,7 @@ export function buildManifest(spec: any = {}, tools = []) {
   const id = str(spec.id, 32);
   const transport = WIZARD_TRANSPORTS.includes(spec.transport) ? spec.transport : 'stdio';
   const name = str(spec.name, 60) || id;
-  const base = {
+  const base: any = {
     api: 1,
     kind: 'dsh-extension',
     id,
@@ -311,7 +311,7 @@ export function buildExtension(spec: any = {}) {
     return { ok: false, id, transport, files: [], manifest: null, errors, warnings };
   }
 
-  const manifest = buildManifest({ ...spec, id, transport }, t.tools);
+  const manifest: any = buildManifest({ ...spec, id, transport }, t.tools);
   const files = [
     { path: 'plugin.json', content: `${JSON.stringify(manifest, null, 2)}\n` },
   ];

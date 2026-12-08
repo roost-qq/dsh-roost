@@ -764,7 +764,7 @@ export function createExtApiHooks({
 
       const input = body?.params && typeof body.params === 'object' && !Array.isArray(body.params)
         ? body.params : {};
-      let params = input;
+      let params: any = input;
 
       if (verdict.kind === 'send') {
         const resolved = resolveExtTarget(input.target ?? input.chatId ?? '', {
@@ -1051,7 +1051,7 @@ export function createExtApiHooks({
     async 'ext.data.read'({ body, client }) {
       const extId = String(client?.extId ?? '').trim();
       if (!extId) return bad('这个令牌没有绑定扩展，读不到数据目录', 403, 'forbidden');
-      const p = resolveDataPath(extId, body?.path);
+      const p: any = resolveDataPath(extId, body?.path);
       if (!p.ok) return bad(p.reason, p.internal ? 500 : 400, p.internal ? 'internal' : 'bad_request');
       if (!existsSync(p.abs)) return bad(`文件不存在：${p.rel}`, 404, 'not_found');
 
@@ -1181,7 +1181,7 @@ export function createExtApiHooks({
         note: str(body?.note, 200),
       });
       if (!r.ok) return bad(r.why, r.duplicate ? 409 : 400, r.duplicate ? 'conflict' : 'bad_request');
-      let d = { sent: 0, why: '排队中' };
+      let d: any = { sent: 0, why: '排队中' };
       try { d = await proactiveDispatcherOf().drain(); }
       catch (e) { log.warn?.(`素材通道消费失败（条目已入队，下次 tick 会再试）：${e?.message ?? e}`); }
       return {

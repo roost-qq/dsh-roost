@@ -90,7 +90,7 @@ export function createEmbedder({ cfgOf, log = () => {}, localOf = null }: any = 
         const body = await res.text().catch(() => '');
         throw new Error(`向量接口 ${res.status}：${body.slice(0, 200)}`);
       }
-      const data = await res.json().catch(() => null);
+      const data: any = await res.json().catch(() => null);
       const arr = Array.isArray(data?.data) ? data.data.slice() : [];
       if (arr.length !== slice.length) {
         throw new Error(`向量接口返回条数不对（要 ${slice.length}，给了 ${arr.length}）`);

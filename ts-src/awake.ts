@@ -83,7 +83,7 @@ export function defaultKindWeights() {
 export function adjustKindWeights(weights: any = {}, kind, delta) {
   const cur = { ...defaultKindWeights(), ...(weights || {}) };
   if (!KINDS.includes(kind)) return cur;
-  const v = Number(cur[kind] ?? 1);
+  const v: any = Number(cur[kind] ?? 1);
   const raw = Number.isFinite(v) ? v : 1;
   cur[kind] = Math.round(
     Math.min(KIND_WEIGHT_MAX, Math.max(KIND_WEIGHT_MIN, raw + Number(delta || 0))) * 1000,

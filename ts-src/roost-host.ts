@@ -242,7 +242,7 @@ export function createRoostHost({
       });
     }
     if (body.ok === false) {
-      const e = new Error(body?.error?.message || `HTTP ${res.status}`);
+      const e: any = new Error(body?.error?.message || `HTTP ${res.status}`);
       e.code = body?.error?.code || '';
       /**
        * 官方业务错误码（11253 / 503004 / 304018 …）。框架 2026-11-17 起才带这个字段，

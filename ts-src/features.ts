@@ -682,7 +682,7 @@ export function readFeatures(cfg: any = {}, store: any = {}) {
 
 /** 只有这一项自己的值，不含依赖连带。面板上判断「用户到底配了什么」用 */
 export function rawFeature(cfg: any = {}, store: any = {}, id) {
-  const f = featureDef(id);
+  const f: any = featureDef(id);
   if (!f) return undefined;
   const raw = f.source === 'store' ? pick(store, f.path) : pick(cfg, f.path);
   if (kindOf(f) !== 'toggle') return raw === undefined ? f.default : raw;

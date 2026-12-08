@@ -175,7 +175,7 @@ export async function refreshMindModel({
    */
   const nextWatermark = all.rows.reduce((mx, r) => Math.max(mx, Number(r?.at) || 0, Number(r?.reviewedAt) || 0), 0)
     || now();
-  const result = {
+  const result: any = {
     ok: true,
     id: key,
     mode: requested,

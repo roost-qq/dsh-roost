@@ -835,7 +835,7 @@ export function createActionRunner({
         const g = await ensureQuota(1).catch(() => ({ ok: true }));
         if (g && g.ok === false) throw new Error(g.message || '官方素材池配额不足');
       }
-      const r = await ch.uploadMarkdownImage({ scene, target, path: a.value, retain: keep });
+      const r: any = await ch.uploadMarkdownImage({ scene, target, path: a.value, retain: keep });
       const url = String(r?.url ?? '').trim();
       if (!/^qqbot-media:\/\//i.test(url)) throw new Error('没拿到素材引用');
       /**

@@ -696,7 +696,7 @@ export function createTts({
       recordCall('tts', { ok: true, code: provider });
       return result;
     } catch (error) {
-      const safe = publicError(error);
+      const safe: any = publicError(error);
       /**
        * 只有「服务那边出问题」才进冷却。配置错、文本超长这类是调用方
        * 自己的问题，冷却了反而会把错误藏起来——用户改了配置还得等一分钟。
@@ -719,7 +719,7 @@ export function createTts({
     const model = String(cfg.model || '').trim();
     if (!base || !model) throw new TtsError('invalid_config', 'OpenAI-compatible TTS 需要配置 baseUrl 和 model', 400);
     const url = requestUrl(base, 'audio/speech', 'OpenAI-compatible TTS');
-    const headers = { 'content-type': 'application/json', accept: 'audio/mpeg' };
+    const headers: any = { 'content-type': 'application/json', accept: 'audio/mpeg' };
     if (cfg.apiKey) headers.authorization = `Bearer ${String(cfg.apiKey)}`;
     const speed = speedOf(cfg);
     const res = await fetchImpl(url, {

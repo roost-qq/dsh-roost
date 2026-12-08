@@ -197,7 +197,7 @@ export async function pingModel(getLlm, { provider, model }: any = {}) {
     if (chunk.type === 'text-delta') out += String(chunk.text ?? '');
     if (chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
       const f = chunk.reason.failure || {};
-      const error = new Error(`模型报错：${f.message || f.code || '未知'}`);
+      const error: any = new Error(`模型报错：${f.message || f.code || '未知'}`);
       if (f.code) error.code = f.code;
       throw error;
     }

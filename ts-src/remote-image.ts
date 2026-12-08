@@ -323,7 +323,7 @@ export async function fetchImage(rawUrl, {
       if (!target.ok) return target;
     }
 
-    const r = await requestOnce(u, {
+    const r: any = await requestOnce(u, {
       address: target.address, family: target.family, maxBytes, timeoutMs, log,
     });
     if (!r.ok) return r;

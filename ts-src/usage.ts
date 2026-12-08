@@ -34,7 +34,7 @@ const BUCKET_FIELDS = ['uncached', 'cacheRead', 'cacheWrite', 'output', 'turns']
  * 变成**字符串拼接**——数字看起来变大几百倍，但没有任何报错。
  */
 function normalizeBucket(b) {
-  const out = EMPTY();
+  const out: any = EMPTY();
   for (const k of BUCKET_FIELDS) {
     const v = Number(b?.[k]);
     if (Number.isFinite(v) && v > 0) out[k] = v;

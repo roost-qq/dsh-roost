@@ -203,7 +203,7 @@ export function createPendingOpenings({
     for (const [k, v] of Object.entries<any>(disk?.chats ?? {})) {
       const at = Number(v?.at);
       const text = typeof v?.text === 'string' ? v.text : null;
-      const row = { at: Number.isFinite(at) ? at : 0 };
+      const row: any = { at: Number.isFinite(at) ? at : 0 };
       if (text !== null) {
         if (canRebuild) needMigrate = true;
         else row.text = text;

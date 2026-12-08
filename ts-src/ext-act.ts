@@ -53,7 +53,7 @@ const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
  * 截断后的 id 可能正好等于另一个真实群，于是「禁言 A 群的人」变成「禁言 B 群」。
  */
 function readGroupId(raw) {
-  const v = String(raw ?? '').trim();
+  const v: any = String(raw ?? '').trim();
   if (v.length > MAX_GROUP_ID) {
     return { error: `groupId 太长了（${v.length} 字符，上限 ${MAX_GROUP_ID}）` };
   }
