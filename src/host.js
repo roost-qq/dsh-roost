@@ -18852,7 +18852,21 @@ export function apply(ctx) {
                     const date = String(new URL(req.url || '/', 'http://x').searchParams.get('date') || '').trim();
                     if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
                         return send(res, 400, { ok: false, message: '日期格式要 YYYY-MM-DD' });
-                    const journal = typeof journalAdd?.byDay === 'function' ? journalAdd.byDay(date) : null;
+                    /**
+                     * 聊天日记读的是 `journal`（createJournal 实例）；`journalAdd` 只是日记桥的 `.add`，
+                     * 桥只 `return { add }`，对它取 `byDay` 永远拿不到 → 该字段恒 null。
+                     *
+                     * `byDay` 对没有日记的那天返回 `[]`（空数组是 truthy，不能只写 `|| null`），
+                     * 这里统一折成 null：响应契约是「行数组或 null」，前端据此判断「那天没记」。
+                     */
+                    let dayJournal = null;
+                    try {
+                        const got = journal.byDay(date);
+                        dayJournal = Array.isArray(got) && got.length ? got : null;
+                    }
+                    catch {
+                        dayJournal = null;
+                    }
                     /** 同 task-detail：不 await 就永远拿不到校验结果（chainOk 恒 true） */
                     const chain = await verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
                     const rows = autotelic.recent(500).rows.filter((r) => {
@@ -18863,7 +18877,7 @@ export function apply(ctx) {
                         ok: true, date,
                         dream: dream.text(date) || '',
                         /** 聊天日记（主人那天说了什么）——保留旧字段，别覆盖 */
-                        journal: journal || null,
+                        journal: dayJournal,
                         /** 自驱刊物（她那天自己写了什么）：daily/dreams 两本，与 journal 完全不同 */
                         autotelicDaily: autotelicJournal.read('daily', date) || '',
                         autotelicDream: autotelicJournal.read('dreams', date) || '',
