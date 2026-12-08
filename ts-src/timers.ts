@@ -99,6 +99,7 @@ export function createTimers({ log }: any = {}) {
    * @param {string} label 出错时进日志的名字
    */
   function every(fn, ms, label = '定时任务') {
+    // lifecycle-safe: 登记表本体：句柄进 live 集合，clearAll() 统一 clearInterval（插件 teardown 调用）
     const handle = setInterval(() => fire(fn, label), ms);
     handle.unref?.();
     return register(handle, 'i', label);

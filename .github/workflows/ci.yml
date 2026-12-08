@@ -43,6 +43,12 @@ jobs:
         # npm 上同名的 tsc 存根包（"This is not the tsc command you are looking for"）。
         run: npx --yes -p typescript@5.9.3 tsc -p tsconfig.client.json --noEmit
 
+      - name: 生命周期门禁
+        # 裸 setInterval / process.on 不会随模块卸载回收，扩展被禁用后仍在跑。
+        # 只扫服务端源码 ts-src/；浏览器端定时器配了 clearInterval，行级检查会误报。
+        # 命中即退出码 1，确实与进程同生命周期的注册要加 `// lifecycle-safe: 原因`。
+        run: node scripts/check-lifecycle.mjs
+
       - name: 单元测试
         run: npm test
 

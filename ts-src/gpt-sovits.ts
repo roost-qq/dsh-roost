@@ -680,6 +680,7 @@ export function createGptSovits({ log = () => {}, onReady = () => {}, fetchImpl 
 
       /** 轮询「端口有人监听了没有」。能绑 = 还没起；绑不上 = 起来了 */
       const deadline = Date.now() + READY_TIMEOUT_MS;
+      // lifecycle-safe: 句柄存于 timer，dispose()/stop() 里 clearInterval，宿主 teardown 会调 dispose；回调各分支也自清
       timer = setInterval(async () => {
         /** 被新一次启动接管了：这个轮询器作废，别再改状态 */
         if (myRun !== runId) {
