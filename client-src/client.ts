@@ -16637,6 +16637,38 @@ window.__ModuleLoader__.load({
       return [...seen.entries()].map(([id, title]) => ({ id, title }))
     }
 
+    /**
+     * 体检回来的论坛版块并入版块下拉。
+     *
+     * 为什么是合并而不是覆盖：`/channel/post/diagnose` 只回论坛版块（服务端已按
+     * type===10007 过滤），而 `subs` 来自 `/channel/post/subs`，还包含非论坛子频道
+     * （下拉里灰显「发不了」）。直接 setSubs(forumChannels) 会让那些条目凭空消失。
+     *
+     * 同 id：更新名字、标 isForum，保留原有其它字段（尤其 type，灰显文案要用）。
+     * 新 id：追加在末尾，type 记 10007。
+     *
+     * 导出给测试：合并语义（更新/追加/保留非论坛项/不改入参）靠读代码看不出来。
+     */
+    function mergeForumChannels(subs, chans) {
+      const list = Array.isArray(subs) ? subs : []
+      const out = list.map((c) => c)                       // 不改入参
+      if (!Array.isArray(chans) || chans.length === 0) return out
+      const index = new Map()
+      out.forEach((c, i) => index.set(String(c?.id ?? ''), i))
+      for (const c of chans) {
+        const id = String(c?.id ?? '')
+        if (!id) continue
+        const at = index.get(id)
+        if (at === undefined) {
+          index.set(id, out.length)
+          out.push({ id, name: String(c?.name || ''), type: 10007, isForum: true })
+        } else {
+          out[at] = { ...out[at], name: String(c?.name || out[at]?.name || ''), isForum: true }
+        }
+      }
+      return out
+    }
+
     /** 子频道类型 → 人话。发帖只认 10007，其它要标出来为什么选不了 */
     const SUB_TYPE_NAME = { 0: '文字', 2: '语音', 4: '分组', 10005: '直播', 10006: '应用', 10007: '论坛' }
 
@@ -16666,6 +16698,12 @@ window.__ModuleLoader__.load({
 
       const cfg = st?.cfg || {}
       const steps = diag?.steps || []
+
+      /**
+       * 体检回来的论坛版块并进下拉。合并语义见 mergeForumChannels 的注释。
+       * 不新开 `chans` 状态：下拉只有 `subs` 一个数据源，两份状态迟早不同步。
+       */
+      const applyForumChannels = (chans) => setSubs((prev) => mergeForumChannels(prev, chans))
 
       const load = useCallback(async () => {
         setBusy(true)
@@ -16737,7 +16775,7 @@ window.__ModuleLoader__.load({
         try {
           const d = await post('/channel/post/diagnose', {})
           setDiag(d)
-          if (Array.isArray(d?.forumChannels)) setChans(d.forumChannels)
+          if (Array.isArray(d?.forumChannels)) applyForumChannels(d.forumChannels)
           toast(d?.ready ? '都齐了，她可以发了' : d?.blocked ? (d.steps.find((x) => x.state === 'fail')?.detail || '还差一步') : '还差几步')
         } catch (e) { toast('体检失败：' + String(e?.message || e)) } finally { setBusy(false) }
       }
@@ -30112,6 +30150,8 @@ window.__ModuleLoader__.load({
     exports.ChannelPolicyTab = ChannelPolicyTab
     /** 频道下拉的候选抽取（子频道 chatId → 纯 guildId + 去重），测试直接断言 */
     exports.guildChoicesOf = guildChoicesOf
+    /** 体检回来的论坛版块并入版块下拉（合并语义，不是覆盖）：测试直接断言 */
+    exports.mergeForumChannels = mergeForumChannels
     /**
      * 2026-11-26：开关搬迁后的两个新件，导出给测试盯住「真的画出来了」。
      * 映射表（`FEATURE_HOME`）写对了但页面忘了接 `FeatureGroup` 时，
