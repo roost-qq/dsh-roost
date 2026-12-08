@@ -19877,7 +19877,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
 
         let health = null;
         if (scan) {
-          const prefsNow = personas?.prefs?.read?.() ?? {};
+          const prefsNow: any = personas?.prefs?.read?.() ?? {};
           const usage = prefsNow.usage ?? {};
           const now = Date.now();
           const NINETY = 90 * 24 * 3600 * 1000;
