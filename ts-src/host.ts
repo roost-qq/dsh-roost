@@ -2197,7 +2197,13 @@ export function apply(ctx) {
       if (masterOff()) return { ok: false, message: '插件总开关没开启' };
       const bin = await pythonBin();
       if (!bin) return { ok: false, message: '本机没探测到 Python；面板「自驱引擎」页可手填解释器路径' };
-      const r = runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 }) as any;
+      /**
+       * `runPython` 主路径返回 Promise（`return new Promise(...)`）：
+       * 少一个 await 拿到的是 Promise 本身，`r.ok` / `r.ms` 全是 undefined，
+       * 面板永远显示「没跑成（undefinedms）」——脚本其实跑了，输出也丢了。
+       * 早退分支返回普通对象，await 普通值是安全的。
+       */
+      const r: any = await runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 });
       return {
         ok: r.ok,
         message: `${r.ok ? '跑完了' : '没跑成'}（${r.ms}ms）${r.error ? '：' + r.error : ''}${r.stdout ? '\n输出：' + String(r.stdout).slice(0, 3000) : ''}`,
@@ -2511,7 +2517,11 @@ export function apply(ctx) {
        * 只有「官方额度」这种一次性资源不该被试运行消耗。
        */
       if (r?.dryRun) {
-        (log as any)('试运行：互动召回没真发，不占窗口额度');
+        /**
+         * `log` 是 `{debug,info,warn,error}` 对象，不是函数：直接 `log('…')` 会抛
+         * TypeError，把下面这个 `return` 整段跳过（试运行明明没发，却拿不到「没占额度」的结论）。
+         */
+        log.info('试运行：互动召回没真发，不占窗口额度');
         return {
           ok: true, dryRun: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
           message: `试运行：本来会发（${plan.label}），没真发、没占额度`,
@@ -14134,7 +14144,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 /** 显示名是锦上添花：panel 读不到就退回原始 extId，不能拖垮主统计 */
                 const labels: any = {};
                 try {
-                  for (const e of extPanel.usageRows() as any) {
+                  /** `usageRows()` 返回的是 {rows, …} 对象，不是数组——直接 for…of 会抛 TypeError 被下面吞掉 */
+                  for (const e of extPanel.usageRows().rows) {
                     if (e?.id && e?.name) labels[e.id] = e.name;
                     if (e?.id) labels[`ext:${e.id}`] = e.name;
                   }
@@ -18521,14 +18532,27 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * A3 单任务流水账：从自驱账本按 id 捞该任务的全部行 + 决策链里相关阶段，
        * 数据全是现成的，这里只拼装。找不到 id 就如实说，不编条目。
        */
-      route('/autotelic/task-detail', (req, res) => {
+      route('/autotelic/task-detail', async (req, res) => {
         const id = String(new URL(req.url || '/', 'http://x').searchParams.get('id') || '').trim();
         if (!id) return send(res, 400, { ok: false, message: '缺 id' });
         const rows = autotelic.recent(500).rows.filter((r) =>
           String(r?.id || '') === id || String(r?.taskId || '') === id || String(r?.seq || '') === id);
         if (!rows.length) return send(res, 404, { ok: false, message: '账本里没有这条任务（可能已被修剪）' });
-        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
-        const decisions = Array.isArray(chain?.rows) ? chain.rows.filter((r) => String(r?.taskId || r?.id || '') === id) : [];
+        /**
+         * `verifyDecisionLog` 是 async：不 await 拿到的是 Promise，
+         * `chain.ok` 是 undefined → `chainOk` 恒 true、`chain.rows` 恒 undefined → decisions 恒空。
+         * 决策链被篡改就永远查不出来，等于这条审计形同不存在。
+         */
+        const chain: any = await verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        /**
+         * 任务 id 与决策行字段的口径尚未统一，故按四键宽匹配
+         * （`payload.ticketId` / `payload.taskId` / `payload.id` / `round`）；
+         * 真实数据若都对不上，返回空是正确结果。
+         */
+        const keysOf = (r) => [r?.payload?.ticketId, r?.payload?.taskId, r?.payload?.id, r?.round];
+        const decisions = Array.isArray(chain?.rows)
+          ? chain.rows.filter((r) => keysOf(r).some((k) => k !== undefined && k !== null && String(k) === id))
+          : [];
         return send(res, 200, { ok: true, rows, decisions, chainOk: chain?.ok !== false });
       }),
 
@@ -18536,11 +18560,23 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * A6 某天复盘：梦全文 + 当天账本 + 决策链校验，按日期回看「她那天想过什么」。
        * 只读取，不改任何状态。
        */
-      route('/autotelic/day', (req, res) => {
+      route('/autotelic/day', async (req, res) => {
         const date = String(new URL(req.url || '/', 'http://x').searchParams.get('date') || '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return send(res, 400, { ok: false, message: '日期格式要 YYYY-MM-DD' });
-        const journal = typeof (journalAdd as any)?.byDay === 'function' ? (journalAdd as any).byDay(date) : null;
-        const chain: any = verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        /**
+         * 聊天日记读的是 `journal`（createJournal 实例）；`journalAdd` 只是日记桥的 `.add`，
+         * 桥只 `return { add }`，对它取 `byDay` 永远拿不到 → 该字段恒 null。
+         *
+         * `byDay` 对没有日记的那天返回 `[]`（空数组是 truthy，不能只写 `|| null`），
+         * 这里统一折成 null：响应契约是「行数组或 null」，前端据此判断「那天没记」。
+         */
+        let dayJournal: any = null;
+        try {
+          const got: any = journal.byDay(date);
+          dayJournal = Array.isArray(got) && got.length ? got : null;
+        } catch { dayJournal = null }
+        /** 同 task-detail：不 await 就永远拿不到校验结果（chainOk 恒 true） */
+        const chain: any = await verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
         const rows = autotelic.recent(500).rows.filter((r) => {
           const t = Number(r?.at || r?.ts) || 0;
           return t > 0 && new Date(t).toISOString().slice(0, 10) === date;
@@ -18549,7 +18585,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           ok: true, date,
           dream: dream.text(date) || '',
           /** 聊天日记（主人那天说了什么）——保留旧字段，别覆盖 */
-          journal: journal || null,
+          journal: dayJournal,
           /** 自驱刊物（她那天自己写了什么）：daily/dreams 两本，与 journal 完全不同 */
           autotelicDaily: autotelicJournal.read('daily', date) || '',
           autotelicDream: autotelicJournal.read('dreams', date) || '',
