@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { writeFileAtomic, writeJsonAtomic } from '../src/atomic.js';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
-const ATOMIC = join(HERE, '..', 'src', 'atomic.js');
+const ATOMIC = join(HERE, '..', 'ts-src', 'atomic.ts');
 
 function tmpDir() {
   return mkdtempSync(join(tmpdir(), 'roost-atomic-'));

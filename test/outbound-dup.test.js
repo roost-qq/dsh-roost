@@ -90,17 +90,17 @@ test('diceOf：完全一致 1、完全无关 0', () => {
 });
 
 test('接线守门：通道层在发送前调用，且宿主把配置热读传进来', () => {
-  const ch = readFileSync(new URL('../src/channel.js', import.meta.url), 'utf8');
+  const ch = readFileSync(new URL('../ts-src/channel.ts', import.meta.url), 'utf8');
   assert.match(ch, /const dup = dedupe\.check\(String\(target\), t, \{ hasCard \}\)/, '要去重必须落在通道层');
   assert.match(ch, /skipped: 'duplicate'/, '要能跟"发出去了"区分开');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /dupSimilarityOf: \(\) => Number\(cfg\.chat\?\.dupSimilarity\) \|\| 0/, '配置要热读');
-  const cfg = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8');
+  const cfg = readFileSync(new URL('../ts-src/config.ts', import.meta.url), 'utf8');
   assert.match(cfg, /dupSimilarity: 0/, '默认必须是关');
 });
 
 test('面板开关：注册成 select 三档，默认「关」，值走 chat.dupSimilarity', () => {
-  const feat = readFileSync(new URL('../src/features.js', import.meta.url), 'utf8')
+  const feat = readFileSync(new URL('../ts-src/features.ts', import.meta.url), 'utf8')
   const i = feat.indexOf("id: 'chatDupSimilarity'")
   assert.ok(i > 0, '要在功能注册表里，否则面板看不到')
   const block = feat.slice(i, i + 900)

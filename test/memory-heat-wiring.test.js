@@ -80,7 +80,7 @@ test('G8：hitDays 拉长 τ 后 brightness 提高（双信号分工生效）', 
 });
 
 test('G8 静态契约：只有 live:true 真实注入记账，面板预览走无 live 路径', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /if \(live === true && chatId\)/, '热度记账只在 live 注入分支');
   assert.match(host, /planHeat\(\{ injected: keys, heat, recent: prev\.recent \}/, '接线调用 planHeat（剥 annotate 后缀的 key）');
   assert.match(host, /memory\.bumpHeat\(plan\.updates, \{ scope: batch\.scope/, '热度按 scope 精确写回（不跨群串场）');

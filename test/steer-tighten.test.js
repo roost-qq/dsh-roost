@@ -28,7 +28,7 @@ test('非 owner 轮一律不额外收紧（本来已按触发者收过）', () =
 });
 
 test('结构：收紧用整层 restrictTurnTools，不列固定工具名', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('async function tightenForSteer'), src.indexOf('这个会话当前人格声明的工具限制'));
   assert.match(fn, /restrictTurnTools\(agent, \{ mode: 'chat', bucket: steererBucket, chatId \}\)/,
     '必须走整层收紧（白名单差集），不能列固定 deny 名单');
@@ -37,7 +37,7 @@ test('结构：收紧用整层 restrictTurnTools，不列固定工具名', () =>
 });
 
 test('结构：只在 steer 成功之后收紧，失败回退攒批时不动权限', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const block = src.slice(src.indexOf('const steered = await turns.steer'), src.indexOf('return steered;'));
   assert.match(block, /if \(steered\)/, '必须有 steer 成功判断');
   assert.ok(block.indexOf('await turns.steer') < block.indexOf('if (steered)'), '先 steer 再判成功');
@@ -45,7 +45,7 @@ test('结构：只在 steer 成功之后收紧，失败回退攒批时不动权�
 });
 
 test('结构：轮末 LIFO 恢复并清空收紧句柄，防泄漏到下一轮', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const block = src.slice(src.indexOf('const tightens = steerTightens.get'), src.indexOf('if (sid) speaker.delete'));
   assert.match(block, /steerTightens\.delete/, '必须清空，不能泄漏到下一轮');
   assert.match(block, /i = tightens\.length - 1; i >= 0; i--/, '必须 LIFO 逆序恢复');
@@ -53,7 +53,7 @@ test('结构：轮末 LIFO 恢复并清空收紧句柄，防泄漏到下一轮',
 });
 
 test('结构：身份查不到按 unknown 收紧（fail-closed）', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('async function tightenForSteer'), src.indexOf('这个会话当前人格声明的工具限制'));
   assert.match(fn, /let steererBucket = 'unknown'/, '默认身份必须是 unknown');
   assert.match(fn, /按未知身份收紧/, '查询失败要打日志说明按未知收紧');

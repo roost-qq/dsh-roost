@@ -78,7 +78,7 @@ test('sendTyping：总开关关着不发，试运行也不发（一条 rpc 都�
 test('配置与节流：默认开、每会话 60 秒一次、只在单聊', async () => {
   const { DEFAULTS } = await import('../src/config.js');
   assert.equal(DEFAULTS.chat?.typing, true, '默认开');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('TYPING_EVERY_MS = 60_000'), '要有 60 秒节流');
   assert.ok(host.includes("chat.kind === 'c2c' && cfg.chat?.typing !== false"), '只对私聊且可关');
   assert.ok(host.includes('sendTyping?.({ scene: \'c2c\''), '回合开始要真的调用');

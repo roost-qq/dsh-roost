@@ -59,15 +59,15 @@ test('B2-5 空输入不炸', () => {
 });
 
 test('B2 接线：host 提供 mind.model 只读 op，scope 表登记为 memory:read', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  const scopes = readFileSync(new URL('../src/ext-quick-scopes.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
+  const scopes = readFileSync(new URL('../ts-src/ext-quick-scopes.ts', import.meta.url), 'utf8');
   assert.match(host, /case 'mind\.model'/, 'host 要有只读 op');
   assert.match(host, /buildMindModel\(/, 'op 要真调建树，不能空壳');
   assert.match(scopes, /'mind\.model': 'memory:read'/, 'scope 要登记，否则扩展调不到');
 });
 
 test('B3 接线：过时提醒只在 deep 段注入，且只标注不改正文', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /if \(deep\) \{[\s\S]*staleSec =/, '只在 deep 段算过时提醒');
   assert.match(host, /factsChat, staleSec, selfSec/, '过时提醒排在事实之后');
   assert.match(host, /别当准信/, '措辞是提醒模型拿不准就问，不是改写结论');
@@ -75,7 +75,7 @@ test('B3 接线：过时提醒只在 deep 段注入，且只标注不改正文',
 });
 
 test('E1 接线：显式指令段在 deep 注入、排在事实之前', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /directiveSec = /, '要有指令段');
   /** 待跟进也是"提醒"，跟指令一样排在普通事实之前；规矩 → 该问的事 → 事实 */
   assert.match(host, /rules, directiveSec, followSec, factsGlobal/, '指令和待跟进都排在普通事实之前');

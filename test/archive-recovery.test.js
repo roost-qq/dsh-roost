@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
 
 /** 从 `if (e?.kind === 'blocked')` 起截到这段 catch 结束，只在这段里断言 */
 function blockedBranch() {

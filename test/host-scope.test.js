@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SRC = readFileSync(join(HERE, '..', 'src', 'host.js'), 'utf8');
+const SRC = readFileSync(join(HERE, '..', 'ts-src', 'host.ts'), 'utf8');
 const lines = SRC.split(/\r?\n/);
 const at = (needle) => lines.findIndex((l) => l.trimStart() === needle);
 

@@ -66,7 +66,7 @@ test('note：正文截断到 120 字，但 chars 记原长；最多留 20 条', 
 });
 
 test('模块不碰文件系统：不写盘、不进记忆库', () => {
-  const src = readFileSync(new URL('../src/asr-recent.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/asr-recent.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /writeFileSync|appendFileSync|mkdirSync|readFileSync/);
   assert.doesNotMatch(src, /journal|memory|fetch\(/);
 });

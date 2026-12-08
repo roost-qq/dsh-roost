@@ -186,7 +186,7 @@ test('gist.impression.clear：只清 impressions.json，不碰 memory', async (t
 });
 
 test('审计纯读排除：list 不写审计噪音，写操作保留', () => {
-  const hostSrc = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const hostSrc = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const m = hostSrc.match(/if \(op && op !== 'memory\.list'[\s\S]*?\) audit\(\{ op,/);
   assert.ok(m, '找到 quick op 审计条件');
   assert.match(m[0], /op !== 'gist\.impression\.list'/, '纯读列表排除审计');

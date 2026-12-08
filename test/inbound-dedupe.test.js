@@ -94,7 +94,7 @@ test('clear 后重新计数', () => {
 /* ---------- 接线：模块写得再对，host.js 没调也白搭 ---------- */
 
 test('接线：deliverFromRoost 入口先判重，且在 decider 之前', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const at = src.indexOf('function deliverFromRoost(evt) {');
   assert.ok(at > 0, '找不到 deliverFromRoost');
 

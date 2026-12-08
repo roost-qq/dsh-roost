@@ -184,7 +184,7 @@ test('前端：引导卡排在已装清单之前，三个动作与教程都在�
 });
 
 test('宿主：四条引导路由都经 regAuthor 注册（清理时才会被注销）', () => {
-  const src = fs.readFileSync(join(ROOT, 'src', 'host.js'), 'utf8');
+  const src = fs.readFileSync(join(ROOT, 'ts-src', 'host.ts'), 'utf8');
   for (const p of ['guide', 'prompt', 'open', 'fork']) {
     assert.ok(src.includes(`regAuthor('/extensions/${p}'`), `${p} 路由要用 regAuthor，否则重载会重复注册`);
   }
@@ -234,7 +234,7 @@ test('市场页的教程卡前面有引导语（不然用户不知道这张卡�
  * 之后，任何一端退回单向都会让 Gitee 静默消失——这里把两端都钉住。
  */
 test('教程路由同时给两个地址，前端两个都画出来', () => {
-  const host = fs.readFileSync(join(ROOT, 'src', 'host.js'), 'utf8');
+  const host = fs.readFileSync(join(ROOT, 'ts-src', 'host.ts'), 'utf8');
   const at = host.indexOf("regAuthor('/extensions/guide'");
   assert.ok(at > 0, '教程路由要在');
   const seg = host.slice(at, at + 900);

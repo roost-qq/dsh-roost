@@ -115,6 +115,6 @@ test('quick(memory.timeline)：纯读不写盘（文件字节不变）', async (
 
 test('scope + 审计：memory.timeline = state:read 且排除审计噪音', () => {
   assert.equal(scopeOfOp('memory.timeline')?.scope, 'state:read');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /&& op !== 'memory\.timeline'\)/, 'memory.timeline 在审计排除列表里');
 });

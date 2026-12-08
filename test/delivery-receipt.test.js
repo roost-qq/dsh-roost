@@ -37,19 +37,19 @@ test('类型去重：同类多段只列一次名字，但计数用原始段数',
 });
 
 test('结构：qq_send 成功返回附上回执，失败/成功都计入本轮状态', () => {
-  const tools = readFileSync(new URL('../src/qq-tools.js', import.meta.url), 'utf8');
+  const tools = readFileSync(new URL('../ts-src/qq-tools.ts', import.meta.url), 'utf8');
   assert.match(tools, /const receipt = deliveryReceiptNote\(st\)/, '成功返回前要算本轮回执');
   assert.match(tools, /note: \[r\.note \|\| '发出去了，正文不用再写一遍', receipt\]/, '回执要附在 note 后');
 });
 
 test('结构：宿主的 sendOf 在成功/失败时分别计 sentTypes / failedTypes', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /st2\.sentTypes\.push\('text'\)/, '成功段计入 sentTypes');
   assert.match(src, /stFail\.failedTypes\.push\('text'\)/, '失败段计入 failedTypes');
 });
 
 test('结构：回执不改 journal「确认才记」与 delivery 终态机', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   /** sentTypes/failedTypes 只出现在轮次状态与 sendOf，不碰 journalAdd 记账条件 */
   const receiptLines = host.split(/\r?\n/).filter((l) => /sentTypes|failedTypes/.test(l));
   assert.ok(receiptLines.length >= 3, '回执状态读写都在 host 侧');

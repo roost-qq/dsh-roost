@@ -215,7 +215,7 @@ test('D11：一键恢复会撤掉自动授权，否则第二天又把刚恢复�
 });
 
 test('D11：自动 sweep 真的挂在凌晨巩固分支上（防止写了函数忘调用或误移位置）', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const tick = src.slice(src.indexOf('const consolidateTick'), src.indexOf('const consolidateBoot'));
   assert.ok(tick.length > 100, '没切到巩固定时器那段');
   assert.match(tick, /if \(!day\) return;/);

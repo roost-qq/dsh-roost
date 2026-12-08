@@ -122,7 +122,7 @@ const backupPayload = () => ({
 });
 
 test('启动时恢复挂在 loadConfig() 之前（源码切片 + 真行为）', async (t) => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const atRestore = src.indexOf('applyPendingRestore({ root: dataDir() })');
   const atLoad = src.indexOf('let cfg = loadConfig();');
   assert.ok(atRestore > 0, 'applyPendingRestore 没接进 host');

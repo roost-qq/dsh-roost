@@ -135,7 +135,7 @@ test('真实 synthesize：草稿覆盖 provider 参数，且不碰已保存配�
 });
 
 test('接线：面板路由 / 前端按钮 / 不碰 quota / 走同一个 synthesize', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.ok(host.includes("route('/tts/preview'"), '老同步接口要留给还没更新的调用方');
   assert.ok(host.includes("route('/tts/preview/start'"), '面板改走后台任务');
   assert.ok(host.includes("route('/tts/preview/job'"), '要有任务轮询');

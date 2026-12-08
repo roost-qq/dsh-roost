@@ -150,16 +150,16 @@ test('G4-10 候选池：默认只搜可见命名空间，all:true 才全搜，�
  * 用静态断言守住 —— 一旦有人把它改回固定名，这里立刻红。
  */
 test('G7-2 写入临时名必须唯一（防退回固定 .tmp 名）', () => {
-  const src = fs.readFileSync(new URL('../src/ext-memory-store.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../ts-src/ext-memory-store.ts', import.meta.url), 'utf8');
   assert.match(src, /randomUUID\(\)|randomBytes\(/, '临时文件名必须带随机后缀');
   assert.ok(!/`\.\$\{id\}\.tmp`/.test(src), '不能退回固定 `.<id>.tmp`（并发写会互相覆盖）');
   assert.match(src, /\$\{process\.pid\}/, '临时名应带进程号，避免多进程撞名');
 });
 
 test('G4-11 listRanked 不读 ext-memory/：静态约束 + 候选池按需', (t) => {
-  const memorySrc = fs.readFileSync(new URL('../src/memory.js', import.meta.url), 'utf8');
+  const memorySrc = fs.readFileSync(new URL('../ts-src/memory.ts', import.meta.url), 'utf8');
   assert.ok(!memorySrc.includes('ext-memory'), 'memory.js 不得引用 ext-memory 目录');
-  const recallSrc = fs.readFileSync(new URL('../src/recall.js', import.meta.url), 'utf8');
+  const recallSrc = fs.readFileSync(new URL('../ts-src/recall.ts', import.meta.url), 'utf8');
   assert.ok(recallSrc.includes('extMemoryCandidates'), '按需候选池必须落在 recall.js');
   let reads = 0;
   const fake = { listAll: () => { reads++; return []; } };

@@ -1072,7 +1072,7 @@ test('write：正在写时回 code=BUSY（不是业务失败）', async () => {
 });
 
 test('tick：忙的时候不写重试记录、不占重试档位', async () => {
-  const src = readFileSync(new URL('../src/channel-post.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/channel-post.ts', import.meta.url), 'utf8');
   /** 源码级钉一下：`BUSY` 必须在 `r.network` 分支之后、写 retry 之前被拦掉 */
   const busyAt = src.indexOf("r.code === 'BUSY'");
   const retryAt = src.indexOf('s2.plan.retry = { ...(s2.plan.retry || {})');

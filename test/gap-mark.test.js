@@ -108,7 +108,7 @@ test('gapMark：纯内存模式（不传文件）也能用，只是不落盘', (
  * 少了这个参数，注入块就跟下面的正文一字不差地重复一条（2026-11-25 实机）。
  */
 test('接线：真注入那条路径必须带 commit=true（源码级，挡住回退）', () => {
-  const src = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(
     src,
     /const dyn = memoryDynamic\(bucket, chat, text, true, text\);/,

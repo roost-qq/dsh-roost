@@ -156,7 +156,7 @@ test('buildFakeEvent：私聊/群聊的默认身份不会混', () => {
 });
 
 test('**绝不真发**：simulate.js 不许出现任何发送路径', () => {
-  const src = readFileSync(new URL('../src/simulate.js', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../ts-src/simulate.ts', import.meta.url), 'utf8');
   /** 只查代码，不查注释——文件头的「本文件不 import outActions」正是要留的说明 */
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   for (const bad of ['outActions', 'sendOut', 'onInbound', 'fetch(', 'channel.send', 'writeFile']) {

@@ -3924,7 +3924,7 @@ test('闹钟追问：配置在主动搭话页，操作在自驱页，标题不�
 
 test('出站策略：不写我方没做的扩展名，不抄对方空下拉', () => {
   const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
-  const view = readFileSync(new URL('../src/outbound-panel-view.js', import.meta.url), 'utf8');
+  const view = readFileSync(new URL('../ts-src/outbound-panel-view.ts', import.meta.url), 'utf8');
   const start = src.indexOf('function OutboundPolicyCard');
   const end = src.indexOf('function AwakeTab', start);
   const card = src.slice(start, end);
@@ -4556,7 +4556,7 @@ test('密钥路径在面板上都有中文名（后端回的是 tts.apiKey 这�
    * 面板里那张 `SECRET_LABELS` 必须覆盖后端 `SECRET_IDENTITY` 的每一条 ——
    * 以后新增一个密钥路径，忘了配中文名就会退化成 `xxx.yyy`，这条测试会红。
    */
-  const cfg = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8')
+  const cfg = readFileSync(new URL('../ts-src/config.ts', import.meta.url), 'utf8')
   const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
   const paths = [...cfg.matchAll(/secret: \[([^\]]+?)\]/g)]
     .map((m) => m[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '')).join('.'))

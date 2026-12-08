@@ -617,7 +617,7 @@ test('开场重建：与 buildOpening 直接拼出来的完全一致（同一份
 
 test('开场重建：host.js 的接线必须过 compactCfgOf（源码级，挡住回退）', async () => {
   const { readFileSync } = await import('node:fs');
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const at = host.indexOf('const rebuildOpening = makeOpening(');
   assert.ok(at > 0, '没找到 rebuildOpening 的构造，变量名可能改了');
   const block = host.slice(at, host.indexOf('});', at));

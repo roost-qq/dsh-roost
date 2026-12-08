@@ -421,7 +421,7 @@ test('配置：数字型备份口令要保留成字符串，不能清空', () =>
 
 test('speakUp 小闹钟四键读盘兜底：reminderLimit clamp 1..10，三键 bool', () => {
   // loadConfig 出口的 normalize：patch/手写文件/API 三条路都覆盖，面板层 normalizeSetting 挡不到的越界值在这里收口
-  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'config.js'), 'utf8')
+  const src = readFileSync(join(import.meta.dirname, '..', 'ts-src', 'config.ts'), 'utf8')
   assert.match(src, /su\.reminderLimit = num\(su\.reminderLimit, 5, 1, 10\)/, 'reminderLimit 必须 clamp 到 1..10')
   assert.match(src, /su\.reminderEnabled = bool\(su\.reminderEnabled, true\)/, 'reminderEnabled 必须 bool 化（默认开）')
   assert.match(src, /su\.nudge = bool\(su\.nudge, true\)/, 'nudge 必须 bool 化')

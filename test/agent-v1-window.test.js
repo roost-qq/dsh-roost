@@ -109,7 +109,7 @@ test('不注入 promptFn 时，只有 followup 的 handle 仍明确报错（守�
 });
 
 test('宿主把 turns.run 注入成 agentV1 的 promptFn（静态守门）', () => {
-  const src = fs.readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /createAgentV1\(\{[\s\S]{0,1200}?promptFn:/,
     'createAgentV1 必须注入 promptFn，否则运行时又退回 502');
   assert.match(src, /resolveAgent\(sid\)/,
@@ -185,13 +185,13 @@ test('没有 agent.model.select 时退回写 model/selection 持久事件', asyn
 });
 
 test('宿主给独立会话注入 modelOf（静态守门）', () => {
-  const src = fs.readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /createAgentV1\(\{[\s\S]{0,900}?modelOf: \(\) => pickModelFor/,
     'host.js 必须把默认模型解析成 modelOf 传给 createAgentV1，否则 API 建的会话拿不到模型');
 });
 
 test('一轮失败不许把异常抛回 Cordis observer（静态守门）', () => {
-  const src = fs.readFileSync(new URL('../src/turn.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../ts-src/turn.ts', import.meta.url), 'utf8');
   assert.match(src, /promise\.catch\(\(\) => \{\}\)/,
     '一轮失败的 rejection 要有空 handler，否则 DSH 判 fatal load failure');
   assert.match(src, /session\/event[\s\S]{0,400}?try \{/,

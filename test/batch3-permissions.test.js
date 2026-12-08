@@ -145,7 +145,7 @@ test('guard 真的挂到 systemPrompt.context：name / order / text 都是运行
      * 于是「面板上停用了，她还带着那套规则说话」。store 自己的单测测不出这一根线
      * （和上面 895 段、`sender.id`、`quoteRef` 同一类），只能查源码。
      */
-    const hostSrc = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+    const hostSrc = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
     assert.match(hostSrc, /isEnabled:\s*extEnabledOf\(extClientStore\)/, '停用的扩展必须立刻不注入');
     /**
      * 906.5 段：扩展加的长期规则。

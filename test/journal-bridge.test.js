@@ -142,7 +142,7 @@ test('E6 按人关：memoryOff 收到 sender.id，被关的人说的话不记', 
 });
 
 test('E6 主人豁免：主人被误配进 noUsers 也不停记（源码断言）', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(host, /sid !== String\(ownerId\(\)/, 'noUsers 判定要排除主人');
 });
 
@@ -173,7 +173,7 @@ test('半截控制标记也摘掉，后面的正文保留', () => {
 });
 
 test('主回复轮教了沉默出口：<<skip>> 与「不写成想法」都在 PERSONA_BASE（源码断言）', () => {
-  const host = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const base = host.match(/const PERSONA_BASE = \[([\s\S]*?)\]\.join\('\\n'\)/)?.[1] || '';
   assert.ok(base, 'PERSONA_BASE 应该在 host.js 里');
   assert.match(base, /只输出 <<skip>>/, '「不接 / 停住 / 当成不是」要明确给 <<skip>> 出口');
