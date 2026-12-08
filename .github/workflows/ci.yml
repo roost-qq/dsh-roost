@@ -36,6 +36,11 @@ jobs:
         # 只比对源码哈希与构建清单，不需要 tsc。
         run: npm run check:ts-sync
 
+      - name: client 类型检查
+        # client/client.js 是 client-src/client.ts 的编译产物。check:ts-sync 只保证
+        # 「产物与源码同步」，不保证源码本身能过类型检查——这里单独卡一道。
+        run: npx tsc -p tsconfig.client.json --noEmit
+
       - name: 单元测试
         run: npm test
 
