@@ -183,7 +183,7 @@ window.__ModuleLoader__.load({
      * 完全看不出是哪个接口、什么状态码。这里把状态码和路径都带上，
      * 回的不是 JSON 也把前 80 字打出来。
      */
-    const req = async (p, init) => {
+    const req = async (p, init?) => {
       try {
         const r = await fetch(API + p, { cache: 'no-store', ...init });
         const text = await r.text();
@@ -1614,7 +1614,7 @@ window.__ModuleLoader__.load({
       const height = vv && Number(vv.height) > 0 ? Number(vv.height) : (win ? Number(win.innerHeight) || 0 : 0)
       return { width, height, ox: vv ? Number(vv.offsetLeft) || 0 : 0, oy: vv ? Number(vv.offsetTop) || 0 : 0, vv }
     }
-    function dropdownPos(rect, rootRect, popupH) {
+    function dropdownPos(rect, rootRect?, popupH?) {
       if (!rect) return null
       const { width: vw, height: vh, ox, oy } = viewportMetrics()
       const w = Math.max(Number(rect.width) || 0, 110)
@@ -3537,7 +3537,7 @@ window.__ModuleLoader__.load({
        * 「一键」不该在第一步失败之后还继续往下点——那只会刷出一串
        * 互相矛盾的报错，用户反而不知道哪一步是真问题。
        */
-      const step = async (label, path, body) => {
+      const step = async (label, path, body?) => {
         setWork(label)
         const r = await post(path, body)
         setWork('')
@@ -12673,7 +12673,7 @@ window.__ModuleLoader__.load({
     }
 
     function ToolsModal({ pool, caps, busy, danger, pinned, suggested, riskGroups,
-      allowedIn, onSetLevel = () => {}, q, setQ, onClose }) {
+      allowedIn, onSetLevel = () => {}, q, setQ, onClose }: any) {
       const kw = String(q || '').trim().toLowerCase()
       const filtered = (pool || []).filter((n) => !kw || n.toLowerCase().includes(kw))
       const isLocked = (n) => (pinned || []).includes(n)
@@ -15253,7 +15253,7 @@ window.__ModuleLoader__.load({
       const setChat = (k, v) => put({ chat: { [k]: v } })
       const setRecall = (k, v) => put({ recall: { [k]: v } })
 
-      const group = (title, hint, children) => h('div', { style: { marginBottom: 20 } },
+      const group: any = (title, hint, children) => h('div', { style: { marginBottom: 20 } },
         h('div', { style: { fontWeight: 600, marginBottom: 3 } }, title),
         hint ? h('div', { className: 'roost-muted', style: { fontSize: 11.5, marginBottom: 9, lineHeight: 1.6 } }, hint) : null,
         children)
@@ -19987,7 +19987,7 @@ window.__ModuleLoader__.load({
           put(path, val)
         }
       }
-      const loadProfiles = async (pick) => {
+      const loadProfiles = async (pick?) => {
         const r = await get('/tts/gpt-profiles')
         if (r?.ok === false) return toast(r.message || '音色方案读不出来')
         const items = Array.isArray(r.items) ? r.items : []
@@ -21892,7 +21892,7 @@ window.__ModuleLoader__.load({
         return out
       }
 
-      const select = (value, opts, onChange, width) => h(Dropdown, {
+      const select = (value, opts, onChange, width?) => h(Dropdown, {
         className: 'roost-input',
         style: { width: width || 260 },
         value: value || '',
@@ -21903,7 +21903,7 @@ window.__ModuleLoader__.load({
        * 分段选择器。选中那段用主按钮色：原生的 radio 在这套深色皮里太小，
        * 而两个按钮挨着放又看不出「这是一组、只能选一个」。
        */
-      const seg = (value, opts, onChange, disabled) => h('div', {
+      const seg = (value, opts, onChange, disabled?) => h('div', {
         style: { display: 'inline-flex', border: '1px solid var(--line)', borderRadius: 8, overflow: 'hidden' },
       }, opts.map((o, i) => h('button', {
         key: String(o.value),
@@ -22681,7 +22681,7 @@ window.__ModuleLoader__.load({
      * **实际授予的 scope** 判权（见 `src/ext-quick-guard.js`）。
      * 面板自己的按钮不传，保持全权。
      */
-    const EXT_POST = (op, arg, extra) => post('/quick', { op, arg, chatId: '', ...(extra || {}) })
+    const EXT_POST = (op, arg?, extra?) => post('/quick', { op, arg, chatId: '', ...(extra || {}) })
     const EXT_BUCKET_LABEL = {
       owner: '主人', admin: '管理员', manager: '群管', helper: '助手', member: '群成员', unknown: '未识别',
     }
@@ -25891,7 +25891,7 @@ window.__ModuleLoader__.load({
       }
 
       /** 状态字与开关并排：文字说清「现在是开是关」，开关负责改 */
-      const row = (label, on, hint, onToggle, extra) => h('div', { className: 'roost-item' },
+      const row = (label, on, hint, onToggle, extra?) => h('div', { className: 'roost-item' },
         h('span', { className: 't' }, label,
           h('span', { className: 'd' }, ' · ' + (on ? '已开启' : '已关闭'))),
         h('div', {
@@ -26151,7 +26151,7 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(t)
       }, [st, load])
 
-      const call = async (op, arg, okMsg, keyOverride) => {
+      const call = async (op, arg, okMsg, keyOverride?) => {
         const key = keyOverride || String(arg?.name || (arg?.names ? 'batch' : 'scan'))
         setBusy(key)
         try {
@@ -26170,7 +26170,7 @@ window.__ModuleLoader__.load({
        * `opts` 目前只有一个用法：ffmpeg 的「用系统那份」（`preferSystem`）。
        * 别的包不接受这个参数——它只影响 ffmpeg 的判定分支。
        */
-      const install = (name, opts) => call(
+      const install = (name, opts?) => call(
         'sharedDeps.install', { name, ...(opts || {}) },
         opts?.preferSystem ? `改用系统里的 ${name}，不再下载` : `开始安装 ${name}（可能要等一会儿）`,
       )
@@ -27976,7 +27976,7 @@ window.__ModuleLoader__.load({
      * 这里刻意不索引配置段里的每一个 JSON 键：键没有稳定中文 label，
      * 硬抽只会得到「memory.enabled」这种用户根本不会搜的东西（P1 再做行级）。
      */
-    function buildSearchEntries({ tabs = [], features = [], sections = [], on = {}, labelOfTab = () => '', groupOfTab = () => '' } = {}) {
+    function buildSearchEntries({ tabs = [], features = [], sections = [], on = {}, labelOfTab = () => '', groupOfTab = () => '' }: any = {}) {
       const out = []
       for (const [id, label] of tabs) {
         const key = String(id ?? '')
