@@ -107,7 +107,7 @@ function remoteReady(remote) {
  * @param {(url:string, opts?:object)=>Promise} [o.fetchImpl] 注入测试
  * @returns {{ok:boolean, reason?:string, message:string, bytes?:number}}
  */
-export async function pushBackup({ buf, name, remote, fetchImpl = globalThis.fetch, log = () => {} } = {}) {
+export async function pushBackup({ buf, name, remote, fetchImpl = globalThis.fetch, log = () => {} }: any = {}) {
   const ready = remoteReady(remote);
   if (!ready.ok) return { ok: false, ...ready };
   const r = remote;

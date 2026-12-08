@@ -308,7 +308,7 @@ export async function fetchImage(rawUrl, {
    * 一个本地服务器跑。名字写成这样是为了让 code review 一眼看出不对劲。
    */
   allowPrivateForTests = false,
-} = {}) {
+}: any = {}) {
   const first = checkUrl(rawUrl, { anyPort: allowPrivateForTests });
   if (!first.ok) return first;
 

@@ -24,7 +24,7 @@ import { pickModelFor } from './model-pick.js';
  */
 export function createLlmVision({
   getCtx = () => null, cfgOf = () => ({}), modelCatalog = null, log = () => {},
-} = {}) {
+}: any = {}) {
   /**
    * 调用方可能传进来一个 `{ info, warn }` 的 logger 对象（宿主那边就是这种），
    * 也可能什么都不传。**这行日志只在看图成功之后才打**，一旦它抛

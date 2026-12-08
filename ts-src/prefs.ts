@@ -43,7 +43,7 @@ const asArr = (v) => (Array.isArray(v) ? v : []);
  * @param {() => string} opts.dir  人格目录（`<数据目录>/personas`）
  * @param {(m: string) => void} [opts.log]
  */
-export function createPrefs({ dir, log = () => {} }) {
+export function createPrefs({ dir, log = () => {} }: any) {
   const file = () => join(dir(), '.prefs.json');
   const bak = () => join(dir(), '.prefs.bak');
 

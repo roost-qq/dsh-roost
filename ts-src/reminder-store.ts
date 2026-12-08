@@ -226,7 +226,7 @@ export function normalizeReminder(raw) {
  * @param {()=>number} [o.now]
  * @param {(id:string)=>string} [o.newId] 生成 id（注入便于测试）
  */
-export function createReminderStore({ file = '', legacyFile = '', now = () => Date.now(), newId = null } = {}) {
+export function createReminderStore({ file = '', legacyFile = '', now = () => Date.now(), newId = null }: any = {}) {
   const load = () => {
     const fresh = file ? readJson(file, null) : null;
     const raw = Array.isArray(fresh) ? fresh : (() => {

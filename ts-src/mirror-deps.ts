@@ -158,7 +158,7 @@ async function commitPackage(root, name, files) {
  * @param {{guard?:object, fetchText?:Function}} [o]
  * @returns {Promise<{entries:Array<object>, error:string}>}
  */
-export async function listMirrorDeps(indexUrl, { guard = {}, fetchText = defaultFetchText } = {}) {
+export async function listMirrorDeps(indexUrl, { guard = {}, fetchText = defaultFetchText }: any = {}) {
   try {
     const text = await fetchText(indexUrl, guard);
     const j = JSON.parse(String(text));
@@ -249,7 +249,7 @@ export async function installBundleFromMirror(indexUrl, entry, dir, o: any = {})
  */
 export async function installFromMirror({
   names, whitelist, dir, indexUrl, guard = {}, entries: given, fetcher,
-}) {
+}: any) {
   const out = { installed: [], errors: [], absent: [] };
   const { entries, error } = given
     ? { entries: given, error: '' }

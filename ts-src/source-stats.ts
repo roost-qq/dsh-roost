@@ -57,7 +57,7 @@ export function sourcesOf(row) {
  *   labels: 可选，来源 id → 显示名
  * 输出 [{source, label, extFacts, episodes, digest, total}] 按 source 排序。
  */
-export function sourceStats({ extRows = [], journals = [], labels = {} } = {}) {
+export function sourceStats({ extRows = [], journals = [], labels = {} }: any = {}) {
   const counts = new Map();
   const ensure = (src) => {
     if (!counts.has(src)) {

@@ -42,7 +42,7 @@ export const WS_RANGE = '^8.18.0';
  * @param {object} o
  * @param {(m:string)=>void} [o.log]
  */
-export function createWsDeps({ log = () => {} } = {}) {
+export function createWsDeps({ log = () => {} }: any = {}) {
   /**
    * 框架依赖目录。**两个候选**：
    *   · `data/deps/ext`    —— 1.0.15 起，宿主协议与 OneBot 共用；

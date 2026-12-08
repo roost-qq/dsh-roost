@@ -14,7 +14,7 @@ import {
 import { createDecisionLog } from './autotelic-decisions.js';
 import { join } from 'node:path';
 
-export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({}), intentTurn = null, gateTurn = null, reviewTurn = null, now = () => Date.now(), rng = Math.random, log = null } = {}) {
+export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({}), intentTurn = null, gateTurn = null, reviewTurn = null, now = () => Date.now(), rng = Math.random, log = null }: any = {}) {
   /** 稳定前缀缓存（P3）：人格/本能/约束三样没变就不重拼 */
   const prefixCache = createPrefixCache()
   const sysTurn = (name, title, key) => async (prompt, opts: any = {}) => {
@@ -47,7 +47,7 @@ export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({
      *   变更才重拼；不传则退回 buildSystemPrefix 现拼——两条路径不并存）
      * @returns {{outcome:'tickets'|'all-dead'|'error', candidates, deadReasons, verdicts, whys, tickets, dropped}}
      */
-    async decideRound({ round = 0, persona = {}, constraintRulesText = '', observations = [], selfState = '', skillIndex = '', backgroundHistory = '', ticketBudget = {}, systemPrefix = '', maxCandidates = 4 } = {}) {
+    async decideRound({ round = 0, persona = {}, constraintRulesText = '', observations = [], selfState = '', skillIndex = '', backgroundHistory = '', ticketBudget = {}, systemPrefix = '', maxCandidates = 4 }: any = {}) {
       const out = { outcome: 'all-dead', candidates: [], deadReasons: [], verdicts: [], whys: [], tickets: [], dropped: [] }
       const logLine = createDecisionLog({ file: decisionFile, now })
       try {
@@ -156,7 +156,7 @@ export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({
  * @returns {Promise<object>} artifact（入参字段 + summary + suggestions），并落 decisions.jsonl 一行 phase='review'
  */
 
-export async function reviewRound(ticketResult, { decisionFile = '', reviewTurn = null, hub = {}, settings = () => ({}), now = () => Date.now(), log = null } = {}) {
+export async function reviewRound(ticketResult, { decisionFile = '', reviewTurn = null, hub = {}, settings = () => ({}), now = () => Date.now(), log = null }: any = {}) {
   const t = ticketResult || {}
   const doReview = reviewTurn || (async (prompt, opts: any = {}) => {
     if (!hub?.runSystemTurn) throw new Error('复盘没接线：既没有注入 reviewTurn，也没有 hub.runSystemTurn')

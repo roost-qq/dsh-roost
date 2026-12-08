@@ -155,7 +155,7 @@ export function createTtsInstaller({
    * 空 = 由 `npm-registry` 按环境变量 / `.npmrc` / 官方源自己解析。
    */
   registry = () => '',
-} = {}) {
+}: any = {}) {
   /** 同一时间只允许一个安装任务：两个并发下载会往同一个目录里写 */
   let state = {
     running: false,

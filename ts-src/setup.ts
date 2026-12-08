@@ -386,7 +386,7 @@ export function assertCanWipe(dir, { dataDir = '', home = '' } = {}) {
   return abs;
 }
 
-export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer = null, spawnRoost = null }) {
+export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer = null, spawnRoost = null }: any) {
   /** 我们自己拉起来的那个进程。DSH 重启后为 null，但 Roost 可能还在跑 */
   let child = null;
   /**

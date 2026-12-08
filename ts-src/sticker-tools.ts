@@ -123,7 +123,7 @@ export function buildStickerToolDefs({ pickOf }) {
  *
  * @returns {Promise<{ok:boolean, names:string[], reason?:string, mode?:string, off?:Function}>}
  */
-export async function registerStickerTools({ agent, pickOf, log = () => {} }) {
+export async function registerStickerTools({ agent, pickOf, log = () => {} }: any) {
   const defs = buildStickerToolDefs({ pickOf });
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {

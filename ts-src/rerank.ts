@@ -149,7 +149,7 @@ export async function localRerank(query, hits, { localReranker, weight = RERANK_
  * 优先级：本地 cross-encoder（最准）→ 向量 → 规则。
  * @returns {{hits:Array, mode:'off'|'rule'|'vector'|'local'}}
  */
-export async function rerankHits(query, hits, { cfg = {}, embedder = null, localReranker = null, now = Date.now() } = {}) {
+export async function rerankHits(query, hits, { cfg = {}, embedder = null, localReranker = null, now = Date.now() }: any = {}) {
   const c = { ...RERANK_DEFAULTS, ...(cfg?.recall?.rerank || {}) };
   const list = Array.isArray(hits) ? hits : [];
   /**

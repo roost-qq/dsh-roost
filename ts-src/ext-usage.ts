@@ -176,7 +176,7 @@ async function groupDispose(offs) {
  * 返回 disposer；3.3 接线时必须补这层，且 `createExtUsage()` 的 `offs` 要按
  * agent key 分桶才能单独关一个会话（当前聚合是统一撤销，阶段 2 只有一个夹具会话）。
  */
-export function mountInstructionFilter(agentCtx, { prefix = 'mcp:', log = () => {} } = {}) {
+export function mountInstructionFilter(agentCtx, { prefix = 'mcp:', log = () => {} }: any = {}) {
   if (!agentCtx || typeof agentCtx.on !== 'function') {
     throw new Error('instructions 过滤必须注册在带 on() 的会话 agent.ctx 上');
   }
@@ -261,7 +261,7 @@ export function truncateToolContent(content, limit = TOOL_OUTPUT_BYTE_LIMIT) {
 }
 
 /** ③ 注册官方 `tools/post-execute` waterfall。返回 disposer。 */
-export function mountToolOutputBudget(ctx, { limit = TOOL_OUTPUT_BYTE_LIMIT, log = () => {} } = {}) {
+export function mountToolOutputBudget(ctx, { limit = TOOL_OUTPUT_BYTE_LIMIT, log = () => {} }: any = {}) {
   if (!ctx || typeof ctx.on !== 'function') throw new Error('工具输出预算需要带 on() 的 ctx');
   const off = ctx.on('tools/post-execute', async (_exec, result, next) => {
     const decision = await next();
@@ -288,7 +288,7 @@ export function mountToolOutputBudget(ctx, { limit = TOOL_OUTPUT_BYTE_LIMIT, log
  * 各自把 disposer 交给 `mount()` 的 offs / `rec.offs` / `mountOffs`，
  * 撤销路径唯一（阶段 3.3 复核后定稿）。
  */
-export function createExtUsage({ registry, log = () => {} } = {}) {
+export function createExtUsage({ registry, log = () => {} }: any = {}) {
   const offs = new Set();
   const track = (off) => { if (off) offs.add(off); return off; };
 

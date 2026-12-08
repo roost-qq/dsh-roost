@@ -189,7 +189,7 @@ export function normalizeState(raw: any = {}) {
   };
 }
 
-export function createPurposeState({ dir = '', log = () => {} } = {}) {
+export function createPurposeState({ dir = '', log = () => {} }: any = {}) {
   const file = () => join(dir, STATE_FILE);
   let cache = null;
 

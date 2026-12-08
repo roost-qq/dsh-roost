@@ -15,7 +15,7 @@
 const MAX_ROWS = 20;
 const MAX_CHARS = 120;
 
-export function createAsrRecent({ maxRows = MAX_ROWS, maxChars = MAX_CHARS, now = () => Date.now() } = {}) {
+export function createAsrRecent({ maxRows = MAX_ROWS, maxChars = MAX_CHARS, now = () => Date.now() }: any = {}) {
   const rows = [];
 
   return {

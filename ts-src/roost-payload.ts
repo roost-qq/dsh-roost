@@ -323,7 +323,7 @@ export function createPayloadBuilder({
    * 超过就先用 `shrinkImage` 压一轮，压不下来才如实告诉模型「图太大」。
    */
   maxImageMB = MAX_BYTES / 1024 / 1024,
-} = {}) {
+}: any = {}) {
   /** 通道到底走不走 Markdown：@ 标签、图文同条、按钮都跟着它变 */
   const wantMarkdown = () => {
     const raw = typeof markdown === 'function' ? markdown() : markdown;

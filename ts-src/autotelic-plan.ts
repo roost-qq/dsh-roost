@@ -325,7 +325,7 @@ export function parseGateVerdicts(raw, count) {
  * @returns {{id, intent, tag, reason, evidence, visionNote, steps, budget:{maxSteps,timeoutMs}, ownerSide, createdAt}}
  */
 
-export function buildTicket({ candidate, index = 0, budget = {}, id = '', now = () => Date.now() } = {}) {
+export function buildTicket({ candidate, index = 0, budget = {}, id = '', now = () => Date.now() }: any = {}) {
   const want = candidate.want || candidate.reason
   // 步骤带 level（集成审查必修②，2026-11-17）：发言类（owner tag）标 touch-owner 走硬闸；
   // 其余标 write-data——办一轮几乎总要写记忆/技能/草稿，exec 对 write-data 先快照再动手；

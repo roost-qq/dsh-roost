@@ -107,7 +107,7 @@ export function parseDescribe(text) {
  */
 export function createOrganizeJob({
   items = [], worker, apply, concurrency = MAX_INFLIGHT, maxStreak = 5, log = () => {},
-} = {}) {
+}: any = {}) {
   const list = Array.isArray(items) ? items.slice() : [];
   const streakLimit = Math.max(1, Number(maxStreak) || 5);
   const state = {

@@ -2003,7 +2003,7 @@ function perKeyRows(chatId, aliases, take) {
  * @param {object} [o.embed] createEmbedder() 的返回；没有就纯关键词
  * @param {(m:string)=>void} [o.log]
  */
-export function createJournal({ file, embed = null, log = () => {}, now = () => Date.now() } = {}) {
+export function createJournal({ file, embed = null, log = () => {}, now = () => Date.now() }: any = {}) {
   let store = null;
   /** `close()` 之后置 true：懒打开会把库重新打开（见 `close()` 的注释） */
   let closed = false;

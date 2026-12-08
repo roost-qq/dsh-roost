@@ -242,7 +242,7 @@ export const historyFileOf = (dir) => join(dir, 'profile-history.json');
  * 写文件用 temp + rename：不是防并发（并发在工具层用锁），是防「写到一半断电」
  * 把整份历史变成空文件——那才是真正回不去的情况。
  */
-export function createHistory({ dataDir, now = () => Date.now(), log = () => {} } = {}) {
+export function createHistory({ dataDir, now = () => Date.now(), log = () => {} }: any = {}) {
   const file = () => historyFileOf(dataDir());
 
   function read() {

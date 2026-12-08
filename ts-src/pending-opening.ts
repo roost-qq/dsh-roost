@@ -78,7 +78,7 @@ export function createPendingOpenings({
   log = () => {},
   now = () => Date.now(),
   rebuild = null,
-} = {}) {
+}: any = {}) {
   /**
    * chatId → { text?, at }。
    *

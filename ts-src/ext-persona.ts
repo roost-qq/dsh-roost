@@ -133,7 +133,7 @@ export function composePersonaText({ raw = '', label = '', selfName = '', tags =
 export function createExtPersona({
   personas, cfgOf, loadDiskCfg, saveCfg,
   clearRefs = () => {}, onSwitched = () => {}, log = () => {},
-} = {}) {
+}: any = {}) {
   if (!personas || typeof personas.save !== 'function') throw new Error('人格接口需要 personas');
   if (typeof cfgOf !== 'function') throw new Error('人格接口需要 cfgOf');
   if (typeof loadDiskCfg !== 'function') throw new Error('人格接口需要 loadDiskCfg');

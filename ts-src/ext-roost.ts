@@ -135,7 +135,7 @@ export function classifyRoostCall(method, caps = null, { surface = 'call' } = {}
  */
 export function resolveExtTarget(raw, {
   scene = 'c2c', ownerOf = () => '', resolveRecentGroup = null, allowEmpty = false,
-} = {}) {
+}: any = {}) {
   const s = String(raw ?? '').trim();
   /**
    * 空 target 默认仍是错误（保持 `/v1/send` 原有行为）：漏填参数时静默发到

@@ -324,7 +324,7 @@ export function formatBytes(n) {
 }
 
 /** 默认下载：GitHub codeload 的 tar.gz → 剥顶层 → 取 `entry.path` 子树 → 安全落盘。 */
-async function defaultDownload(entry, dest, { repo, branch, source = 'github', guard = {}, onProgress = null } = {}) {
+async function defaultDownload(entry, dest, { repo, branch, source = 'github', guard = {}, onProgress = null }: any = {}) {
   const raw = entry.tarball || (repo ? tarballUrl(repo, branch, source) : '');
   if (!raw) throw new Error('索引条目缺 tarball，且索引里没有 repo 可拼下载地址');
   const url = assertSafeTarballUrl(raw);
@@ -434,7 +434,7 @@ export function createExtMarket({
   log = () => {},
   now = () => Date.now(),
   ttlMs = 5 * 60_000,
-} = {}) {
+}: any = {}) {
   if (!registry || typeof registry.install !== 'function') {
     throw new Error('createExtMarket 需要 registry');
   }

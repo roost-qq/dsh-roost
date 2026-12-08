@@ -58,7 +58,7 @@ export function createPersons({
   file,
   now = () => Date.now(),
   log = () => {},
-} = {}) {
+}: any = {}) {
   let rows = null;
 
   function blank() {

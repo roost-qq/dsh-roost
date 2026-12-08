@@ -31,7 +31,7 @@ function norm(x) {
   return String(x ?? '').trim().toLowerCase().replace(/^@+/, '');
 }
 
-export function createForgetFilter({ persons, log = () => {} } = {}) {
+export function createForgetFilter({ persons, log = () => {} }: any = {}) {
   /** null = 还没算；`{ids:Set, names:[原始大小写]}` = 已算 */
   let cache = null;
 

@@ -254,7 +254,7 @@ export function scheduleNextDay(cfg, now = Date.now()) {
   return d.getTime() + Math.random() * 30 * MINUTE;
 }
 
-export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = () => {} }) {
+export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = () => {} }: any) {
   const file = () => join(dataDir, 'speakup.json');
 
   /**

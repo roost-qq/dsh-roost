@@ -39,7 +39,7 @@ const OUTPUT = {
 };
 
 /** 纯函数，方便单测：不碰 DSH、不碰网络 */
-export function buildRoostToolDefs({ caps, callerOf = () => ({}) } = {}) {
+export function buildRoostToolDefs({ caps, callerOf = () => ({}) }: any = {}) {
   const caller = () => callerOf?.() || {};
   const privileged = () => BUCKET_OK.has(String(caller().bucket || ''));
 
@@ -103,7 +103,7 @@ export function buildRoostToolDefs({ caps, callerOf = () => ({}) } = {}) {
       },
     },
     output: OUTPUT,
-    async execute({ name = '', args = {} } = {}) {
+    async execute({ name = '', args = {} }: any = {}) {
       const key = String(name ?? '').trim();
       if (!key) return { ok: false, message: '要给能力名 name' };
       if (PRIVILEGED.has(key) && !privileged()) {
@@ -166,7 +166,7 @@ export function buildRoostToolDefs({ caps, callerOf = () => ({}) } = {}) {
  *
  * @returns {Promise<{ok:boolean,names:string[],off?:Function,reason?:string}>}
  */
-export async function registerRoostTools({ agent, caps, callerOf = () => ({}), log = () => {} } = {}) {
+export async function registerRoostTools({ agent, caps, callerOf = () => ({}), log = () => {} }: any = {}) {
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {
     return { ok: false, names: [], reason: '这个 agent 的 tools 服务没有 register（版本差异）' };

@@ -117,7 +117,7 @@ export function isJunkKey(key) {
 /** 反查分片大小：roost 那边 `items.slice(0, 500)` 硬上限 */
 const RESOLVE_CHUNK = 500;
 
-export function createAccount({ memory, journal, graph, sessions, setup, log = () => {} }) {
+export function createAccount({ memory, journal, graph, sessions, setup, log = () => {} }: any) {
   /**
    * 本地三份数据合并成一张表。
    *

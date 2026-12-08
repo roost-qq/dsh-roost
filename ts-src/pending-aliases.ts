@@ -32,7 +32,7 @@ export function createPendingAliases({
   max = PENDING_ALIAS_MAX,
   now = () => Date.now(),
   log = () => {},
-} = {}) {
+}: any = {}) {
   let rows = null;
 
   function load() {

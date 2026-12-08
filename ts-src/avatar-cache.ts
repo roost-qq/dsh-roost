@@ -43,7 +43,7 @@ export const AVATAR_TTL_MS = 24 * 3600_000;
  * @param {number} [o.timeoutMs] 单次下载超时
  * @param {(msg:string)=>void} [o.log]
  */
-export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000, log = () => {} } = {}) {
+export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000, log = () => {} }: any = {}) {
   const root = String(dir || '').trim();
   /** key -> { file, at }（at 取文件 mtime，重启后不用另存索引） */
   const mem = new Map();

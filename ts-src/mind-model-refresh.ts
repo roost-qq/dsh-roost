@@ -103,7 +103,7 @@ export function cleanRefreshOutput(raw) {
 export async function refreshMindModel({
   full = {}, entities = [], store, id = 'default', mode = 'full',
   dry = false, useModel = false, generate = null, now = () => Date.now(),
-} = {}) {
+}: any = {}) {
   const key = String(id || 'default');
   const prev = store?.get?.(key) || null;
   const requested = mode === 'delta' ? 'delta' : 'full';

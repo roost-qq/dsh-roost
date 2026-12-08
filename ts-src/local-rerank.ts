@@ -73,7 +73,7 @@ export function createLocalReranker({
   loadSession = defaultLoadSession,
   loadTokenizer = defaultLoadTokenizer,
   log = () => {},
-} = {}) {
+}: any = {}) {
   const runtimeDir = () => join(dataDir(), 'onnx-runtime');
   const modelDir = () => join(dataDir(), 'onnx-models', 'hs-rerank-1');
 

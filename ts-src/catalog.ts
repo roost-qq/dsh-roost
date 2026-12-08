@@ -55,7 +55,7 @@ const SCHEMA = 3;
  *   解析 front matter。**由调用方注入**，避免 catalog 反向依赖 personas.js（循环引用）。
  * @param {(m: string) => void} [opts.log]
  */
-export function createCatalog({ dir, parse, log = () => {} }) {
+export function createCatalog({ dir, parse, log = () => {} }: any) {
   const file = () => join(dir(), '.catalog.json');
 
   /** @type {{schema:number, items:Record<string,object>, files:Record<string,object>}|null} */

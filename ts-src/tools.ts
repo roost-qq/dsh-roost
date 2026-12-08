@@ -631,7 +631,7 @@ export async function registerMemoryTools({
   allowMemory = true,
   extMemory = null,
   log = () => {},
-}) {
+}: any) {
   const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory });
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {

@@ -215,7 +215,7 @@ function sqliteSnapshot(file) {
  *        out 默认为 `<root>/backups/`，CLI 可指向别处；now 供测试固定时间戳。
  * @returns {{file:string, name:string, files:number, bytes:number, skipped:string[], manifest:object}}
  */
-export function createBackup({ root, out, now = new Date(), version = '', log = () => {} } = {}) {
+export function createBackup({ root, out, now = new Date(), version = '', log = () => {} }: any = {}) {
   if (!root) throw new Error('没给数据目录');
   /**
    * 没有 `config.json` 就**不是能恢复的备份**。

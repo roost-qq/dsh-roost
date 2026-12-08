@@ -16,7 +16,7 @@ import { writeFileAtomic } from './atomic.js';
 
 import { normalizeStore, defaultStore, diffSeen, touchSeen } from './capabilities.js';
 
-export function createCapabilityStore({ dir, log = () => {} }) {
+export function createCapabilityStore({ dir, log = () => {} }: any) {
   const file = join(dir, 'capabilities.json');
 
   /** @type {{raw:object|null, mtime:number}} */

@@ -33,7 +33,7 @@ export function createSyncRetry({
   now = Date.now,
   setT = (fn, ms) => setTimeout(fn, ms),
   clearT = (t) => clearTimeout(t),
-} = {}) {
+}: any = {}) {
   let timer = null;
   let tries = 0;
   /**

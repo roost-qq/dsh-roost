@@ -379,7 +379,7 @@ export function createApiV1({
   now = () => Date.now(),
   /** 阶段 5 诊断页：接入层的拒绝事件；不传就是空操作，既有调用方零影响。 */
   onReject = () => {},
-} = {}) {
+}: any = {}) {
   const store = clientStore ?? createClientStore({ dir });
   const hits = new Map();      // clientId -> number[]（滑动窗口时间戳）
   const seen = new Map();      // `${clientId}:${requestId}` -> {status, body, at}

@@ -426,7 +426,7 @@ export function createTts({
   loadEdge,
   dataDir = () => '',
   log = () => {},
-} = {}) {
+}: any = {}) {
   /** 引擎实例很贵（加载 30MB 模型），按「运行时 + 模型目录 + 线程数」缓存 */
   let engineCache = null;
 

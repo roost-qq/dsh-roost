@@ -83,7 +83,7 @@ function shape(scope, chatId, x) {
  * @param {(chatId:string)=>string[]} p.aliasesOf
  * @param {(m:string)=>void} [p.log]
  */
-export function createExtMemoryEdit({ memoryOf, aliasesOf = () => [], log = () => {} } = {}) {
+export function createExtMemoryEdit({ memoryOf, aliasesOf = () => [], log = () => {} }: any = {}) {
   if (typeof memoryOf !== 'function') throw new Error('记忆编辑接口需要 memoryOf');
   const mem = () => memoryOf();
 

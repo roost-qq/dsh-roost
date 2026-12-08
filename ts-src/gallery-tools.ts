@@ -68,7 +68,7 @@ const DENY_VIEW = { ok: false, message: '看图要花一次模型调用，只对
  */
 export function buildGalleryToolDefs({
   listOf, saveOf, editOf, removeOf, showOf = null, turnKeyOf = () => '', callerOf = () => ({}),
-}) {
+}: any) {
   /** 序号参数一律按字符串收（见 `sticker-tools.js` 里 `n` 的说明） */
   const seqOf = (v) => {
     const n = Number.parseInt(String(v ?? '').replace(/^#/, ''), 10);
@@ -339,7 +339,7 @@ export function buildGalleryToolDefs({
  */
 export async function registerGalleryTools({
   agent, listOf, saveOf, editOf, removeOf, showOf = null, turnKeyOf = () => '', callerOf, log = () => {},
-}) {
+}: any) {
   const defs = buildGalleryToolDefs({ listOf, saveOf, editOf, removeOf, showOf, turnKeyOf, callerOf });
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {

@@ -163,7 +163,7 @@ export function createExtApiHooks({
   /** 「最近说话的群」解析（可选，仅 `target:"recent"` 时用） */
   resolveRecentGroupOf = null,
   log = () => {},
-} = {}) {
+}: any = {}) {
   /**
    * 校验「扩展要发的这个文件」确实在它自己的目录里。
    *

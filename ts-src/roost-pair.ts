@@ -47,7 +47,7 @@ function isLegacyRoost(e) {
  * @param {(m:string)=>void} [o.log]
  * @param {() => Promise<object>} [o.ensureWs] 顺带确保 ws 可选依赖（失败不阻塞）
  */
-export function createPairing({ setup, cfgOf, setCfg, log = () => {}, ensureWs = null }) {
+export function createPairing({ setup, cfgOf, setCfg, log = () => {}, ensureWs = null }: any) {
   const selfCfg = () => cfgOf()?.roostHost ?? {};
   const channelCfg = () => cfgOf()?.channel ?? {};
 

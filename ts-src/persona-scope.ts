@@ -64,7 +64,7 @@ export function unscopeKey(key) {
 export function legacyKeysFor({
   chatId = '', personaId = '', policy = '', owner = '',
   byChat = {}, marks = {}, enabled = false,
-} = {}) {
+}: any = {}) {
   const k = String(chatId ?? '').trim();
   if (!enabled || !k || !personaId) return [];
   switch (policy) {
@@ -79,7 +79,7 @@ export function legacyKeysFor({
 }
 
 /** 归属标记账本：单独一份文件，不塞进 memory.json */
-export function createOwnership({ file, log = () => {} } = {}) {
+export function createOwnership({ file, log = () => {} }: any = {}) {
   let data = { policy: '', owner: '', byChat: {}, marks: {} };
   try {
     if (existsSync(file)) {
@@ -273,7 +273,7 @@ const addAliases = (args, spec, extra) => {
  *        后台任务用的 chatId 不在映射里，自动落回共享键，不需要全局开关
  * @param {object} o.ownership     归属账本
  */
-export function createPersonaScope({ cfgOf = () => ({}), personaOf = () => '', ownership, log = () => {} } = {}) {
+export function createPersonaScope({ cfgOf = () => ({}), personaOf = () => '', ownership, log = () => {} }: any = {}) {
   const own = ownership || { get: () => ({ policy: '', owner: '', byChat: {}, marks: {} }), save: () => ({ ok: true }) };
   const state = () => {
     const c = cfgOf()?.persona?.scope || {};

@@ -242,7 +242,7 @@ const waitUntil = (at, reason) => ({ action: 'wait', reason, nextFireAt: Math.ma
  * env 由接线层提供（都是便宜的状态，不读大文件）：
  *   enabled / modeOk / dshReady / paused / ownerAllowed / busy / friendOk / budgetBlocked / ownerIdleMs
  */
-export function evaluatePurposeTick({ now = Date.now(), config = DEFAULT_PURPOSE_CONFIG, state, env = {}, random = Math.random } = {}) {
+export function evaluatePurposeTick({ now = Date.now(), config = DEFAULT_PURPOSE_CONFIG, state, env = {}, random = Math.random }: any = {}) {
   ensurePurposeDay(state, now);
   if (!config.enabled || env.enabled === false) return waitUntil(0, 'disabled');
   if (env.modeOk === false) return waitUntil(now + 5 * MINUTE, 'mode');

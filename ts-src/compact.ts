@@ -245,7 +245,7 @@ export function thresholdFor(cfg: any = {}, scene = 'c2c') {
  * 轮数兜底是必要的——`contextPressure` 在服务商第一次回报 usage 之前是空的，
  * 而"没上报"不等于"没涨"。
  */
-export function shouldCompact({ percent = null, turnsSince = 0, cfg = {}, scene = 'c2c' } = {}) {
+export function shouldCompact({ percent = null, turnsSince = 0, cfg = {}, scene = 'c2c' }: any = {}) {
   const c = { ...DEFAULTS, ...(cfg || {}) };
   /**
    * 开关判据只看 `autoSwap`（2026-12-03 起）。
@@ -335,7 +335,7 @@ export function makeOpening({
   aliasesOf = () => [],
   cfgOf = () => ({}),
   now = () => Date.now(),
-} = {}) {
+}: any = {}) {
   return (chatId) => {
     const c = cfgOf() || {};
     /**
@@ -406,7 +406,7 @@ export function createCompact({
   log = () => {},
   cfgOf = () => ({}),
   now = () => Date.now(),
-} = {}) {
+}: any = {}) {
   /** 每个会话上次压缩之后的轮数（重启归零，可接受：重启后本来就要重新观察） */
   const turns = new Map();
   let last = null;

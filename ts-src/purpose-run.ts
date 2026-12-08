@@ -51,7 +51,7 @@ export function createPurposeRunner({
   onFollowUpAsked = null,
   log = {},
   now = () => Date.now(),
-} = {}) {
+}: any = {}) {
   const cfg = () => ({ ...DEFAULT_PURPOSE_CONFIG, ...(cfgOf() || {}) });
   /** 在途标记（P1）：按 friend 分键，防心跳与手动触发叠在一起双发 */
   const inFlight = new Set();

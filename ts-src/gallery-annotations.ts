@@ -85,7 +85,7 @@ function pick(ann) {
  * @returns {{bySha: Map<string, object>, path: string}}
  *   `bySha` 的键是小写 sha256；`path` 是真正读到的那个文件（没读到为空串）。
  */
-export function readExternalAnnotations({ paths = [], log = () => {} } = {}) {
+export function readExternalAnnotations({ paths = [], log = () => {} }: any = {}) {
   for (const p of paths) {
     if (!existsSync(p)) continue;
     let raw;
@@ -125,7 +125,7 @@ export function readExternalAnnotations({ paths = [], log = () => {} } = {}) {
  */
 export function createExternalAnnotations({
   launcherDir = '', roostDataDir = '', log = () => {},
-} = {}) {
+}: any = {}) {
   const paths = externalAnnotationPaths({
     launcherDir: launcherDir || process.env.ROOST_LAUNCHER_DIR,
     roostDataDir,

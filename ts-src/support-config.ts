@@ -107,7 +107,7 @@ const FW_SWITCHES = [
  * @param {Array<object>} [o.fwBots] 框架每只鸟配置
  * @returns {string}
  */
-export function configFeatureSummary({ dshFeatures = [], fwGlobal = {}, fwBots = [] } = {}) {
+export function configFeatureSummary({ dshFeatures = [], fwGlobal = {}, fwBots = [] }: any = {}) {
   const lines = ['[功能开关 · dsh-roost]'];
   if (!dshFeatures.length) lines.push('  （没读到）');
   for (const f of dshFeatures) {
@@ -140,7 +140,7 @@ export function configFeatureSummary({ dshFeatures = [], fwGlobal = {}, fwBots =
  * 为什么不只放原文：原文里 `enabled: false` 埋在几百行里，没人看得见。
  * 两样都给，且都过同一套脱敏。
  */
-export function configBundleNote({ dshConfig = {}, fwGlobal = {}, fwBots = [], dshFeatures = [], secrets = [] } = {}) {
+export function configBundleNote({ dshConfig = {}, fwGlobal = {}, fwBots = [], dshFeatures = [], secrets = [] }: any = {}) {
   return [
     configFeatureSummary({ dshFeatures, fwGlobal, fwBots }),
     '',

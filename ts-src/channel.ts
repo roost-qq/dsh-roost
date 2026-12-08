@@ -228,7 +228,7 @@ export function createRoostHostChannel({
   dryRunOf = () => false, masterOffOf = () => false,
   /** 近似去重阈值（热读，0 = 关）；默认关，见 outbound-dup.js 的设计说明 */
   dupSimilarityOf = () => 0,
-} = {}) {
+}: any = {}) {
   const dedupe = createOutboundDedupe({ similarityOf: dupSimilarityOf });
   if (!host?.rpc) throw new Error('roost 通道需要 createRoostHost 实例');
   /** 旧 ai-chat 面板的 `markdown` 开关；热读，面板关掉下一轮就生效 */
@@ -804,7 +804,7 @@ export function createRoostHostChannel({
  * 全靠"有没有真的发出去"来判断，真发就会往群里扔消息。
  * 这个实现让整条链路在测试里跑通而一个字节都不出机器。
  */
-export function createFakeChannel({ failWith = '', pending = false, states = {} } = {}) {
+export function createFakeChannel({ failWith = '', pending = false, states = {} }: any = {}) {
   const sent = [];
   /** 假账本：`delivery()` 从这里查，测「等确认 → 有结果」整条链路 */
   const ledger = new Map(Object.entries(states));
@@ -846,7 +846,7 @@ export function createFakeChannel({ failWith = '', pending = false, states = {} 
  * @param {Record<string, object>} o.impls
  * @param {() => string} [o.pick] 当前用哪个（配置项）
  */
-export function createChannelRegistry({ impls = {}, pick = () => 'roost', log = () => {} } = {}) {
+export function createChannelRegistry({ impls = {}, pick = () => 'roost', log = () => {} }: any = {}) {
   function resolve(name) {
     const n = String(name || '') || pick();
     if (impls[n]) return impls[n];

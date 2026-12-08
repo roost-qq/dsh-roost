@@ -22,7 +22,7 @@ const trimSlash = (s) => String(s ?? '').trim().replace(/\/+$/, '');
  */
 import { recordVectorFailure } from './vector-failures.js';
 
-export function createEmbedder({ cfgOf, log = () => {}, localOf = null } = {}) {
+export function createEmbedder({ cfgOf, log = () => {}, localOf = null }: any = {}) {
   /** 本地 embedder 每轮现取（配置开关变了下一轮就生效），没注入就是 null */
   const localNow = () => (typeof localOf === 'function' ? localOf() : null);
   /** 配置读完缓存住：每轮都解析一遍没意义，改配置会重建实例 */

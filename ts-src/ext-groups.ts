@@ -49,7 +49,7 @@ function exists(p) {
 const groupKey = (id) => `ext_${id}`;
 const groupRef = (id) => `group:ext_${id}`;
 
-export function createExtGroups({ dir = dataDir(), log = () => {} } = {}) {
+export function createExtGroups({ dir = dataDir(), log = () => {} }: any = {}) {
   const root = extensionsDir(dir);
   const file = join(root, GROUPS_FILE);
   const lockFile = join(dir, LOCK_FILE);

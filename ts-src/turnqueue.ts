@@ -44,7 +44,7 @@ export function createTurnQueue({
   resolveKey = (chatId) => chatId,
   unref = true,
   log = () => {},
-} = {}) {
+}: any = {}) {
   /** chatId → key。**钉住表**：队列彻底空了才删 */
   const pinned = new Map();
   /** key → { chatId, running, pending[] } */

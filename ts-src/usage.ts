@@ -112,7 +112,7 @@ function addInto(bucket, delta) {
  *   `tierOf`（3.1）：这轮 token 发生在峰还是谷。host 传 `priceTierOf` 包装；
  *   不传按空闲档记 —— 只影响金额拆分，不影响 token 记数。
  */
-export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = null } = {}) {
+export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = null }: any = {}) {
   let cache = null;
   /** 每个会话上一次的读数，用来算增量 */
   const last = new Map();

@@ -84,7 +84,7 @@ export function createExtObserve({
   journalOf, usageOf, stickersOf, cfgOf,
   selfHistoryOf = () => ({ read: () => [] }),
   aliasesOf = () => [],
-} = {}) {
+}: any = {}) {
   if (typeof journalOf !== 'function') throw new Error('观察接口需要 journalOf');
   if (typeof stickersOf !== 'function') throw new Error('观察接口需要 stickersOf');
   if (typeof cfgOf !== 'function') throw new Error('观察接口需要 cfgOf');

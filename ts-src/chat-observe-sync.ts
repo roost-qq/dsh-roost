@@ -31,7 +31,7 @@ export function createChatObserveSync({
   log = () => {},
   limit = 60_000,
   window = 20,
-} = {}) {
+}: any = {}) {
   const cap = Math.max(1, Number(limit) || 60_000);
   const seen = [];
   const seenSet = new Set();

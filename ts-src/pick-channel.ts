@@ -45,7 +45,7 @@ const MAX_PENDING = 32;
 export function createPickChannel({
   log = () => {}, debug = () => {}, now = () => Date.now(),
   ttlMs = DEFAULT_PICK_TTL_MS, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
-} = {}) {
+}: any = {}) {
   /** nonce → { values, chatId, scene, allowed, onPick, timer, expiresAt } */
   const pending = new Map();
 

@@ -188,7 +188,7 @@ function sanitizeImpsState(state) {
  * 创建印象存储。独立文件，不进 journal、不进 memory、不进 personaScope。
  * 所有写操作都走 writeJsonAtomic；dry-run 时只读不写。
  */
-export function createImpressionStore({ file, log = () => {}, now = () => Date.now() } = {}) {
+export function createImpressionStore({ file, log = () => {}, now = () => Date.now() }: any = {}) {
   if (!file) throw new Error('createImpressionStore 需要 file');
 
   function save(state) {

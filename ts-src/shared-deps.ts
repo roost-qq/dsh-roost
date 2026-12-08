@@ -592,7 +592,7 @@ export function install(name = FFMPEG, {
   preferSystem = false,
   indexUrl = '',
   guard = {},
-} = {}) {
+}: any = {}) {
   const pkg = String(name ?? '').trim();
   if (!Object.hasOwn(WHITELIST, pkg)) {
     return Promise.resolve({ ok: false, name: pkg, message: `不在白名单里：${pkg || '(空)'}` });

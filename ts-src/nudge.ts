@@ -25,7 +25,7 @@ export const NUDGE_MAX_MS = 40 * MINUTE;
  * @param {object} o.gates {masterOn, speakUpOn, nudgeOn, inQuiet, dailyMax, countToday, cooling}
  * @returns {{yes:boolean, why:string}}
  */
-export function judgeNudge({ lastBot = {}, lastOwnerAt = 0, now = Date.now(), nudgedFor = 0, gates = {} } = {}) {
+export function judgeNudge({ lastBot = {}, lastOwnerAt = 0, now = Date.now(), nudgedFor = 0, gates = {} }: any = {}) {
   if (!gates.masterOn || !gates.speakUpOn || !gates.nudgeOn) return { yes: false, why: '总开关/主动搭话/追问没全开' };
   const at = Number(lastBot?.at) || 0;
   if (!at || at <= Number(lastOwnerAt) || 0) return { yes: false, why: '主人后来回过了，或没有可追的消息' };

@@ -174,7 +174,7 @@ export function createExtPatch({
   /** 共享依赖目录（默认 `<dataDir>/deps`）；扩展只看不装 */
   depsDir = null,
   log = () => {},
-} = {}) {
+}: any = {}) {
   const file = join(profileDir, 'cordis.patch.yml');
   // 端口不硬编码：取 config.json 的 server.port（固定服务实际监听端口）。
   const cfgPort = port ?? (() => { try { return loadConfig()?.server?.port; } catch { return undefined; } })();

@@ -474,7 +474,7 @@ export function dupGroups(list) {
  * 抽成纯函数是为了能单测——`host.js` 里那段内联逻辑测不到，而优先级错了
  * 表现只是「人格不对」，没有任何报错。
  */
-export function pickPersonaId({ persona = {}, chatId = '', senderId = '', runtimePick = '' } = {}) {
+export function pickPersonaId({ persona = {}, chatId = '', senderId = '', runtimePick = '' }: any = {}) {
   if (runtimePick) return String(runtimePick);
   const bySender = persona?.bySender && typeof persona.bySender === 'object' ? persona.bySender : {};
   const one = senderId ? bySender[senderId] : '';
@@ -483,7 +483,7 @@ export function pickPersonaId({ persona = {}, chatId = '', senderId = '', runtim
   return String(byChat[chatId] || persona?.current || 'default');
 }
 
-export function createPersonas({ dataDir, builtinDir, log = () => {} }) {
+export function createPersonas({ dataDir, builtinDir, log = () => {} }: any) {
   const dir = () => join(dataDir, 'personas');
 
   /**

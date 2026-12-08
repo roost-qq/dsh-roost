@@ -54,7 +54,7 @@ const READONLY_NAMES = new Set(READONLY_METHODS.map((m) => m.name));
  * @param {(m:string)=>void} [o.log]
  * @param {()=>boolean} [o.ready] 链路通没通。默认恒 true（单测/无连接概念的场景）
  */
-export function createCapabilityClient({ rpc, log = () => {}, ready = () => true } = {}) {
+export function createCapabilityClient({ rpc, log = () => {}, ready = () => true }: any = {}) {
   if (typeof rpc !== 'function') throw new Error('能力协商需要 rpc 函数');
 
   let methods = [];

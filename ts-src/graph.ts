@@ -59,7 +59,7 @@ const edgeView = (r) => ({
  * @param {string} o.file  graph.sqlite 路径
  * @param {(m:string)=>void} [o.log]
  */
-export function createGraph({ file, log = () => {}, forgetFilter = null } = {}) {
+export function createGraph({ file, log = () => {}, forgetFilter = null }: any = {}) {
   let db = null;
   let ready = false;
   let broken = false;

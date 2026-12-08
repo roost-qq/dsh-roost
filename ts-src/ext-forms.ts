@@ -60,7 +60,7 @@ export function createFormRegistry({
   builtins = BUILTIN_CAPABILITIES,
   log = () => {},
   now = () => Date.now(),
-} = {}) {
+}: any = {}) {
   /** @type {Map<string, object>} */
   const entries = new Map();
   /** 主人手动停用的扩展 id（只影响视图与后续加载闸门，不删文件） */

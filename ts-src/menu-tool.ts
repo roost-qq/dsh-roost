@@ -205,7 +205,7 @@ export const namesOf = (items) => (Array.isArray(items) ? items : [])
  * 单独一个文件而不是塞进 `config.json`：它是运行态（菜单被人改过就失效），
  * 不该跟用户配置混在一起，也不该被 `pruneTo` 的白名单规则管。
  */
-export function createSlotStore({ dataDir, log = () => {} } = {}) {
+export function createSlotStore({ dataDir, log = () => {} }: any = {}) {
   const file = () => join(dataDir(), 'menu-slot.json');
 
   function read() {
@@ -249,7 +249,7 @@ const OUTPUT = {
  * @param {(e:object)=>void} [p.audit]
  * @param {number} p.now
  */
-export function buildMenuTool({ rpc, cfgOf, slots, history, audit = () => {}, now = () => Date.now(), log = () => {}, sidOf = () => '', callerOf = () => ({}) }) {
+export function buildMenuTool({ rpc, cfgOf, slots, history, audit = () => {}, now = () => Date.now(), log = () => {}, sidOf = () => '', callerOf = () => ({}) }: any) {
   /** 同一会话 10 秒内只允许写一次：防模型连调把 5 QPM 打光，也防它自己死循环 */
   let lastWrite = { at: 0, sid: '' };
 
@@ -387,7 +387,7 @@ export async function registerMenuTool({ agent, ...deps } = {}) {
  * @param {{index:number,name:string,type?:string,send_message?:string}} p.before
  * @returns {Promise<{ok:boolean, message?:string, restored?:object}>}
  */
-export async function restoreMenuSlot({ rpc, slots, before, log = () => {} }) {
+export async function restoreMenuSlot({ rpc, slots, before, log = () => {} }: any) {
   if (!before || !Number.isInteger(before.index) || !before.name) {
     return { ok: false, message: '这一条没记下那一格的旧样子，回不去。' };
   }

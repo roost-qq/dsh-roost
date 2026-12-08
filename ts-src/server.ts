@@ -61,7 +61,7 @@ export async function postReply(payload, text, done = true, extra: any = {}) {
  */
 export function createInboundServer({
   port, ports, token = '', onTts, onTtsStatus, onListening, onV1, log = () => {},
-}) {
+}: any) {
   const server = createServer(async (req, res) => {
     const send = (code, body) => {
       try {

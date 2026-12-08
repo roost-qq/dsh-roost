@@ -77,7 +77,7 @@ export function createObserve({
   maxBuffer = 64,
   maxText = 300,
   hooks = {},
-} = {}) {
+}: any = {}) {
   const fileOf = () => (typeof file === 'function' ? file() : file)
   const write = hooks.write || ((f, text) => appendFileSync(f, text, 'utf8'))
   const schedule = hooks.schedule || ((fn, ms) => {

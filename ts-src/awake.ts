@@ -176,7 +176,7 @@ export function readAgreements({ memory, graph, chatId = '', aliases = [] } = {}
  * @param {boolean} [o.noMiss] 不算「想你」这一档（群聊用）
  * @returns {Array<{kind:string, score:number, reason:string}>} 按分降序
  */
-export function opportunities({ now = Date.now(), mood = {}, agreements = [], state = {}, cfg = {}, noMiss = false, pending = '', weights = null } = {}) {
+export function opportunities({ now = Date.now(), mood = {}, agreements = [], state = {}, cfg = {}, noMiss = false, pending = '', weights = null }: any = {}) {
   const c = { ...DEFAULTS, ...(cfg || {}) };
   const hour = new Date(now).getHours();
   if (!inWindow(hour, c.awakeFrom, c.awakeTo)) return [];
@@ -334,7 +334,7 @@ export function textSimilarity(a, b) {
  * eventsEnabled=false 时 `done` 一定是空数组——功能关了就把旧动作翻出来
  * 说，等于「关了还在生效」，也破坏了默认关时 prompt 逐字节一致的基线。
  */
-export function wakeMaterials({ journalRows = [], eventRows = [], eventsEnabled = false, labels = {} } = {}) {
+export function wakeMaterials({ journalRows = [], eventRows = [], eventsEnabled = false, labels = {} }: any = {}) {
   const recentBot = (Array.isArray(journalRows) ? journalRows : [])
     .filter((r) => r?.role === 'bot')
     .slice(0, 3)
@@ -386,7 +386,7 @@ export function pickOpportunity(list, rand = Math.random) {
  * 关键是最后那句 `<<skip>>`：**必须明确给出不说话的出口**，
  * 否则模型会为了完成任务硬凑一句（这是铁律三的落点）。
  */
-export function buildWakePrompt({ opp, ctx = {}, group = null, extra = '', material = '' } = {}) {
+export function buildWakePrompt({ opp, ctx = {}, group = null, extra = '', material = '' }: any = {}) {
   const where = group ? `你在 QQ 群「${group.name || group.idShort || ''}」里` : '你在和主人私聊';
   const lines = [
     `${where}。现在 ${ctx.hour ?? ''} 点，${opp?.reason || '没什么特别的事'}。`,
@@ -550,7 +550,7 @@ export function skipBackoffMs(streak, cfg: any = {}) {
  *
  * 返回每个群"能不能说 + 为什么"，面板和日志都能直接用。
  */
-export function groupCandidates({ groups = [], authzOf, stateOf, cfg = {}, now = Date.now() } = {}) {
+export function groupCandidates({ groups = [], authzOf, stateOf, cfg = {}, now = Date.now() }: any = {}) {
   const c = { ...DEFAULTS, ...(cfg || {}) };
   const hour = new Date(now).getHours();
   const out = [];
@@ -627,7 +627,7 @@ export function createAwake({
   log = () => {},
   rand = Math.random,
   now = () => Date.now(),
-} = {}) {
+}: any = {}) {
   const file = () => join(dataDir, 'awake.json');
   /**
    * `groups` 只放**群**，`c2c` 单独一格。

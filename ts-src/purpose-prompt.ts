@@ -106,7 +106,7 @@ export function buildPurposePrompt({
   drives = DEFAULT_DRIVES,
   // 心情项：提示词里的情绪名字与强弱措辞都按用户配的项走
   emotions = DEFAULT_EMOTIONS,
-} = {}) {
+}: any = {}) {
   const lines = [];
   const owner = String(ownerName || '').trim() || '主人';
   const clock = new Date(now);

@@ -88,7 +88,7 @@ export const KINDS = Object.freeze([
 export function makeEntry({
   seq = 1, at = Date.now(), kind = 'step', prev = GENESIS, payload = {}, note = '',
   sessionId = '', tag = '', evidence = null, verdict = '', source = '',
-} = {}) {
+}: any = {}) {
   const k = KINDS.includes(kind) ? kind : 'step';
   const body = { seq: Number(seq) || 1, at: Number(at) || 0, kind: k, note: String(note ?? '').slice(0, 2000), payload };
   if (sessionId) body.sessionId = String(sessionId).slice(0, 120);
@@ -177,7 +177,7 @@ export function readLedger(file, { limit = MAX_READ } = {}) {
 export function appendLedger(file, {
   kind, payload = {}, note = '', at = Date.now(),
   sessionId = '', tag = '', evidence = null, verdict = '', source = '',
-} = {}) {
+}: any = {}) {
   try {
     mkdirSync(dirname(file), { recursive: true });
     const { rows } = readLedger(file, { limit: 0 });

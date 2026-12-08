@@ -290,7 +290,7 @@ function triggeredByPlugin(rows, i, answered, withLink) {
  * @param {() => string} o.roostDirOf 取框架安装目录（活引用，改配置不重启）
  * @param {(msg:string)=>void} [o.log]
  */
-export function createLedgerReader({ roostDirOf = () => '', log = () => {} } = {}) {
+export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: any = {}) {
   let db = null;
   let file = '';
   /** 目录名就是 botId，`events_timeline` 索引的前缀（见 `resolveLedger`） */

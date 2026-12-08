@@ -253,7 +253,7 @@ export function buildProfileTools({
   rpc, cfgOf, history, personaOf = () => ({}), syncPersonaName = () => {},
   callerOf = () => ({}), requestConfirm = null, audit = () => {}, now = () => Date.now(), log = () => {},
   dataDir = null,
-}) {
+}: any) {
   /**
    * `path` 来源的允许根目录，三态：
    *   · `null`  = 不限（`selfExpression.avatar.anyPath` 没关，默认就是这档）
@@ -665,7 +665,7 @@ export function buildProfileTools({
  * @param {object|string} p.before 历史里的旧值
  * @returns {Promise<{ok:boolean, message?:string, restored?:object}>}
  */
-export async function restoreProfileValue({ kind, before, rpc, syncPersonaName = () => {}, log = () => {} }) {
+export async function restoreProfileValue({ kind, before, rpc, syncPersonaName = () => {}, log = () => {} }: any) {
   if (!before) return { ok: false, message: '这一条没有可回滚的旧值。' };
 
   const hello = await rpc('system.hello', {});

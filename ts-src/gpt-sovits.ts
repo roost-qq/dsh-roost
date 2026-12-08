@@ -296,7 +296,7 @@ async function pickPort() {
  * 默认模型），只是音色不是用户选的。这时若也标记就绪，合成会按指纹跳过
  * 重试，用户就永远听着错音色。返回 null 让调用方**清空**指纹，下一句重试。
  */
-export function weightReadyConfig({ weightsApplied = true, cfg = {}, baseUrl = '' } = {}) {
+export function weightReadyConfig({ weightsApplied = true, cfg = {}, baseUrl = '' }: any = {}) {
   return weightsApplied ? { ...cfg, baseUrl } : null;
 }
 
@@ -426,7 +426,7 @@ export function shouldAutoStartGpt(cfg: any = {}) {
 /** 语义缓存适配器的脚本路径（随 dsh-roost 分发，ISC，见文件头） */
 export const SEMANTIC_ADAPTER = new URL('../scripts/gpt-semantic-adapter.py', import.meta.url);
 
-export function createGptSovits({ log = () => {}, onReady = () => {}, fetchImpl = (...args) => fetch(...args) } = {}) {
+export function createGptSovits({ log = () => {}, onReady = () => {}, fetchImpl = (...args) => fetch(...args) }: any = {}) {
   let child = null;
   let timer = null;
   /**

@@ -70,7 +70,7 @@ function trimRows(rows, maxRows) {
   return out;
 }
 
-export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = () => Date.now() } = {}) {
+export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = () => Date.now() }: any = {}) {
   const root = join(dir, EXT_MEMORY_DIR);
   /** extId -> 该扩展写队列的最后一个 Promise */
   const queues = new Map();

@@ -195,7 +195,7 @@ const clamp = (s, max = MAX_TEXT) => {
  * @param {(m:string)=>void} [o.log]
  * @param {() => number} [o.now] 注入时钟，测试用
  */
-export function createGallery({ dataDir, stickers = null, log = () => {}, now = Date.now, externalOf = null } = {}) {
+export function createGallery({ dataDir, stickers = null, log = () => {}, now = Date.now, externalOf = null }: any = {}) {
   const dir = join(dataDir, 'gallery');
   const indexPath = join(dir, 'index.json');
   /**

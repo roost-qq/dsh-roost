@@ -42,7 +42,7 @@ const normalize = (raw) => {
  * @param {()=>number} [o.now]
  * @param {object} [o.log]
  */
-export function createFeedback({ file = '', decisionsFile = '', settings = () => ({}), now = () => Date.now(), log } = {}) {
+export function createFeedback({ file = '', decisionsFile = '', settings = () => ({}), now = () => Date.now(), log }: any = {}) {
   let state = normalize(file ? readJson(file, null) : null)
 
   const sOf = () => { try { return settings() || {} } catch { return {} } }

@@ -43,7 +43,7 @@ export const MAX_NAME_CHARS = 40;
  *   「这个扩展现在还算数吗」。宿主接的是 `api-clients.json` 里的 `enabled`。
  *   不传 = 一律算数（测试与单独用这个模块时不必关心鉴权文件）。
  */
-export function createExtPromptContexts({ log = () => {}, isEnabled = () => true } = {}) {
+export function createExtPromptContexts({ log = () => {}, isEnabled = () => true }: any = {}) {
   /** @type {Map<string, Map<string, {text:string, chatId:string, at:number}>>} */
   const byExt = new Map();
 

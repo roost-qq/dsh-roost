@@ -84,7 +84,7 @@ export function computeNextFire({ now, cfg, lastRunAt = 0, countToday = 0, reply
  */
 export function createSchedule({
   settings = () => ({}), file = '', run, now = () => Date.now(), random = Math.random, hooks = {},
-} = {}) {
+}: any = {}) {
   let inFlight = false;
   let lastIgniteAt = 0;
   let state = null;

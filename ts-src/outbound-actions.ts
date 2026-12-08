@@ -631,7 +631,7 @@ export function createActionRunner({
    * 摘掉，用户只会看到「图没了」。抛出把原因带到日志里。
    */
   ensureQuota = null,
-} = {}) {
+}: any = {}) {
   /** 试运行：正文 / 文件 / 语音的发送在通道层已经拦了，这里只管**发送之前**那几步 */
   const isDry = () => dryRunOf() === true;
   /** chatId → { id, kind, at } */
@@ -733,7 +733,7 @@ export function createActionRunner({
      * 留着只为下面报一句日志，不参与任何逻辑。
      */
     ...rest
-  } = {}) {
+  }: any = {}) {
     const ch = channel();
     /** 漏接的键要出声：静默丢参数是这里最容易犯、也最难查的错（见上面 `...rest`） */
     const unknownKeys = Object.keys(rest);

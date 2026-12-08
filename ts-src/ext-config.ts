@@ -401,7 +401,7 @@ export function envOf(spec, values, secrets) {
  * @param {string} o.dir 数据目录
  * @param {object} [o.log]
  */
-export function createExtConfig({ dir, log = () => {} } = {}) {
+export function createExtConfig({ dir, log = () => {} }: any = {}) {
   const extDirOf = (id) => join(dir, 'extensions', id);
   const fileOf = (id) => join(extDirOf(id), 'config.json');
   const secretFileOf = (id) => join(dir, 'secrets', `${id}.config.json`);

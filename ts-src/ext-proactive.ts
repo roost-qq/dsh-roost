@@ -103,7 +103,7 @@ export function renderPrompt(item) {
  * @param {() => object} [o.cfgOf] 读 `cfg.extProactive`
  * @param {() => number} [o.now]
  */
-export function createProactiveQueue({ dir = '', cfgOf = () => ({}), now = () => Date.now(), log = () => {} } = {}) {
+export function createProactiveQueue({ dir = '', cfgOf = () => ({}), now = () => Date.now(), log = () => {} }: any = {}) {
   const path = dir ? join(dir, FILE) : '';
   let st = { day: '', sentToday: 0, items: [], history: [] };
   /** 上次记过的读档错误类型（code / name）。同一种只记一次，别让定时 drain 每分钟刷一条 */
@@ -354,7 +354,7 @@ export function createProactiveDispatcher({
   outboundCommit = null,
   outboundRelease = null,
   now = () => Date.now(), log = () => {}, notify = true,
-} = {}) {
+}: any = {}) {
   let askedAt = 0;
 
   function gate() {

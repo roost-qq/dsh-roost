@@ -188,7 +188,7 @@ export function createDream({
   name = '她',
   now = () => Date.now(),
   log = () => {},
-} = {}) {
+}: any = {}) {
   /** 同一天只跑一次；同时只允许一个在跑（面板手动 + 凌晨自动可能撞上） */
   let running = false;
 

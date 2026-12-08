@@ -47,7 +47,7 @@ export const RULE_KINDS = Object.freeze(['all', 'private', 'group']);
  * @param {(m:string)=>void} [deps.log]
  * @param {(extId:string)=>boolean} [deps.isEnabled] 见 `extEnabledOf`
  */
-export function createExtRules({ log = () => {}, isEnabled = () => true } = {}) {
+export function createExtRules({ log = () => {}, isEnabled = () => true }: any = {}) {
   /** @type {Map<string, {text:string, kind:string}[]>} */
   const byExt = new Map();
 

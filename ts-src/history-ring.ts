@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 
 import { writeJsonAtomic } from './atomic.js';
 
-export function createHistoryRing({ file, max = 200, log = () => {} } = {}) {
+export function createHistoryRing({ file, max = 200, log = () => {} }: any = {}) {
   let rows = null;
 
   function load() {

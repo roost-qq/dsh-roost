@@ -78,7 +78,7 @@ export function createAgentV1({
   /** 宿主注入：拿活 agent（ctx.agents.get → controller.resolveAgent），复用残留会话用 */
   resolveAgentOf = null,
   now = () => Date.now(),
-} = {}) {
+}: any = {}) {
   const file = join(dir, SESSIONS_FILE);
   const sessions = new Map();
   let disposed = false; // teardown 后拦住延迟到达的 restore()，避免会话残留
@@ -293,7 +293,7 @@ export function createAgentV1({
   }
 
   /** `/v1/agent.*` 的统一 hook（`api-v1.js` 的 `hooks.agent`）。 */
-  async function handleHook({ key, body = {}, req, res, send } = {}) {
+  async function handleHook({ key, body = {}, req, res, send }: any = {}) {
     if (key === 'GET /v1/agent.list') {
       const rows = [...sessions.values()].filter((s) => !s.closed).map((s) => ({
         sessionId: s.sessionId, clientId: s.clientId, persist: s.persist,

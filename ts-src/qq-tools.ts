@@ -989,7 +989,7 @@ function buildPostThreadDef({ postThreadOf }) {
  *
  * @returns {Promise<{ok:boolean, names:string[], reason?:string, mode?:string, off?:Function}>}
  */
-export async function registerQqTools({ agent, callerOf, sendOf, closeOf, fileOf, cfgOf, stateOf, groupOf, ledgerOf = null, sessionOf = null, infoOf = null, searchOf = null, postThreadOf = null, reminderOf = null, proposeOf = null, sayOf = null, noteOf = null, modulesOf = null, handOf = null, retractOf = null, log = () => {} }) {
+export async function registerQqTools({ agent, callerOf, sendOf, closeOf, fileOf, cfgOf, stateOf, groupOf, ledgerOf = null, sessionOf = null, infoOf = null, searchOf = null, postThreadOf = null, reminderOf = null, proposeOf = null, sayOf = null, noteOf = null, modulesOf = null, handOf = null, retractOf = null, log = () => {} }: any) {
   const defs = buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stateOf, groupOf, ledgerOf, sessionOf, infoOf, searchOf, postThreadOf, reminderOf, proposeOf, sayOf, noteOf, modulesOf, handOf, retractOf });
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {

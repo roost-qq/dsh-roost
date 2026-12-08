@@ -137,7 +137,7 @@ function nextFree(dir, base, ext) {
  * @param {object} o.stickers `createStickers()` 的实例（用来取目标目录）
  * @param {(m:string)=>void} [o.log]
  */
-export function createStickerSync({ dataDir, stickers, log = () => {} }) {
+export function createStickerSync({ dataDir, stickers, log = () => {} }: any) {
   const cacheDir = () => join(dataDir, 'images');
 
   /**
@@ -340,7 +340,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }) {
    *        `source` 写进侧车（哪个会话偷的），`stickersCfg` 用来找表情包根目录
    * @returns {{ ok: boolean, reason?: string, file?: string, w?: number, h?: number }}
    */
-  const absorbOne = (absPath, cfg: any = {}, { source = '', stickersCfg = {} } = {}) => {
+  const absorbOne = (absPath, cfg: any = {}, { source = '', stickersCfg = {} }: any = {}) => {
     const name = basename(String(absPath || ''));
     if (!name) return { ok: false, reason: '没有文件名' };
     const ext = extname(name).toLowerCase();

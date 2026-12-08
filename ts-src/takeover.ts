@@ -12,7 +12,7 @@ import { readJson, writeJson } from './autotelic-store.js';
 /** 唯一可接管的字段（白名单，别加第二个） */
 export const TAKEOVER_KEYS = Object.freeze(['seeds']);
 
-export function createTakeoverStore({ file = '', cooldownMin = 60, now = () => Date.now() } = {}) {
+export function createTakeoverStore({ file = '', cooldownMin = 60, now = () => Date.now() }: any = {}) {
   const load = () => (file ? readJson(file, null) : null) || { on: false, lastAt: 0, fields: {}, history: [] };
   const save = (s) => { if (file) writeJson(file, s); };
 

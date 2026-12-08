@@ -23,7 +23,7 @@ import { W_EXPLICIT } from './memory.js';
  *   `aliasesOf` 给「忘掉 / 清空」用：读的时候带别名把旧键的事读出来了，
  *   删的时候不带，就会出现「说了忘掉、下一条又想起来了」。
  */
-export function createMarkerApplier({ memory, journal, self, closing, mood, aliasesOf = () => [], log = () => {} }) {
+export function createMarkerApplier({ memory, journal, self, closing, mood, aliasesOf = () => [], log = () => {} }: any) {
   /**
    * @param {string} [caller] 这一轮说话人的档位（`bucketOf(payload)`）。
    *   非 owner 时**写 facts 的三个标记只摘不执行**——模型是在替刚说话的人

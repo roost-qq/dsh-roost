@@ -130,7 +130,7 @@ export function buildConfirmKeyboard(nonce, labels: any = {}) {
  * @param {number} [p.ttlMs]
  * @param {(m:string)=>void} [p.log]
  */
-export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), ttlMs = CONFIRM_TTL_MS, log = () => {} }) {
+export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), ttlMs = CONFIRM_TTL_MS, log = () => {} }: any) {
   if (typeof send !== 'function') throw new Error('确认通道需要 send 函数');
   if (typeof ownerOf !== 'function') throw new Error('确认通道需要 ownerOf 函数');
 

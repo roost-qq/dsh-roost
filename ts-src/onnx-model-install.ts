@@ -55,7 +55,7 @@ export function createModelInstaller({
   dirName = 'e5-small',
   files = EMBED_FILES,
   label = '本地 embedding 模型（e5-small）',
-} = {}) {
+}: any = {}) {
   let state = {
     running: false, phase: PHASE.IDLE,
     received: 0, total: 0, message: '', error: '',

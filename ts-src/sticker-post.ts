@@ -78,7 +78,7 @@ export function inAwakeWindow(hour, from, to) {
  * @param {() => number} [o.roll]
  * @returns {{ ok: boolean, reason?: string, chance?: number }}
  */
-export function shouldPost({ cfg = {}, state = {}, now = Date.now(), valence = 0, roll = Math.random } = {}) {
+export function shouldPost({ cfg = {}, state = {}, now = Date.now(), valence = 0, roll = Math.random }: any = {}) {
   const c = { ...POST_DEFAULTS, ...cfg };
   if (c.enabled !== true) return { ok: false, reason: 'off' };
 
@@ -128,7 +128,7 @@ export function createStickerPost({
   log = () => {},
   now = () => Date.now(),
   roll = Math.random,
-} = {}) {
+}: any = {}) {
   const statePath = () => join(dataDir, 'stickers', 'post-state.json');
 
   const readState = () => {

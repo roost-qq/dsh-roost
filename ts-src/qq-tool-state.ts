@@ -275,7 +275,7 @@ export function buildOutputPrompt({
  * @param {(msg:string) => void} [opts.log] 警告日志
  * @param {number} [opts.waitMs] 等挂载的超时毫秒数
  */
-export function createQqToolState({ dirOf, log = () => {}, waitMs = 2000 } = {}) {
+export function createQqToolState({ dirOf, log = () => {}, waitMs = 2000 }: any = {}) {
   /** agent -> 挂载结果；工具是按 agent 注册的，不能用全局单例 */
   const byAgent = new WeakMap();
   /** agent -> 挂载 Promise */

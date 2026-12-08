@@ -127,7 +127,7 @@ function findBadKeys(node, prefix = '') {
  *        面板 `/config` POST 的同一份实现（宿主注入 `applyConfigBody`）
  * @param {(m:string)=>void} [p.log]
  */
-export function createExtConfigHooks({ readConfig, applyPatch, log = () => {} } = {}) {
+export function createExtConfigHooks({ readConfig, applyPatch, log = () => {} }: any = {}) {
   if (typeof readConfig !== 'function') throw new Error('配置接口需要 readConfig');
   if (typeof applyPatch !== 'function') throw new Error('配置接口需要 applyPatch');
 

@@ -280,7 +280,7 @@ export function removeFiles(dirs, files, opts: any = {}) {
  * 为什么状态在内存：见文件头第 4 条。任务丢了最多重点一次，比留下
  * 「上次那个到底跑完没有」的悬案好。
  */
-export function createTagJob({ items = [], worker, chunk = 20, log = () => {} } = {}) {
+export function createTagJob({ items = [], worker, chunk = 20, log = () => {} }: any = {}) {
   const list = Array.isArray(items) ? items.slice() : [];
   const state = {
     id: `job-${Date.now().toString(36)}`,

@@ -125,7 +125,7 @@ export function createManualRegistration({ submit } = {}) {
  * 和通道注册表同构（`createChannelRegistry`）：按名字存、按配置挑。
  * 现在有两个实现（qr / manual），刚好说明这层不是为单个实现写的空壳。
  */
-export function createRegistrationRegistry({ impls = [], pick = () => 'qr', log = () => {} } = {}) {
+export function createRegistrationRegistry({ impls = [], pick = () => 'qr', log = () => {} }: any = {}) {
   const map = new Map((impls || []).filter(Boolean).map((i) => [i.name, i]));
   function resolve(name) {
     const n = String(name || '') || pick();

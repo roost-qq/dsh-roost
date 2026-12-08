@@ -57,7 +57,7 @@ export function chatSessionKey(chat) {
   return String(chat?.sessionKey || chat?.chatId || '').trim();
 }
 
-export function createSessions({ dataDir, log = () => {} }) {
+export function createSessions({ dataDir, log = () => {} }: any) {
   const file = join(dataDir, 'sessions.json');
 
   let map = { chats: {} };

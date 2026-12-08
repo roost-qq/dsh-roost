@@ -97,7 +97,7 @@ function writeJsonAtomic(file, value, dir) {
  * 且 `/quick` 每个写操作都记一行；拒绝事件要高得多、还要带工具名与档位，
  * 混进去会把追责日志冲淡。单独一份 jsonl，超上限自动截断。
  */
-export function createRejectionLog({ dir = dataDir(), now = () => Date.now(), max = 200, log = () => {} } = {}) {
+export function createRejectionLog({ dir = dataDir(), now = () => Date.now(), max = 200, log = () => {} }: any = {}) {
   const file = join(dir, 'ext-rejections.jsonl');
 
   function rows() {
@@ -172,7 +172,7 @@ export function createExtPanel({
   rejections = null, cfg = {}, quota = null, extAcl = DEFAULT_EXT_ACL,
   fallbackProbe = null, now = () => Date.now(), log = () => {},
   config = null,
-} = {}) {
+}: any = {}) {
   if (!registry || !clientStore) throw new Error('createExtPanel 需要 registry 与 clientStore');
   /** 配置读写落在 ext-config；没注入就自己建（同一个 dir，测试可传临时实例）。 */
   const extCfg = config ?? createExtConfig({ dir, log });

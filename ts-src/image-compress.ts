@@ -53,7 +53,7 @@ function run(exe, args) {
 export async function shrinkImage({
   buf, mime = '', maxBytes = 5 * 1024 * 1024,
   ffmpeg = () => resolveFfmpeg().path,
-} = {}) {
+}: any = {}) {
   if (!Buffer.isBuffer(buf) || buf.length <= maxBytes) return null;
   if (/gif/i.test(String(mime))) return null;
 

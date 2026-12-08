@@ -507,7 +507,7 @@ export function pickUpdateTarget(list) {
   return '';
 }
 
-export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThis.fetch, log = () => {}, channelOf = null }) {
+export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThis.fetch, log = () => {}, channelOf = null }: any) {
   const own = (() => {
     try {
       return JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')).version || '0.0.0';

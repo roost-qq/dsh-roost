@@ -15,7 +15,7 @@ const sha256 = (s) => createHash('sha256').update(s).digest('hex')
  * 只由代码在固定时机写入，模型的任何回包都作为 payload 原样落账，没有模型可写的旁路。
  */
 
-export function createDecisionLog({ file, now = () => Date.now() } = {}) {
+export function createDecisionLog({ file, now = () => Date.now() }: any = {}) {
   let prevHash = ''
   let inited = false
   // 同文件互斥（2026-11-18 修「并发复盘断链」）：createPlanner 与 reviewRound 每次调用都新造

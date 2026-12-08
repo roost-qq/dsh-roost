@@ -97,7 +97,7 @@ function containsKey(text, key) {
   return false;
 }
 
-export function createMemeStore({ dir = dataDir(), log = () => {} } = {}) {
+export function createMemeStore({ dir = dataDir(), log = () => {} }: any = {}) {
   const file = () => join(dir, 'memes.json');
 
   /** @type {{title:string, aliases:string[], summary:string}[] | null} */

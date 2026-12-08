@@ -95,7 +95,7 @@ export function canonicalCommand(name) {
  * @param {string} [opt.prefix='/']  当前命令前缀
  * @param {(name:string)=>boolean} [opt.allow]  单条开关（`commands.disabled`）
  */
-export function hostCommandSpecs({ prefix = '/', allow = () => true } = {}) {
+export function hostCommandSpecs({ prefix = '/', allow = () => true }: any = {}) {
   return HOST_COMMANDS.filter((c) => allow(c.name)).map((c) => ({
     name: c.name,
     aliases: [...(c.aliases ?? [])],
@@ -134,7 +134,7 @@ const MODE_TEXT = {
  * @param {object} opt.api             见文件头：所有落盘/运行态动作从这里进
  * @param {(m:string)=>void} [opt.log]
  */
-export function createChatCommands({ prefix = () => '/', api, log = () => {} } = {}) {
+export function createChatCommands({ prefix = () => '/', api, log = () => {} }: any = {}) {
   const P = () => String(prefix() ?? '/') || '/';
 
   /** 当前会话 id：群是 groupId，私聊是 openid；框架已经保证非空 */

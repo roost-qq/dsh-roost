@@ -62,7 +62,7 @@ export function writeReflection(memory, task, memo: any = {}, log) {
  * 每日一页该不该出（攒够 minBatchForReview 件或到了 dailyReviewHour，先到者为准）。
  * @returns {{due:boolean, why:string}}
  */
-export function reviewDue({ settings = {}, tasks = [], closedToday = 0, at = Date.now(), writtenToday = false } = {}) {
+export function reviewDue({ settings = {}, tasks = [], closedToday = 0, at = Date.now(), writtenToday = false }: any = {}) {
   if (writtenToday) return { due: false, why: '今天已经写过' }
   const d = new Date(at)
   const hour = d.getHours()
@@ -95,7 +95,7 @@ const TASK_LABEL = { done: '办成', failed: '失败', blocked: '卡住', abando
  * 做梦到点没有（§10.1：安静时段最深处，dreamFrom~dreamTo；留空 = 关闭；一天最多一次）。
  * @returns {boolean}
  */
-export function dreamDue({ settings = {}, at = Date.now(), doneToday = false } = {}) {
+export function dreamDue({ settings = {}, at = Date.now(), doneToday = false }: any = {}) {
   if (doneToday) return false
   const from = String(settings.dreamFrom || '').trim()
   const to = String(settings.dreamTo || '').trim()

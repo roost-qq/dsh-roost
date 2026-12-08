@@ -296,7 +296,7 @@ export function createExtRegistry({
   dir = dataDir(), log = () => {}, secrets = null, clientStore = null,
   /** 只给 remove() 测试注入：模拟 Windows 上「内容删光但目录删不掉」的 IO 现场 */
   rmrfSync = rmrf,
-} = {}) {
+}: any = {}) {
   const root = extensionsDir(dir);
 
   /**
@@ -765,7 +765,7 @@ export const CLIENTS_FILE = 'api-clients.json';
 const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
 
 /** 客户端记录存储。每次 verify 都重读文件 —— 吊销 / 轮换立刻生效，无缓存 stale。 */
-export function createClientStore({ dir = dataDir(), log = () => {} } = {}) {
+export function createClientStore({ dir = dataDir(), log = () => {} }: any = {}) {
   const file = join(dir, CLIENTS_FILE);
 
   function readAll() {
@@ -843,7 +843,7 @@ export function createClientStore({ dir = dataDir(), log = () => {} } = {}) {
 }
 
 /** 私有 secrets 与「一扩展一令牌」的生成 / 轮换 / 吊销 / 备份还原重建。 */
-export function createExtSecrets({ dir = dataDir(), log = () => {} } = {}) {
+export function createExtSecrets({ dir = dataDir(), log = () => {} }: any = {}) {
   const root = secretsDir(dir);
   const fileOf = (id) => join(root, `${id}.json`);
   const readSecret = (id) => {

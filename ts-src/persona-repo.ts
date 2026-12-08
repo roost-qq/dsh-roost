@@ -196,7 +196,7 @@ export function createPersonaRepo({
   log = () => {},
   /** 提示级日志（换源成功这类「不是错误」的消息）。不传就静默 */
   note = () => {},
-}) {
+}: any) {
   const dir = () => join(dataDir, 'personas');
   const syncedPath = () => join(dir(), '.synced.json');
   const cachePath = () => join(dir(), '.index-cache.json');

@@ -166,7 +166,7 @@ export function createProfiles({
   /** 按人遗忘的权威在 `persons`（`noMemory` 只是镜像），注入/写入都要问它 */
   isForgotten = null,
   log = () => {},
-} = {}) {
+}: any = {}) {
   let rows = null;
   /** { day, value }：同一天的渲染结果冻结，跨天才重算（保 prompt cache） */
   let renderCache = null;

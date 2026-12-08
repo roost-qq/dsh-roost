@@ -56,7 +56,7 @@ export function createOutboundDedupe({
   windowMs = DUP_WINDOW_MS,
   now = () => Date.now(),
   minLen = DUP_MIN_LEN,
-} = {}) {
+}: any = {}) {
   /** target → { text, at }：只留每个目标的上一条，不做历史 */
   const last = new Map();
 

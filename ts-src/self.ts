@@ -71,7 +71,7 @@ const dayOf = (ts) => {
 
 const mmdd = (day) => String(day || '').slice(5);
 
-export function createSelf({ log = () => {}, now = () => Date.now(), hideText = null } = {}) {
+export function createSelf({ log = () => {}, now = () => Date.now(), hideText = null }: any = {}) {
   const file = () => join(dataDir(), 'self.json');
   let cache = null;
 

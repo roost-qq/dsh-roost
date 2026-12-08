@@ -870,7 +870,7 @@ function scoreOfAliasFact(meta, now = Date.now()) {
   return scoreOfFact({ ...meta, at: now - capped * DAY_MS }, now);
 }
 
-export function createMemory({ now = () => Date.now(), capacityOf = null, factFilter = null, log = () => {} } = {}) {
+export function createMemory({ now = () => Date.now(), capacityOf = null, factFilter = null, log = () => {} }: any = {}) {
   const file = () => join(dataDir(), 'memory.json');
   /**
    * 遗忘闸门（按人遗忘）：`keep({text, about})` 为 false 的条目**读不出、写不进**。
@@ -2545,7 +2545,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
      * 从旧版本（记忆还放在 ai-chat 时）导入。
      * 幂等：重复导入不会产生重复条目（addInto 会去重）。
      */
-    import({ global: g = [], chats = {} } = {}) {
+    import({ global: g = [], chats = {} }: any = {}) {
       const m = load();
       let n = 0;
       for (const f of Array.isArray(g) ? g : []) {

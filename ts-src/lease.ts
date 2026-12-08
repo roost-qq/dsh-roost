@@ -67,7 +67,7 @@ function aliveOf(pid) {
   }
 }
 
-export function createLease({ file, log = () => {} }) {
+export function createLease({ file, log = () => {} }: any) {
   function read() {
     try {
       const j = JSON.parse(readFileSync(file, 'utf8'));

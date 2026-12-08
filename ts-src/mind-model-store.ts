@@ -26,7 +26,7 @@ export const MAX_MD = 8000;
 
 const slug = (s) => String(s ?? '').replace(/[^\w\u4e00-\u9fa5-]/g, '').slice(0, 40) || 'default';
 
-export function createMindModelStore({ log = () => {}, now = () => Date.now() } = {}) {
+export function createMindModelStore({ log = () => {}, now = () => Date.now() }: any = {}) {
   const file = () => join(dataDir(), 'mind-model.json');
   let cache = null;
 

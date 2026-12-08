@@ -32,7 +32,7 @@
  * @param {number} [o.max]   最多记多少个键（防长跑进程无限涨）
  * @param {() => number} [o.now]
  */
-export function createInboundDedupe({ ttlMs = 10 * 60_000, max = 500, now = () => Date.now() } = {}) {
+export function createInboundDedupe({ ttlMs = 10 * 60_000, max = 500, now = () => Date.now() }: any = {}) {
   /** key → 首次见到的时间。Map 按插入序，过期清理可以从头 break */
   const seen = new Map();
   const ttl = Math.max(0, Number(ttlMs) || 0);

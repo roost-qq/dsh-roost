@@ -133,7 +133,7 @@ export async function verifyAuditChain(dir) {
  * @param {number} [o.flushMs] 批量落盘间隔
  * @param {string} [o.ownRoot] 她自己的数据根目录（写工具只许落在这下面；留空 = 不校验路径）
  */
-export function createAuditor({ dir, chatOfSession, isOwnedSession, log, now = () => new Date(), maxChars = 240, flushMs = 2000, ownRoot = '' } = {}) {
+export function createAuditor({ dir, chatOfSession, isOwnedSession, log, now = () => new Date(), maxChars = 240, flushMs = 2000, ownRoot = '' }: any = {}) {
   const queue = []
   let timer = null
   let writing = false

@@ -260,7 +260,7 @@ export function createDecider({
   random = Math.random,
   /** 主人 openid（含 ownerAliases）——不回应名单的豁免用；不传就只按配置豁免不了 */
   ownerIds = () => [],
-} = {}) {
+}: any = {}) {
   /** chatId → 每会话运行时状态 */
   const state = new Map();
   /**

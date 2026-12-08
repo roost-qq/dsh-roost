@@ -97,7 +97,7 @@ const step = (layer, ok, reason, detail = null) => ({
  * @returns {{ok:true, verdict:'reply'|'silent', steps:Array, summary:string,
  *            outbound:object, ledger:object}}
  */
-export function simulate({ input = {}, cfg = {}, tools = null, now = Date.now(), random = 0.5 } = {}) {
+export function simulate({ input = {}, cfg = {}, tools = null, now = Date.now(), random = 0.5 }: any = {}) {
   const evt = buildFakeEvent(input);
   const steps = [];
 

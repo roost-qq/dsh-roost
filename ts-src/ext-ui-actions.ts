@@ -32,7 +32,7 @@ export function createUiActionQueue({
   max = MAX_ACTIONS,
   maxPerExt = MAX_PER_EXT,
   log = () => {},
-} = {}) {
+}: any = {}) {
   /** extId -> [{ action, nonce, at }] */
   const store = new Map();
   /**

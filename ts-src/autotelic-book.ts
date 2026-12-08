@@ -48,7 +48,7 @@ function normalize(raw) {
  * @param {number} [o.actionsPerHour] 动作/小时预算（ext.autotelic.budgetActionsPerHour）
  * @param {object} [o.log]
  */
-export function createBook({ file = '', now = () => Date.now(), maxActive = MAX_ACTIVE, maxSteps = 8, actionsPerHour = 12, log } = {}) {
+export function createBook({ file = '', now = () => Date.now(), maxActive = MAX_ACTIVE, maxSteps = 8, actionsPerHour = 12, log }: any = {}) {
   let state = normalize(file ? readJson(file, null) : null)
   /** 活跃上限可在运行时更新（面板改 maxTasksActive 后不用重启） */
   let activeLimit = Number(maxActive) || MAX_ACTIVE

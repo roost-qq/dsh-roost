@@ -92,7 +92,7 @@ function reasonOf(status) {
  * @param {(m: string) => void} [o.log] 降级时出声（只出一次）
  * @returns {(req: object) => null | {status: number, why: string}}
  */
-export function createFence({ connection, log = () => {} } = {}) {
+export function createFence({ connection, log = () => {} }: any = {}) {
   let degraded = false;
 
   const readConn = () => {

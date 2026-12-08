@@ -200,7 +200,7 @@ export function statusOf(reason) {
   return classifyReason(reason).status || 0;
 }
 
-export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstreamRetry = null, rescueEnabled = () => false, longTask = null }) {
+export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstreamRetry = null, rescueEnabled = () => false, longTask = null }: any) {
   /**
    * 一轮时限允许传函数：host 传的是「现读 cfg 的箭头函数」。
    * 面板把 `chat.turnTimeoutSec` 露出来之后，只在插件启动时读一次的话，

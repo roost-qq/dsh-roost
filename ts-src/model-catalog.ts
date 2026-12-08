@@ -52,7 +52,7 @@ function modelLabel(m, model) {
  * @param {(m:string)=>void} [o.log]
  * @param {() => number} [o.now]
  */
-export function createModelCatalog({ getLlm = () => null, log = () => {}, now = Date.now } = {}) {
+export function createModelCatalog({ getLlm = () => null, log = () => {}, now = Date.now }: any = {}) {
   /** `{ list, at }`；`list` 是给面板的形状，不是宿主原始对象 */
   let snapshot = null;
   /** `provider::model` → { at, value } */

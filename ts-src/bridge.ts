@@ -18,7 +18,7 @@
 /**
  * @param {{sendOut:Function, statusOf?:Function, log?:Function}} deps
  */
-export function createBridge({ sendOut, statusOf, log = () => {} } = {}) {
+export function createBridge({ sendOut, statusOf, log = () => {} }: any = {}) {
   if (typeof sendOut !== 'function') throw new Error('bridge 需要 sendOut');
   return {
     /** 接口版本：以后加方法只加不改，消费方按它判能力 */

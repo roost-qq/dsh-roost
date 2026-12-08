@@ -55,7 +55,7 @@ export function createForgetPerson({
   now = () => Date.now(),
   log = () => {},
   audit = null,
-} = {}) {
+}: any = {}) {
   let archive = null;
 
   function loadArchive() {

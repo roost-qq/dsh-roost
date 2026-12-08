@@ -109,7 +109,7 @@ export function createRewriter({
   memory, journal, graph, sessions, boundList, onReload,
   backupRoot = BACKUP_ROOT,
   log = () => {},
-} = {}) {
+}: any = {}) {
   /**
    * 改写进行中。
    *

@@ -37,7 +37,7 @@ export function normalizeChatPatch(patch: any = {}) {
   return { ok: true, patch: out };
 }
 
-export function createGroupChatProfiles({ file, now = () => Date.now(), max = GROUP_MAX, log = () => {} } = {}) {
+export function createGroupChatProfiles({ file, now = () => Date.now(), max = GROUP_MAX, log = () => {} }: any = {}) {
   let rows = null;
 
   function load() {

@@ -77,7 +77,7 @@ export function createGroupAdmin({
   /** 本地保护名单（主人 / 机器人自己）；不注入就不启用，测试与协议侧不受影响 */
   protectedTargets = () => [],
   fallbackMembers = null,
-} = {}) {
+}: any = {}) {
   if (typeof rpc !== 'function') throw new Error('群管需要 rpc 函数');
 
   /**
@@ -455,7 +455,7 @@ export function createGroupAdmin({
    * 自动审批策略的写操作。会作用于此后的**每一条**入群申请，所以要审计，
    * 但不必像全员禁言那样强确认——它可随时改回，且不会立刻影响现有成员。
    */
-  async function strategyAdmin({ action = '', strategyId = '', patch = {} } = {}) {
+  async function strategyAdmin({ action = '', strategyId = '', patch = {} }: any = {}) {
     const act = ['create', 'update', 'delete', 'execute', 'whitelist'].includes(action) ? action : '';
     if (!act) return { ok: false, reason: 'bad_params', message: 'action 不认识' };
     try {

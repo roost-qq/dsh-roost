@@ -50,7 +50,7 @@ export function createEvents({
   ttlMs = EVENT_TTL_MS,
   now = () => Date.now(),
   log = () => {},
-} = {}) {
+}: any = {}) {
   let rows = null;
 
   function save() {

@@ -122,7 +122,7 @@ export function createRoostHost({
   canConnect = null,
   /** 对端没起来时多久问一次（默认 15 秒，够快又不吵） */
   waitPollMs = 15_000,
-} = {}) {
+}: any = {}) {
   let seq = 0;
   /**
    * 真正派发过的 seq（最近若干条）。和 `seq` 分开：

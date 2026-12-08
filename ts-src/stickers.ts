@@ -303,7 +303,7 @@ function scan(root, { maxBytes, limit = MAX_SCAN, state = { scanned: 0, truncate
  *        又足够挡住一轮对话里的多次调用。测试传 0 关掉。
  * @param {() => number} [o.now] 注入时钟，测试用
  */
-export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxScan = MAX_SCAN, now = Date.now } = {}) {
+export function createStickers({ dataDir, log = () => {}, cacheMs = 3000, maxScan = MAX_SCAN, now = Date.now }: any = {}) {
   /** 这张图最近被给出去过的时间：同图不连发靠它，只在内存里，重启就清空 */
   const used = new Map();
   let cache = null;

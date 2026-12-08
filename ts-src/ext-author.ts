@@ -58,7 +58,7 @@ export const FORK_SKIP = new Set(['node_modules', '.git', 'deps', 'docs']);
  */
 export function plantAuthorDocs({
   extRoot, docsSrc, files = AUTHOR_DOCS, log = () => {},
-} = {}) {
+}: any = {}) {
   const done = [];
   if (!extRoot || !docsSrc) return done;
   try {

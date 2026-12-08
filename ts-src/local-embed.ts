@@ -112,7 +112,7 @@ export function createLocalEmbedder({
   loadSession = defaultLoadSession,
   loadTokenizer = defaultLoadTokenizer,
   log = () => {},
-} = {}) {
+}: any = {}) {
   const runtimeDir = () => join(dataDir(), 'onnx-runtime');
   const modelDir = () => join(dataDir(), 'onnx-models', 'e5-small');
 

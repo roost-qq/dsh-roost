@@ -209,7 +209,7 @@ export function inQuietHours(cfg, hour = new Date().getHours()) {
  *
  * @returns {{ok:boolean, headline:string, tool:string, note:string, lines:string[]}}
  */
-export function describeCapability({ enabled = false, allowAct = false, canRun = {} } = {}) {
+export function describeCapability({ enabled = false, allowAct = false, canRun = {} }: any = {}) {
   const g = canRun && typeof canRun === 'object' ? canRun : {};
   const ready = Boolean(enabled && g.ok !== false);
   const headline = !enabled
@@ -396,7 +396,7 @@ export function createAutotelic({
    * 不注入退回老行为（账本行冒充观察），老调用方零影响。
    */
   observe = null,
-} = {}) {
+}: any = {}) {
   /** 决策阶段落账：写失败不阻断业务（审计是旁路，与主账本 appendLedger 的语义一致） */
   const noteDecision = async (phase, payload) => {
     if (!decisionLog || typeof decisionLog.append !== 'function') return;

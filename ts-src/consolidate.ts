@@ -596,7 +596,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * 待跟进（E2，默认关）：开着时 prompt 多教模型一个可选的 `followUp` 键，
    * 约定上挂「到点该问一句」。关着时 prompt 与未上线前逐字节一致。
    */
-  followUpEnabled = false } = {}) {
+  followUpEnabled = false }: any = {}) {
   /**
    * D7：开关判据留在 host（config 是唯一真相），这里只认「有没有实例 + 开没开」。
    * 传函数是为了运行时改配置能立刻生效，不用重启 DSH。

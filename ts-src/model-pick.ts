@@ -67,7 +67,7 @@ export function pickModelFor({ byChat, byKind, defaultSel, chatId = '', kind = '
 export function pickEffortFor({
   byChat = {}, byKind = {}, globalEffort = '', modelEffort = '',
   chatId = '', kind = '', recommendByKind = true,
-} = {}) {
+}: any = {}) {
   const s = (v) => String(v ?? '').trim();
   const k = s(kind);
   const own = s(chatId) ? byChat?.[s(chatId)]?.reasoningEffort : '';

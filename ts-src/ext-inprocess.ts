@@ -169,7 +169,7 @@ async function ensureActions({
   id, root, entry,
   config = {}, secrets = {}, env = {}, log = () => {},
   systemTurn = null,
-}) {
+}: any) {
   const { mod, stamp } = await loadModule({ id, root, entry });
   const factory = mod?.createActions ?? mod?.default?.createActions;
   if (typeof factory !== 'function') return { ok: false, reason: '入口没有导出 createActions' };
@@ -328,7 +328,7 @@ export async function runInProcessAction({
   config = {}, secrets = {}, env = {}, log = () => {}, timeoutMs = 30_000,
   /** 宿主内部「系统会话轮次」：让进程内扩展像 aurabot 那样直接跑一轮模型 */
   systemTurn = null,
-} = {}) {
+}: any = {}) {
   if (!id || !root || !entry) return { handled: false, reason: '缺参数' };
   const loaded = await ensureActions({ id, root, entry, config, secrets, env, log, systemTurn });
   if (!loaded.ok) return { handled: false, reason: loaded.reason };

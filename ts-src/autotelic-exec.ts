@@ -110,7 +110,7 @@ function withTimeout(promise, timeoutMs) {
 export function createExecV5({
   settings = () => ({}), hub = null, book = null, skills = null, feedback = null, auditNote = null,
   dataDir = '', hooks = {}, now = () => Date.now(), log,
-} = {}) {
+}: any = {}) {
   const sleep = typeof hooks.sleep === 'function' ? hooks.sleep : (ms) => new Promise((r) => setTimeout(r, ms))
   // 主动发言频控（同 tag 24h 至多一次，§3.5）：优先走注入的 feedback 实例（账在 feedback.json，
   // 重启不重置节流——lead 裁决 2026-11-17）；没注入才退内存 map（测试/降级用）。

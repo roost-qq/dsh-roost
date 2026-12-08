@@ -72,7 +72,7 @@ const TEXT_FULL_MAX = 1000;
  * @param {() => number} [o.now]
  * @param {(m:string)=>void} [o.log]
  */
-export function createDeliveryTrack({ file, channelOf, now = () => Date.now(), log = () => {} } = {}) {
+export function createDeliveryTrack({ file, channelOf, now = () => Date.now(), log = () => {} }: any = {}) {
   let cache = null;
 
   function load() {

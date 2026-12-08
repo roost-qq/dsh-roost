@@ -25,7 +25,7 @@ export function wakeContext({
   eventsEnabled = false,
   labels = {},
   limit = 16,
-} = {}) {
+}: any = {}) {
   const cid = String(chatId ?? '').trim();
   /**
    * 没有会话 id 时**返回空**，不要去查全库：`journal.recent('')` 不是

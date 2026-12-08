@@ -63,7 +63,7 @@ const pack = (id, name, installed, r) => {
  * @param {() => number} [o.now]
  * @param {(m:string)=>void} [o.log]
  */
-export function createDepsCheck({ detect, fetchImpl = globalThis.fetch, now = Date.now, log = () => {} } = {}) {
+export function createDepsCheck({ detect, fetchImpl = globalThis.fetch, now = Date.now, log = () => {} }: any = {}) {
   let cache = null;
 
   return {

@@ -74,7 +74,7 @@ export function createExtMemory({
   installedIds = () => [],
   /** 阶段 5 诊断页：ACL / quota 两层的拒绝事件，不传就是空操作。 */
   onReject = () => {},
-} = {}) {
+}: any = {}) {
   if (!store || typeof store.add !== 'function') throw new Error('createExtMemory 需要 ext-memory-store 实例');
 
   const reject = (layer, entry) => {
@@ -94,7 +94,7 @@ export function createExtMemory({
   }
 
   /** 后台写：extId 由 api-v1 从令牌读出后传进来，这里不接受调用方自报。 */
-  async function writeFromApi({ extId, fact, body = {} } = {}) {
+  async function writeFromApi({ extId, fact, body = {} }: any = {}) {
     if (!extId) return { ok: false, reason: 'no_extId', message: '该客户端未绑定扩展' };
     if (Object.hasOwn(body, 'extId')) log.warn?.('extId 由令牌绑定，忽略请求体里的 extId');
     const r = await store.add(extId, { text: fact, src: `ext:${extId}`, at: now() });
@@ -102,7 +102,7 @@ export function createExtMemory({
   }
 
   /** 模型写：档位 ACL + quota，两道都在写盘之前。 */
-  async function writeFromTool({ extId, fact, caller = {} } = {}) {
+  async function writeFromTool({ extId, fact, caller = {} }: any = {}) {
     const ctx = contextOf(caller);
     if (!extId) return { ok: false, reason: 'no_extId', message: '缺 extId' };
     if (!canWriteExt({ extId, bucket: ctx.bucket, acl })) {
@@ -124,7 +124,7 @@ export function createExtMemory({
    * 成「不过滤可见集」，unknown 档与群里 owner 都能读到 private 命名空间明文，
    * 已被独立复核抓出并修掉。
    */
-  function search({ query = '', extId = '', all = false, caller = {}, limit = 5 } = {}) {
+  function search({ query = '', extId = '', all = false, caller = {}, limit = 5 }: any = {}) {
     const ctx = contextOf(caller);
     const visible = visibleExtIds(caller);
     if (!visible.length) return { ok: true, results: [], reason: 'no_visible_namespace' };
@@ -174,7 +174,7 @@ export function createExtMemory({
   }
 
   /** 两个模型工具，形状与 `tools.js:buildToolDefs()` 的 def 一致。 */
-  function toolDefs({ callerOf = () => ({}), cfgOf = () => ({}) } = {}) {
+  function toolDefs({ callerOf = () => ({}), cfgOf = () => ({}) }: any = {}) {
     const searchTool = {
       name: 'ext_memory_search',
       description:

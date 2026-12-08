@@ -88,7 +88,7 @@ export function wakeupPlan({
   lastActiveAt = 0,
   used = [],
   cfg = {},
-} = {}) {
+}: any = {}) {
   const c = { ...WAKEUP_DEFAULTS, ...(cfg || {}) };
   const info = wakeupCycleOf(now, lastActiveAt);
   const done = (why) => ({ fire: false, why, ...info, idleHours: 0 });
@@ -112,7 +112,7 @@ export function wakeupPlan({
  * 一行 = 某次互动（anchor）的某个窗口发过一条；最多留最近 32 行，
  * 够覆盖 8 轮互动 × 4 窗口，又不会无限涨。
  */
-export function createWakeupLedger({ file, log = () => {} } = {}) {
+export function createWakeupLedger({ file, log = () => {} }: any = {}) {
   let rows = [];
   try {
     if (existsSync(file)) {

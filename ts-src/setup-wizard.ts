@@ -27,7 +27,7 @@ import { WIZARD_VERSION } from './config.js';
  * @param {object} o.pairing        createPairing() 实例（要 inspect / test）
  * @param {(m:string)=>void} [o.log]
  */
-export function createSetupWizard({ cfgOf, setCfg, pairing, log = () => {} }) {
+export function createSetupWizard({ cfgOf, setCfg, pairing, log = () => {} }: any) {
   const setupOf = () => cfgOf()?.setup ?? {};
 
   function state() {

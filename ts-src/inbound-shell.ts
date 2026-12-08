@@ -46,7 +46,7 @@ export function createInboundShell({
   keyOf = null,
   now = () => Date.now(),
   log = () => {},
-}) {
+}: any) {
   /**
    * 排队类的提示一律静默（2026-11-26 主人定）。
    *

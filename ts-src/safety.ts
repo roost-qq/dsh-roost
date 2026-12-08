@@ -149,7 +149,7 @@ export function dangerScanArgs(exec) {
  * 一次性确认闸门。
  * @param {{send?:(chatId:string,text:string)=>void, now?:()=>number, ttlMs?:number}} o
  */
-export function createConfirmGate({ send = () => {}, now = () => Date.now(), ttlMs = 5 * 60_000 } = {}) {
+export function createConfirmGate({ send = () => {}, now = () => Date.now(), ttlMs = 5 * 60_000 }: any = {}) {
   /** chatId → { key, at }：等用户回确认 */
   const pending = new Map();
   /** chatId → { key, at }：已确认，消费一次就删 */

@@ -152,7 +152,7 @@ function windowTag(window, now) {
  * @param {Function} [o.now]
  * @param {object} [o.defaults] 覆盖默认配额（来自 config，面板会写）
  */
-export function createQuota({ dir, log = () => {}, now = () => Date.now(), defaults = {} } = {}) {
+export function createQuota({ dir, log = () => {}, now = () => Date.now(), defaults = {} }: any = {}) {
   const file = join(dir, 'quota.json');
 
   /** `{ [bucketKey]: count }` */

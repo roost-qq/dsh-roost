@@ -152,7 +152,7 @@ export function createMerger({
   onFlush = () => {},
   now = () => Date.now(),
   log = () => {},
-} = {}) {
+}: any = {}) {
   /** chatId → { items, waitTimer, maxTimer, firstAt, notBefore, waiting } */
   const pending = new Map();
   /** chatId → { at, timer, steers }：flush 置上、release 清掉的一轮锁 */

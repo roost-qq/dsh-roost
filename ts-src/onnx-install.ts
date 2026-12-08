@@ -140,7 +140,7 @@ export function createOnnxInstaller({
    * 返回 true = 能加载。默认按包路径存在与否粗判。
    */
   probe = null,
-} = {}) {
+}: any = {}) {
   let state = {
     running: false, phase: PHASE.IDLE,
     received: 0, total: 0, message: '', error: '',

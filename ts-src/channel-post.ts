@@ -693,7 +693,7 @@ export function postSteps(cfg, probe: any = {}) {
  * （roost 里各模块都是自己 `readFileSync` + `renameSync`）。
  * 历史**不进 config.json**：那是可变长数据，放配置里每次都要整份落盘。
  */
-export function createPostStore({ dirOf, now = () => Date.now(), log = () => {} } = {}) {
+export function createPostStore({ dirOf, now = () => Date.now(), log = () => {} }: any = {}) {
   const fileOf = () => join(dirOf(), 'channel-posts.json');
 
   function read() {
@@ -759,7 +759,7 @@ export function createChannelPost({
    */
   pausedOf = () => false,
   dryRunOf = () => false,
-}) {
+}: any) {
   const store = createPostStore({ dirOf, now, log });
   const cfgOfPost = () => normalizePostCfg(cfgOf()?.channelPost);
   /** 同一时间只写一篇：tick 与手动点"现在发一篇"可能撞上 */

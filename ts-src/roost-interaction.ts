@@ -119,7 +119,7 @@ export function encodeButtonData(data) {
  *
  * 没有注册处理器时，命中的事件只记一条 debug，不产生任何行为。
  */
-export function createInteractionRouter({ log = () => {}, debug = () => {} } = {}) {
+export function createInteractionRouter({ log = () => {}, debug = () => {} }: any = {}) {
   /** @type {(parsed:object)=>boolean|void} */
   let handler = null;
 

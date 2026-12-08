@@ -89,7 +89,7 @@ function readTargets(raw) {
  */
 export function createExtAct({
   ask, groupAdminOf, ttsOf, roostOf, cfgOf, personaOf = null, log = () => {},
-} = {}) {
+}: any = {}) {
   if (typeof ask !== 'function') throw new Error('动作接口需要 ask（主人确认通道）');
   if (typeof groupAdminOf !== 'function') throw new Error('动作接口需要 groupAdminOf');
   if (typeof ttsOf !== 'function') throw new Error('动作接口需要 ttsOf');
