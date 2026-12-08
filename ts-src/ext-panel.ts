@@ -424,7 +424,7 @@ export function createExtPanel({
     const secretKeys = new Set(spec.filter((f) => f.secret).map((f) => f.key));
     const patch: any = {};
     if (secretPatch && typeof secretPatch === 'object') {
-      for (const [k, v] of Object.entries(secretPatch)) {
+      for (const [k, v] of Object.entries<any>(secretPatch)) {
         if (secretKeys.has(k)) patch[k] = v;
       }
     }
@@ -434,7 +434,7 @@ export function createExtPanel({
      * 会被自己的「必填」挡下来（「保存不了，因为还没保存」）。
      */
     const present = new Set(extCfg.secretKeys(key));
-    for (const [k, v] of Object.entries(patch)) {
+    for (const [k, v] of Object.entries<any>(patch)) {
       if (v === '' || v === null) present.delete(k);
       else present.add(k);
     }
@@ -719,7 +719,7 @@ export function createExtPanel({
       forceDeny: Array.isArray(store?.forceDeny) ? [...store.forceDeny] : [],
     };
     if (store?.defaults && typeof store.defaults === 'object') {
-      for (const [b, one] of Object.entries(store.defaults)) {
+      for (const [b, one] of Object.entries<any>(store.defaults)) {
         if (Array.isArray(one?.deny) && one.deny.length) rules.deny.push({ bucket: b, patterns: [...one.deny] });
       }
     }

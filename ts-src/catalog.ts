@@ -86,7 +86,7 @@ export function createCatalog({ dir, parse, log = () => {} }: any) {
        */
       const safe = /^[A-Za-z0-9_-]+\.md$/;
       for (const name of Object.keys(j.files)) if (!safe.test(name)) return null;
-      for (const [id, rec] of Object.entries(j.items)) {
+      for (const [id, rec] of Object.entries<any>(j.items)) {
         if (!rec || rec.id !== id || !safe.test(String(rec.file ?? ''))) return null;
       }
       return j;
@@ -234,7 +234,7 @@ export function createCatalog({ dir, parse, log = () => {} }: any) {
 
     /** 列表用（不含正文）。排序交给调用方——default 置顶是 UI 的事 */
     list() {
-      return Object.values(scan().items);
+      return Object.values<any>(scan().items);
     },
 
     /**

@@ -121,7 +121,7 @@ export function redactValue(value, depth = 0) {
     const out: any = {};
     let entries;
     /** getter 抛错、Proxy、循环引用：日志参数什么都可能传进来，不能让它拖垮写日志 */
-    try { entries = Object.entries(value); } catch { return '(对象不可读)'; }
+    try { entries = Object.entries<any>(value); } catch { return '(对象不可读)'; }
     for (const [k, v] of entries) {
       try { out[k] = SENSITIVE_KEY.test(k) ? '***' : redactValue(v, depth + 1); }
       catch { out[k] = '(不可读)'; }

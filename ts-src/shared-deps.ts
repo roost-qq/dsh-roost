@@ -198,7 +198,7 @@ export function findPackage(name, { fresh = false } = {}) {
 export function scan() {
   const dirs = candidateDirs().map((c) => ({ kind: c.kind, id: c.id, dir: c.dir, label: c.label }));
   const packages: any = {};
-  for (const [name, meta] of Object.entries(WHITELIST)) {
+  for (const [name, meta] of Object.entries<any>(WHITELIST)) {
     foundCache.delete(name);
     const hits = [];
     for (const c of dirs) {
@@ -474,7 +474,7 @@ let current = null;
 export function status() {
   const s = scan();
   const packages: any = {};
-  for (const [name, info] of Object.entries(s.packages)) {
+  for (const [name, info] of Object.entries<any>(s.packages)) {
     /** 版本来自「第一个命中」，不是只看共享目录——扩展里那份也算能用 */
     const version = info.found?.version ?? '';
     const binary = name === FFMPEG ? ffmpegBinary({ fresh: true }) : '';
@@ -546,7 +546,7 @@ const inflight = new Map();
  */
 function npmEnv() {
   const out: any = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries<any>(process.env)) {
     if (/^(QQ_|ROOST_SECRET|ROOST_TOKEN|ROOST_PANEL)/i.test(k)) continue;
     out[k] = v;
   }
@@ -679,7 +679,7 @@ export function install(name = FFMPEG, {
         cur = JSON.parse(readFileSync(file, 'utf8'));
       } catch { /* 首次安装：没有旧文件很正常 */ }
       const deps: any = {};
-      for (const [k, v] of Object.entries(cur?.dependencies ?? {})) {
+      for (const [k, v] of Object.entries<any>(cur?.dependencies ?? {})) {
         if (Object.hasOwn(WHITELIST, k)) deps[k] = String(v);
       }
       deps[pkg] = WHITELIST[pkg].range;

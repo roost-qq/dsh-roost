@@ -193,7 +193,7 @@ export function createExtGroups({ dir = dataDir(), log = () => {} }: any = {}) {
   function validateReferences(store) {
     const missing = [];
     if (!store?.defaults) return { ok: true, missing };
-    for (const [bucket, one] of Object.entries(store.defaults)) {
+    for (const [bucket, one] of Object.entries<any>(store.defaults)) {
       for (const item of Array.isArray(one?.allow) ? one.allow : []) {
         if (typeof item === 'string' && item.startsWith('group:ext_')) {
           const key = item.slice('group:'.length);
@@ -215,7 +215,7 @@ export function createExtGroups({ dir = dataDir(), log = () => {} }: any = {}) {
     let changed = false;
 
     const groups = { ...(store.groups || {}) };
-    for (const [k, v] of Object.entries(s.groups)) {
+    for (const [k, v] of Object.entries<any>(s.groups)) {
       if (!Object.hasOwn(groups, k)) { groups[k] = v; changed = true; }
     }
     if (changed) patchObj.groups = groups;

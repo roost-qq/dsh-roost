@@ -172,7 +172,7 @@ function normalizeBudgetState(raw, at, ownerQQ) {
     inFlight: [], // 预占中；**不落盘生效**——重启一律视为未结算，见 persist()
   }
   const limits = isPlainObject(src.sourceLimits) ? src.sourceLimits : {}
-  for (const [name, lim] of Object.entries(limits)) {
+  for (const [name, lim] of Object.entries<any>(limits)) {
     if (!isPlainObject(lim)) continue
     s.sourceLimits[name] = {
       dailyMax: clampInt(lim.dailyMax, 0, 0, 999),

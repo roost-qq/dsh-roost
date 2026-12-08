@@ -83,7 +83,7 @@ const SCHEMA_MIGRATIONS = Object.freeze({
       }
     };
     fill(raw.global, meta.global);
-    for (const [cid, list] of Object.entries(raw.chats || {})) fill(list, meta.chats?.[cid]);
+    for (const [cid, list] of Object.entries<any>(raw.chats || {})) fill(list, meta.chats?.[cid]);
     return raw;
   },
   /**
@@ -1484,7 +1484,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
     const total = Number(cap.total) > 0 ? Math.max(1, Math.floor(Number(cap.total))) : FACTS_MAX;
     const perTier = cap.perTier && typeof cap.perTier === 'object' ? cap.perTier : {};
     let kept = list;
-    for (const [tier, quota] of Object.entries(perTier)) {
+    for (const [tier, quota] of Object.entries<any>(perTier)) {
       const q = Math.floor(Number(quota)) || 0;
       if (q <= 0) continue;
       const inTier = kept.filter((x) => (FACT_TIERS.includes(metaMap[x]?.tier) ? metaMap[x].tier : 'long') === tier);
@@ -2042,7 +2042,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
         }
       };
       walk(m.global, m.meta.global);
-      for (const [cid, list] of Object.entries(m.chats || {})) walk(list, m.meta.chats?.[cid]);
+      for (const [cid, list] of Object.entries<any>(m.chats || {})) walk(list, m.meta.chats?.[cid]);
       if (changed) save();
       return { checked, changed };
     },
@@ -2531,7 +2531,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
         if (!key) return;
         if (!out.has(key)) out.set(key, 0);
       };
-      for (const [k, v] of Object.entries(m.chats || {})) {
+      for (const [k, v] of Object.entries<any>(m.chats || {})) {
         touch(k);
         out.set(k, out.get(k) + (Array.isArray(v) ? v.length : 0));
       }
@@ -2553,7 +2553,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
         m.global = addInto(m.global, m.meta.global, f);
         if (m.global.length > before) n += 1;
       }
-      for (const [cid, list] of Object.entries(chats ?? {})) {
+      for (const [cid, list] of Object.entries<any>(chats ?? {})) {
         if (!cid || !Array.isArray(list)) continue;
         const cur = Array.isArray(m.chats[cid]) ? m.chats[cid] : [];
         const mm = (m.meta.chats[cid] = m.meta.chats[cid] || {});
@@ -2715,7 +2715,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
           }
         };
         push('global', '', m.global, m.meta.global);
-        for (const [cid, list] of Object.entries(m.chats || {})) {
+        for (const [cid, list] of Object.entries<any>(m.chats || {})) {
           push('chat', cid, list, m.meta.chats?.[cid]);
         }
         return out;
@@ -2773,7 +2773,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
           }
         };
         each('global', '', m.global, m.meta.global);
-        for (const [cid, list] of Object.entries(m.chats || {})) {
+        for (const [cid, list] of Object.entries<any>(m.chats || {})) {
           each('chat', cid, list, m.meta.chats?.[cid]);
         }
         if (n) save();

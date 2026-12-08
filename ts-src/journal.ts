@@ -644,7 +644,7 @@ function createSqliteStore(file, log) {
         vecModel: 'vec_model',
         text: 'text',
       };
-      for (const [k, col] of Object.entries(map)) {
+      for (const [k, col] of Object.entries<any>(map)) {
         if (patch[k] === undefined) continue;
         cols.push(`${col}=?`);
         vals.push(patch[k]);

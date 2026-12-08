@@ -200,7 +200,7 @@ export function createPendingOpenings({
      */
     const canRebuild = typeof rebuild === 'function';
     const next = Object.create(null);
-    for (const [k, v] of Object.entries(disk?.chats ?? {})) {
+    for (const [k, v] of Object.entries<any>(disk?.chats ?? {})) {
       const at = Number(v?.at);
       const text = typeof v?.text === 'string' ? v.text : null;
       const row = { at: Number.isFinite(at) ? at : 0 };
@@ -256,7 +256,7 @@ export function createPendingOpenings({
   function prune() {
     const t = now();
     let dirty = false;
-    for (const [k, v] of Object.entries(map)) {
+    for (const [k, v] of Object.entries<any>(map)) {
       if (!v || t - Number(v.at || 0) > TTL_MS) {
         delete map[k];
         dirty = true;
@@ -277,7 +277,7 @@ export function createPendingOpenings({
        * ——那会把内存里的 `text` 一起写出去，等于把刚拆掉的隐私面又装回去。
        */
       const pointers = Object.create(null);
-      for (const [k, v] of Object.entries(map)) pointers[k] = { at: Number(v?.at) || 0 };
+      for (const [k, v] of Object.entries<any>(map)) pointers[k] = { at: Number(v?.at) || 0 };
       const body = JSON.stringify({ version: DISK_VERSION, chats: pointers }, null, 2);
       /** 随机 tmp 名：固定 `.tmp` 只防断电半文件，不防两个写者互盖 */
       writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 });

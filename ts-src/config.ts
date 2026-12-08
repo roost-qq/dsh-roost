@@ -1782,7 +1782,7 @@ export const DEFAULTS = {
 function merge(base, patch) {
   if (!patch || typeof patch !== 'object') return base;
   const out = Array.isArray(base) ? [...base] : { ...base };
-  for (const [k, v] of Object.entries(patch)) {
+  for (const [k, v] of Object.entries<any>(patch)) {
     out[k] = v && typeof v === 'object' && !Array.isArray(v) ? merge(base?.[k] ?? {}, v) : v;
   }
   return out;
@@ -2006,7 +2006,7 @@ function normalizeChatGroup(group) {
 
   const modes: any = {};
   if (group.responseModes && typeof group.responseModes === 'object' && !Array.isArray(group.responseModes)) {
-    for (const [chatId, mode] of Object.entries(group.responseModes)) {
+    for (const [chatId, mode] of Object.entries<any>(group.responseModes)) {
       const id = String(chatId ?? '').trim();
       if (!id || id.length > 128 || typeof mode !== 'string' || !GROUP_RESPONSE_MODES.has(mode)) continue;
       modes[id] = mode;

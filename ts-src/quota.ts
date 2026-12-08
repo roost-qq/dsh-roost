@@ -202,7 +202,7 @@ export function createQuota({ dir, log = () => {}, now = () => Date.now(), defau
       if (m && `d:${m[2]}` !== day) delete counts[k];
     }
     const cutoff = ts - 2 * 24 * 3600 * 1000;
-    for (const [k, v] of Object.entries(seen)) {
+    for (const [k, v] of Object.entries<any>(seen)) {
       if (!(Number(v) >= cutoff)) delete seen[k];
     }
   }
@@ -216,8 +216,8 @@ export function createQuota({ dir, log = () => {}, now = () => Date.now(), defau
   function table() {
     const src = typeof defaults === 'function' ? defaults() : defaults;
     const out: any = {};
-    for (const [k, v] of Object.entries(QUOTA_DEFAULTS)) out[k] = { ...v };
-    for (const [k, v] of Object.entries(src || {})) {
+    for (const [k, v] of Object.entries<any>(QUOTA_DEFAULTS)) out[k] = { ...v };
+    for (const [k, v] of Object.entries<any>(src || {})) {
       if (!v || typeof v !== 'object') continue;
       /**
        * 用户自己加的工具配额（`web_search: { max: 20 }`）没有 base，
@@ -345,7 +345,7 @@ export function createQuota({ dir, log = () => {}, now = () => Date.now(), defau
       load();
       const ts = now();
       const rows = [];
-      for (const [feature, spec] of Object.entries(table())) {
+      for (const [feature, spec] of Object.entries<any>(table())) {
         const w = spec.window;
         /**
          * **只统计当前窗口**的桶。
@@ -360,7 +360,7 @@ export function createQuota({ dir, log = () => {}, now = () => Date.now(), defau
         let peak = 0;
         let keys = 0;
         const re = new RegExp(`^${feature}\\|`);
-        for (const [k, v] of Object.entries(counts)) {
+        for (const [k, v] of Object.entries<any>(counts)) {
           if (!re.test(k)) continue;
           // 桶键形如 `feature|per|id|tag`，`|` 保证不会和 id 里的字符误撞
           if (tag && !k.includes(`|${tag}`)) continue;

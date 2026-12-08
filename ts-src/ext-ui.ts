@@ -536,7 +536,7 @@ export function plainMeta(v, depth = 0) {
   if (Array.isArray(v)) return v.slice(0, META_MAX_ARRAY).map((x) => plainMeta(x, depth + 1));
   if (typeof v === 'object') {
     return Object.fromEntries(
-      Object.entries(v).slice(0, META_MAX_KEYS).map(([k, x]) => [k, plainMeta(x, depth + 1)]),
+      Object.entries<any>(v).slice(0, META_MAX_KEYS).map(([k, x]) => [k, plainMeta(x, depth + 1)]),
     );
   }
   return String(v);

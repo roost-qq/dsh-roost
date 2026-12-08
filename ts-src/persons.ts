@@ -75,7 +75,7 @@ export function createPersons({
     }
     const map = raw?.persons && typeof raw.persons === 'object' ? raw.persons : {};
     const out: any = {};
-    for (const [k, v] of Object.entries(map)) {
+    for (const [k, v] of Object.entries<any>(map)) {
       if (!v || typeof v !== 'object') continue;
       const id = norm(v.id || k);
       if (!id) continue;
@@ -96,7 +96,7 @@ export function createPersons({
     try {
       const data = load();
       const persons: any = {};
-      for (const [k, v] of Object.entries(data)) {
+      for (const [k, v] of Object.entries<any>(data)) {
         /** 空壳（既没名字也没别名、没标记）不落盘，别把 random id 攒成垃圾 */
         const husk = !v.names?.length && !v.aliases?.length && !v.noMemory && !v.qq;
         if (husk) continue;
@@ -114,7 +114,7 @@ export function createPersons({
     if (!q) return null;
     const all = load();
     if (all[q]) return all[q];
-    for (const row of Object.values(all)) {
+    for (const row of Object.values<any>(all)) {
       if (row.qq && norm(row.qq) === q) return row;
       if (row.aliases.some((a) => norm(a) === q)) return row;
       if (row.names.some((n) => norm(n) === q)) return row;
@@ -149,7 +149,7 @@ export function createPersons({
     },
 
     all() {
-      return Object.values(load()).map((r) => ({ ...r }));
+      return Object.values<any>(load()).map((r) => ({ ...r }));
     },
 
     /**
@@ -177,7 +177,7 @@ export function createPersons({
        * 记录的别名挂上去（`find()` 会按别名命中）。
        */
       if (!row && qq) {
-        row = Object.values(load()).find((r) => r.qq && norm(r.qq) === norm(qq)) || null;
+        row = Object.values<any>(load()).find((r) => r.qq && norm(r.qq) === norm(qq)) || null;
         if (row) row.aliases = uniqPush(row.aliases, q, ALIASES_MAX);
       }
       if (!row) row = ensure(q, { qq });

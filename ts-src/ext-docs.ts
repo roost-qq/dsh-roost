@@ -116,7 +116,7 @@ function routeRows() {
   if (dead.length) throw new Error(`ext-docs：ROUTE_NOTES 有已经不存在的端点（死键）：${dead.join('、')}`);
 
   const rows = [];
-  for (const [key, route] of Object.entries(V1_ROUTES)) {
+  for (const [key, route] of Object.entries<any>(V1_ROUTES)) {
     const [method, path] = key.split(' ');
     rows.push({
       key, method, path,
@@ -132,7 +132,7 @@ function routeRows() {
 
 export function renderApiMd({ version = '' } = {}) {
   const rows = routeRows();
-  const aclRows = Object.entries(DEFAULT_EXT_ACL.byBucket ?? {}).map(([bucket, rule]) => {
+  const aclRows = Object.entries<any>(DEFAULT_EXT_ACL.byBucket ?? {}).map(([bucket, rule]) => {
     const fmt = (v) => (Array.isArray(v) && v.length ? v.join(' / ') : '（无）');
     return `| \`${bucket}\` | ${fmt(rule.read)} | ${fmt(rule.write)} |`;
   });
@@ -282,7 +282,7 @@ ${errCodeRows.map(([c, m]) => `| ${c} | ${m} |`).join('\n')}
 
 拒绝可能来自五层，面板「扩展 → 扩展能力分组 → 拒绝诊断」按层显示：
 
-${Object.entries(REJECTION_LAYERS).map(([id, label], i) => `${i + 1}. \`${id}\` —— ${label}`).join('\n')}
+${Object.entries<any>(REJECTION_LAYERS).map(([id, label], i) => `${i + 1}. \`${id}\` —— ${label}`).join('\n')}
 
 ## 10. 示例
 

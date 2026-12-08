@@ -807,7 +807,7 @@ export function createRoostHostChannel({
 export function createFakeChannel({ failWith = '', pending = false, states = {} }: any = {}) {
   const sent = [];
   /** 假账本：`delivery()` 从这里查，测「等确认 → 有结果」整条链路 */
-  const ledger = new Map(Object.entries(states));
+  const ledger = new Map(Object.entries<any>(states));
   return {
     name: 'fake',
     capabilities: { ...QQ_CAPABILITIES },
@@ -869,6 +869,6 @@ export function createChannelRegistry({ impls = {}, pick = () => 'roost', log = 
     names: () => Object.keys(impls),
     /** 面板用：每个通道的能力表，让人一眼看出"这个平台能干什么" */
     describe: () =>
-      Object.fromEntries(Object.entries(impls).map(([k, v]) => [k, v?.capabilities ?? {}])),
+      Object.fromEntries(Object.entries<any>(impls).map(([k, v]) => [k, v?.capabilities ?? {}])),
   };
 }

@@ -279,7 +279,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
   /** seq → sha 的倒排。存在文件里是为了人能看懂，运行时用内存 Map 更快 */
   const seqIndexOf = (s) => {
     const out: any = {};
-    for (const [sha, rec] of Object.entries(s.items)) out[String(rec.seq)] = sha;
+    for (const [sha, rec] of Object.entries<any>(s.items)) out[String(rec.seq)] = sha;
     return out;
   };
 
@@ -329,7 +329,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
     const s = load();
     if (!seqMap) {
       seqMap = new Map();
-      for (const [sha, rec] of Object.entries(s.items)) seqMap.set(rec.seq, sha);
+      for (const [sha, rec] of Object.entries<any>(s.items)) seqMap.set(rec.seq, sha);
     }
     const sha = seqMap.get(Number(seq));
     if (!sha) return null;
@@ -375,7 +375,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
      * 和图库张数同级（几百），代价可忽略。
      */
     const knownByPath = new Map();
-    for (const [sha, rec] of Object.entries(s.items)) {
+    for (const [sha, rec] of Object.entries<any>(s.items)) {
       if (rec.path) knownByPath.set(rec.path, sha);
     }
     let added = 0;
@@ -556,7 +556,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
     const blind = Array.isArray(snap.missing) && snap.missing.length > 0;
     if (blind) log(`图库同步时 ${snap.missing.length} 个目录读不到，本次不标记缺失`);
     if (unreadable.size) log(`图库同步时 ${unreadable.size} 张图这次读不出字节（被占用？），本次不标记缺失`);
-    for (const [sha, rec] of Object.entries(s.items)) {
+    for (const [sha, rec] of Object.entries<any>(s.items)) {
       if (blind) break;
       /** 读不出字节的那些：这一轮不给它下结论（见上面 `unreadable` 的说明） */
       if (unreadable.has(sha)) continue;
@@ -601,7 +601,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
     const s = load();
     const want = String(cat ?? '').trim();
 
-    const all = Object.values(s.items)
+    const all = Object.values<any>(s.items)
       .filter((r) => !r.trash && !r.missing && r.enabled !== false)
       .filter((r) => !want || (r.cat || '') === want)
       .filter((r) => !fresh || !r.usedAt);
@@ -618,7 +618,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
      * 结果里永远只有它刚才问的那一个分类，等于没回答。
      */
     const byCat = new Map();
-    for (const r of Object.values(s.items)) {
+    for (const r of Object.values<any>(s.items)) {
       if (r.trash || r.missing || r.enabled === false) continue;
       const c = r.cat || UNCAT();
       byCat.set(c, (byCat.get(c) || 0) + 1);
@@ -752,7 +752,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
     if (!id) return false;
     const s = load();
     let touchedAny = false;
-    for (const rec of Object.values(s.items)) {
+    for (const rec of Object.values<any>(s.items)) {
       if (rec?.remote?.imageId !== id) continue;
       delete rec.remote;
       touchedAny = true;
@@ -768,7 +768,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
   const onlineIndex = () => {
     const s = load();
     const out: any = {};
-    for (const rec of Object.values(s.items)) {
+    for (const rec of Object.values<any>(s.items)) {
       const id = rec?.remote?.imageId;
       if (id) out[id] = rec.seq;
     }
@@ -791,7 +791,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
   const onlineRows = () => {
     const s = load();
     const out = [];
-    for (const rec of Object.values(s.items)) {
+    for (const rec of Object.values<any>(s.items)) {
       if (!rec?.remote?.imageId) continue;
       /**
        * 回收站里的也进来：那张已经不发了，线上副本白占一格配额，最该先走。
@@ -1023,7 +1023,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
     if (!want.size) return 0;
     const s = load();
     let n = 0;
-    for (const [sha, rec] of Object.entries(s.items)) {
+    for (const [sha, rec] of Object.entries<any>(s.items)) {
       if (!want.has(pathKey(rec.path))) continue;
       dropHashOf(String(rec.path || ''));
       dropThumb(sha);
@@ -1318,7 +1318,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
   /** 面板/统计用的总览 */
   const stats = () => {
     const s = load();
-    const all = Object.values(s.items);
+    const all = Object.values<any>(s.items);
     const live = all.filter((r) => !r.trash && !r.missing);
     return {
       total: live.length,
@@ -1367,7 +1367,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
       ? new Set(seqs.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))
       : null;
     const s = load();
-    return Object.entries(s.items)
+    return Object.entries<any>(s.items)
       .filter(([, r]) => {
         if (r.trash || r.missing) return false;
         if (want) return want.has(Number(r.seq));
@@ -1402,7 +1402,7 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
    */
   const rows = ({ includeTrash = false, trashOnly = false } = {}) => {
     const s = load();
-    return Object.entries(s.items)
+    return Object.entries<any>(s.items)
       .filter(([, r]) => {
         if (r.missing) return false;
         if (trashOnly) return r.trash === true;

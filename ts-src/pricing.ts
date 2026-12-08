@@ -91,9 +91,9 @@ export function costOf(tokens, row, tier = 'idle') {
 export function costOfModels(models, pricing = null) {
   const out = { yuan: 0, priced: false, unpricedTokens: 0, byModel: {} };
   if (!models || typeof models !== 'object') return out;
-  for (const [model, tiers] of Object.entries(models)) {
+  for (const [model, tiers] of Object.entries<any>(models)) {
     const row = priceRowFor(model, pricing);
-    for (const [tier, t] of Object.entries(tiers || {})) {
+    for (const [tier, t] of Object.entries<any>(tiers || {})) {
       const toks = num(t?.uncached) + num(t?.cacheRead) + num(t?.cacheWrite) + num(t?.output);
       if (!toks) continue;
       if (!row || (tier !== 'peak' && tier !== 'idle')) {
@@ -110,6 +110,6 @@ export function costOfModels(models, pricing = null) {
     }
   }
   out.yuan = Number(out.yuan.toFixed(2));
-  for (const bm of Object.values(out.byModel)) bm.yuan = Number(bm.yuan.toFixed(2));
+  for (const bm of Object.values<any>(out.byModel)) bm.yuan = Number(bm.yuan.toFixed(2));
   return out;
 }

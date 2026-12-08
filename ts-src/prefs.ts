@@ -160,7 +160,7 @@ export function createPrefs({ dir, log = () => {} }: any) {
   function patch(p) {
     const cur = read();
     const next = { ...cur };
-    for (const [k, v] of Object.entries(p || {})) {
+    for (const [k, v] of Object.entries<any>(p || {})) {
       if (isObj(v) && isObj(cur[k])) next[k] = { ...cur[k], ...v };
       else if (Array.isArray(v)) next[k] = v;
       else if (v !== undefined) next[k] = v;

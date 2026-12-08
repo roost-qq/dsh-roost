@@ -191,7 +191,7 @@ export function createSessions({ dataDir, log = () => {} }: any) {
 
       /** 磁盘打底：别的写者（一键改写/回退、手工编辑）新增的键不能被我们抹掉 */
       if (disk?.chats) {
-        for (const [k, v] of Object.entries(disk.chats)) merged.chats[k] = v;
+        for (const [k, v] of Object.entries<any>(disk.chats)) merged.chats[k] = v;
       }
 
       /**
@@ -201,7 +201,7 @@ export function createSessions({ dataDir, log = () => {} }: any) {
        * 「只登记不绑定」的条目（空 sessionId 意味着下一条消息要新建会话），
        * 用 `if (v.sessionId)` 过滤会把这些条目在第一次写盘时全部丢掉。
        */
-      for (const [k, v] of Object.entries(map.chats)) merged.chats[k] = v;
+      for (const [k, v] of Object.entries<any>(map.chats)) merged.chats[k] = v;
 
       /** 墓碑：显式删掉的键不许被磁盘上的旧版本复活 */
       for (const k of tombs.keys()) delete merged.chats[k];
@@ -332,7 +332,7 @@ export function createSessions({ dataDir, log = () => {} }: any) {
     /** 清掉映射里所有指向某个会话的记录（会话被删/失效时用） */
     forgetSession(sessionId) {
       let n = 0;
-      for (const [chatId, e] of Object.entries(map.chats)) {
+      for (const [chatId, e] of Object.entries<any>(map.chats)) {
         if (e.sessionId === sessionId) {
           drop(chatId);
           n += 1;
@@ -348,7 +348,7 @@ export function createSessions({ dataDir, log = () => {} }: any) {
 
     /** 给面板看 */
     list() {
-      return Object.entries(map.chats).map(([chatId, e]) => ({ chatId, ...e }));
+      return Object.entries<any>(map.chats).map(([chatId, e]) => ({ chatId, ...e }));
     },
   };
 }

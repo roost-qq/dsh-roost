@@ -582,7 +582,7 @@ export function normalizeStore(raw) {
    * 会让它当成「开」，而写进去的人以为是「关」。
    */
   out.features = raw.features && typeof raw.features === 'object' && !Array.isArray(raw.features)
-    ? Object.fromEntries(Object.entries(raw.features).filter(([, v]) => typeof v === 'boolean'))
+    ? Object.fromEntries(Object.entries<any>(raw.features).filter(([, v]) => typeof v === 'boolean'))
     : {};
   // 方案 C′：跨档硬否决是配置字段了，坏值一律退回空数组（fail-closed 的
   // 另一面 —— 这里宁可少挡，也不能让一个字符串把整份策略变成不可解析）。

@@ -182,7 +182,7 @@ function normalizeField(key, raw, depth, errors) {
       return null;
     }
     const props = [];
-    for (const [k, v] of Object.entries(raw.properties)) props.push(normalizeField(k, v, depth + 1, errors));
+    for (const [k, v] of Object.entries<any>(raw.properties)) props.push(normalizeField(k, v, depth + 1, errors));
     out.properties = props.filter(Boolean);
   }
 

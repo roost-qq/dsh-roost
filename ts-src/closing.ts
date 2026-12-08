@@ -364,7 +364,7 @@ export function createClosing(cfg: any = {}) {
     /** 面板用：所有还活着的记录（按时间倒序） */
     list() {
       const db = load();
-      return Object.entries(db.chats)
+      return Object.entries<any>(db.chats)
         .filter(([, r]) => alive(r))
         .map(([chatId, r]) => ({ chatId, ...r }))
         .sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -373,7 +373,7 @@ export function createClosing(cfg: any = {}) {
     /** 面板用 */
     stat() {
       const db = load();
-      const live = Object.values(db.chats).filter((r) => alive(r));
+      const live = Object.values<any>(db.chats).filter((r) => alive(r));
       return { total: live.length, max: conf().maxChats };
     },
   };

@@ -171,7 +171,7 @@ export function normalizeState(raw: any = {}) {
      * 结构 { [openid]: {同上面全部字段} }；这里只做浅归一化，深字段按需在 runner 里补。
      */
     friends: r.friends && typeof r.friends === 'object' && !Array.isArray(r.friends)
-      ? Object.fromEntries(Object.entries(r.friends).slice(0, 20).map(([k, v]) => [
+      ? Object.fromEntries(Object.entries<any>(r.friends).slice(0, 20).map(([k, v]) => [
         str(k, 40),
         {
           day: str(v?.day, 10), countToday: int(v?.countToday), lastRunAt: int(v?.lastRunAt),

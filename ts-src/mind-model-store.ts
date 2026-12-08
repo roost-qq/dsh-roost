@@ -36,7 +36,7 @@ export function createMindModelStore({ log = () => {}, now = () => Date.now() }:
       const raw = JSON.parse(readFileSync(file(), 'utf8'));
       const models: any = {};
       if (raw?.models && typeof raw.models === 'object' && !Array.isArray(raw.models)) {
-        for (const [id, m] of Object.entries(raw.models)) {
+        for (const [id, m] of Object.entries<any>(raw.models)) {
           if (!m || typeof m !== 'object') continue;
           models[slug(id)] = {
             markdown: String(m.markdown ?? '').slice(0, MAX_MD),

@@ -33,7 +33,7 @@ export function outboundPanelView(status) {
     }
     const tierInfo = TIER_VIEW[status.tier] || TIER_VIEW.pass
     // 三种总体状态：未纳管 / 正常纳管 / 纳管出问题
-    const sources = Object.entries(status.sources || {}).map(([name, s]) => {
+    const sources = Object.entries<any>(status.sources || {}).map(([name, s]) => {
       const st = SOURCE_STATE_VIEW[s.state] || { label: String(s.state || '未知'), tone: 'warn' }
       return {
         name,
@@ -75,7 +75,7 @@ export function outboundPanelView(status) {
       ['未纳管放行', status.stats?.passThrough ?? 0, '不归治理范围、直接放行的次数'],
       ['账本待投递', status.ledger?.pending ?? 0, '已提交但还没发出去的'],
     ].map(([label, value, hint]) => ({ label, value, hint }))
-    const ledger = Object.entries(status.ledger?.byState || {})
+    const ledger = Object.entries<any>(status.ledger?.byState || {})
       .filter(([, n]) => n > 0)
       .map(([state, n]) => ({ state, label: LEDGER_STATE_VIEW[state] || state, count: n }))
     return {
@@ -86,7 +86,7 @@ export function outboundPanelView(status) {
       tier: status.tier,
       tierLabel: tierInfo.label,
       tierHint: tierInfo.hint,
-      tiers: Object.entries(TIER_VIEW).map(([value, v]) => ({ value, label: v.label, hint: v.hint, selected: value === status.tier })),
+      tiers: Object.entries<any>(TIER_VIEW).map(([value, v]) => ({ value, label: v.label, hint: v.hint, selected: value === status.tier })),
       activePolicy: status.activePolicy || null,
       activeMode: status.activeMode || 'auto',
       activeLabel: ACTIVE_VIEW[status.activeMode] || status.activeMode || '自动',
@@ -96,7 +96,7 @@ export function outboundPanelView(status) {
        */
       activeOptions: [
         { value: 'auto', label: ACTIVE_VIEW.auto || '自动（挑就绪的）' },
-        ...Object.entries(status.sources || {}).map(([name, src]) => ({
+        ...Object.entries<any>(status.sources || {}).map(([name, src]) => ({
           value: name,
           label: POLICY_NAME_VIEW[name] || src?.title || name,
         })),

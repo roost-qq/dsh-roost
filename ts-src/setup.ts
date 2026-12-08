@@ -234,7 +234,7 @@ function pidInLocalInstances(pid, dir) {
   } catch {
     return true; // 没有实例表 = 新装，无从校验
   }
-  const recs = data && typeof data === 'object' ? Object.values(data) : [];
+  const recs = data && typeof data === 'object' ? Object.values<any>(data) : [];
   if (!recs.length) return true;
   /**
    * pid 缺失 = 无从校验身份，放过。
@@ -277,7 +277,7 @@ function pidOwnedHere(pid, dir) {
   } catch {
     return false; // 读不到实例表 = 没有正面证据
   }
-  const recs = data && typeof data === 'object' ? Object.values(data) : [];
+  const recs = data && typeof data === 'object' ? Object.values<any>(data) : [];
   return recs.some((rec) => {
     if (Number(rec?.pid) !== pid) return false;
     // 必须是「明确新鲜」；老记录没有 beat 字段（fresh === null）在这里不算证据
@@ -1662,7 +1662,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
     if (!data || typeof data !== 'object') return [];
     const dir = dirOf();
     const out = [];
-    for (const [appId, rec] of Object.entries(data)) {
+    for (const [appId, rec] of Object.entries<any>(data)) {
       if (instanceAlive(rec, dir)) out.push({ appId, pid: Number(rec.pid) });
     }
     return out;

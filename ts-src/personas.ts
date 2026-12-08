@@ -935,7 +935,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => {} }: any) {
 
       /** 记下被删人格占用的会话引用，撤销时一起写回（否则「恢复」只恢复文件） */
       const keptRefs: any = {};
-      for (const [chatId, pid] of Object.entries(refs || {})) {
+      for (const [chatId, pid] of Object.entries<any>(refs || {})) {
         if (removed.includes(pid)) keptRefs[chatId] = pid;
       }
       writeFileSync(join(bdir, 'manifest.json'), JSON.stringify({ ts, items, byChat: keptRefs }, null, 2), 'utf8');

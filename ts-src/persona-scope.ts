@@ -305,7 +305,7 @@ export function createPersonaScope({ cfgOf = () => ({}), personaOf = () => '', o
     const rules = PLAN[kind] || {};
     if (!store || typeof store !== 'object') return store;
     const out = { ...store };
-    for (const [name, [chatSpec, aliasSpec, mode]] of Object.entries(rules)) {
+    for (const [name, [chatSpec, aliasSpec, mode]] of Object.entries<any>(rules)) {
       if (typeof store[name] !== 'function') continue;
       const fn = store[name].bind(store);
       out[name] = (...args) => {

@@ -59,7 +59,7 @@ function normalizeBucket(b) {
 function sanitizeDays(days) {
   const out: any = {};
   const dropped = [];
-  for (const [day, b] of Object.entries(days || {})) {
+  for (const [day, b] of Object.entries<any>(days || {})) {
     /** 只认 `YYYY-MM-DD`：`last` 之类的兄弟键不属于天桶 */
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
     if (!b || typeof b !== 'object' || Array.isArray(b)
@@ -68,7 +68,7 @@ function sanitizeDays(days) {
       continue;
     }
     const chats: any = {};
-    for (const [cid, v] of Object.entries(b.chats && typeof b.chats === 'object' && !Array.isArray(b.chats) ? b.chats : {})) {
+    for (const [cid, v] of Object.entries<any>(b.chats && typeof b.chats === 'object' && !Array.isArray(b.chats) ? b.chats : {})) {
       if (v && typeof v === 'object' && !Array.isArray(v)) chats[cid] = normalizeBucket(v);
     }
     /**
@@ -76,7 +76,7 @@ function sanitizeDays(days) {
      * 这里漏带等于「重启后第一次 save 就把人格用量洗成 0」。按 chats 同款归一。
      */
     const personas: any = {};
-    for (const [pid, v] of Object.entries(b.personas && typeof b.personas === 'object' && !Array.isArray(b.personas) ? b.personas : {})) {
+    for (const [pid, v] of Object.entries<any>(b.personas && typeof b.personas === 'object' && !Array.isArray(b.personas) ? b.personas : {})) {
       if (v && typeof v === 'object' && !Array.isArray(v)) personas[pid] = normalizeBucket(v);
     }
     out[day] = {
@@ -157,7 +157,7 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
        * ——会话是活的、累计继续往上走，等于把重启前已经记过的又记一次。
        * 表现是"重启一次，用量翻一倍"，而面板上看起来只是数字大了点。
        */
-      for (const [cid, v] of Object.entries(cache.last || {})) {
+      for (const [cid, v] of Object.entries<any>(cache.last || {})) {
         if (v && typeof v === 'object') last.set(cid, v);
       }
     } catch {
@@ -214,13 +214,13 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
      * 任何一个变负 = 会话被压缩过（累计归零）。
      * 这时把当前读数整份当成这一轮的增量，而不是丢掉。
      */
-    if (Object.values(delta).some((x) => x < 0)) delta = { ...cur };
+    if (Object.values<any>(delta).some((x) => x < 0)) delta = { ...cur };
 
     /**
      * 读数没动 = 这一轮没有模型调用（被跳过、被静默、或者纯本地动作）。
      * 不记——否则"轮数"会把没花钱的回合也算进去，看起来像每轮都在烧 token。
      */
-    if (!Object.values(delta).some((x) => x > 0)) {
+    if (!Object.values<any>(delta).some((x) => x > 0)) {
       last.set(chatId, cur);
       return false;
     }
@@ -300,7 +300,7 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
     for (const d of keys) {
       const b = m.days[d];
       if (!b) continue; // 那天没有任何数据（日历补齐的空白天）
-      for (const [cid, v] of Object.entries(b.chats || {})) {
+      for (const [cid, v] of Object.entries<any>(b.chats || {})) {
         const t = (out.chats[cid] = out.chats[cid] || EMPTY());
         for (const k of ['uncached', 'cacheRead', 'cacheWrite', 'output', 'turns']) t[k] += v[k] || 0;
       }
@@ -321,14 +321,14 @@ export function createUsage({ file, log = () => {}, keepDays = 400, tierOf = nul
         acc.yuan += c.yuan;
         acc.priced = acc.priced || c.priced;
         acc.unpricedTokens += c.unpricedTokens;
-        for (const [mk, mv] of Object.entries(c.byModel || {})) {
+        for (const [mk, mv] of Object.entries<any>(c.byModel || {})) {
           const bm = (acc.byModel[mk] = acc.byModel[mk] || { yuan: 0, tokens: 0 });
           bm.yuan += mv.yuan;
           bm.tokens += mv.tokens;
         }
       }
       acc.yuan = Number(acc.yuan.toFixed(2));
-      for (const bm of Object.values(acc.byModel)) bm.yuan = Number(bm.yuan.toFixed(2));
+      for (const bm of Object.values<any>(acc.byModel)) bm.yuan = Number(bm.yuan.toFixed(2));
       return acc;
     })();
     return out;
