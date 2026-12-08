@@ -207,7 +207,7 @@ function normalizeField(key, raw, depth, errors) {
  * @returns {{value?:unknown,error?:string,empty?:boolean}}
  *   `empty: true` 表示「没填且非必填」——调用方应丢弃该键。
  */
-export function checkValue(field, value, opts) {
+export function checkValue(field, value, opts = undefined) {
     const label = field.label || field.key;
     /**
      * 未填统一在这一层判，各分支只管「有值时的合法性」：

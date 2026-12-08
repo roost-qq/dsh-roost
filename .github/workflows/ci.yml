@@ -30,6 +30,12 @@ jobs:
             node --check "$f" || exit 1
           done
 
+      - name: 产物与 TS 源码一致
+        # src/*.js 是 ts-src/*.ts 的编译产物。改了 ts-src 忘了跑 npm run build:ts，
+        # 仓库里就会出现「源码改了、发出去的产物没改」的静默不一致（用户装上去行为不对）。
+        # 只比对源码哈希与构建清单，不需要 tsc。
+        run: npm run check:ts-sync
+
       - name: 单元测试
         run: npm test
 
