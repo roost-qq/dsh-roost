@@ -946,6 +946,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
     first = setTimeout(() => {
       first = null;
       run();
+      // lifecycle-safe: watch() 返回的停止函数交给 ctx.effect 收回，里面 clearInterval(timer)
       timer = setInterval(run, everyMs);
       timer.unref?.();
     }, firstDelayMs);

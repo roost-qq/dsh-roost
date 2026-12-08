@@ -200,6 +200,7 @@ export function createStickerPost({
      */
     start() {
       if (timer) return;
+      // lifecycle-safe: 句柄存于 timer，stop() 里 clearInterval，宿主 teardown 调 stickerPost.stop()
       timer = setInterval(() => { tick().catch((e) => log(`贴表情出错：${e?.message ?? e}`)); }, TICK_MS);
       /** 别让这个定时器把进程钉住不让退出（测试 / CLI 单跑时很要紧） */
       if (typeof timer?.unref === 'function') timer.unref();

@@ -20765,6 +20765,11 @@ export function apply(ctx) {
                     clearInterval(stickerTagTimer);
                     stickerTagTimer = null;
                 }
+                /**
+                 * 贴表情是实例级调度（面板开关管着），不随 timers 登记：它自己存句柄。
+                 * 不调 stop 的话重载后旧实例每十分钟还会 tick 一次，同一张图可能连贴两遍。
+                 */
+                stickerPost.stop();
                 /** 使用次数还在内存里：退出前补一次，别把最近 30 秒的计数丢掉 */
                 clearTimeout(usageTimer);
                 flushUsage();
