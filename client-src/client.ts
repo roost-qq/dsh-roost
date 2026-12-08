@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
   id: 'dsh-roost',
   factory: (require) => {
     var module = { exports: {} }
-    var exports = module.exports
+    var exports: any = module.exports
 
     const React = require('react')
     const { useState, useEffect, useCallback, useRef } = React
