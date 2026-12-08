@@ -2823,7 +2823,7 @@ window.__ModuleLoader__.load({
               Object.entries(usage?.chats || {})
                 .map(([cid, v]: [string, any]) => [cid, (Number(v?.uncached) || 0) + (Number(v?.cacheRead) || 0)
                   + (Number(v?.cacheWrite) || 0) + (Number(v?.output) || 0)])
-                .sort((a, b) => b[1] - a[1]).slice(0, 4)
+                .sort((a, b) => (b[1] as number) - (a[1] as number)).slice(0, 4)
                 .map(([cid, v]) => [String(cid).slice(0, 10), fmtNum(v)])),
             mini('最近更新', '按映射写入时间',
               (myChats || []).slice().sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0)).slice(0, 4)
@@ -10275,7 +10275,7 @@ window.__ModuleLoader__.load({
         h(Block, { label: '她惦记什么', hint: '越高越想说这类话题' },
           Object.keys(driveRows).length
             ? h('div', { className: 'roost-mood' },
-              Object.entries(driveRows).sort((a, b) => (b[1] || 0) - (a[1] || 0)).map(([k, v]) => {
+              Object.entries(driveRows).sort((a, b) => ((b[1] as number) || 0) - ((a[1] as number) || 0)).map(([k, v]) => {
                 const pct = Math.max(0, Math.min(100, Math.round(Number(v) * 100)))
                 return h('div', { key: k, className: 'roost-mood-row' },
                   h('span', { className: 'roost-mood-k' }, DRIVE_LABELS[k] || k),
