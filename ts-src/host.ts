@@ -3481,7 +3481,7 @@ export function apply(ctx) {
     let remote = [];
     let timer = null;
     try {
-      const ppl = await Promise.race([
+      const ppl: any = await Promise.race([
         account.people(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('框架没响应')), 1500); // timer-ok: 单次调用的超时竞速，随调用结束
@@ -5063,7 +5063,7 @@ export function apply(ctx) {
        */
       if (cfg.memory?.dream?.enabled === true) {
         try {
-          const dm = await dream.run({ day });
+          const dm: any = await dream.run({ day });
           if (dm.ok) {
             log.info(`做梦 ${day} 完成：${dm.reflection} 条反思、${dm.tomorrow} 条明天想做的事（${dm.mode}）`);
           } else {
@@ -5177,7 +5177,7 @@ export function apply(ctx) {
     if (s?.enabled !== true) return;
     if (!scheduleDue({ lastAt: lastFullBackupAt(), hour: s.hour })) return;
     log.info('到点了，开始定时备份');
-    const r = await runBackup({ push: true }).catch((e) => ({ ok: false, message: e?.message ?? String(e) }));
+    const r: any = await runBackup({ push: true }).catch((e) => ({ ok: false, message: e?.message ?? String(e) }));
     if (r.ok) {
       log.info(`定时备份完成：${r.name}${r.remote ? (r.remote.ok ? '，云备份已推' : `，但云备份没推成（${r.remote.reason}: ${r.remote.message}）`) : ''}`);
     } else {
@@ -5794,7 +5794,7 @@ export function apply(ctx) {
        * 那是唯一能绕过「每群每轮一张」的车道（见 `chargeStickerSend`）。
        * 扣不过就**不发这张**——把 `#3` 原样发进群里比少一张图糟得多。
        */
-      const q = chargeStickerSend(seq);
+      const q: any = chargeStickerSend(seq);
       if (!q.ok) {
         log.warn(`#${seq} 这次不发了：${q.message}`);
         return '';
@@ -6179,7 +6179,7 @@ export function apply(ctx) {
         quotedImageUrls: payload.quotedImageUrls ?? [],
       });
       /** 多条批次里每条已经自带 `名字(openid)：`，上层不要再套统一标签 */
-      payload.batch = { count: batch.count, multi: batch.multi, refs: batch.refs };
+      (payload as any).batch = { count: batch.count, multi: batch.multi, refs: batch.refs };
       /**
        * **合并批的出处必须补全**（2026-11-25 修）。
        *
@@ -6422,7 +6422,7 @@ export function apply(ctx) {
     const name = String(data?.name ?? '').trim().toLowerCase();
     const msg = data?.msg && typeof data.msg === 'object' ? data.msg : null;
 
-    const done = async (ok, reply, error) => {
+    const done = async (ok, reply, error?) => {
       try {
         await roost.rpc('ext.command.reply', {
           requestId,
@@ -7247,7 +7247,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            * 统一用剥掉 annotate 后缀的正文做记账 key——同一条 fact 的 status 变了
            * （普通→听说）时仍能配上 recent，不会绕过防霸榜窗口。
            */
-          const keys = batch.texts.map((t) => t.replace(/（听说的）$/, ''));
+          const keys = batch.texts.map((t: any) => t.replace(/（听说的）$/, ''));
           /** heat 从 memory meta 现读（重启后 heatState 空也不重复涨） */
           const heat = memory.heatOf(batch.texts, { scope: batch.scope, chatId: batch.chatId, aliases: batch.aliases });
           const plan = planHeat({ injected: keys, heat, recent: prev.recent }, { now: Date.now() });
