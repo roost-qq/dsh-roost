@@ -2821,7 +2821,7 @@ window.__ModuleLoader__.load({
             ]),
             mini('用量最高', '近 8 周各会话的用量',
               Object.entries(usage?.chats || {})
-                .map(([cid, v]) => [cid, (Number(v?.uncached) || 0) + (Number(v?.cacheRead) || 0)
+                .map(([cid, v]: [string, any]) => [cid, (Number(v?.uncached) || 0) + (Number(v?.cacheRead) || 0)
                   + (Number(v?.cacheWrite) || 0) + (Number(v?.output) || 0)])
                 .sort((a, b) => b[1] - a[1]).slice(0, 4)
                 .map(([cid, v]) => [String(cid).slice(0, 10), fmtNum(v)])),
@@ -4880,7 +4880,7 @@ window.__ModuleLoader__.load({
       }
 
       /** 正在编辑的那份在仓库里是什么状态（决定要不要提示「你改过」） */
-      const editRepo = editId ? repoById.get(editId) || null : null
+      const editRepo: any = editId ? repoById.get(editId) || null : null
 
       /** 打开一个人格的正文。列表里没有 raw，得单独读一次 */
       const openPersona = async (id) => {
@@ -12070,7 +12070,7 @@ window.__ModuleLoader__.load({
                 Object.entries(usageInfo.chats || {})
                   .sort((a, b) => billedOf(b[1]) - billedOf(a[1]))
                   .slice(0, 3)
-                  .map(([cid, v], i) =>
+                  .map(([cid, v]: [string, any], i) =>
                     h(Row, { k: i === 0 ? '最多' : '' },
                       `${String(cid).slice(0, 8)} · ${v.turns} 轮 · 计费 ${Number(billedOf(v)).toLocaleString()}`),
                   ),
@@ -15509,7 +15509,7 @@ window.__ModuleLoader__.load({
               ? h('div', { style: { marginTop: 10 } },
                   h('p', { className: 'roost-note' },
                     hasMask ? '订阅位（按上面这个 intents 算）：' : '订阅位（只有位定义，没有掩码）：'),
-                  Object.entries(st.events.meta).map(([name, m]) => {
+                  Object.entries(st.events.meta).map(([name, m]: [string, any]) => {
                     const has = hasMask ? (mask & (1 << Number(m.bit))) !== 0 : null
                     return h('div', {
                       key: name,
@@ -15819,7 +15819,7 @@ window.__ModuleLoader__.load({
      */
     function ChannelApiTab({ toast, chats, initialSection = 'channels' }) {
       const [section, setSection] = useState(initialSection)
-      const [idx, setIdx] = useState(null)
+      const [idx, setIdx] = useState<any>(null)
       const [fallback, setFallback] = useState(false)
       const [sel, setSel] = useState('')
       const [params, setParams] = useState('{}')
@@ -15858,7 +15858,7 @@ window.__ModuleLoader__.load({
         }
         return best ? best.sec : null
       }
-      const methodsOf = (sec) => Object.entries(idx || {})
+      const methodsOf = (sec) => (Object.entries(idx || {}) as [string, any][])
         .filter(([, v]) => sectionOf(v?.group)?.id === sec.id)
       /** 每段有多少个方法：切段之前就知道值不值得点 */
       const countOf = (sec) => methodsOf(sec).length
@@ -16536,7 +16536,7 @@ window.__ModuleLoader__.load({
       useEffect(() => { load() }, [load])
 
       const byGroup = {}
-      for (const [name, m] of Object.entries(methods?.methods || {})) {
+      for (const [name, m] of Object.entries(methods?.methods || {}) as [string, any][]) {
         const g = String(m?.group || '其他')
         if (!byGroup[g]) byGroup[g] = []
         byGroup[g].push({ name, ...m })
@@ -22000,7 +22000,7 @@ window.__ModuleLoader__.load({
 
       const kinds = info?.byKindAll || {}
       const exceptions = Object.entries(info?.byChat || {})
-        .map(([id, sel]) => ({ id, sel }))
+        .map(([id, sel]: [string, any]) => ({ id, sel }))
         .filter((x) => x.sel && x.sel.provider && x.sel.model)
 
       return h('div', null,
@@ -26265,7 +26265,7 @@ window.__ModuleLoader__.load({
 
       const packages = st.packages || {}
       const groups = {}
-      for (const [name, p] of Object.entries(packages)) {
+      for (const [name, p] of Object.entries(packages) as [string, any][]) {
         const g = (p && p.group) || 'misc'
         if (!groups[g]) groups[g] = []
         groups[g].push([name, p])
