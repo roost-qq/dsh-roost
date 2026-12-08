@@ -14134,7 +14134,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 /** 显示名是锦上添花：panel 读不到就退回原始 extId，不能拖垮主统计 */
                 const labels: any = {};
                 try {
-                  for (const e of extPanel.usageRows()) {
+                  for (const e of extPanel.usageRows() as any) {
                     if (e?.id && e?.name) labels[e.id] = e.name;
                     if (e?.id) labels[`ext:${e.id}`] = e.name;
                   }
@@ -16719,7 +16719,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             const r = await roost.rpc('qq.methods', {});
             channelQqIndex = r?.risks && typeof r.risks === 'object' ? r.risks : {};
           }
-          const entries = Object.entries(channelQqIndex);
+          const entries: [string, any][] = Object.entries(channelQqIndex);
           /**
            * 框架带 group 就按 group 筛；不带（旧框架 / 运行副本没同步）就用
            * 本地兜底名单，并回 `fallback:true` 让面板说明白。
@@ -16761,7 +16761,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
         const meta = channelQqIndex[method];
         /** 与 `/channel/methods` 同口径：有 group 按 group，没有就按兜底名单 */
-        const hasGroup = Object.values(channelQqIndex).some((v) => String(v?.group || '').trim());
+        const hasGroup = Object.values(channelQqIndex).some((v: any) => String(v?.group || '').trim());
         const isChannel = hasGroup
           ? Boolean(meta && String(meta.group || '').startsWith('频道'))
           : Boolean(meta && CHANNEL_QQ_FALLBACK.has(method));
@@ -16809,7 +16809,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             const r = await roost.rpc('qq.methods', {});
             channelQqIndex = r?.risks && typeof r.risks === 'object' ? r.risks : {};
           }
-          for (const [name, row] of Object.entries(methods)) {
+          for (const [name, row] of Object.entries(methods) as [string, any][]) {
             const live = channelQqIndex[name];
             if (!live) continue;
             row.risk = String(live.risk || row.risk);
@@ -16940,7 +16940,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const se = normalizeSelfExpression(cfg.selfExpression);
         /** 新的在前：面板是「最近改了什么」，不是时间线考古 */
         const history = selfHistory.read().slice().reverse();
-        let platform = { ok: false, message: '框架没连上' };
+        let platform: any = { ok: false, message: '框架没连上' };
         try {
           const hello = await roost.rpc('system.hello', {});
           const appid = String(hello?.bot?.appId || '');
