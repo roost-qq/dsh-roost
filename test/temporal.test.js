@@ -86,7 +86,7 @@ test('接线：recallFor 解析时间词并把范围传给检索，预览能显�
   assert.match(host, /searchWithShortContext\(journal, searchQ/, '关键词检索要用去掉时间词的查询')
   assert.match(host, /temporal: r\.temporal \|\| null/, '预览要回传时间定位结果')
 
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8')
   assert.match(client, /时间定位：认出/, '预览面板要显示解析出的时间窗')
 })
 

@@ -1203,7 +1203,7 @@ test('账号迁移：/account/attach 走的是同一个绑定实现（语义是�
 test('对齐：后端每条路由在前端都有入口', async () => {
   const { readFileSync } = await import('node:fs');
   const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   /**
    * 面板上**故意没有入口**的路由。
@@ -1244,7 +1244,7 @@ test('对齐：后端每条路由在前端都有入口', async () => {
 test('对齐：前端调用的每个路径后端都存在', async () => {
   const { readFileSync } = await import('node:fs');
   const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   /**
    * `regAuthor` / `regSupport` 都是 `route` 的包装（注册 + 收进各自的注销数组）。
@@ -1263,7 +1263,7 @@ test('对齐：前端调用的每个路径后端都存在', async () => {
 test('对齐：设置页列出的配置段后端都有', async () => {
   const { readFileSync } = await import('node:fs');
   const { DEFAULTS } = await import('../src/config.js');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   const block = client.slice(client.indexOf('const JSON_SECTIONS'), client.indexOf('function ConfigTab'));
   const keys = [...block.matchAll(/\['([a-zA-Z]+)',/g)].map((m) => m[1]);
@@ -1282,7 +1282,7 @@ test('对齐：设置页列出的配置段后端都有', async () => {
 test('对齐：后端有的配置段，设置页也要列出来', async () => {
   const { readFileSync } = await import('node:fs');
   const { DEFAULTS } = await import('../src/config.js');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
   const block = client.slice(client.indexOf('const JSON_SECTIONS'), client.indexOf('function ConfigTab'));
   const keys = [...block.matchAll(/\['([a-zA-Z]+)',/g)].map((m) => m[1]);
@@ -1442,7 +1442,7 @@ test('字段：/logs 返回 entries，前端读的也是 entries', async () => {
   assert.ok(Array.isArray(r.json.entries), '后端必须返回 entries');
 
   const { readFileSync } = await import('node:fs');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   assert.ok(client.includes('r.entries'), '前端必须读 entries');
   assert.ok(!/r\.logs\s*\|\|/.test(client), '前端不能读不存在的 r.logs');
   off?.();
@@ -1464,7 +1464,7 @@ test('字段：/setup 的判据都在且是布尔，且不再探测 ai-chat', as
   }
 
   const { readFileSync } = await import('node:fs');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   for (const k of ['installed', 'hasBot', 'hasCreds', 'dirHow']) {
     assert.ok(client.includes(k), `前端应该用到 ${k}`);
   }
@@ -3556,7 +3556,7 @@ test('路由：/gallery/organize 的 seqs 全是垃圾时明确说「都不能�
 test('路由：/faces 已下线（不再发小黄脸，面板也没有入口）', async () => {
   const { readFileSync } = await import('node:fs');
   const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   /** 留着这张表只会让用户以为「有 108 个可选」，实际一个也发不出去 */
   assert.doesNotMatch(host, /route\('\/faces'/, '码表路由该删干净');
   assert.doesNotMatch(client, /get\('\/faces'/, '面板不该再去要码表');

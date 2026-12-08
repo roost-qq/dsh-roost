@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { deriveTier, installNotice } from '../src/ext-tier.js';
 
-const CLIENT = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+const CLIENT = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 const MARKET = readFileSync(new URL('../ts-src/ext-market.ts', import.meta.url), 'utf8');
 const PANEL = readFileSync(new URL('../ts-src/ext-panel.ts', import.meta.url), 'utf8');
 

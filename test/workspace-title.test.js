@@ -47,7 +47,7 @@ test('只改名字：DEFAULTS.name 仍为空、目录与文件根白名单没动
 });
 
 test('向导：默认值、改名回落、说明都是 Roost·QQ', () => {
-  const client = src('client/client.js');
+  const client = src('client-src/client.ts');
   assert.ok(client.includes("const DEFAULT_WORKSPACE_TITLE = 'Roost·QQ'"), '前端要有同一份默认名');
   assert.ok(client.includes('r.configured?.name || DEFAULT_WORKSPACE_TITLE'), '向导预填默认名');
   assert.ok(client.includes('title: name.trim() || DEFAULT_WORKSPACE_TITLE'), '改名回落也要换');

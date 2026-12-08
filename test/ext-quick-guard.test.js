@@ -130,7 +130,7 @@ test('垫片：空输入不炸', () => {
 
 /* ---------------- 前端接线 ---------------- */
 
-const CLIENT = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+const CLIENT = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
 test('前端：iframe 带 sandbox，且放行了 5 个页面实测要用的能力', () => {
   const m = CLIENT.match(/sandbox: '([^']+)'/);

@@ -235,7 +235,7 @@ test('大小文案与打开命令', () => {
 /* ---------------- 接线纪律 ---------------- */
 
 const HOST = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
-const CLIENT = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+const CLIENT = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
 test('五条路由必须经 regSupport 注册，并收进 supportOffs 注销', () => {
   for (const p of ['/support/info', '/support/faq', '/support/log-tail', '/support/open', '/support/bundle']) {

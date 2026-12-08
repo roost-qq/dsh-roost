@@ -120,7 +120,7 @@ test('接线守门：路由与面板都在，且用的是同一个 backlog()', (
   const host = readFileSync(new URL('src/host.js', root), 'utf8');
   assert.match(host, /route\('\/memory\/backlog'/, '路由要注册');
   assert.match(host, /consolidate\.backlog\(\{ days:/, '必须调 consolidation 的那份判据');
-  const cli = readFileSync(new URL('client/client.js', root), 'utf8');
+  const cli = readFileSync(new URL('client-src/client.ts', root), 'utf8');
   assert.match(cli, /get\('\/memory\/backlog'\)/, '面板要有入口');
   assert.match(cli, /还有 \$\{r\.pending\} 个「天 × 会话」没整理/, '文案要说清是什么单位');
 });

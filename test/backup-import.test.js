@@ -57,7 +57,7 @@ test('版本提示：小版本差异说「基本兼容」，大版本差异说�
 /* ---------------- 接线：路由与入口都在，且各走各的路 ---------------- */
 
 const HOST = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
-const CLIENT = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+const CLIENT = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 
 test('接线：两条路由都注册了，且上传那条走二进制接收而不是 readBody', () => {
   const atLocal = HOST.indexOf("route('/backup/restore-local'");

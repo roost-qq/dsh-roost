@@ -576,7 +576,7 @@ test('不做 presetIdOverride 假控件：我方 DSH 宿主没有 preset 机制'
   const src = readFileSync(join(import.meta.dirname, '..', 'ts-src', 'autotelic.ts'), 'utf8')
   const cfgSrc = readFileSync(join(import.meta.dirname, '..', 'ts-src', 'config.ts'), 'utf8')
   const host = readFileSync(join(import.meta.dirname, '..', 'ts-src', 'host.ts'), 'utf8')
-  const ui = readFileSync(join(import.meta.dirname, '..', 'client', 'client.js'), 'utf8')
+  const ui = readFileSync(join(import.meta.dirname, '..', 'client-src', 'client.ts'), 'utf8')
   for (const [name, text] of [['autotelic', src], ['config', cfgSrc], ['host', host], ['client', ui]]) {
     assert.ok(!/presetIdOverride/.test(text), `${name} 不该有 presetIdOverride（preset 是 Cordis 的概念，我方 DSH 没有）`)
   }

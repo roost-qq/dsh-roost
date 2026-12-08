@@ -15,7 +15,7 @@ import { SELF_CONFIG_METHODS } from '../src/host.js';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 const HOST = read('../ts-src/host.ts');
-const CLIENT = read('../client/client.js');
+const CLIENT = read('../client-src/client.ts');
 const CAPS = read('../ts-src/roost-capabilities.ts');
 /** 框架仓是另一个仓库，单独 clone dsh-roost 跑 CI 时不在同级目录 */
 const FRAMEWORK_API = new URL('../../bot/src/api.js', import.meta.url);

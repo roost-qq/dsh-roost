@@ -155,7 +155,7 @@ test('接线：面板路由 / 前端按钮 / 不碰 quota / 走同一个 synthes
   assert.ok(host.includes('restoreMaskedSecrets({ tts: draft }'), '试听草稿必须先把 ****** 还原成已保存的密钥');
   assert.ok(block.includes('draftForPreview(body?.draft)'), '两条试听路都要过掩码还原');
 
-  const client = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   assert.ok(client.includes("post('/tts/preview/start'"), '前端要提交后台试听任务');
   assert.ok(client.includes("get('/tts/preview/job?id='"), '前端要轮询任务进度');
   assert.ok(client.includes('试验') === false, '别把「试听」写成错别字');
