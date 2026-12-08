@@ -1,4 +1,3 @@
-// @ts-nocheck —— 20,521 行编排层，101 个类型错误留待独立任务清理
 // TODO(ts-host-src-cleanup): 见 handoff/003-host-src/report.md §遗留
 // dsh-roost · 宿主半边（DSH 插件入口）
 //
@@ -238,7 +237,7 @@ export const CHANNEL_QQ_FALLBACK = new Map([
   ...['getGuildApiPermission', 'postGuildApiPermissionDemand'].map((k) => [k, '频道·API权限']),
   /* 音频 */
   ...['audioControl', 'putMic', 'deleteMic'].map((k) => [k, '频道·音频']),
-]);
+] as [string, string][]);
 
 /**
  * 机器人自身设置：用**机器人身份**（AppID/Secret → access_token）能改的东西。
@@ -882,7 +881,7 @@ export function apply(ctx) {
     }
   }
 
-  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [] }) {
+  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [] }: { mode?: any; bucket?: any; chatId?: any; personaTools?: any; denyExtra?: any[]; [key: string]: any }): any {
     const t = agent?.ctx?.tools;
     if (!t || typeof t.restrict !== 'function') {
       return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
@@ -926,7 +925,7 @@ export function apply(ctx) {
      * 「启用能力策略」。那也得真的发不出去——否则页面上关着、实际能用，
      * 是最坏的一种不一致。
      */
-    const forced = forcedDenyTools(cfg, capStore.get());
+    const forced = (forcedDenyTools as (cfg: any, store: any, pool?: any) => string[])(cfg, capStore.get());
     const extra = planDenyTools(t, [...denyExtra, ...forced]);
     /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
     const deny = protectOutputTools(
@@ -1212,7 +1211,7 @@ export function apply(ctx) {
        * 合成就按指纹跳过重试——用户会一直听到别人的声音且不会自愈。
        * 留空指纹，下一句合成会按配置里的角色重新切。
        */
-      tts.markGptWeightsReady(
+      (tts.markGptWeightsReady as (ready?: any) => void)(
         weightReadyConfig({ weightsApplied, cfg: cfg.tts?.gptSovits || {}, baseUrl }) || {},
       );
       log.info(`GPT-SoVITS 就绪，配置已自动填好：127.0.0.1:${port}（${info.weightVersion || info.apiVersion}）${adapter ? ' + 语义缓存' : ''}`);
@@ -1594,7 +1593,7 @@ export function apply(ctx) {
         const r = quota.charge({ feature, key: callKey, ...who });
         if (r.ok) return undefined;
         /** 具体工具超了，把刚才预扣的总量退回去——那次调用不会真的发生 */
-        total.undo?.();
+        (total as any).undo?.();
         try { extRejections?.record({ layer: 'guard', tool: name, bucket: who.bucket, rule: `工具额度：${r.message}` }); } catch { /* 旁路 */ }
 
         /**
@@ -1647,7 +1646,7 @@ export function apply(ctx) {
    *
    * 人格文件里的 `name` 已废弃，只在配置为空时兜底显示。
    */
-  function globalName(persona) {
+  function globalName(persona?) {
     return personaName(cfg.persona?.name, persona);
   }
 
@@ -2051,7 +2050,7 @@ export function apply(ctx) {
     if (paused() || isOn(cfg.speakUp?.enabled) || cfg.speakUp?.nudge === false) return;
     const owner = ownerId();
     if (!owner) return;
-    const st = speakUp.state?.() || {};
+    const st: any = speakUp.state?.() || {};
     const now = Date.now();
     /**
      * 数据源必须是**独立记录的真私聊投递**（nudgeStore.lastBot），不能用
@@ -2198,7 +2197,7 @@ export function apply(ctx) {
       if (masterOff()) return { ok: false, message: '插件总开关没开启' };
       const bin = await pythonBin();
       if (!bin) return { ok: false, message: '本机没探测到 Python；面板「自驱引擎」页可手填解释器路径' };
-      const r = runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 });
+      const r = runPython({ dir: dataDir(), pythonBin: bin, code, timeoutMs: Number(c.scriptTimeoutMs) || 120000 }) as any;
       return {
         ok: r.ok,
         message: `${r.ok ? '跑完了' : '没跑成'}（${r.ms}ms）${r.error ? '：' + r.error : ''}${r.stdout ? '\n输出：' + String(r.stdout).slice(0, 3000) : ''}`,
@@ -2512,7 +2511,7 @@ export function apply(ctx) {
        * 只有「官方额度」这种一次性资源不该被试运行消耗。
        */
       if (r?.dryRun) {
-        log('试运行：互动召回没真发，不占窗口额度');
+        (log as any)('试运行：互动召回没真发，不占窗口额度');
         return {
           ok: true, dryRun: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
           message: `试运行：本来会发（${plan.label}），没真发、没占额度`,
