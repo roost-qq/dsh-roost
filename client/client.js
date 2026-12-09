@@ -9338,7 +9338,7 @@ window.__ModuleLoader__.load({
                         ? h('span', { className: 'roost-muted', style: { fontSize: 10, marginRight: 6 } }, `证据 ${r.evidence.length}`)
                         : null, String(r.note || '').slice(0, 120), h('button', {
                         type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
-                        onClick: () => openTaskDetail(r.id || r.taskId || r.seq),
+                        onClick: () => openTaskDetail(r.payload?.id || r.id || r.taskId || r.seq),
                     }, '详情')))))
                 : null, 
             /** 决策链审计（P2）：链状态 + 尾部 20 行；断点只说明「开过新链段」，段内防篡改仍有效 */

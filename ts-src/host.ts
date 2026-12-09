@@ -18535,8 +18535,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       route('/autotelic/task-detail', async (req, res) => {
         const id = String(new URL(req.url || '/', 'http://x').searchParams.get('id') || '').trim();
         if (!id) return send(res, 400, { ok: false, message: '缺 id' });
+        /**
+         * 定位账本行的键里必须有 `payload.id`：**账本行从来没有顶层 `id` / `taskId`**
+         * （`makeEntry` 只写 `seq/at/kind/note/payload` 与少量可选字段），而任务 id
+         * 是写在 payload 里的（立项落账 `kind:'ticket'` → `payload.id = tk-…`）。
+         * 只比顶层三个键，拿任务 id 查必然 404——这正是面板「按任务 id 打不开」的成因。
+         *
+         * `!== undefined && !== null` 的防护不能省：`String(null)` 会变成 `"null"`，
+         * 一查 `?id=null` 就会把所有缺字段的行都命中。
+         */
+        const hitOf = (r) => [r?.id, r?.taskId, r?.seq, r?.payload?.id, r?.payload?.ticketId];
         const rows = autotelic.recent(500).rows.filter((r) =>
-          String(r?.id || '') === id || String(r?.taskId || '') === id || String(r?.seq || '') === id);
+          hitOf(r).some((k) => k !== undefined && k !== null && String(k) === id));
         if (!rows.length) return send(res, 404, { ok: false, message: '账本里没有这条任务（可能已被修剪）' });
         /**
          * `verifyDecisionLog` 是 async：不 await 拿到的是 Promise，
@@ -18545,15 +18555,45 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
          */
         const chain: any = await verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
         /**
-         * 任务 id 与决策行字段的口径尚未统一，故按四键宽匹配
-         * （`payload.ticketId` / `payload.taskId` / `payload.id` / `round`）；
-         * 真实数据若都对不上，返回空是正确结果。
+         * 任务 id 与轮次从**命中的那行**反查出来：面板「详情」传的是 `seq`，
+         * 而决策行认的是 `payload.ticketId` / `round`——不反查就永远打不中，
+         * 「相关决策阶段」恒空（这不是「没有决策记录」，是拿错了键）。
+         *
+         * `round` 可能是数字 `0`（`decide` 的默认参数），`0` 是真实轮次不是空值，
+         * 所以判空只用 `null / undefined / ''`，不能写成 falsy 判断。
          */
-        const keysOf = (r) => [r?.payload?.ticketId, r?.payload?.taskId, r?.payload?.id, r?.round];
+        const taskIdOf = (r) => {
+          const v = r?.payload?.id ?? r?.payload?.ticketId ?? r?.taskId ?? null;
+          return v === undefined || v === null || v === '' ? null : String(v);
+        };
+        const roundOf = (r) => {
+          const v = r?.payload?.round ?? null;
+          return v === undefined || v === null || v === '' ? null : String(v);
+        };
+        /**
+         * 决策行按四键宽匹配（`payload.ticketId` / `payload.taskId` / `payload.id` / `round`）：
+         * `intent` / `gate` 阶段的行只有 `round`、没有 `ticketId`，只比 ticketId 会漏掉
+         * 前半段决策过程。参与比较的键是「查询值 + 命中行反查出的任务 id / 轮次」，
+         * 所以传 `seq` 也能关联上；`project` / `step` 类行没有任务标识时键里只剩查询值，
+         * 行为与改动前一致（返回空），不报错。
+         */
+        const keys = new Set([id, taskIdOf(rows[0]), roundOf(rows[0])].filter((x) => x !== null));
         const decisions = Array.isArray(chain?.rows)
-          ? chain.rows.filter((r) => keysOf(r).some((k) => k !== undefined && k !== null && String(k) === id))
+          ? chain.rows.filter((r) => [
+            r?.payload?.ticketId, r?.payload?.taskId, r?.payload?.id, r?.round,
+          ].some((k) => k !== undefined && k !== null && keys.has(String(k))))
           : [];
-        return send(res, 200, { ok: true, rows, decisions, chainOk: chain?.ok !== false });
+        return send(res, 200, {
+          ok: true, rows, decisions, chainOk: chain?.ok !== false,
+          /** 面板可显示「任务 tk-xxx」「第 N 轮」 */
+          taskId: taskIdOf(rows[0]) || null,
+          round: roundOf(rows[0]) || null,
+          /**
+           * 关联不上时前端要能区分「这条没有决策记录」与「接口坏了」：
+           * 有任务标识却查不到 = 真没有；连标识都没有 = 老账本行，压根无法关联。
+           */
+          decisionsNote: decisions.length ? '' : (taskIdOf(rows[0]) || roundOf(rows[0]) ? '这条任务没有决策阶段记录' : '这条账本行没有任务标识，无法关联决策链'),
+        });
       }),
 
       /**
