@@ -36,12 +36,31 @@ jobs:
         # 只比对源码哈希与构建清单，不需要 tsc。
         run: npm run check:ts-sync
 
+      # 类型门禁：服务端 ts-src 与浏览器端 client-src 两域各过一次 tsc --noEmit。
+      #
+      # 006 刚把 ts-src/host.ts 的 101 个类型错误清到 0，但 `tsc -p tsconfig.build.json`
+      # 从没在 CI 跑过——清完就没人守，下次谁改错一处照样绿。这里把服务端域也卡住。
+      #
+      # 为什么不用 npx，要先装进仓库的 node_modules：
+      #   ① 本 job 零依赖、不跑 npm ci，裸 `npx tsc` 会取到 npm 上同名的 tsc 存根包
+      #      （tsc@2.0.4，"This is not the tsc command you are looking for"），直接 EXIT=1；
+      #   ② 原来那步 `npx --yes -p typescript@5.9.3 tsc …` 只解决了 tsc 本体，解决不了
+      #      @types/node：`npx -p` 把包装在 npx 自己的缓存目录，tsc 的 typeRoots 从 cwd
+      #      往上找，找不到 → TS2688（tsconfig.build.json 里写了 "types": ["node"]）。
+      # --no-save 不改 package.json、--no-package-lock 不生成 lock（仓库没有 lock，也不该有）。
+      #
+      # --no-bin-links + `node …/typescript/bin/tsc`：.bin 里放的是 sh 脚本，Windows runner
+      # 默认 pwsh 认不了。不建链接、直接用 node 跑 tsc 的 JS 入口，就与 shell 无关。
+      # 框架仓用同一形态，两边保持一致。
+      - name: 装类型检查所需（仅 CI，不写回 package.json）
+        run: npm install --no-save --no-package-lock --no-bin-links typescript@5.9.3 @types/node@22
+
+      # client 域是 types: []（浏览器端不引 node 类型），装 @types/node 对它没有影响。
+      - name: 服务端类型检查
+        run: node node_modules/typescript/bin/tsc -p tsconfig.build.json --noEmit
+
       - name: client 类型检查
-        # client/client.js 是 client-src/client.ts 的编译产物。check:ts-sync 只保证
-        # 「产物与源码同步」，不保证源码本身能过类型检查——这里单独卡一道。
-        # 必须用 -p 指定 typescript：本 job 零依赖、不跑 npm ci，裸跑 npx tsc 会装到
-        # npm 上同名的 tsc 存根包（"This is not the tsc command you are looking for"）。
-        run: npx --yes -p typescript@5.9.3 tsc -p tsconfig.client.json --noEmit
+        run: node node_modules/typescript/bin/tsc -p tsconfig.client.json --noEmit
 
       - name: 生命周期门禁
         # 裸 setInterval / process.on 不会随模块卸载回收，扩展被禁用后仍在跑。

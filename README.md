@@ -233,6 +233,31 @@ dsh plugin --profile web add dsh-roost
 
 欢迎提 issue、改文档、修 bug。本地怎么跑、PR 前要过哪五步检查、代码约定，都写在 **[CONTRIBUTING.md](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md)**。
 
+### 源码结构与 TypeScript
+
+`src/`、`client/` 里的 `.js` **是编译产物，不要直接改**。源码在 `*-src/` 里：
+
+| 源码（改这里） | 产物（构建生成） | 覆盖范围 |
+|---|---|---|
+| `ts-src/*.ts` | `src/*.js` | 服务端：宿主入口、会话投递、账本、TTS、面板接口 |
+| `client-src/*.ts` | `client/client.js` | 面板前端（浏览器端） |
+
+```bash
+npm run build:ts       # 源码 → 产物
+npm run check:ts-sync  # 只校验「产物与源码是否同步」，不写文件（CI 跑这个）
+```
+
+三条要知道的：
+
+1. **产物由 `npm run build:ts` 生成**，`npm run check:ts-sync` 用内容哈希清单校验同步。
+   改了源码忘了构建，CI 的「产物与 TS 源码一致」那步会红。
+2. **发布物只有产物**：`package.json` 的 `files` 白名单不含 `ts-src` / `client-src`，
+   用户装到的全是编译好的 JS——**安装和运行都不需要 TypeScript**（`typescript` 只在
+   `devDependencies` 里，供构建与 CI 类型检查用）。
+3. **改代码请改 `*-src/*.ts`**，改完必须 `npm run build:ts`。直接改 `src/*.js` 会被下一次
+   构建整份覆盖；更麻烦的是 `check:ts-sync` 只比源码哈希，**产物被手改过它不会报错**，
+   看上去一切正常，实际改动已经丢了。
+
 ---
 
 ## 💬 交流群
