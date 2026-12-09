@@ -18617,9 +18617,15 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         } catch { dayJournal = null }
         /** 同 task-detail：不 await 就永远拿不到校验结果（chainOk 恒 true） */
         const chain: any = await verifyDecisionLog(join(dataDir(), 'decisions.jsonl'));
+        /**
+         * 按**本地日期**过滤，和同响应里的 journal / autotelicDaily / dream 同一个 `date`
+         * （那三样本来就按用户传的日期串读）。用 UTC 切片会让 UTC+8 凌晨 0–8 点的账
+         * 落到前一天，同一条响应里出现两套日期。`localDayOf` 是 host 已有的本地日期
+         * 实现（`stats-snapshot.dayOf` 的别名），与 `journal.dayOf` 逐字相同。
+         */
         const rows = autotelic.recent(500).rows.filter((r) => {
           const t = Number(r?.at || r?.ts) || 0;
-          return t > 0 && new Date(t).toISOString().slice(0, 10) === date;
+          return t > 0 && localDayOf(t) === date;
         });
         return send(res, 200, {
           ok: true, date,
