@@ -67,13 +67,15 @@ test('T1 enabled !== true → disabled，不跑', async () => {
   assert.equal(planDailyReview({ rows: [], now }).why, 'disabled');
 });
 
-test('T2 当天已有 review 行 → already（一天只一页）', async () => {
+test('T2 当天 daily 文件已存在 → already（一天只一页）', async () => {
   const planDailyReview = await loadPlan();
   assert.equal(typeof planDailyReview, 'function', 'planDailyReview 未从 src/autotelic.js 导出');
   const now = new Date(2026, 2, 5, 23, 5).getTime();
   const rows = [row('step', new Date(2026, 2, 5, 22, 0)), row('review', new Date(2026, 2, 5, 9, 0))];
-  const p = planDailyReview({ enabled: true, rows, now, hour: 23, batch: 3 });
-  assert.equal(p.run, false, '当天已经 review 过，不该再跑（哪怕到点了）');
+  // 014 语义变更：`already` 的判据从「账本里有 review 行」改为「当天 daily 文件已存在」。
+  // 原断言（账本行 → already）会让手动复盘把当天这一页永久跳过，已在 014 修正。
+  const p = planDailyReview({ enabled: true, rows, now, hour: 23, batch: 3, hasPage: true });
+  assert.equal(p.run, false, '当天已经有一页了，不该再跑（哪怕到点了）');
   assert.equal(p.why, 'already');
   assert.equal(p.pending, 0);
 });
@@ -126,8 +128,13 @@ test('T5 判定用本地日期（day 是本地那天，不是 UTC）', async (t)
   assert.equal(p.day, localDayOf(new Date(now)), `day 应是本地日期，实际 ${p.day}`);
   // 鉴别力的核心：这一行的 UTC 日期与 day 不同。UTC 口径下 hasToday 会变 false
   assert.notEqual(utcDayOf(at), p.day, `本地 00:30 这一行的 UTC 日期不该等于 day（UTC ${utcDayOf(at)} vs day ${p.day}）`);
-  assert.equal(p.run, false, '本地今天已经 review 过（本地 00:30 那一行），不该再跑');
-  assert.equal(p.why, 'already');
+  /**
+   * 014 语义变更后，账本行不再触发 `already`（判据改为「当天 daily 文件已存在」）。
+   * 这里不传 `hasPage`（= false），09:00 没到 hour、只攒了 1 条 → `not-due`。
+   * 原来断言的 `already` 正是 014 要反掉的语义，故同步改为 `not-due`。
+   */
+  assert.equal(p.run, false, '没到点、只攒了 1 条（< batch），不该跑');
+  assert.equal(p.why, 'not-due');
 });
 
 /* ================= B. 产物断言：宿主真的接上了、且检查返回值 ================= */

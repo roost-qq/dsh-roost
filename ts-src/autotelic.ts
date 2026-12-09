@@ -209,17 +209,28 @@ export function inQuietHours(cfg, hour = new Date().getHours()) {
  *   · 日期一律走 `localDayOf`（010 已统一），别再用 `toLocaleDateString('sv-SE')` 写第二套；
  *   · `rows` 是 `recent()` 的结果，**最新在前**，所以「上次复盘之后攒了几条」用
  *     `findIndex` 从头部数，语义依赖这个顺序（别改成 `findLast`）；
- *   · `batch = 0` 表示不按条数触发，只能等 `hour` 到点。
+ *   · `batch = 0` 表示不按条数触发，只能等 `hour` 到点；
+ *   · `hasPage` 由调用方查文件得到（`journal.exists('daily', day)`），本函数不碰磁盘。
  *
  * @returns {{run:boolean, why:string, day:string, pending:number}}
  *   `why` 取值：`disabled` / `already` / `not-due` / `hour` / `batch`
  */
-export function planDailyReview({ enabled = false, rows = [], now = Date.now(), hour = 23, batch = 3 }: any = {}) {
+export function planDailyReview({ enabled = false, rows = [], now = Date.now(), hour = 23, batch = 3, hasPage = false }: any = {}) {
   const day = localDayOf(now);
   if (enabled !== true) return { run: false, why: 'disabled', day, pending: 0 };
+  /**
+   * `already` = 「**这一天已经有一页**」，判据是**文件存在**（`hasPage`），
+   * 不是「账本里有 `review` 行」。两者不是一回事：手动复盘路由
+   * （`/autotelic/review`）会直接调 `review()`，它内部 `appendLedger(kind:'review')`
+   * 写一条账本行，**却不写刊物**。拿账本行当判据，就会让「主人白天手动点过一次复盘」
+   * 把当天的每日一页**永久跳过**（且跳过是静默的，连日志都不打）——越勤快越拿不到页面。
+   *
+   * 老账本行仍然参与下面 `pending` 的计算（那是「自上次复盘以来攒了几条」的口径），
+   * 只是不再用来判 `already`。`hasPage` 缺省按 `false`：宁可多跑一次，不可永远判「已有」。
+   * 别把它「优化」回 `rows.some(kind === 'review')`。
+   */
+  if (hasPage === true) return { run: false, why: 'already', day, pending: 0 };
   const list = Array.isArray(rows) ? rows : [];
-  const hasToday = list.some((r) => String(r?.kind) === 'review' && localDayOf(Number(r?.at) || 0) === day);
-  if (hasToday) return { run: false, why: 'already', day, pending: 0 };
   const sinceLast = list.findIndex((r) => String(r?.kind) === 'review');
   const pending = sinceLast <= 0 ? list.length : list.slice(0, sinceLast).length;
   const atHour = new Date(now).getHours() === Number(hour);
