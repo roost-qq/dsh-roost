@@ -31,7 +31,7 @@ import { createInboundServer, postReply } from './server.js';
 import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivateKind, isChannelChat, isChannelEvent, stripSystemCards } from './inbound.js';
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
-import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
+import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore } from './capabilities.js';
 import { FEATURES, FEATURE_HOME, visibleFeatures, visibleGroups, readFeatures, readSettings, rawFeature, forcedDenyTools, patchForFeature, cannotEnable, featureDef, kindOf, normalizeSetting, isOff, isOn } from './features.js';
@@ -848,10 +848,40 @@ export function apply(ctx) {
                 return null;
             }
         }
-        function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [] }) {
+        function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false }) {
             const t = agent?.ctx?.tools;
             if (!t || typeof t.restrict !== 'function') {
                 return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
+            }
+            /**
+             * `noTools`：这一轮**只准说话**（追问轮用）。
+             *
+             * 必须放在 `planByCapabilities` **之前** return——能力策略一旦算得出结果
+             * 就直接返回，摆在它后面等于被绕过，这一轮又拿回全量工具。
+             *
+             * 这里不走 `protectOutputTools`：保留名单是 `NO_TOOLS_KEEP`（三件），
+             * 比输出通道多一个 `qq_send_file`，语义也不同（那是「这一轮怎么表达」，
+             * 不是「被动回话的输出保证」），混用会把发文件在别的路径上一并放行。
+             */
+            if (noTools) {
+                const plan = planNoToolsDeny(t);
+                /** 禁不掉就别跑：`fatal` 是给调用方的信号（放弃这一轮），与 `nothing`（可以跑）区分 */
+                if (!plan.ok)
+                    return { ok: false, reason: plan.reason, fatal: true };
+                if (!plan.deny.length)
+                    return { ok: true, off: () => { }, names: [], nothing: true };
+                try {
+                    const off = t.restrict({ deny: plan.deny });
+                    qqToolRegistry.setDenied(agent, plan.deny);
+                    return {
+                        ok: true,
+                        off: qqToolRegistry.wrapRestore(agent, off),
+                        names: plan.deny,
+                    };
+                }
+                catch (e) {
+                    return { ok: false, reason: `${e?.message || e}（清单：${plan.deny.join('、')}）`, fatal: true };
+                }
             }
             /**
              * 先试能力策略。没启用 / 算不出来 → `null` → 继续走下面的旧逻辑。
@@ -2062,6 +2092,18 @@ export function apply(ctx) {
                     mode: 'all', bucket: 'owner', chatId: chat.chatId,
                     personaTools: personaToolsFor(chat), noTools: true,
                 });
+                /**
+                 * 限制没落地就**放弃这一轮**：不带全量工具硬跑（那等于限制从未存在）。
+                 *
+                 * 返回 `'skipped'` 而不是 `'sent'`——外层 `.then` 只在 `'sent'` 时推进标记，
+                 * 所以下一分钟会重新判断，不是「追过了」。
+                 * 也**不加** `markCool`：那是给异常用的 15 分钟退避，用在「清单读不到」上
+                 * 会让一次故障冷却太久。
+                 */
+                if (!cut.ok && cut.fatal) {
+                    log.warn(`追问这一轮放弃：类型限制没落地（${cut.reason}）`);
+                    return 'skipped';
+                }
                 try {
                     /**
                      * 喂最近 2 条主人真话（P3 补齐）：追问时能看到上文，不会答非所问。

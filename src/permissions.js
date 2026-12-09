@@ -197,6 +197,57 @@ export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS) {
     return { ok: true, deny };
 }
 /**
+ * `noTools` 轮允许保留的只有「怎么说话」：分段 / 结束 / 发文件。
+ *
+ * 「追问」（nudge）那一轮要的是**只准说话、不准动手**：她照常分段发言、
+ * 可以发一张图或一份文件，但不能去翻记忆、查会话、跑命令——那些是
+ * 「碰这台机器」，不是「开口」。`qq_send_file` 之所以留下，是主人
+ * 2026-12-10 明确要求（追问时补一张图/一份文件是表达的一部分）。
+ *
+ * **不要把这个常量并进 `OUTPUT_TOOLS`。** 后者是「被动回话轮的输出通道
+ * 硬保证」，服务的是档位白名单、人格 `tools: []`、群级 deny 等**所有**
+ * 限制路径；把 `qq_send_file` 加进去，等于在那几条路上全局放行「读任意
+ * 路径的文件并发出去」（见 `OUTPUT_TOOLS` 上方 2026-11-02 的记录）。
+ * 本常量只服务 `noTools` 这一条路。
+ */
+export const NO_TOOLS_KEEP = ['qq_send', 'qq_close', 'qq_send_file'];
+/**
+ * `noTools` 轮的 deny 清单：**当前真挂着的**全部工具，减去 `NO_TOOLS_KEEP`。
+ *
+ * 名字只从 `tools.schemas()` 取，理由与 `planDenyTools` 完全相同：
+ * `tools.restrict()` 会校验名字，混进一个不存在的就整批拒绝（一个都没收），
+ * 而失败是静默的。工具是每轮按条件挂的，不能靠我们自己列常量。
+ *
+ * 与 `planGuestTools` 的关键差别：**清单为空时返回 `ok:false`，不是
+ * `nothing:true`**。追问轮的语义是「禁不掉就别开口」——宁可这一轮放弃，
+ * 也不能带着全量工具硬跑，那等于这条限制从未存在（正是本次要修的病）。
+ *
+ * 做成纯函数是为了能测：给它一个假的 tools，看它算出来什么。
+ *
+ * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
+ */
+export function planNoToolsDeny(tools) {
+    if (!tools || typeof tools.schemas !== 'function') {
+        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
+    }
+    let list;
+    try {
+        list = tools.schemas();
+    }
+    catch (e) {
+        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+    }
+    const have = new Set((Array.isArray(list) ? list : [])
+        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
+        .filter(Boolean));
+    if (!have.size)
+        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    const keep = new Set(NO_TOOLS_KEEP);
+    const deny = [...have].filter((n) => !keep.has(n));
+    return { ok: true, deny };
+}
+/**
  * **输出通道**：这两个不算「能力」，是「怎么说话」。
  *
  * 人格写 `tools: []` 的意思是「别让它碰这台机器」，不是「别让它开口」。
