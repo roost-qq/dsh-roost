@@ -11389,6 +11389,39 @@ export function apply(ctx) {
                 log.warn(`解封扫描失败：${e?.message || e}`);
             }
         };
+        /**
+         * 生成并落盘某一天的每日一页；返回是否写成功。
+         *
+         * 两条路径共用（014）：自动检查（`checkDailyReview`）与面板手动复盘
+         * （`/autotelic/review`）。手动那次也要落页——否则账本里有了 `review` 行、
+         * 文件却没有，晚间自动检查会误判「已经有一页」而静默跳过。
+         *
+         * 注意：`write` 失败**返回 false、不抛**（`autotelic-reflect.ts` 里是
+         * `try { … return true } catch { return false }`），只能看返回值。
+         */
+        function writeDailyPage(r) {
+            try {
+                if (!r?.ok || !r?.day)
+                    return false;
+                const tasks = autotelicBook.list().filter((t) => t.status !== 'active');
+                const page = buildDailyPage({
+                    date: r.day,
+                    tasks,
+                    actionsToday: Number(r.stats?.total) || 0,
+                    /** 「今天没敢说的」必须留给她自己写——不拿机械账本冒充主观自述 */
+                    hushText: '',
+                });
+                if (!autotelicJournal.write('daily', r.day, page)) {
+                    log.warn(`每日一页写盘失败：${r.day}`);
+                    return false;
+                }
+                return true;
+            }
+            catch (e) {
+                log.warn(`写每日一页刊物失败：${e?.message || e}`);
+                return false;
+            }
+        }
         const checkDailyReview = () => {
             try {
                 const c = cfg.autotelic || {};
@@ -11456,8 +11489,19 @@ export function apply(ctx) {
                 const batch = Number(c.minBatchForReview ?? 3);
                 const now = Date.now();
                 const rows = autotelic.recent(500).rows;
-                /** 判定下沉到纯函数（可单测）：日期口径统一走 localDayOf，不再自己拼一套 */
-                const plan = planDailyReview({ enabled: c.enabled, rows, now, hour, batch });
+                /**
+                 * 判定下沉到纯函数（可单测）：日期口径统一走 localDayOf，不再自己拼一套。
+                 *
+                 * `day` 只取一次、且只从 `planDailyReview` 取（宿主里不再算第二套日期）：
+                 * 先不带 `hasPage` 跑一遍只为拿 `day`，再带着「文件在不在」正式判定。
+                 * `already` 的判据是**当天 daily 文件是否存在**——不能用账本里的 `review` 行，
+                 * 手动复盘路由也会写那种行却不写刊物（014）。
+                 */
+                const day = planDailyReview({ enabled: c.enabled, rows, now, hour, batch }).day;
+                const plan = planDailyReview({
+                    enabled: c.enabled, rows, now, hour, batch,
+                    hasPage: autotelicJournal.exists('daily', day),
+                });
                 if (!plan.run)
                     return;
                 log.info(`自驱每日一页：${plan.why === 'hour' ? '到点' : `攒够 ${plan.pending} 条`}`);
@@ -11466,31 +11510,12 @@ export function apply(ctx) {
                  * 这里原来对它的返回值挂了 `.then(...)`（把它当成 Promise），对普通对象调
                  * `.then` 必抛 `TypeError`，被 `.catch` 吞成一条「每日复盘失败」日志——于是
                  * `buildDailyPage` 与 `write('daily', …)` **从未执行过**，刊物目录一直是空的。
-                 * 又因为「当天已有 review 行就 return」，每天第一次就白跑一次，永远补不上。
                  *
                  * 保留 try/catch：这段在 `setInterval` 回调里，抛出去会打断同一回调后面的
                  * 目的引擎心跳与朋友线。不要改成 async/await——`review()` 不是 Promise。
                  */
                 try {
-                    const r = autotelic.review();
-                    /** 每日一页刊物（P3）：机械口径的今天干了什么 + 强制「今天没敢说的」段 */
-                    if (r?.ok && r?.day) {
-                        const tasks = autotelicBook.list().filter((t) => t.status !== 'active');
-                        const page = buildDailyPage({
-                            date: r.day,
-                            tasks,
-                            actionsToday: Number(r.stats?.total) || 0,
-                            /** 「今天没敢说的」必须留给她自己写——不拿机械账本冒充主观自述 */
-                            hushText: '',
-                        });
-                        /**
-                         * `write` 失败返回 `false`、不抛（`autotelic-reflect.ts` 里是
-                         * `try { … return true } catch { return false }`）。原来返回值被忽略，
-                         * 磁盘满 / 权限不足时会静默当成功——只能靠返回值判断。
-                         */
-                        if (!autotelicJournal.write('daily', r.day, page))
-                            log.warn(`每日一页写盘失败：${r.day}`);
-                    }
+                    writeDailyPage(autotelic.review());
                 }
                 catch (e) {
                     log.warn(`每日复盘失败：${e?.message || e}`);
@@ -18606,7 +18631,16 @@ export function apply(ctx) {
                     const r = await autotelic.step({ manual: true });
                     return send(res, r.ok ? 200 : 409, r);
                 }),
-                route('/autotelic/review', (req, res) => send(res, 200, autotelic.review())),
+                route('/autotelic/review', (req, res) => {
+                    const r = autotelic.review();
+                    /**
+                     * 手动点一次也落一页（014）：否则账本有了 `review` 行、`daily/` 文件却没有，
+                     * 晚间自动检查会误判「已经有一页」而静默跳过当天的页面。
+                     * **不加 `enabled` 闸门**：面板手动点就是用户明确要求，与自驱总开关无关。
+                     */
+                    writeDailyPage(r);
+                    return send(res, 200, r);
+                }),
                 /**
                  * 三段决策（阶段 4）：跑一轮「意图→把关→行动单」，零写盘到账本（decision 审计
                  * 由 planner 自己写 decisions.jsonl）。总开关关时不许跑模型——同 think/step 的门。
