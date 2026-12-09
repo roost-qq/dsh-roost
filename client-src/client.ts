@@ -11016,7 +11016,7 @@ window.__ModuleLoader__.load({
                   String(r.note || '').slice(0, 120),
                   h('button', {
                     type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
-                    onClick: () => openTaskDetail(r.id || r.taskId || r.seq),
+                    onClick: () => openTaskDetail(r.payload?.id || r.id || r.taskId || r.seq),
                   }, '详情')))))
           : null,
 
