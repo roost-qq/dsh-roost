@@ -301,7 +301,7 @@ import { buildExtension, formatScaffold } from './ext-wizard.js';
 import { plantAuthorDocs, authorPrompt, forkExtension, AUTHOR_GUIDE, GUIDE_URL, GUIDE_URL_GITEE, } from './ext-author.js';
 import { analyzeStyle, styleMemoryEntry } from './speech-style.js';
 import { polishText, POLISH_PRESETS } from './persona-polish.js';
-import { createAutotelic, TUNABLE } from './autotelic.js';
+import { createAutotelic, planDailyReview, TUNABLE } from './autotelic.js';
 import { createPurposeState } from './purpose-state.js';
 import { createDecisionLog, verifyDecisionLog } from './autotelic-decisions.js';
 import { createPlanner, reviewRound } from './autotelic-planner.js';
@@ -11455,35 +11455,46 @@ export function apply(ctx) {
                 const hour = Number(c.dailyReviewHour ?? 23);
                 const batch = Number(c.minBatchForReview ?? 3);
                 const now = Date.now();
-                const day = new Date(now).toLocaleDateString('sv-SE');
                 const rows = autotelic.recent(500).rows;
-                if (rows.some((r) => String(r?.kind) === 'review' && new Date(Number(r.at) || 0).toLocaleDateString('sv-SE') === day))
+                /** 判定下沉到纯函数（可单测）：日期口径统一走 localDayOf，不再自己拼一套 */
+                const plan = planDailyReview({ enabled: c.enabled, rows, now, hour, batch });
+                if (!plan.run)
                     return;
-                const sinceLastReview = rows.findIndex((r) => String(r?.kind) === 'review');
-                const pending = sinceLastReview <= 0 ? rows.length : rows.slice(0, sinceLastReview).length;
-                const atHour = new Date(now).getHours() === hour;
-                if (!atHour && !(batch > 0 && pending >= batch))
-                    return;
-                log.info(`自驱每日一页：${atHour ? '到点' : `攒够 ${pending} 条`}`);
-                autotelic.review().then((r) => {
+                log.info(`自驱每日一页：${plan.why === 'hour' ? '到点' : `攒够 ${plan.pending} 条`}`);
+                /**
+                 * **同步执行**：`review()` 是同步函数（内部已 `appendLedger(kind:'review')`）。
+                 * 这里原来对它的返回值挂了 `.then(...)`（把它当成 Promise），对普通对象调
+                 * `.then` 必抛 `TypeError`，被 `.catch` 吞成一条「每日复盘失败」日志——于是
+                 * `buildDailyPage` 与 `write('daily', …)` **从未执行过**，刊物目录一直是空的。
+                 * 又因为「当天已有 review 行就 return」，每天第一次就白跑一次，永远补不上。
+                 *
+                 * 保留 try/catch：这段在 `setInterval` 回调里，抛出去会打断同一回调后面的
+                 * 目的引擎心跳与朋友线。不要改成 async/await——`review()` 不是 Promise。
+                 */
+                try {
+                    const r = autotelic.review();
                     /** 每日一页刊物（P3）：机械口径的今天干了什么 + 强制「今天没敢说的」段 */
-                    try {
-                        if (r?.ok && r?.day) {
-                            const tasks = autotelicBook.list().filter((t) => t.status !== 'active');
-                            const page = buildDailyPage({
-                                date: r.day,
-                                tasks,
-                                actionsToday: Number(r.stats?.total) || 0,
-                                /** 「今天没敢说的」必须留给她自己写——不拿机械账本冒充主观自述 */
-                                hushText: '',
-                            });
-                            autotelicJournal.write('daily', r.day, page);
-                        }
+                    if (r?.ok && r?.day) {
+                        const tasks = autotelicBook.list().filter((t) => t.status !== 'active');
+                        const page = buildDailyPage({
+                            date: r.day,
+                            tasks,
+                            actionsToday: Number(r.stats?.total) || 0,
+                            /** 「今天没敢说的」必须留给她自己写——不拿机械账本冒充主观自述 */
+                            hushText: '',
+                        });
+                        /**
+                         * `write` 失败返回 `false`、不抛（`autotelic-reflect.ts` 里是
+                         * `try { … return true } catch { return false }`）。原来返回值被忽略，
+                         * 磁盘满 / 权限不足时会静默当成功——只能靠返回值判断。
+                         */
+                        if (!autotelicJournal.write('daily', r.day, page))
+                            log.warn(`每日一页写盘失败：${r.day}`);
                     }
-                    catch (e) {
-                        log.warn(`写每日一页刊物失败：${e?.message || e}`);
-                    }
-                }).catch((e) => log.warn(`每日复盘失败：${e?.message || e}`));
+                }
+                catch (e) {
+                    log.warn(`每日复盘失败：${e?.message || e}`);
+                }
             }
             catch (e) {
                 log.warn(`每日复盘检查异常：${e?.message || e}`);

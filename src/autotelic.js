@@ -191,6 +191,38 @@ export function inQuietHours(cfg, hour = new Date().getHours()) {
     return a < b ? h >= a && h < b : h >= a || h < b;
 }
 /**
+ * 每日一页的调度判定：该不该在这一刻生成。
+ *
+ * 判定本身原来写在宿主 `checkDailyReview`（`apply()` 闭包）里，测试够不到，
+ * 于是「`.then` 挂在同步函数上」这个缺陷一直没人发现。抽成纯函数后可以单测：
+ * 只吃 `enabled / rows / now / hour / batch`，不读配置、不写盘、**不调 `review()`**
+ * （`review()` 有副作用，内部会 `appendLedger(kind:'review')`）。
+ *
+ * 口径：
+ *   · 日期一律走 `localDayOf`（010 已统一），别再用 `toLocaleDateString('sv-SE')` 写第二套；
+ *   · `rows` 是 `recent()` 的结果，**最新在前**，所以「上次复盘之后攒了几条」用
+ *     `findIndex` 从头部数，语义依赖这个顺序（别改成 `findLast`）；
+ *   · `batch = 0` 表示不按条数触发，只能等 `hour` 到点。
+ *
+ * @returns {{run:boolean, why:string, day:string, pending:number}}
+ *   `why` 取值：`disabled` / `already` / `not-due` / `hour` / `batch`
+ */
+export function planDailyReview({ enabled = false, rows = [], now = Date.now(), hour = 23, batch = 3 } = {}) {
+    const day = localDayOf(now);
+    if (enabled !== true)
+        return { run: false, why: 'disabled', day, pending: 0 };
+    const list = Array.isArray(rows) ? rows : [];
+    const hasToday = list.some((r) => String(r?.kind) === 'review' && localDayOf(Number(r?.at) || 0) === day);
+    if (hasToday)
+        return { run: false, why: 'already', day, pending: 0 };
+    const sinceLast = list.findIndex((r) => String(r?.kind) === 'review');
+    const pending = sinceLast <= 0 ? list.length : list.slice(0, sinceLast).length;
+    const atHour = new Date(now).getHours() === Number(hour);
+    if (!atHour && !(Number(batch) > 0 && pending >= Number(batch)))
+        return { run: false, why: 'not-due', day, pending };
+    return { run: true, why: atHour ? 'hour' : 'batch', day, pending };
+}
+/**
  * 能力状态条（阶段 0）：把「为什么现在跑不了 / 能跑到哪一步」翻成人话。
  *
  * 口径必须是真的，不能写成「授权门放行」——核对过宿主接线：
