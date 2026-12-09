@@ -38,7 +38,7 @@ import { writeJsonAtomic } from './atomic.js';
 import { parseConstraintRules, check as constraintCheck } from './autotelic-constraint.js';
 
 import {
-  appendLedger, readLedger, verifyChain, dayStats, ledgerPath, GENESIS,
+  appendLedger, readLedger, verifyChain, dayStats, localDayOf, ledgerPath, GENESIS,
 } from './autotelic-ledger.js';
 import { readDreamSeeds } from './dream.js';
 
@@ -432,11 +432,11 @@ export function createAutotelic({
   const cfg = () => normalizeCfg(cfgOf());
   const ledger = () => readLedger(file(), { limit: 5000 });
 
-  /** 今天推进了几次 */
+  /** 今天推进了几次（「今天」按本地日期，与账本/日记同口径） */
   function stepsToday(rows, t = now()) {
-    const day = new Date(t).toISOString().slice(0, 10);
+    const day = localDayOf(t);
     return rows.filter((r) => r.kind === 'step'
-      && new Date(Number(r.at) || 0).toISOString().slice(0, 10) === day).length;
+      && localDayOf(Number(r.at) || 0) === day).length;
   }
 
   /**
@@ -484,7 +484,7 @@ export function createAutotelic({
       stuckUntil: state.stuckUntil,
       stuck: Boolean(state.stuckUntil && t < state.stuckUntil),
       lastTickAt: state.lastTickAt,
-      today: dayStats(rows, new Date(t).toISOString().slice(0, 10)),
+      today: dayStats(rows, localDayOf(t)),
       ledger: {
         total,
         read: rows.length,
@@ -663,13 +663,13 @@ export function createAutotelic({
     return state.project ? step({ manual: false }) : think({ manual: false });
   }
 
-  /** 每日复盘：把今天的账本收成一段人话（不调模型，纯统计） */
+  /** 每日复盘：把今天的账本收成一段人话（不调模型，纯统计）。「今天」按本地日期 */
   function review() {
     const t = now();
-    const day = new Date(t).toISOString().slice(0, 10);
+    const day = localDayOf(t);
     const { rows } = ledger();
     const st = dayStats(rows, day);
-    const todayRows = rows.filter((r) => new Date(Number(r.at) || 0).toISOString().slice(0, 10) === day);
+    const todayRows = rows.filter((r) => localDayOf(Number(r.at) || 0) === day);
     const projects = todayRows.filter((r) => r.kind === 'project' || r.kind === 'manual').map((r) => r.payload?.project).filter(Boolean);
     const notes = todayRows.filter((r) => r.kind === 'step' && !r.payload?.failed).map((r) => r.note).filter(Boolean);
     const lines = [

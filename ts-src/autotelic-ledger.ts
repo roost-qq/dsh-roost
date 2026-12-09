@@ -216,11 +216,26 @@ export function appendLedger(file, {
   }
 }
 
+/**
+ * 本地时区的日期串（`YYYY-MM-DD`）。
+ *
+ * **与 `journal.dayOf` 同口径**：按天分组要用本地时间，UTC 会让凌晨的账落到前一天
+ * ——UTC+8 的 00:00–08:00 在用户眼里已经是「今天」，UTC 却还算「昨天」。
+ * 所以这里**绝不能用 `toISOString()`**（它永远给 UTC），只能用本地 `get*` 方法。
+ *
+ * 账本侧所有「按天分组」都从这里取口径，不要在调用点各写一遍。
+ */
+export function localDayOf(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 /** 按天统计：面板顶部那几个数字 */
 export function dayStats(rows = [], day = '') {
-  const want = String(day || '').trim() || new Date().toISOString().slice(0, 10);
+  const want = String(day || '').trim() || localDayOf(Date.now());
   const list = Array.isArray(rows) ? rows : [];
-  const ofDay = list.filter((r) => new Date(Number(r?.at) || 0).toISOString().slice(0, 10) === want);
+  const ofDay = list.filter((r) => localDayOf(Number(r?.at) || 0) === want);
   const byKind: any = {};
   for (const r of ofDay) byKind[r.kind] = (byKind[r.kind] || 0) + 1;
   return {
