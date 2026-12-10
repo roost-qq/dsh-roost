@@ -588,6 +588,9 @@ window.__ModuleLoader__.load({
 .roost-sec.is-folded .roost-sec-h{margin-bottom:0;padding-bottom:6px}
 .roost-sec.is-folded > *:not(.roost-sec-h){display:none}
 .roost-note{font-size:11.5px;line-height:1.62;color:var(--dsw-alias-label-tertiary, inherit);margin-top:4px}
+/* 「上次恢复失败」那条（019）：只是给 .roost-note 换个警示色 + 一道左边线，
+   颜色沿用既有 --warn，不新增主题变量。 */
+.roost-warn-panel{color:var(--warn);border-left:2px solid var(--warn);padding-left:8px}
 /* 必填配置缺失的标记（015）：一个圆点 + 一句「缺几项」，点一下展开设置。
    颜色沿用既有 --warn，不新增主题变量。 */
 .roost-warn-dot{display:inline-flex;align-items:center;gap:4px;margin-left:6px;
@@ -8235,6 +8238,24 @@ window.__ModuleLoader__.load({
                 month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
             });
             /**
+             * 018 的失败标记（019）：恢复失败会**反序回滚**，数据目录悄悄变回恢复前，
+             * 而用户只看到「我的文件怎么变回去了」。宿主启动时已经打过 warn，这里把它
+             * 摆到页面上——**有标记才渲染**，没有就一个字都不多。
+             *
+             * 跟着 `mem` 变：本页的 `reload()` 刷的是 `/memory`，重新导入并成功换上之后
+             * `mem` 会换成新对象，这里顺带重新读一次 `/backup/status`（标记由宿主的
+             * 成功路径清掉，面板不负责清）。读不到就当没有——备份页本身还要能用。
+             */
+            const [lastFailure, setLastFailure] = useState(null);
+            useEffect(() => {
+                let gone = false;
+                get('/backup/status').then((r) => {
+                    if (!gone && r && r.ok !== false)
+                        setLastFailure(r.lastFailure || null);
+                });
+                return () => { gone = true; };
+            }, [mem]);
+            /**
              * 暂存一份恢复：上传的 zip，或清单里现成的一份，走同一个回调。
              *
              * 面板不重复校验——格式、`data/` 前缀、路径穿越、解包上限全在宿主的
@@ -8324,7 +8345,13 @@ window.__ModuleLoader__.load({
                     onClick: () => { if (reload)
                         reload(); },
                 }, '重试'));
-            return h('div', null, h(Sec, { n: '01', title: '导出备份' }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '打包配置、记忆、日记、图谱、人格等；SQLite 用一致性快照，运行中导出也安全。'
+            return h('div', null, h(Sec, { n: '01', title: '导出备份' }, lastFailure
+                ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } }, `上次恢复失败（${lastFailure.atText || '未知时间'}）：${lastFailure.error || '未知原因'}。`
+                    + ((lastFailure.residual || []).length
+                        ? `有 ${lastFailure.residual.length} 项未能回滚，暂存已保留，请人工处理。`
+                        : '已回滚到恢复前状态，可重新选择备份文件再试。')
+                    + '（重新导入成功后这条提示会自动消失。）')
+                : null, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '打包配置、记忆、日记、图谱、人格等；SQLite 用一致性快照，运行中导出也安全。'
                 + '⚠ 包里含 config.json（里面有密钥、端口、路径），别外传；'
                 + '**导入会连旧机器的 config.json 一起带过来**（只把数据目录那段换成本机路径）。'
                 + '导入只暂存到 .restore/，**重启 DSH 才换上**，现有数据不动，随时能在第 02 节反悔。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } }, h('button', {
