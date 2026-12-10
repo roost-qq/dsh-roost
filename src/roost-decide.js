@@ -213,6 +213,18 @@ export function resolveGroupPolicy(cfg, chatId = '') {
         if (group[k] !== undefined)
             decide[k] = group[k];
     }
+    /**
+     * 027 迁移兜底：频道页在 027 之前把「话题相关度门槛」按 0–100 存
+     * （用户填 30 就写 30），而合法范围是 0–1。这些值以前没人读，027 让
+     * `guild.overrides` 生效后它们会一起醒过来——`judge` 里
+     * `Math.min(1, …)` 把 30 夹成 1，等于要求相关度 100%，那个频道基本不再接话。
+     *
+     * 读时折回百分数，**只改副本**（`decide` 是 `{...}`，用户配置一个字不动），
+     * 所以「面板上还是 30」这件事由客户端一并兼容，不需要重设。
+     * 用 `> 1` 而不是 `>= 1`：`1` 是合法值（= 100%），不能折成 0.01。
+     */
+    if (Number(decide.minRelevance) > 1)
+        decide.minRelevance = Number(decide.minRelevance) / 100;
     const chance = chanceOf(ov.interruptChance === undefined
         ? group.interruptChance : ov.interruptChance);
     return { decide, chance, overridden: Object.keys(ov).length > 0 };

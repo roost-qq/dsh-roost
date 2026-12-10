@@ -177,3 +177,50 @@ test('附：guild.overrides 被手填成非对象时，group 兜底仍然生效'
   assert.equal(v.go, false, '坏值不该让兜底失效');
   assert.match(v.reason, /只在被 @ 时回复/);
 });
+
+/* ------------------------------------------------------------------ */
+/* T11 / T12 迁移兜底：旧频道页把话题门槛按 0–100 存（027 验收退回）      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 话题闸要真有鉴别力，得让它「走到」：`policyOn` 为假时判定链会在第 15 层
+ * 之前就 `交给模型判断` 早退，话题闸根本轮不到判。`burstMax: 5` 只用来把
+ * `policyOn` 打开，消息本身不超限，不改变别的层。
+ */
+const topicCfg = (minRelevance) => ({
+  roostHost: { decide: { mode: 'ai', burstMax: 5 } },
+  /** 词表在全局：命中 1 个词 = 相关度 0.3（见 `topicRelevance`） */
+  group: { interests: ['米饭', '游戏'] },
+  guild: { overrides: { [CH]: { minRelevance } } },
+});
+
+test('T11 迁移：频道覆写里旧的 minRelevance:30 → 读成 0.3，含词消息能接', () => {
+  /**
+   * 027 之前频道页的数字框是 0–100，用户填 30 写盘就是 30；027 让
+   * `guild.overrides` 生效后，`judge` 里 `Math.min(1, 30)` 会夹成 1 →
+   * 「相关度必须 100%」→ 那个频道除被叫到外基本不说话。
+   */
+  const cfg = topicCfg(30);
+  assert.equal(resolveGroupPolicy(cfg, CH).decide.minRelevance, 0.3,
+    '旧百分数要读时折回 0–1（修前是 30，被夹成 1）');
+
+  const v = mk(cfg).check(group(CH, { content: '今天米饭真好吃' }));
+  assert.equal(v.go, true, '含词消息的相关度 0.3 = 门槛 0.3，该接（修前被 100% 门槛拦掉）');
+  /**
+   * 话题闸开着时 reason 会写成「话题相关（0.30）」——这正好证明这一条是
+   * **过了话题闸**之后放行的，而不是压根没进这一层。
+   */
+  assert.match(v.reason, /话题相关（0\.30）/);
+});
+
+test('T12 不重复折算：合法值 0.3 仍是 0.3；边界 1（100%）也不许折', () => {
+  const cfg = topicCfg(0.3);
+  assert.equal(resolveGroupPolicy(cfg, CH).decide.minRelevance, 0.3,
+    '0.3 不能被再除一次（除两次会变成 0.003）');
+  const v = mk(cfg).check(group(CH, { content: '今天米饭真好吃' }));
+  assert.equal(v.go, true);
+
+  /** 判据是 `> 1` 而不是 `>= 1`：`1` = 100%，折一下就变成 1% 了 */
+  const one = topicCfg(1);
+  assert.equal(resolveGroupPolicy(one, CH).decide.minRelevance, 1, '`1` 是合法值，不许折算');
+});
