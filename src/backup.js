@@ -41,6 +41,11 @@ const STORE_EXT = /\.(png|jpe?g|gif|webp|mp3|mp4|m4a|ogg|opus|webm|zip|7z|rar|pt
 /** 不进备份的东西：备份自身、恢复暂存、日志、缓存、依赖。 */
 const SKIP = [
     'backups', '.restore', '.restore-pending.json', 'logs', 'tmp',
+    /**
+     * 恢复失败标记（A4）：是**给面板看的状态**，不是用户数据。打进包等于把
+     * 「上次恢复失败」复制到新机器上——恢复过去只会立刻被标记拦住，白折腾一趟。
+     */
+    '.restore-failed.json',
     'voice-cache', 'archive-cache',
     /** 方案 L：一扩展一令牌的明文，进 E4 包等于把长期凭据复制到备份文件 */
     'secrets',
@@ -97,6 +102,8 @@ export function shouldSkip(rel) {
 const dirOf = (root) => join(root, 'backups');
 const stageDir = (root) => join(root, '.restore');
 const pendingFile = (root) => join(root, '.restore-pending.json');
+/** 恢复失败标记：写一次、只读，面板与启动日志据此提示「上次恢复失败」。 */
+const failedFile = (root) => join(root, '.restore-failed.json');
 /** 遍历数据目录，返回 POSIX 相对路径（不跟随符号链接）。
  *
  * `oversize`：超过单文件上限的**不静默跳过**，记下来让调用方报错。
@@ -483,17 +490,134 @@ export function pendingRestore(root) {
         return null;
     }
 }
+/**
+ * 上一次恢复失败留下的标记（`applyPendingRestore` 失败时写）。
+ *
+ * 只读，不改任何东西；坏文件当「没有」。面板与启动日志拿它显示
+ * 「上次恢复失败，请重新选择备份文件」——**失败不能再是静默的**，
+ * 否则用户只会看到数据目录变成半新半旧，却不知道发生了什么。
+ */
+export function failedRestore(root) {
+    try {
+        return JSON.parse(readFileSync(failedFile(root), 'utf8'));
+    }
+    catch {
+        return null;
+    }
+}
 /** 取消待应用的恢复，不动任何现有数据。 */
 export function cancelRestore(root) {
     rmSync(stageDir(root), { recursive: true, force: true });
     rmSync(pendingFile(root), { force: true });
 }
 /**
+ * 替换到一半失败时的**反序回滚**（A4）。
+ *
+ * 为什么必须做：`keepOld()` 在替换开始前就把所有旧文件挪进了
+ * `pre-restore-<ts>/`，所以第 N 个 `move` 抛错时，数据目录处于「前 N−1 个
+ * 是新内容、后面几个在数据目录里干脆不存在（旧内容在 keep 里）」的状态——
+ * 比半新半旧更难收拾。这里把它还原成恢复前。
+ *
+ * 三条设计点：
+ *  · **反序**：`moved` 的插入顺序就是「旧文件被挪走」的顺序（与替换顺序
+ *    一致），倒着走，最后动的先还原。
+ *  · **容错**：单个文件回滚失败只记账、继续回滚其余。Windows 上 `rmSync`
+ *    对占用文件会抛，不能因为一个删不掉就中断整轮回滚。
+ *  · **新内容不直接丢**：已经换上去了的那份先退回 `.restore/` 原位（它本来
+ *    就从那儿来），退不回去才删；有残留时暂存区保留，人工还能捞。
+ *
+ * 回滚本身要碰 `config.json` 吗？**不碰**——路径改写发生在全部替换成功之后，
+ * 失败时它还是备份里那份原样的配置，回滚只按 keep 里的旧内容还原。
+ *
+ * @returns {Error} 由调用方 `throw`（错误里带「已替换 / 已回滚 / 待回滚」）
+ */
+function rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveImpl, error }) {
+    const residual = [];
+    let restored = 0;
+    for (const rel of [...moved].reverse()) {
+        const cur = join(root, ...rel.split('/'));
+        const old = join(keep, ...rel.split('/'));
+        const wasApplied = applied.includes(rel);
+        try {
+            if (existsSync(old)) {
+                if (existsSync(cur)) {
+                    /** 新内容（或半截拷贝）先退回暂存区原位；退不回去就删，别卡住整轮 */
+                    const back = join(stage, ...rel.split('/'));
+                    try {
+                        mkdirSync(dirname(back), { recursive: true });
+                        moveImpl(cur, back);
+                    }
+                    catch {
+                        rmSync(cur, { force: true });
+                    }
+                }
+                moveImpl(old, cur);
+            }
+            else if (existsSync(cur)) {
+                /** 恢复前本来没有这个文件：只删新内容 */
+                rmSync(cur, { force: true });
+            }
+            if (wasApplied)
+                restored += 1;
+        }
+        catch (e2) {
+            residual.push(`${rel}：${e2?.message || e2}`);
+        }
+    }
+    /** 全还原干净了就把空的 keep 目录收掉，别在 `backups/` 里留个空壳 */
+    let kept = null;
+    try {
+        if (readdirSync(keep).length)
+            kept = keep;
+        else
+            rmSync(keep, { recursive: true, force: true });
+    }
+    catch { }
+    const info = {
+        at: Date.now(),
+        atText: new Date().toISOString(),
+        error: String(error?.message || error),
+        /** 替换成功的 rel（按完成顺序） */
+        applied: applied.slice(),
+        restored,
+        /** 残留清单：回滚失败的那些（`rel：原因`） */
+        residual,
+        kept,
+        /** 有残留时暂存区保留（里面可能还有能捞的新内容） */
+        stage: residual.length ? stage : null,
+    };
+    /** 标记**先**写：后面清暂存/pending 时万一断电，下次启动还靠它拦住重跑 */
+    try {
+        writeFileSync(failedFile(root), JSON.stringify(info, null, 2), 'utf8');
+    }
+    catch { }
+    const head = `恢复失败：替换 ${files[applied.length] || '?'} 时出错（${error?.message || error}）；`
+        + `已替换 ${applied.length} 个，已回滚 ${restored} / 待回滚 ${residual.length}`;
+    if (residual.length) {
+        /**
+         * 回滚也有残留：暂存与 pending 都留着（人工介入），但**不许自动重跑**——
+         * `.restore/` 已被部分消耗，再跑一遍只会把更乱的状态当新状态换上去。
+         * 拦住下一次靠 `.restore-failed.json`（见 `applyPendingRestore` 开头）。
+         */
+        return new Error(`${head}（${residual.join('；')}）。暂存与 pending 已保留，请人工处理；`
+            + `标记：${failedFile(root)}`);
+    }
+    rmSync(stage, { recursive: true, force: true });
+    rmSync(pendingFile(root), { force: true });
+    return new Error(`${head}，数据目录已还原到恢复前（新内容仍在备份包里，可重新导入）`);
+}
+/**
  * **启动时、读配置之前**调用：把 `.restore/` 换上去。
  * 被换掉的文件（含 SQLite 的 -wal/-shm）挪到 `backups/pre-restore-<时间戳>/`。
+ *
+ * 替换到一半失败会**反序回滚**（见 `rollbackFailedRestore`）：数据目录必须
+ * 回到恢复前的样子，并留下 `.restore-failed.json`；下次启动不再自动重跑。
+ *
+ * @param {{root:string, now?:number, moveImpl?:Function}} opts
+ *        `moveImpl` 只为测试注入（模拟「第 N 个文件替换失败」），默认就是 `move`。
  * @returns {{applied:number, kept:string|null}}
  */
-export function applyPendingRestore({ root, now = Date.now() } = {}) {
+export function applyPendingRestore({ root, now = Date.now(), moveImpl = move } = {}) {
     if (!root)
         throw new Error('没给数据目录');
     const pending = pendingRestore(root);
@@ -504,6 +628,15 @@ export function applyPendingRestore({ root, now = Date.now() } = {}) {
         rmSync(pendingFile(root), { force: true });
         return { applied: 0, kept: null };
     }
+    /**
+     * 上次恢复失败留下的标记 → **不自动重跑**。
+     * `.restore/` 已经被部分消耗（文件被 `move` 走了），再跑一遍只会更乱。
+     * 用户重新选一份备份时 `stageRestore()` 会写一份更新的 pending（`at` 更大），
+     * 那时标记就不该再拦住这次。
+     */
+    const previous = failedRestore(root);
+    if (previous && !(Number(pending.at) > Number(previous.at)))
+        return { applied: 0, kept: null };
     const keep = join(dirOf(root), `pre-restore-${now}`);
     const files = listFiles(stage).map((rel) => relative(stage, join(stage, ...rel.split('/'))).split(sep).join('/'));
     const moved = new Set();
@@ -523,11 +656,19 @@ export function applyPendingRestore({ root, now = Date.now() } = {}) {
             keepOld(`${rel}-shm`);
         }
     }
-    for (const rel of files) {
-        const from = join(stage, ...rel.split('/'));
-        const to = join(root, ...rel.split('/'));
-        mkdirSync(dirname(to), { recursive: true });
-        move(from, to);
+    /** 已替换成功的 rel（按完成顺序）：失败时靠它算「哪些要反序还原」 */
+    const applied = [];
+    try {
+        for (const rel of files) {
+            const from = join(stage, ...rel.split('/'));
+            const to = join(root, ...rel.split('/'));
+            mkdirSync(dirname(to), { recursive: true });
+            moveImpl(from, to);
+            applied.push(rel);
+        }
+    }
+    catch (e) {
+        throw rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveImpl, error: e });
     }
     /**
      * 配置里可能写着旧机器的数据目录绝对路径（tts 安装目录、模型路径等）。
@@ -549,6 +690,8 @@ export function applyPendingRestore({ root, now = Date.now() } = {}) {
     }
     rmSync(stage, { recursive: true, force: true });
     rmSync(pendingFile(root), { force: true });
+    /** 成功一次就把上一次的失败标记清掉，否则面板会一直显示「上次恢复失败」 */
+    rmSync(failedFile(root), { force: true });
     return { applied: files.length, kept: moved.size ? keep : null };
 }
 /** 备份清单：完整包 + D11 purge 的行级备份，供面板只读展示。 */
