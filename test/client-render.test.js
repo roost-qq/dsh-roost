@@ -22,6 +22,14 @@ function makeReact() {
       i = 0
       hooks.length = 0
     },
+    /**
+     * 只把 hook 游标拨回 0、**保留已存的 state**。
+     *
+     * `reset()` 会连数组一起清空，等于「重新挂载」；要看「改完再渲染一次」
+     * 的结果（027 的频道覆写页：改字段 → 草稿态 → 保存按钮才出现）必须用这个，
+     * 否则第二次渲染拿到的是初始 state，草稿凭空消失。
+     */
+    rewind() { i = 0 },
     React: {
       createElement: (type, props, ...children) => ({ type, props: { ...(props || {}), children } }),
       useState: (init) => {
@@ -4803,4 +4811,238 @@ test('群聊页 025b：连聊开关两态、无效项置灰、边界说明与决
     '缺接话分层标签常量',
   )
   assert.ok(src.includes('MODE_TAGS[d.mode]'), '决策链要标出这一条走的是哪一层')
+})
+
+/* ------------------------------------------------------------------ */
+/* 027 频道覆写：字段按 kind 分派（pct 0–1 / tri・switch 布尔 / num 跟字段） */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 频道覆写页一次渲染。
+ *
+ * 直接调组件拿**未展开**的元素树（`OvField` 的行还在），这样能拿到控件真正的
+ * props（min / max / unit / onSave），并且能真按一下——页面级文案断言看不出
+ * 「`minRelevance` 是 0–1 还是 0–100」这种差别。
+ *
+ * `overrides` 是 `guild.overrides['guild:G1']` 那一份；`chats` 给一条频道会话，
+ * 让 `key` 落在 `guild:G1` 上（没频道时整块字段不渲染）。
+ */
+function channelRender(overrides, saveAll = async () => ({ ok: true })) {
+  const rt = makeReact()
+  const mod = loadClient(rt.React)
+  const props = {
+    config: { guild: { overrides: { 'guild:G1': overrides } }, roostHost: { decide: {} } },
+    saveCfg: async () => ({ ok: true }),
+    saveAll,
+    toast: () => {},
+    setTab: () => {},
+    chats: [{ chatId: 'guild:G1', kind: 'guild', title: '频道 A' }],
+  }
+  rt.reset()
+  return { rt, mod, props, raw: mod.ChannelPolicyTab(props) }
+}
+
+/**
+ * 一个元素下面**所有**可能是节点的地方。
+ *
+ * 不能只走 `props.children`：`Sec` 把「保存覆写」按钮挂在 `props.right` 上，
+ * 只走 children 会漏掉它（第一版就这么写错，断言「找不到保存按钮」）。
+ */
+function subNodesOf(n) {
+  const out = []
+  const seen = new Set()
+  const push = (v) => {
+    if (v == null || typeof v !== 'object') return
+    if (seen.has(v)) return
+    seen.add(v)
+    out.push(v)
+  }
+  push(n.props?.children)
+  for (const v of Object.values(n.props || {})) push(v)
+  return out
+}
+
+/** 按行标签取该行的控件元素（频道页每行只挂一个 `OvField`） */
+function channelField(raw, label) {
+  let hit = null
+  ;(function walk(n) {
+    if (hit || !n || typeof n !== 'object') return
+    if (Array.isArray(n)) { n.forEach(walk); return }
+    if (typeof n.type === 'function' && n.type.name === 'GRow' && n.props?.label === label) {
+      hit = n
+      return
+    }
+    subNodesOf(n).forEach(walk)
+  })(raw)
+  if (!hit) return null
+  const kids = hit.props?.children
+  return Array.isArray(kids) ? kids[0] : kids
+}
+
+/** 执行一次 `OvField`，拿到它真正产出的控件元素（Switch / Dropdown / GOvNum） */
+const ovControl = (ctl) => ctl.type(ctl.props)
+
+/** 在（未展开或已展开的）树里按元素类型找节点 */
+function findByType(node, type) {
+  if (node == null || node === false) return null
+  if (Array.isArray(node)) {
+    for (const n of node) { const r = findByType(n, type); if (r) return r }
+    return null
+  }
+  if (typeof node !== 'object') return null
+  if (node.type === type) return node
+  for (const child of subNodesOf(node)) {
+    const r = findByType(child, type)
+    if (r) return r
+  }
+  return null
+}
+
+/** 在树里找文字含 `txt` 的按钮 */
+function findByText(node, txt) {
+  if (node == null || node === false) return null
+  if (Array.isArray(node)) {
+    for (const n of node) { const r = findByText(n, txt); if (r) return r }
+    return null
+  }
+  if (typeof node !== 'object') return null
+  if (node.type === 'button' && textOf(node).includes(txt)) return node
+  for (const child of subNodesOf(node)) {
+    const r = findByText(child, txt)
+    if (r) return r
+  }
+  return null
+}
+
+test('频道覆写 027 T8：minRelevance 是按百分数显示的控件，保存回调收到 0–1', async () => {
+  const calls = []
+  const { rt, mod, props, raw } = channelRender({ minRelevance: 0.5 }, async (p) => {
+    calls.push(p)
+    return { ok: true }
+  })
+
+  const ctl = channelField(raw, '话题相关度门槛')
+  assert.ok(ctl, '频道覆写卡缺「话题相关度门槛」这一行')
+  assert.ok(ctl.props.field, '字段分派要交给 OvField（修前这里直接是数字框，没有 field）')
+  assert.equal(ctl.props.field.kind, 'pct')
+  assert.equal(ctl.props.emptyLabel, '跟随全局', '频道页「不覆写」的说法是「跟随全局」')
+
+  /** 控件本体：配置里 0.5 要显示成 50，且带 % 单位 */
+  const ctrl = ovControl(ctl)
+  assert.equal(ctrl.type.name, 'GOvNum', 'pct 走数字框')
+  assert.equal(ctrl.props.value, 50, '配置存 0–1，面板要显示 50')
+  assert.equal(ctrl.props.min, 0)
+  assert.equal(ctrl.props.max, 100)
+  assert.equal(ctrl.props.unit, '%')
+
+  /**
+   * 真按一下：填 30（面板语义是 30%）。修前这里把 30 直接存进配置，
+   * 阈值变成 30 倍；现在必须落成 0.3。
+   *
+   * 这里**不走 `expand`**：它开头会 `rt.reset()`（连 hooks 数组一起清空），
+   * 组件的草稿就没了，第二次渲染拿不到「保存覆写」按钮。控件本身没有 hook，
+   * 直接执行一次拿 DOM 元素即可。
+   */
+  const span = ctrl.type(ctrl.props)
+  const input = findByType(span, 'input')
+  assert.ok(input, '拿不到数字框本体')
+  assert.equal(input.props.type, 'number')
+  input.props.onBlur({ target: { value: '30' } })
+
+  /** 改了字段 → 「保存覆写」出现 → 落盘的是 0–1（rewind 保留草稿） */
+  rt.rewind()
+  const btn = findByText(mod.ChannelPolicyTab(props), '保存覆写')
+  assert.ok(btn, '改了字段之后要能点「保存覆写」')
+  await btn.props.onClick()
+  assert.deepEqual(calls, [
+    { guild: { overrides: { 'guild:G1': { minRelevance: 0.3 } } } },
+  ], 'pct 只能存 0–1（面板 30 → 配置 0.3）')
+})
+
+test('频道覆写 027 T9：switch 是开关、tri 是三态下拉，存的都是布尔', async () => {
+  const { raw } = channelRender({})
+
+  /** `silent` / `shortAskMustReply`：开关，不是数字框 */
+  for (const label of ['这个群一键静默', '短问必答']) {
+    const ctl = channelField(raw, label)
+    assert.ok(ctl, `缺「${label}」这一行`)
+    const out = ovControl(ctl)
+    assert.equal(out.type.name, 'Switch', `「${label}」要渲染成开关（修前是数字框）`)
+  }
+
+  /** `engagedEnabled`：三态下拉（跟随全局 / 开 / 关） */
+  const tri = channelField(raw, '连聊开关')
+  assert.ok(tri, '缺「连聊开关」这一行')
+  const triOut = ovControl(tri)
+  assert.equal(triOut.type.name, 'Dropdown', '「连聊开关」要渲染成三态下拉')
+  const triTxt = textOf(triOut)
+  assert.ok(triTxt.includes('跟随全局'), '三态的第一项是不覆写')
+  assert.ok(triTxt.includes('开') && triTxt.includes('关'), '三态要有开 / 关两项')
+  assert.equal(triOut.props.value, '', '没覆写时落在「跟随全局」')
+
+  /** 选「关」→ 配置里是布尔 false，不是字符串 'false' */
+  const calls = []
+  const rt2 = makeReact()
+  const mod2 = loadClient(rt2.React)
+  const props2 = {
+    config: { guild: { overrides: { 'guild:G1': {} } }, roostHost: { decide: {} } },
+    saveCfg: async () => ({ ok: true }),
+    saveAll: async (p) => { calls.push(p); return { ok: true } },
+    toast: () => {}, setTab: () => {},
+    chats: [{ chatId: 'guild:G1', kind: 'guild', title: '频道 A' }],
+  }
+  rt2.reset()
+  const raw2 = mod2.ChannelPolicyTab(props2)
+  const tri2 = ovControl(channelField(raw2, '连聊开关'))
+  tri2.props.onChange({ target: { value: 'false' } })
+
+  rt2.rewind()
+  const btn = findByText(mod2.ChannelPolicyTab(props2), '保存覆写')
+  assert.ok(btn, '改了字段之后要能点「保存覆写」')
+  await btn.props.onClick()
+  const saved = calls[0]?.guild?.overrides?.['guild:G1']
+  assert.ok(saved, '没落盘')
+  assert.equal(saved.engagedEnabled, false, '「关」要存布尔 false')
+  assert.equal(typeof saved.engagedEnabled, 'boolean', '不许存字符串——后端用 typeof 判显式覆盖')
+
+  /** 开关「开」→ 布尔 true（`silent` 这一路） */
+  const calls2 = []
+  const rt3 = makeReact()
+  const mod3 = loadClient(rt3.React)
+  const props3 = {
+    config: { guild: { overrides: { 'guild:G1': {} } }, roostHost: { decide: {} } },
+    saveCfg: async () => ({ ok: true }),
+    saveAll: async (p) => { calls2.push(p); return { ok: true } },
+    toast: () => {}, setTab: () => {},
+    chats: [{ chatId: 'guild:G1', kind: 'guild', title: '频道 A' }],
+  }
+  rt3.reset()
+  const raw3 = mod3.ChannelPolicyTab(props3)
+  const sw = ovControl(channelField(raw3, '这个群一键静默'))
+  assert.equal(sw.props.on, false, '没覆写时开关是关的')
+  sw.props.onToggle(true)
+
+  rt3.rewind()
+  const btn3 = findByText(mod3.ChannelPolicyTab(props3), '保存覆写')
+  await btn3.props.onClick()
+  assert.equal(calls2[0]?.guild?.overrides?.['guild:G1']?.silent, true, '开关打开要存布尔 true')
+})
+
+test('频道覆写 027 T10：num 的 min / max / unit 跟字段自己走', () => {
+  const { raw } = channelRender({ activeWindowSec: 300, cooldownSec: 20, maxPerHour: 7 })
+
+  const win = ovControl(channelField(raw, '群冷清：观察窗口'))
+  assert.equal(win.type.name, 'GOvNum')
+  assert.equal(win.props.value, 300, '配置里的原值要显示出来')
+  assert.equal(win.props.min, 30)
+  assert.equal(win.props.max, 3600, '观察窗口上限是字段自己的 3600（修前被 0–100 顶掉）')
+  assert.equal(win.props.unit, '秒')
+
+  const cd = ovControl(channelField(raw, '两次至少隔'))
+  assert.equal(cd.props.value, 20)
+  assert.equal(cd.props.max, 600, '冷却上限 600 秒，跟字段走')
+
+  const perHour = ovControl(channelField(raw, '每小时最多'))
+  assert.equal(perHour.props.max, 500, '每小时上限 500 条，跟字段走')
+  assert.equal(perHour.props.unit, '条')
 })
