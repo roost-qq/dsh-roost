@@ -174,15 +174,31 @@ function wakeHitOf(text, list) {
  * 解析某个会话真正生效的接话配置。
  *
  * 导出给单测和面板共用：同一份「谁覆盖谁」的逻辑只写一遍，别在三个地方
- * 各推一次。优先级：`group.overrides[chatId]` > `roostHost.decide` 全局。
- * `interruptChance` 单独走 group 层（decide 里没有这个键）。
+ * 各推一次。优先级：`guild.overrides[chatId]`（仅频道会话）> `group.overrides[chatId]`
+ * > `roostHost.decide` 全局。`interruptChance` 单独走 group 层（decide 里没有这个键）。
+ *
+ * **两个来源不合并**：频道页写 `guild.overrides`、群页写 `group.overrides`，
+ * 合并会把用户配置改写一份镜像，`pruneTo` 之后两份还会漂移。这里只做「挑一份」。
  *
  * @returns {{decide:object, chance:number, overridden:boolean}}
  */
 export function resolveGroupPolicy(cfg, chatId = '') {
   const decide = { ...(cfg?.roostHost?.decide ?? {}) };
   const group = cfg?.group ?? {};
-  const raw = group.overrides?.[chatId];
+  const id = String(chatId ?? '');
+  const groupOv = group.overrides?.[id];
+  /**
+   * 频道会话（`chatId` 形如 `guild:<guildId>`，框架与频道页两侧用的是同一个键）
+   * 优先用「按频道覆写」，群覆写兜底——兜底是为了兼容手写进 `group.overrides`
+   * 的同一份键，升级前后那些人的配置不能突然失效。
+   *
+   * 先过一遍对象校验再参与挑选：`guild.overrides[id]` 被手填成字符串 / 数组时，
+   * 不能让 `??` 选中它、把 `group.overrides` 的兜底悄悄吃掉。
+   */
+  const guildRaw = id.startsWith('guild:') ? cfg?.guild?.overrides?.[id] : undefined;
+  const guildOv = guildRaw && typeof guildRaw === 'object' && !Array.isArray(guildRaw)
+    ? guildRaw : undefined;
+  const raw = guildOv ?? groupOv;
   const ov = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   for (const k of OVERRIDE_KEYS) {
     if (k === 'interruptChance' || ov[k] === undefined) continue;
