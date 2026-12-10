@@ -11754,6 +11754,11 @@ window.__ModuleLoader__.load({
             ['window', '@ 之后接着聊一阵'],
         ];
         /**
+         * 判定层给每一条消息标了「走了哪一层」（`mode`）。决策链里显示出来，
+         * 否则「已经连着接了 6 次」和「连聊已关闭」长得一样，看不出是哪道闸拦的。
+         */
+        const MODE_TAGS = { must: '必回', engaged: '连聊', interject: '插话' };
+        /**
          * 接话方式的一句话说明。下拉里写不下，放在下拉下方随选择变化——
          * 三档的差别是「什么情况下她才主动开口」，光看标签分不清。
          *
@@ -12334,7 +12339,7 @@ window.__ModuleLoader__.load({
             const modeHint = DECIDE_MODE_HINTS[effMode] || DECIDE_MODE_HINTS.ai;
             return h('div', null, 
             /**
-             * 顶部快捷卡：只放最常调的 4 项，改的是**所有群默认**。
+             * 顶部快捷卡：只放最常调的 5 项，改的是**所有群默认**。
              * 单群有例外时仍按例外走，所以文案必须写清，别让人以为改这里就改了当前群。
              */
             h('div', { className: 'roost-quick' }, h('div', { className: 'roost-quick-h' }, h('b', null, '群聊通用设置'), h('span', { className: 'roost-note' }, Object.keys(overrides).length
@@ -12345,15 +12350,19 @@ window.__ModuleLoader__.load({
             }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))), 
             /** 和 01 卡同一句说明：快捷卡里也能看懂四档的差别 */
             h('div', { className: 'roost-g-note' }, modeHint), h(GRow, { label: '插话概率', hint: '100 = 句句都接；0 = 只在明确被叫到时才说话' }, h(GNum, {
-                value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%', disabled: busy,
+                value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
+                /** 和 01 卡同一口径：不是「每条都看」就不掷骰子，别在这里留个假开关 */
+                disabled: busy || effMode !== 'ai',
                 onSave: (v) => setGroup('interruptChance', v),
             })), 
             /** 连聊两项挨着放：开关 / 窗口在 01 卡，这里只放最常调的两个数值 */
             h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；默认 3 分钟' }, h(GNum, {
-                value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟', disabled: busy,
+                value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
+                disabled: busy || effEngaged !== true,
                 onSave: (v) => setDecide('engageMin', v),
             })), h(GRow, { label: '连聊最多接几次', hint: '聊开了之后最多再连着接几次；默认 6' }, h(GNum, {
-                value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次', disabled: busy,
+                value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
+                disabled: busy || effEngaged !== true,
                 onSave: (v) => setDecide('engagedMaxTurns', v),
             })), h(GRow, { label: '一键静默', hint: '所有群默认；单群也可以在下面单独静默' }, h(Switch, {
                 on: decide.silent === true, label: '一键静默', disabled: busy,
@@ -12397,32 +12406,34 @@ window.__ModuleLoader__.load({
              * 后端用 `typeof === 'boolean'` 判「有没有显式覆盖」，空串会被当成
              * 「没配」而跟随 mode，用户点「关」就永远关不掉。
              */
-            h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；跟随 = 只有「每条都看」才连聊' }, h(Dropdown, {
+            h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' }, h(Dropdown, {
                 className: 'roost-g-sel',
-                value: effEngaged === null ? '' : String(effEngaged),
+                value: effEngaged === true ? 'true' : 'false',
                 disabled: busy,
                 onChange: (e) => {
-                    const v = e.target.value === '' ? null : e.target.value === 'true';
-                    /** 老档位 engaged 要顺手洗成 ai，否则「跟随」会被 mode 的兜底盖成 true */
+                    const v = e.target.value === 'true';
+                    /** 老档位 engaged 要顺手洗成 ai，否则 mode 的兜底会把「关」盖成 true */
                     setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v });
                 },
             }, [
-                h('option', { key: '', value: '' }, '跟随接话方式'),
                 h('option', { key: 'true', value: 'true' }, '开'),
                 h('option', { key: 'false', value: 'false' }, '关'),
-            ])), h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；1–60' }, h(GNum, { value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟', disabled: busy,
-                onSave: (v) => setDecide('engageMin', v) })), h(GRow, { label: '连聊最多接几次', hint: '聊开了之后，没人接话时最多再连着接几次就先停；默认 6' }, h(GNum, { value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次', disabled: busy,
-                onSave: (v) => setDecide('engagedMaxTurns', v) })), h(GRow, { label: '@ 之后接着聊多久', hint: '只在「@ 之后接着聊一阵」模式下有用；窗口只由真 @ 打开，命令不算' }, h(GNum, { value: decide.windowMin ?? 3, min: 1, max: 60, unit: '分钟', disabled: busy,
+            ])), h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；1–60；打开连聊后才生效' }, h(GNum, { value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
+                disabled: busy || effEngaged !== true,
+                onSave: (v) => setDecide('engageMin', v) })), h(GRow, { label: '连聊最多接几次', hint: '聊开了之后，没人接话时最多再连着接几次就先停；默认 6；填 0 = 关掉连聊' }, h(GNum, { value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
+                disabled: busy || effEngaged !== true,
+                onSave: (v) => setDecide('engagedMaxTurns', v) })), h(GRow, { label: '@ 之后接着聊多久', hint: '只在「@ 之后接着聊一阵」下生效；窗口只由真 @ 打开，命令不算' }, h(GNum, { value: decide.windowMin ?? 3, min: 1, max: 60, unit: '分钟',
+                disabled: busy || effMode !== 'window',
                 onSave: (v) => setDecide('windowMin', v) })), 
             /**
              * 两条「必回」触发：默认关，打开后**不受接话方式限制**。
              * 引用判定只认她最近 8 条（出站动作层的那份环），更早的引用识别不到，
              * 降级成「不按引用判」——不影响其它三条触发。
              */
-            h(GRow, { label: '引用她的消息就回', hint: '不受接话方式限制；默认关' }, h(Switch, {
+            h(GRow, { label: '引用她的消息就回', hint: '不受接话方式限制；只认她最近 8 条消息，更早的引用识别不到' }, h(Switch, {
                 on: decide.replyToMe === true, label: '引用她的消息就回', disabled: busy,
                 onToggle: (v) => setDecide('replyToMe', v),
-            })), h(GRow, { label: '叫这些词就回', hint: '一行一个或逗号分隔；命中就回，不受接话方式限制；空 = 关' }, h('textarea', {
+            })), h(GRow, { label: '叫这些词就回', hint: '一行一个或逗号分隔；正文里包含这个词就回，别填太短的词；空 = 关' }, h('textarea', {
                 className: 'roost-g-area', value: wake, disabled: busy,
                 placeholder: '大肥鱼\n米饭',
                 onChange: (e) => setWakeDraft(e.target.value),
@@ -12443,9 +12454,16 @@ window.__ModuleLoader__.load({
              */
             h(GCard, {
                 n: '02', title: '插话概率',
-                desc: '只管「群里没人明确叫她」的普通一句：她有多大概率主动接。被 @、私聊、命令、喊「在吗」、已经聊开了，都不掷骰子。',
-            }, h(GRow, { label: '插话概率', hint: '100 = 句句都接（升级前的行为）；0 = 只在明确被叫到时才说话' }, h(GNum, {
-                value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%', disabled: busy,
+                desc: '只管「群里没人明确叫她」的普通一句：她有多大概率主动接。被 @、私聊、命令、喊「在吗」都不掷骰子；'
+                    + '「正在连聊」也要先在 01 卡把连聊打开才算。',
+            }, h(GRow, {
+                label: '插话概率',
+                hint: effMode === 'ai'
+                    ? '100 = 句句都接（升级前的行为）；0 = 只在明确被叫到时才说话'
+                    : '当前接话方式下不掷骰子（只在「每条都看」时生效），这一项暂时不生效',
+            }, h(GNum, {
+                value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
+                disabled: busy || effMode !== 'ai',
                 onSave: (v) => setGroup('interruptChance', v),
             })), h(GRow, { label: '群聊摘要回几条', hint: '主人在私聊里问「某群刚聊了什么」时最多带回几条时间线；只读，不记任何东西' }, h(GNum, {
                 value: groupCfg.briefMaxItems ?? 20, min: 1, max: 50, unit: '条', disabled: busy,
@@ -12781,7 +12799,7 @@ window.__ModuleLoader__.load({
                 + '和她自己写 `<<silence: 2h>>` 是同一个闸、同一张表。'
                 + '「暂停」（排障页）是另一级闸，连私聊一起停，两者互不覆盖。')))), h('div', { style: { display: pageTab === 'decisions' ? '' : 'none' } }, h(GCard, {
                 n: '11', title: '刚才为什么回 / 不回',
-                desc: '每条消息进来都会过一遍上面的规则，这里按时间列出最近 20 条的判定和原因。和排障页日志是同一份 reason，只是排好了队；只在内存里，不落盘。「旁听」= 这个群设成只旁听，她照样读、照样记，只是不说话。',
+                desc: '每条消息进来都会过一遍上面的规则，这里按时间列出最近 20 条的判定和原因。和排障页日志是同一份 reason，只是排好了队；只在内存里，不落盘。「旁听」= 这个群设成只旁听，她照样读、照样记，只是不说话。「必回 / 连聊 / 插话」= 这一条是走哪一层放行的。',
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: loadDecisions }, '刷新'),
             }, h('div', { className: 'roost-g-log' }, !decisions
                 ? h('div', { className: 'roost-empty' }, '读取中…')
@@ -12791,7 +12809,12 @@ window.__ModuleLoader__.load({
                         key: String(d.at) + ':' + i, className: 'roost-g-log-row',
                     }, h('b', null, hhmmss(d.at)), h('span', { className: 'roost-g-tag' }, d.kind === 'c2c' ? '私聊' : '群'), 
                     /** 「旁听」单独一态：go 也是 false，但和「不接」不是一回事——她还在读、还记账 */
-                    h('span', { className: 'roost-g-tag' }, d.observe ? '旁听' : d.go ? '接' : '不接'), h('span', null, d.reason || '（没写原因）'), h('span', { style: { opacity: 0.72 } }, d.text ? '「' + d.text + '」' : chatName(d.chatId))))), h('div', { className: 'roost-g-note' }, '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'))), pageTab === 'people'
+                    h('span', { className: 'roost-g-tag' }, d.observe ? '旁听' : d.go ? '接' : '不接'), 
+                    /**
+                     * 走了哪一层。不给的话「已经连着接了 6 次没人接」和「连聊已关闭」
+                     * 只差一句 reason，看不出是哪道闸拦的；老记录没有 mode 就不显示。
+                     */
+                    MODE_TAGS[d.mode] ? h('span', { className: 'roost-g-tag' }, MODE_TAGS[d.mode]) : null, h('span', null, d.reason || '（没写原因）'), h('span', { style: { opacity: 0.72 } }, d.text ? '「' + d.text + '」' : chatName(d.chatId))))), h('div', { className: 'roost-g-note' }, '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'))), pageTab === 'people'
                 ? h(MemberFilterCard, { config, saveCfg, toast, chats })
                 : null, lookOpen
                 ? h(PageModal, { title: '翻聊天记录', onClose: () => setLookOpen(false) }, h(LookSettings, { config, put, busy }))
