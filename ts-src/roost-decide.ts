@@ -536,20 +536,25 @@ export function createDecider({
         /**
          * **别用 `|| 6`**：那会把 `engagedMaxTurns: 0` 吃成 6，用户「关掉连聊」
          * 就永远关不掉。0 = 关。
+         *
+         * 「关」= **这一层整个不生效**（继续往下走常规判定），不是「连聊窗口内
+         * 一律不接」。早先这里直接返回 `连聊已关闭`，结果「连聊开 + 上限 0」比
+         * 「连聊开关关掉」还安静——与面板上写的「填 0 = 关掉连聊」正好相反。
          */
         const max = Number.isFinite(Number(c.engagedMaxTurns)) ? Number(c.engagedMaxTurns) : 6;
-        if (max <= 0) return { go: false, reason: '连聊已关闭', mode: 'engaged' };
-        /** 话题闸启用时，相关度不够就不算「在聊」（与第 14 层同一份判据） */
-        const related = !topicGate || (relevance !== null && relevance >= minRel);
-        if (related) {
-          if (s.engagedRun < max) {
-            return { go: true, reason: `连聊中（第 ${s.engagedRun + 1} 次）`, mode: 'engaged' };
+        if (max > 0) {
+          /** 话题闸启用时，相关度不够就不算「在聊」（与第 14 层同一份判据） */
+          const related = !topicGate || (relevance !== null && relevance >= minRel);
+          if (related) {
+            if (s.engagedRun < max) {
+              return { go: true, reason: `连聊中（第 ${s.engagedRun + 1} 次）`, mode: 'engaged' };
+            }
+            /**
+             * 超限**不清零**（`mode` 仍记 `engaged`，计数由 `check()` 维护）：
+             * 清了就会变成「停一条又接」。
+             */
+            return { go: false, reason: `已经连着接了 ${max} 次没人接，先停一下`, mode: 'engaged' };
           }
-          /**
-           * 超限**不清零**（`mode` 仍记 `engaged`，计数由 `check()` 维护）：
-           * 清了就会变成「停一条又接」。
-           */
-          return { go: false, reason: `已经连着接了 ${max} 次没人接，先停一下`, mode: 'engaged' };
         }
       }
 

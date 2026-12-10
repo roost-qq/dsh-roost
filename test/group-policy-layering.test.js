@@ -79,12 +79,21 @@ test('T3 连聊上限：连 6 条后停，engagedMaxTurns=0 直接关', () => {
     assert.equal(seen[i].mode, 'engaged', '超限也还在「连聊」这一档里，不许退回插话');
   }
 
-  /** 0 = 关。**别被 `|| 6` 吃掉** */
+  /**
+   * 0 = 关。**别被 `|| 6` 吃掉**。
+   *
+   * 「关」是这一层不生效、落到常规判定——不是「窗口内静默」。早先这里返回
+   * `连聊已关闭`，于是「连聊开 + 上限 0」反而比「连聊开关关掉」更安静，与面板
+   * hint「填 0 = 关掉连聊」正好相反（026 收口）。
+   */
   const d0 = mk({ mode: 'engaged', engagedMaxTurns: 0 }, { now: () => t, random: () => 0.99 });
   d0.noteReplied('G');
+  /** 越过默认 20 秒冷却，否则先被「攒着」那条接走，看的是冷却不是常规判定 */
+  t += 60_000;
   const off = d0.check(group('G'));
-  assert.equal(off.go, false);
-  assert.match(off.reason, /连聊已关闭/);
+  assert.equal(off.go, true, '0 = 关掉连聊，不是静默：仍按常规判定');
+  assert.equal(off.reason, '交给模型判断');
+  assert.notEqual(off.mode, 'engaged');
 });
 
 /* ------------------------------------------------------------------ */
