@@ -172,6 +172,52 @@ export function indexUrlFor({ source = 'github', indexUrl = '', repo = '', branc
         ? `https://gitee.com/${giteeRepoOf(repo)}/raw/${ref}/index.json`
         : `https://raw.githubusercontent.com/${repo}/${ref}/index.json`;
 }
+/**
+ * 索引的**多源候选**：主源在前、镜像在后，去重后返回。
+ *
+ * 目的只有一个——主源慢或被墙时能自动走镜像，而不是让「市场」整个不可用。
+ * `raw.githubusercontent.com` 与 `gitee.com` 在国内的可用性经常一边好一边坏，
+ * 同一份 `index.json` 两边字节一致，换源不需要改任何解析逻辑。
+ *
+ * 顺序：
+ *   · 主源（用户配的那个）永远第一，正常路径**不会**多打一次镜像；
+ *   · `github` / `gitee` 互为镜像，主源是其中之一时把另一个排后面；
+ *   · 配了 `custom` 时 custom 第一，github / gitee 仍作为后备（自建源可能没网，
+ *     也可能就是唯一可用的，两种都要能兜住）；
+ *   · 主源不是 `custom` 且有自建地址时，custom 排最后。
+ *
+ * 去重是必须的：`repo` 为空时 github / gitee 都落到 `DEFAULT_EXT_INDEX_URL`，
+ * 不去重就等于把主源再打一遍。
+ *
+ * 注意：候选**逐个**过 SSRF 校验（`custom` 可能是私网地址），不能只校验主源。
+ */
+export function indexUrlCandidates({ source = 'github', indexUrl = '', repo = '', branch = 'main' } = {}) {
+    const primary = MARKET_SOURCES.includes(String(source)) ? String(source) : 'github';
+    const out = [];
+    const push = (src) => {
+        try {
+            const u = String(indexUrlFor({ source: src, indexUrl, repo, branch }) || '').trim();
+            if (u && !out.includes(u))
+                out.push(u);
+        }
+        catch { /* 单个候选算不出来不影响其它 */ }
+    };
+    push(primary);
+    if (primary === 'custom') {
+        push('github');
+        push('gitee');
+    }
+    else if (primary === 'github')
+        push('gitee');
+    else if (primary === 'gitee')
+        push('github');
+    if (primary !== 'custom' && String(indexUrl ?? '').trim())
+        push('custom');
+    /** `custom` 却没填地址时 indexUrlFor 返回空串：退回默认源，与改前 indexUrlNow() 一致 */
+    if (!out.length)
+        out.push(DEFAULT_EXT_INDEX_URL);
+    return out;
+}
 /** 仓库 slug 与分支 → 整仓归档地址（两边都是「单层顶层目录」的 tar.gz） */
 function tarballUrl(repo, branch = 'main', source = 'github') {
     const ref = encodeURIComponent(branch || 'main');
@@ -479,6 +525,22 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             branch: 'main',
         }) || DEFAULT_EXT_INDEX_URL;
     };
+    /**
+     * 本次取回要试的候选地址（主源在前、镜像在后，已去重）。
+     *
+     * 显式传了 `indexUrl` 参数（测试 / 内嵌）时只认那一个——调用方既然指定了
+     * 地址，就没有「它的镜像」可言，凭空拼一个 gitee 地址等于换了数据源。
+     */
+    const indexUrlCandidatesNow = () => {
+        if (indexUrl && indexUrl !== DEFAULT_EXT_INDEX_URL)
+            return [indexUrl];
+        return indexUrlCandidates({
+            source: sourceNow(),
+            indexUrl: marketCfgNow().indexUrl,
+            repo: DEFAULT_EXT_REPO,
+            branch: 'main',
+        });
+    };
     /** 面板用：当前生效的是哪一源、解析出的地址是什么 */
     const sourceInfo = () => ({
         ok: true,
@@ -515,28 +577,84 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         progressState = phaseView({ phase, message, id, at: now() });
     };
     const progress = () => ({ ok: true, ...progressState });
+    /**
+     * 取索引：**主源优先，失败才并发后备**。
+     *
+     * 为什么不一开始就三源并发：主源正常时（绝大多数情况）并发只会多打一份流量，
+     * 还会引入「镜像内容比主源旧」的歧义。先主源、失败才并发后备——既解决
+     * 「被墙 / 主源很慢」，又不改变正常路径的请求数（T1 钉住这条）。
+     *
+     * 「内容坏了」与「请求失败」同等对待：主源返回坏 JSON / 缺 `plugins` 也算失败，
+     * 否则一个坏索引就能把市场锁死在「索引不是合法 JSON」上，而镜像明明是好的。
+     */
     async function index({ refresh = false } = {}) {
         const t = now();
         if (!refresh && cache && t - cache.at < ttlMs)
             return cache.value;
-        const url = assertSafeIndexUrl(indexUrlNow(), { allowPrivate: readSsrf()?.allowPrivate === true });
-        const text = await fetchIndex(url);
-        if (typeof verifyIndex === 'function') {
-            const v = await verifyIndex({ url, text });
-            if (!v?.ok)
-                throw new Error(`索引验签未通过：${v?.why ?? '签名缺失或不匹配'}`);
-        }
-        let data;
+        const allowPrivate = readSsrf()?.allowPrivate === true;
+        const candidates = indexUrlCandidatesNow();
+        /**
+         * 拉一个候选并校验：SSRF → fetch → 验签 → JSON → plugins 数组。
+         *
+         * 验签失败与其它失败**分开**：它意味着「这份内容不可信」（可能被篡改），
+         * 属于供应链告警，不能被「换个源拿到能验过的内容」静默掩盖掉——那会让
+         * 主源被篡改这件事对用户完全不可见。所以验签失败**不换源**，直接抛出；
+         * 请求失败 / 坏 JSON / 缺 `plugins` 才是「这个源坏了」，继续试后备。
+         */
+        const tryOne = async (url) => {
+            const safe = assertSafeIndexUrl(url, { allowPrivate });
+            const text = await fetchIndex(safe);
+            if (typeof verifyIndex === 'function') {
+                const v = await verifyIndex({ url: safe, text });
+                if (!v?.ok) {
+                    const err = new Error(`索引验签未通过：${v?.why ?? '签名缺失或不匹配'}`);
+                    err.code = 'VERIFY_FAILED';
+                    throw err;
+                }
+            }
+            let data;
+            try {
+                data = JSON.parse(text);
+            }
+            catch {
+                throw new Error('索引不是合法 JSON');
+            }
+            if (!data || !Array.isArray(data.plugins))
+                throw new Error('索引缺 plugins 数组');
+            return data;
+        };
+        /** 每个候选的失败原因都要带上地址：只报「都失败了」，用户不知道该找谁 */
+        const errors = [];
         try {
-            data = JSON.parse(text);
+            const data = await tryOne(candidates[0]);
+            cache = { at: t, value: data };
+            return data;
         }
-        catch {
-            throw new Error('索引不是合法 JSON');
+        catch (e) {
+            errors.push(`${candidates[0]}：${e?.message || e}`);
+            if (e?.code === 'VERIFY_FAILED')
+                throw e;
         }
-        if (!data || !Array.isArray(data.plugins))
-            throw new Error('索引缺 plugins 数组');
-        cache = { at: t, value: data };
-        return data;
+        /** 主源失败才打后备；`Promise.any` 要「第一个成功」，不是「等全部结束」 */
+        let verifyErr = null;
+        const rest = candidates.slice(1);
+        if (rest.length) {
+            try {
+                const data = await Promise.any(rest.map((u) => tryOne(u).catch((e) => {
+                    errors.push(`${u}：${e?.message || e}`);
+                    if (e?.code === 'VERIFY_FAILED')
+                        verifyErr = e;
+                    throw e;
+                })));
+                cache = { at: t, value: data };
+                return data;
+            }
+            catch { /* 全部失败，走下面聚合报错 */ }
+        }
+        /** 后备里有验签失败的，按「内容不可信」原样上报，别降级成笼统的「取不回来」 */
+        if (verifyErr)
+            throw verifyErr;
+        throw new Error(`市场索引取不回来（已试 ${candidates.length} 个源）：${errors.join('；')}`);
     }
     const localById = () => new Map(registry.list().map((e) => [e.id, e]));
     /** 市场列表：把索引与本地状态并成一行一扩展，面板直接用。
