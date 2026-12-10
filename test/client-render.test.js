@@ -4649,4 +4649,29 @@ test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () =
   /** 覆写项数文案跟着 OVERRIDE_KEYS 走（20 → 24） */
   assert.ok(txt.includes('「恢复成全局」只清 24 项覆写，不清响应模式'))
   assert.ok(!txt.includes('只清 20 项覆写'), '文案没同步到 24 项')
+
+  /**
+   * 顶部「群聊通用设置」快捷卡也得跟上：接话方式的说明行 + 连聊窗口。
+   * 快捷卡是独立一块（`roost-quick`），不是 01 卡，所以单独取正文断言。
+   */
+  const quickText = (() => {
+    let out = ''
+    ;(function walk(n) {
+      if (out || !n || typeof n !== 'object') return
+      if (Array.isArray(n)) return n.forEach(walk)
+      /** 按空格分词：`roost-quick-h` 是标题行，别当成整卡 */
+      if (String(n.props?.className || '').split(/\s+/).includes('roost-quick')) {
+        out = textOf(n)
+        return
+      }
+      walk(n.props?.children)
+    })(tree)
+    return out
+  })()
+  assert.ok(quickText.includes('连聊窗口'), '快捷卡要有「连聊窗口」')
+  assert.ok(quickText.includes('连聊最多接几次'), '快捷卡原有的连聊上限别被挤掉')
+  assert.ok(
+    quickText.includes('聊开了就接下去：她说完话的 5 分钟内继续接'),
+    '快捷卡也要有接话方式说明（和 01 卡同一句）',
+  )
 })
