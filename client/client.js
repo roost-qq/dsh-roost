@@ -11754,6 +11754,28 @@ window.__ModuleLoader__.load({
             ['window', '@ 之后接着聊一阵'],
         ];
         /**
+         * 覆写下拉里只剩三档，但**老配置**（历史 `mode: 'engaged'`）仍被后端接受。
+         * 老值的显示名留一份在这里，只用于「旧档」兜底那一项。
+         */
+        const LEGACY_MODE_LABELS = { engaged: '聊开了就接下去' };
+        /**
+         * 覆写下拉的选项：三档 + **旧档兜底**。
+         *
+         * 值不在选项里时（历史 `mode: 'engaged'`）必须补一项把原值显示出来——
+         * 下拉的匹配逻辑是「找不到就落第一项」，于是老值看起来像「跟全局」/「没设过」，
+         * 而盘上那份其实一直在生效，最容易让人改错群。
+         *
+         * **不迁移、不洗盘**：`mode` 是用户配置，改不改由他自己重选；这里只负责
+         * 把真话显示出来。两个覆写页签（单群 / 按频道）共用这一份。
+         */
+        const ovSelectOptions = (value) => {
+            const v = value === undefined || value === null ? '' : String(value);
+            const known = DECIDE_MODES.some(([k]) => k === v);
+            return v && !known
+                ? [...DECIDE_MODES, [v, `旧档：${LEGACY_MODE_LABELS[v] || v}（建议重选）`]]
+                : DECIDE_MODES;
+        };
+        /**
          * 判定层给每一条消息标了「走了哪一层」（`mode`）。决策链里显示出来，
          * 否则「已经连着接了 6 次」和「连聊已关闭」长得一样，看不出是哪道闸拦的。
          */
@@ -12229,15 +12251,12 @@ window.__ModuleLoader__.load({
             const setLongTask = (k, v) => put({ chat: { longTask: { ...(chat.longTask || {}), [k]: v } } });
             const setGroup = (k, v) => put({ group: { [k]: v } });
             /**
-             * 覆写草稿。老档位 `mode: 'engaged'` 在这里也要归一化：单群 select 里
-             * 已经没有这一项，按原值渲染会回落成「跟全局」——看起来这个群没设过，
-             * 实际它一直在连聊。归一化成「每条都看 + 连聊开」后行为不变，下次保存
-             * 就顺手把盘上那份洗掉了。
+             * 覆写草稿。老档位 `mode: 'engaged'` **原样留着**，不在这里归一化：
+             * 归一化等于悄悄把用户存的值改成 `ai`（下次保存就落盘洗掉了），而他要的
+             * 只是「这个群怎么设的」。下拉那边用 `ovSelectOptions` 补「旧档：…（建议重选）」
+             * 把它显示出来，值本身不动（026 收口）。
              */
-            const ovRaw = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) };
-            const ov = ovRaw.mode === 'engaged'
-                ? { ...ovRaw, mode: 'ai', engagedEnabled: true }
-                : ovRaw;
+            const ov = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) };
             /**
              * 静默剩余分钟**现算**，不用服务端回的 `now`：本机时钟偏几分钟不至于
              * 显示成负数。数字自己往下走靠上面那个 30 秒 tick 触发重渲染。
@@ -12761,7 +12780,7 @@ window.__ModuleLoader__.load({
                                 onChange: (e) => setOv(f.key, e.target.value || undefined),
                             }, [
                                 h('option', { key: '', value: '' }, '跟全局'),
-                                ...f.options.map(([v, t]) => h('option', { key: v, value: v }, t)),
+                                ...ovSelectOptions(ov[f.key]).map(([v, t]) => h('option', { key: v, value: v }, t)),
                             ])
                             : h(Switch, {
                                 on: ov[f.key] === true, label: f.label, disabled: busy,
@@ -13243,7 +13262,7 @@ window.__ModuleLoader__.load({
                     ? h(Dropdown, {
                         className: 'roost-g-sel', value: ov[f.key] ?? '', disabled: busy,
                         onChange: (e) => setOv(f.key, e.target.value || undefined),
-                    }, h('option', { value: '' }, '跟随全局'), (f.options || []).map(([v, t]) => h('option', { key: v, value: v }, t)))
+                    }, h('option', { value: '' }, '跟随全局'), ovSelectOptions(ov[f.key]).map(([v, t]) => h('option', { key: v, value: v }, t)))
                     : h(GNum, {
                         value: ov[f.key] ?? 0, min: 0, max: 100, disabled: busy,
                         onSave: (v) => setOv(f.key, v),

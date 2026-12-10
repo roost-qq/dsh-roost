@@ -4683,6 +4683,37 @@ test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () =
     '快捷卡也要有接话方式说明（和 01 卡同一句）',
   )
   assert.ok(!quickText.includes('聊开了就接下去'), '快捷卡也不该再有第四档')
+
+  /**
+   * 026 收口：覆写里存着的老档位 `mode: 'engaged'` 不许被渲染成「跟全局」。
+   * 下拉补一项「旧档：…（建议重选）」，**值本身原样保留**（不迁移、不洗盘）。
+   * 单独一套 React 替身，避免和上面那次渲染共用 hook 槽位。
+   */
+  const rt2 = makeReact()
+  const mod2 = loadClient(rt2.React)
+  const legacyTree = expand(mod2.GroupChatTab({
+    config: {
+      roostHost: { decide: { mode: 'ai' }, merge: {}, chat: {} },
+      chat: {},
+      group: { overrides: { G_1: { mode: 'engaged' } } },
+    },
+    chats: [{ chatId: 'G_1', kind: 'group', title: 'QQ · 斗罗内测' }],
+    saveCfg: () => {}, saveAll: () => {}, toast: () => {}, setTab: () => {},
+  }), rt2)
+  const legacyTxt = textOf(legacyTree)
+  assert.ok(
+    legacyTxt.includes('旧档：聊开了就接下去（建议重选）'),
+    '老档位要显示成「旧档」并提示重选，不能落成「跟全局」',
+  )
+  /** 值原样留在下拉上：Show 出来的正是这一项，说明 `value` 没有被洗成 ai / 空 */
+  const legacyVals = []
+  ;(function walk(n) {
+    if (!n || typeof n !== 'object') return
+    if (Array.isArray(n)) { n.forEach(walk); return }
+    if (n.__sourceProps && 'value' in n.__sourceProps) legacyVals.push(n.__sourceProps.value)
+    walk(n.props?.children)
+  })(legacyTree)
+  assert.ok(legacyVals.includes('engaged'), '老档位的值要原样保留在下拉里（不许洗成 ai 或空）')
 })
 
 /* ------------------------------------------------------------------ */
