@@ -4672,6 +4672,12 @@ test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () =
   })()
   assert.ok(quickText.includes('连聊窗口'), '快捷卡要有「连聊窗口」')
   assert.ok(quickText.includes('连聊最多接几次'), '快捷卡原有的连聊上限别被挤掉')
+  /**
+   * 通用设置要能一眼看全：连聊开关（关着的时候窗口改了也不生效，所以必须露出来）
+   * 和群响应模式（「这个群别说话了」比插话概率更常调）都得上卡。
+   */
+  assert.ok(quickText.includes('连聊开关'), '快捷卡要有「连聊开关」')
+  assert.ok(quickText.includes('群响应模式默认'), '快捷卡要有「群响应模式默认」')
   assert.ok(
     quickText.includes('每条都看：按概率决定要不要接'),
     '快捷卡也要有接话方式说明（和 01 卡同一句）',
