@@ -219,7 +219,14 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
         ok: true,
         note: sec ? `已禁言 ${r.targets.length} 人，${sec} 秒` : `已解禁 ${r.targets.length} 人`,
         seconds: sec,
-        targets: canShowOpenid() ? r.targets : undefined,
+        /**
+         * **不能写成 `targets: canShowOpenid() ? r.targets : undefined`**。
+         * 那样在群里（`canShowOpenid()` 为 false）会留下一个**键存在、值是
+         * undefined** 的字段，DSH 宿主逐属性校验时直接判
+         * `value is not lossless JSON`，整个工具调用失败。
+         * 条件不满足时**连键都不写**。
+         */
+        ...(canShowOpenid() ? { targets: r.targets } : {}),
       };
     },
   };
