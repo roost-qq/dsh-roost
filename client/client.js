@@ -11874,6 +11874,81 @@ window.__ModuleLoader__.load({
             }), unit ? h('span', { className: 'roost-g-unit' }, unit) : null);
         }
         /**
+         * 覆写字段的渲染分派：**单群页与频道页共用这一份**。
+         *
+         * 按 `kind` 决定控件与存储形态，五条一条都不能漏：
+         *   · `num`   数字框，min / max / 单位用字段自己的（`activeWindowSec` 到 3600 秒）
+         *   · `pct`   面板显示百分数，**配置存 0–1**（换算只在这里做一次）
+         *   · `tri`   三态下拉：不覆写 / 开 / 关 —— 存 `undefined` / `true` / `false`
+         *   · `select` 下拉 + 旧档兜底（026）
+         *   · `switch` 开关 —— 关 = 不覆写（`undefined`），与「跟全局」同形
+         *
+         * **为什么必须共用**：频道页原来只特判了 `select`，其余全落到 `GNum`——
+         * `pct` 的阈值被存成 100 倍、`switch`/`tri` 被存成数字（`=== true` 判不出来），
+         * `num` 的 min/max 被 0–100 顶掉。覆写一旦真正生效（027），那页就是
+         * 「一碰就写坏配置」。
+         *
+         * `emptyLabel` 是「不覆写」那一项的文案：群页叫「跟全局」、频道页叫「跟随全局」，
+         * 两页各自的既有说法都保留。
+         */
+        function OvField({ field, value, disabled, onSave, emptyLabel = '跟全局' }) {
+            const f = field;
+            /**
+             * `pct` 的显示：配置存 0–1，面板显示百分数。
+             *
+             * **旧值兼容**：027 之前频道页用 0–100 的数字框，用户填 30 写盘就是
+             * `30`（合法值是 `0.3`）。判定层读时已折回（`resolveGroupPolicy` 的迁移
+             * 兜底），这里显示也必须跟着认，否则那一行会显示成 **3000%**。
+             * `n > 1` 才当旧值：`1` 是合法的 100%，乘出去还是 100。
+             */
+            const pctShow = (v) => {
+                const n = Number(v);
+                if (v === undefined || v === null || !Number.isFinite(n))
+                    return undefined;
+                return n > 1 ? Math.round(n) : Math.round(n * 100);
+            };
+            return f.kind === 'num'
+                ? h(GOvNum, {
+                    value, min: f.min, max: f.max, unit: f.unit, disabled,
+                    onSave,
+                })
+                : f.kind === 'pct'
+                    /** 面板用百分数、配置存 0–1；换算只在这一处做，别散到各处 */
+                    ? h(GOvNum, {
+                        value: pctShow(value),
+                        min: f.min, max: f.max, unit: '%', disabled,
+                        onSave: (v) => onSave(v === undefined ? undefined : Math.round(v) / 100),
+                    })
+                    : f.kind === 'tri'
+                        /**
+                         * 三态：`undefined`（不覆写）/ `true` / `false`。**不能存字符串**——
+                         * 后端 `engagedEnabledOf` 用 `typeof === 'boolean'` 判显式覆盖。
+                         */
+                        ? h(Dropdown, {
+                            className: 'roost-g-sel',
+                            value: typeof value === 'boolean' ? String(value) : '',
+                            disabled,
+                            onChange: (e) => onSave(e.target.value === ''
+                                ? undefined : e.target.value === 'true'),
+                        }, [
+                            h('option', { key: '', value: '' }, emptyLabel),
+                            h('option', { key: 'true', value: 'true' }, '开'),
+                            h('option', { key: 'false', value: 'false' }, '关'),
+                        ])
+                        : f.kind === 'select'
+                            ? h(Dropdown, {
+                                className: 'roost-g-sel', value: value || '', disabled,
+                                onChange: (e) => onSave(e.target.value || undefined),
+                            }, [
+                                h('option', { key: '', value: '' }, emptyLabel),
+                                ...ovSelectOptions(value).map(([v, t]) => h('option', { key: v, value: v }, t)),
+                            ])
+                            : h(Switch, {
+                                on: value === true, label: f.label, disabled,
+                                onToggle: (v) => onSave(v ? true : undefined),
+                            });
+        }
+        /**
          * 单群「对外静默」三态。
          *
          * 后端的三个合法状态是：undefined（跟全局）/ ''（这个群关掉）/ HH:mm（自定义）。
@@ -12745,47 +12820,12 @@ window.__ModuleLoader__.load({
                         : f.kind === 'pct'
                             ? '留空 / 不改 = 跟全局；0 = 不看话题'
                             : '留空 / 不改 = 跟全局',
-            }, f.kind === 'num'
-                ? h(GOvNum, {
-                    value: ov[f.key], min: f.min, max: f.max, unit: f.unit, disabled: busy,
-                    onSave: (v) => setOv(f.key, v),
-                })
-                : f.kind === 'pct'
-                    /** 面板用百分数、配置存 0–1；换算只在这一处做，别散到各处 */
-                    ? h(GOvNum, {
-                        value: ov[f.key] === undefined || ov[f.key] === null
-                            ? undefined : Math.round(Number(ov[f.key]) * 100),
-                        min: f.min, max: f.max, unit: '%', disabled: busy,
-                        onSave: (v) => setOv(f.key, v === undefined ? undefined : Math.round(v) / 100),
-                    })
-                    : f.kind === 'tri'
-                        /**
-                         * 三态：`undefined`（不覆写）/ `true` / `false`。**不能存字符串**——
-                         * 后端 `engagedEnabledOf` 用 `typeof === 'boolean'` 判显式覆盖。
-                         */
-                        ? h(Dropdown, {
-                            className: 'roost-g-sel',
-                            value: typeof ov[f.key] === 'boolean' ? String(ov[f.key]) : '',
-                            disabled: busy,
-                            onChange: (e) => setOv(f.key, e.target.value === ''
-                                ? undefined : e.target.value === 'true'),
-                        }, [
-                            h('option', { key: '', value: '' }, '跟全局'),
-                            h('option', { key: 'true', value: 'true' }, '开'),
-                            h('option', { key: 'false', value: 'false' }, '关'),
-                        ])
-                        : f.kind === 'select'
-                            ? h(Dropdown, {
-                                className: 'roost-g-sel', value: ov[f.key] || '', disabled: busy,
-                                onChange: (e) => setOv(f.key, e.target.value || undefined),
-                            }, [
-                                h('option', { key: '', value: '' }, '跟全局'),
-                                ...ovSelectOptions(ov[f.key]).map(([v, t]) => h('option', { key: v, value: v }, t)),
-                            ])
-                            : h(Switch, {
-                                on: ov[f.key] === true, label: f.label, disabled: busy,
-                                onToggle: (v) => setOv(f.key, v ? true : undefined),
-                            }))), h(GRow, {
+            }, 
+            /** 字段分派只有一份，见 `OvField`；群页「不覆写」的说法是「跟全局」 */
+            h(OvField, {
+                field: f, value: ov[f.key], disabled: busy,
+                onSave: (v) => setOv(f.key, v),
+            }))), h(GRow, {
                 label: '感兴趣的话题（这个群）',
                 hint: '跟全局 = 不覆写；自定义留空 = 这个群不看话题（相关度门槛也就不生效）',
             }, h(OvIgnoreWords, {
@@ -13246,7 +13286,13 @@ window.__ModuleLoader__.load({
             return h('div', null, h(Sec, { n: '01', title: '按频道覆写', right: draft !== null
                     ? h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: saveOv }, '保存覆写')
                     : null }, h('div', { className: 'roost-g-card' }, h('p', { className: 'roost-g-desc' }, '只影响选中的那个频道；没填的项跟随全局「群聊策略」。键用 guild:<guildId>，'
-                + '所以同一频道的所有子频道共用这份覆写。'), guilds === null
+                + '所以同一频道的所有子频道共用这份覆写。'
+                /**
+                 * 027：这些值原来存得下去、判定层从不读（`guild.overrides` 是死配置）。
+                 * 现在真的读了，历史覆写会开始起作用——必须在这页说清，否则用户
+                 * 不知道自己半年前设过什么、为什么突然变了。
+                 */
+                + '这些覆写会**真正生效**（以前存了不读）；同一个频道同时写了群覆写时，以这里的为准。'), guilds === null
                 ? h('p', { className: 'roost-note' }, '正在问 QQ 要频道列表…')
                 : (guilds.length || Object.keys(overrides).length)
                     ? h(GRow, { label: '频道', hint: '机器人加入的频道（直接问 QQ 要，不要求有人说过话）' }, h(Dropdown, {
@@ -13258,15 +13304,13 @@ window.__ModuleLoader__.load({
                         .filter((k) => !guilds.some((g) => `guild:${g.id}` === k))
                         .map((k) => h('option', { key: k, value: k }, `${k}（机器人不在这个频道了）`))))
                     : h('p', { className: 'roost-note' }, '拉不到频道列表：先确认机器人已经被拉进频道（「频道总览 → 01」有加机器人的链接）。'), key
-                ? OV_FIELDS.map((f) => h(GRow, { key: f.key, label: f.label, hint: '留空 = 跟随全局' }, f.kind === 'select'
-                    ? h(Dropdown, {
-                        className: 'roost-g-sel', value: ov[f.key] ?? '', disabled: busy,
-                        onChange: (e) => setOv(f.key, e.target.value || undefined),
-                    }, h('option', { value: '' }, '跟随全局'), ovSelectOptions(ov[f.key]).map(([v, t]) => h('option', { key: v, value: v }, t)))
-                    : h(GNum, {
-                        value: ov[f.key] ?? 0, min: 0, max: 100, disabled: busy,
-                        onSave: (v) => setOv(f.key, v),
-                    })))
+                ? OV_FIELDS.map((f) => h(GRow, { key: f.key, label: f.label, hint: '留空 = 跟随全局' }, 
+                /** 与群页同一份字段分派（见 `OvField`）；这里「不覆写」叫「跟随全局」 */
+                h(OvField, {
+                    field: f, value: ov[f.key], disabled: busy,
+                    emptyLabel: '跟随全局',
+                    onSave: (v) => setOv(f.key, v),
+                })))
                 : null)), h(Sec, { n: '02', title: '接话与节奏（全局）', right: h('button', {
                     type: 'button', className: 'roost-btn',
                     onClick: () => { setTab('groupchat'); toast('已切到「群聊策略」，那边的接话 / 插话 / 刹车卡改的是同一份配置'); },
