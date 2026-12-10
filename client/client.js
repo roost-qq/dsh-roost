@@ -11893,6 +11893,20 @@ window.__ModuleLoader__.load({
          */
         function OvField({ field, value, disabled, onSave, emptyLabel = '跟全局' }) {
             const f = field;
+            /**
+             * `pct` 的显示：配置存 0–1，面板显示百分数。
+             *
+             * **旧值兼容**：027 之前频道页用 0–100 的数字框，用户填 30 写盘就是
+             * `30`（合法值是 `0.3`）。判定层读时已折回（`resolveGroupPolicy` 的迁移
+             * 兜底），这里显示也必须跟着认，否则那一行会显示成 **3000%**。
+             * `n > 1` 才当旧值：`1` 是合法的 100%，乘出去还是 100。
+             */
+            const pctShow = (v) => {
+                const n = Number(v);
+                if (v === undefined || v === null || !Number.isFinite(n))
+                    return undefined;
+                return n > 1 ? Math.round(n) : Math.round(n * 100);
+            };
             return f.kind === 'num'
                 ? h(GOvNum, {
                     value, min: f.min, max: f.max, unit: f.unit, disabled,
@@ -11901,8 +11915,7 @@ window.__ModuleLoader__.load({
                 : f.kind === 'pct'
                     /** 面板用百分数、配置存 0–1；换算只在这一处做，别散到各处 */
                     ? h(GOvNum, {
-                        value: value === undefined || value === null
-                            ? undefined : Math.round(Number(value) * 100),
+                        value: pctShow(value),
                         min: f.min, max: f.max, unit: '%', disabled,
                         onSave: (v) => onSave(v === undefined ? undefined : Math.round(v) / 100),
                     })

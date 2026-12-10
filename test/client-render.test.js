@@ -5046,3 +5046,38 @@ test('频道覆写 027 T10：num 的 min / max / unit 跟字段自己走', () =>
   assert.equal(perHour.props.max, 500, '每小时上限 500 条，跟字段走')
   assert.equal(perHour.props.unit, '条')
 })
+
+test('频道覆写 027 T13：旧值 minRelevance:30 显示 30（不是 3000），保存仍落 0.3', async () => {
+  /**
+   * 027 验收退回的那条：027 之前频道页用 0–100 的数字框，用户填 30 写盘就是
+   * `minRelevance: 30`。判定层读时已折回 0.3，但**面板按 `30 * 100` 会显示
+   * 3000%**——用户看到的就是一个明显坏掉的值，还会以为要重设一遍。
+   */
+  const calls = []
+  const { rt, mod, props, raw } = channelRender({ minRelevance: 30 }, async (p) => {
+    calls.push(p)
+    return { ok: true }
+  })
+
+  const ctl = channelField(raw, '话题相关度门槛')
+  assert.ok(ctl, '缺「话题相关度门槛」这一行')
+  const ctrl = ovControl(ctl)
+  assert.equal(ctrl.type.name, 'GOvNum')
+  assert.equal(ctrl.props.value, 30, '旧值 30 要显示成 30（修前是 3000）')
+  assert.equal(ctrl.props.max, 100, '百分数框的上限还是 100')
+
+  /** 输入框里也是 30，用户看到的是「30%」，不是「3000」 */
+  const input = findByType(ctrl.type(ctrl.props), 'input')
+  assert.ok(input, '拿不到数字框本体')
+  assert.equal(input.props.defaultValue, '30')
+
+  /** 保存路径一个字没改：数字框交出 30 → 配置仍写 0.3 */
+  ctrl.props.onSave(30)
+  rt.rewind()
+  const btn = findByText(mod.ChannelPolicyTab(props), '保存覆写')
+  assert.ok(btn, '改了字段之后要能点「保存覆写」')
+  await btn.props.onClick()
+  assert.deepEqual(calls, [
+    { guild: { overrides: { 'guild:G1': { minRelevance: 0.3 } } } },
+  ], '保存仍按 Math.round(v)/100，旧值改一下也写成 0.3 而不是 30')
+})
