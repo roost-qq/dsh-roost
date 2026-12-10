@@ -8346,7 +8346,7 @@ window.__ModuleLoader__.load({
                         reload(); },
                 }, '重试'));
             return h('div', null, h(Sec, { n: '01', title: '导出备份' }, lastFailure
-                ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } }, `上次恢复失败（${lastFailure.atText || '未知时间'}）：${lastFailure.error || '未知原因'}。`
+                ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } }, `上次恢复失败（${lastFailure.at ? shortTime(lastFailure.at) : '未知时间'}）：${lastFailure.error || '未知原因'}。`
                     + ((lastFailure.residual || []).length
                         ? `有 ${lastFailure.residual.length} 项未能回滚，暂存已保留，请人工处理。`
                         : '已回滚到恢复前状态，可重新选择备份文件再试。')
