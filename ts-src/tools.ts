@@ -106,6 +106,271 @@ export function toJsonSchema(params) {
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * 工具返回值净化：免疫宿主的「value is not lossless JSON」
+ * ------------------------------------------------------------------ *
+ *
+ * 背景（2026-12-10 调查，见 deliverables/dsh-roost-lossless-json问题调查）：
+ * DSH 宿主拿到 `execute()` 的返回值后，用 `snapshotJsonValue()` **逐属性
+ * 查原型与值类型**，不走 `toJSON`。以下一律当场拒绝，抛
+ * `tool "名字" returned invalid output: value is not lossless JSON`：
+ *
+ *   undefined（**包括对象里某个键的值是 undefined**）、NaN/Infinity/-0、
+ *   BigInt、函数、Symbol、循环引用、Buffer/TypedArray、Date、Map、Set、
+ *   类实例、Error、稀疏数组、数组带额外属性。
+ *
+ * 这类失败最坑的地方是**自诊不了**：`JSON.stringify` 一切正常，日志里也打得出
+ * 东西（`undefined` 键被悄悄丢掉），只有宿主那一层知道。所以除了修掉已知的
+ * `qq_mute`（见 `group-tools.ts`），这里再加一层统一净化，让**所有**工具
+ * 一次性免疫同一类问题——不然下次某个工具返回 `Date`，又是同一场排查。
+ *
+ * 三条硬约束（比覆盖面更重要）：
+ *   1. **合法值一个字节都不改**。`null` / 布尔 / 字符串 / 数字 / 纯对象 /
+ *      数组原样返回，连 `Object.keys` 顺序都不动。净化层要是改了合法值，
+ *      等于给 42 个工具同时加随机副作用，比原 bug 更糟。
+ *   2. **净化本身不能抛**。任何一层炸了都退化成 `'[Unsafe: …]'` 字符串，
+ *      绝不让「防御层」把工具打挂。
+ *   3. **纯函数**。不写入参、不依赖外部状态。
+ */
+
+/** 嵌套上限：正常工具输出 5~10 层（记忆图谱、决策链），20 是安全下限 */
+const JSON_SAFE_MAX_DEPTH = 20;
+
+/** 只有这两种原型算「纯对象」——其余一律按类实例处理 */
+function isPlainObject(v) {
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Buffer / TypedArray / DataView → 带标注的对象。
+ *
+ * **形态定死成这一种**（测试与注释必须一致，否则以后没人知道该按哪种读）：
+ *   - 字节能按 UTF-8 原样往返 → `{ type:'binary', encoding:'utf8', text:'…' }`
+ *   - 解不出来（真二进制）→ `{ type:'binary', encoding:'base64', base64:'…' }`
+ *
+ * 不直接用裸 base64 字符串：那样模型看不出这是二进制，会当成普通文本念出来。
+ */
+function binaryShape(v) {
+  const buf = (typeof Buffer !== 'undefined' && Buffer.isBuffer(v))
+    ? v
+    : Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+  let text = null;
+  try {
+    const t = buf.toString('utf8');
+    /** 往返相等才算「读得出来」——否则是替换字符，信息已经丢了 */
+    if (Buffer.from(t, 'utf8').equals(buf)) text = t;
+  } catch {}
+  return text === null
+    ? { type: 'binary', encoding: 'base64', base64: buf.toString('base64') }
+    : { type: 'binary', encoding: 'utf8', text };
+}
+
+/** 数组元素位置上的「删掉」只能写成 null（数组不能有洞） */
+const orNull = (v) => (v === undefined ? null : v);
+
+/**
+ * 递归主体。
+ *
+ * `path` 是**当前路径上**的对象集合（进容器 add、出容器 delete），不是全局
+ * 集合——同一个对象出现在两个兄弟分支是合法的，不该被标成循环引用。
+ *
+ * 返回 `undefined` 表示「这个值应当被删掉」（对象键删键、数组元素变 null）。
+ */
+function safeWalk(v, depth, path) {
+  if (v === null) return null;
+  const t = typeof v;
+  /** 这三种在宿主眼里都是「不可表示」，交给调用方决定删键还是置 null */
+  if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined;
+  if (t === 'boolean' || t === 'string') return v;
+  if (t === 'number') {
+    /** 非有限数宿主拒收；`-0` 也是拒收的（`Object.is` 才分得出来） */
+    if (!Number.isFinite(v)) return null;
+    if (Object.is(v, -0)) return 0;
+    return v;
+  }
+  if (t === 'bigint') return String(v);
+
+  /** 到这里 v 一定是对象/数组 */
+  if (depth > JSON_SAFE_MAX_DEPTH) return '[Too deep]';
+  if (path.has(v)) return '[Circular]';
+
+  /** Buffer / Uint8Array / 其它 TypedArray / DataView 都走这里 */
+  if (ArrayBuffer.isView(v)) return binaryShape(v);
+
+  /**
+   * 裸 `ArrayBuffer` / `SharedArrayBuffer`：不是 view，但同样是二进制。
+   * 不单独处理会掉进下面的「类实例」分支——`JSON.stringify(new ArrayBuffer(4))`
+   * 是 `{}`，内容静默丢光（宿主收得下，但值没了）。
+   */
+  if (typeof ArrayBuffer !== 'undefined' && (v instanceof ArrayBuffer
+    || (typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer))) {
+    try {
+      return binaryShape(Buffer.from(v));
+    } catch {
+      return `[Unsafe: unreadable ${v.constructor?.name || 'ArrayBuffer'}]`;
+    }
+  }
+
+  if (v instanceof Date) {
+    try {
+      return v.toISOString();
+    } catch {
+      /** Invalid Date：toISOString 会抛，退化成字符串总比抛强 */
+      return String(v);
+    }
+  }
+
+  if (v instanceof Map) {
+    path.add(v);
+    try {
+      /** Map → `[[键, 值], …]`。保留键值对关系；转成对象会把非字符串键压扁 */
+      const out = [];
+      for (const [k, val] of v) {
+        out.push([orNull(safeWalk(k, depth + 1, path)), orNull(safeWalk(val, depth + 1, path))]);
+      }
+      return out;
+    } finally {
+      path.delete(v);
+    }
+  }
+
+  if (v instanceof Set) {
+    path.add(v);
+    try {
+      const out = [];
+      for (const val of v) out.push(orNull(safeWalk(val, depth + 1, path)));
+      return out;
+    } finally {
+      path.delete(v);
+    }
+  }
+
+  if (v instanceof Error) {
+    /** `stack` 只在有时才带：宿主对 `undefined` 键零容忍 */
+    return {
+      name: String(v.name || 'Error'),
+      message: String(v.message ?? ''),
+      ...(v.stack ? { stack: String(v.stack) } : {}),
+    };
+  }
+
+  if (Array.isArray(v)) {
+    path.add(v);
+    try {
+      const out = [];
+      /** 用下标遍历：稀疏数组的空洞是 `undefined` → 变 null，不能保留洞 */
+      for (let i = 0; i < v.length; i += 1) {
+        out.push(orNull(safeWalk(v[i], depth + 1, path)));
+      }
+      return out;
+    } finally {
+      path.delete(v);
+    }
+  }
+
+  if (isPlainObject(v)) {
+    path.add(v);
+    try {
+      /**
+       * 用**同样的原型**重建：`Object.create(null)` 的对象保持无原型。
+       * 宿主两种都收，但「合法值不改」这条要守到底——连原型都不动。
+       */
+      const out = Object.create(Object.getPrototypeOf(v));
+      for (const k of Object.keys(v)) {
+        const got = safeWalk(v[k], depth + 1, path);
+        /** **删键**而不是置 null：`targets: undefined` 就是这次要修的那个 bug */
+        if (got === undefined) continue;
+        /**
+         * 必须用 `defineProperty`，不能 `out[k] = got`：`JSON.parse('{"__proto__":…}')`
+         * 造出来的对象，`__proto__` 是**自有可枚举键**，直接赋值会走 setter
+         * 改掉原型（丢键 + 原型污染）。defineProperty 一律按数据属性写。
+         */
+        Object.defineProperty(out, k, {
+          value: got, enumerable: true, writable: true, configurable: true,
+        });
+      }
+      return out;
+    } finally {
+      path.delete(v);
+    }
+  }
+
+  /**
+   * 类实例：先按 JSON 语义取自有字段（`toJSON` 这时是有用的——宿主不认它，
+   * 但我们可以借它把值摊平），再对摊平结果继续净化。
+   */
+  path.add(v);
+  try {
+    let plain;
+    try {
+      plain = JSON.parse(JSON.stringify(v));
+    } catch {
+      return String(v);
+    }
+    /** `toJSON()` 返回 undefined 的类（`JSON.stringify` 得 undefined）→ 退化成字符串 */
+    if (plain === undefined) return String(v);
+    return safeWalk(plain, depth + 1, path);
+  } finally {
+    path.delete(v);
+  }
+}
+
+/**
+ * 把任意值净化成「无损 JSON」。
+ *
+ * 合法值**原样**返回（纯对象会被重建，但键序、字符串、数字精度完全一致）。
+ * 任何一层失败都退化成 `'[Unsafe: …]'`，绝不抛。
+ *
+ * @param {*} value 工具 `execute()` 的返回值
+ * @returns {*} 宿主一定收得下的值
+ */
+export function jsonSafe(value) {
+  try {
+    const out = safeWalk(value, 0, new WeakSet());
+    /** 顶层 `undefined`（工具什么都没返回）→ null；宿主连顶层 undefined 也拒 */
+    return out === undefined ? null : out;
+  } catch (e) {
+    return `[Unsafe: ${e && e.message ? e.message : String(e)}]`;
+  }
+}
+
+/**
+ * 把 `def.execute` 包成「先跑，再把返回值过 `jsonSafe`」。
+ *
+ * 三条必须保住的语义：
+ *   · `this` 与全部入参照传；
+ *   · **异步工具仍是 Promise**（`.then` 之后再净化，不是 `Promise.resolve` 硬包）；
+ *   · **同步工具不许变成异步**——同步返回值直接净化后返回。
+ *
+ * `execute.length` 也照抄原函数：有的注册器按 arity 判参数个数。
+ * 没有 `execute` 的 def 原样返回（既有 `shapeTool` 用例就传这种 def）。
+ *
+ * @param {object} def 工具定义
+ * @returns {object} 换了 `execute` 的新 def（**不改入参**）
+ */
+export function wrapExecute(def) {
+  if (!def || typeof def !== 'object' || typeof def.execute !== 'function') return def;
+  const inner = def.execute;
+  const wrapped = function execute(this: any, ...args) {
+    const out = inner.apply(this, args);
+    /**
+     * thenable 才算异步：先 await 再净化，返回的仍是 Promise。
+     *
+     * 必须排除**纯对象**——`{ then: fn }` 这种普通数据（比如某个接口的
+     * 回调句柄）不能被误判成 Promise，否则返回值被 `.then` 吃掉，工具变哑巴。
+     */
+    if (out && typeof out.then === 'function' && !isPlainObject(out)) {
+      return Promise.resolve(out).then((v) => jsonSafe(v));
+    }
+    return jsonSafe(out);
+  };
+  try {
+    Object.defineProperty(wrapped, 'length', { value: inner.length, configurable: true });
+  } catch {}
+  return { ...def, execute: wrapped };
+}
+
 /**
  * 按 DSH 有没有 `defineTool` 挑一种形状。
  *
@@ -113,12 +378,21 @@ export function toJsonSchema(params) {
  * `ctx.tools.register`。**不要反过来**——把 JSON Schema 交给 defineTool
  * 就是上面那个报错的来源。
  *
+ * **这里是全部 7 处工具注册的唯一必经点**（2026-12-10 核对）：`tools.ts` /
+ * `qq-tools.ts` / `sticker-tools.ts` 三处虽然写的是 `registry.register(tool)`，
+ * 但那个 `tool` 变量正是本函数返回的；`gallery-tools` / `menu-tool` /
+ * `profile-tool` / `roost-tools` 四处直接内联调用。所以净化放这里一处即可全覆盖。
+ *
+ * 注意顺序：**先包 execute 再交给 defineTool**。反过来不行——`defineTool`
+ * 返回的是 DSH 自己的工具对象，`execute` 可能不可写。
+ *
  * @param {object} def 工具定义（`parameters` 是扁平表）
  * @param {Function|null} defineTool
  */
 export function shapeTool(def, defineTool) {
-  if (defineTool) return defineTool(def);
-  return { ...def, parameters: toJsonSchema(def.parameters) };
+  const safe = wrapExecute(def);
+  if (defineTool) return defineTool(safe);
+  return { ...safe, parameters: toJsonSchema(def.parameters) };
 }
 
 /**
