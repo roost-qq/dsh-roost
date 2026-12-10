@@ -364,7 +364,7 @@ import { pickMarkerContract } from './marker-contract.js';
 import { applyWeights, createGptSovits, shouldAutoStartGpt, startOptsFromConfig, weightReadyConfig } from './gpt-sovits.js';
 import { probeGptFeatures } from './tts-providers.js';
 import {
-  applyPendingRestore, cancelRestore, createBackup, isFullBackupName, listBackups,
+  applyPendingRestore, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups,
   pendingRestore, restoreRetentionRows, stageRestore, versionGapText,
 } from './backup.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
@@ -694,18 +694,36 @@ export function apply(ctx) {
    * 按契约放在最前面：`loadConfig()` / `createMemory()` / `createJournal()`
    * 都在后面把盘上的内容读进内存。先换盘再让任何 store 初始化，才不必赌
    * 「刚恢复、又被旧内存写回」——各部署的写回时机并不一致。
-   * 失败只记日志，不让一份坏备份拖垮整个插件激活；`.restore/` 与
-   * pending 原样留着，下次启动还能再试。
+   *
+   * 失败不让一份坏备份拖垮整个插件激活（`try/catch` 保留），但**不是「只记日志」**：
+   * `applyPendingRestore` 会**反序回滚**，把已经换上去的文件还原成恢复前，
+   * 数据目录不留半新半旧（见 `backup.js:rollbackFailedRestore`）。回滚干净时
+   * `.restore/` 与 pending 一起清掉；**有残留时两者保留**（人工还能从暂存里捞
+   * 新内容），但会写 `.restore-failed.json` 拦住下次启动的自动重跑——`.restore/`
+   * 已被部分消耗，再跑一遍只会把更乱的状态当新状态换上去。这份标记下面会读一次
+   * 打 `log.warn`，面板也靠它显示「上次恢复失败」。
    */
   let restoreApplied = { applied: 0, kept: null };
   try {
     restoreApplied = applyPendingRestore({ root: dataDir() });
   } catch (e) {
-    log.warn(`备份恢复失败（原数据没动，暂存保留）：${e?.message ?? e}`);
+    log.warn(`备份恢复失败（已回滚到恢复前状态）：${e?.message ?? e}`);
   }
   if (restoreApplied.applied) {
     log.info(`已从备份换上 ${restoreApplied.applied} 个文件，旧文件在 ${restoreApplied.kept || '（没有旧文件）'}`);
   }
+  /**
+   * 018 的失败标记：上次恢复失败过就明确说出来——回滚是静默的，用户只看得到
+   * 文件变回去（而且残留态被标记拦住的那次启动**根本不抛错**，日志里连一行都没有）。
+   *
+   * **只读**：不删标记、不改状态。清标记是「重新导入并成功换上」的职责
+   * （`applyPendingRestore` 成功路径已做）。
+   * 这段在 `loadConfig()` 之前，标记文件坏了不能影响启动，所以整段兜 `try/catch`。
+   */
+  try {
+    const f = failedRestore(dataDir());
+    if (f) log.warn(`上次备份恢复失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
+  } catch { /* 标记坏了不该影响启动 */ }
 
   /**
    * 主动搭话那一轮，`qq_send` / `qq_close` 必须收走（`AWAKE_DENY_TOOLS`）。
@@ -17372,6 +17390,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           rmSync(tmp, { force: true });
         }
       }),
+
+      /**
+       * 018 的失败标记（只读）：上次启动换备份失败、回滚后留下的那份。
+       *
+       * 为什么单开一条路由、不并进 `/memory`：面板备份页要的只是这一个状态，
+       * 而 `/memory` 那个聚合体的返回结构别处都在用，加字段是连带影响。
+       * 没有标记时 `lastFailure` 为 `null`，前端据此**不渲染**（零噪声）。
+       * **不做任何清理**——清标记只在「重新导入并成功换上」时发生。
+       */
+      route('/backup/status', (req, res) =>
+        send(res, 200, { ok: true, lastFailure: failedRestore(dataDir()) }),
+      ),
 
       /**
        * 对话收尾（只私聊）。面板「记忆」页底部用。
