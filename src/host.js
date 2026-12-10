@@ -5994,6 +5994,25 @@ export function apply(ctx) {
             cfg: () => cfg,
             /** 不回应名单的主人豁免：主人 openid + 手动登记的其他渠道 id */
             ownerIds: () => [ownerId(), ...(Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [])],
+            /**
+             * 引用判定：这条被引用的消息是不是她自己发的。
+             *
+             * `replyToMe` 打开时才有用（默认关，整段跳过）。数据源是出站动作层的
+             * 「最近 8 条」（`outbound-actions.ts` 的 `recentSentOf`，`qq_retract`
+             * 也在用），所以更早的消息引用识别不到 —— 退化成「不按引用判」，
+             * 不影响其它三条必回触发。`outActions` 在本函数上面已创建，闭包直接可用。
+             */
+            isOwnMessage: (chatId, msgId) => {
+                const id = String(msgId ?? '');
+                if (!id)
+                    return false;
+                try {
+                    return outActions.recentSentOf(String(chatId ?? '')).some((x) => x.id === id);
+                }
+                catch {
+                    return false;
+                }
+            },
         });
         /**
          * 合并窗口：连着发的几句话攒成一段再回。
