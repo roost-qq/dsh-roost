@@ -14208,12 +14208,54 @@ window.__ModuleLoader__.load({
         unit ? h('span', { className: 'roost-g-unit' }, unit) : null)
     }
 
-    const DECIDE_MODES = [
+    const DECIDE_MODES: [string, string][] = [
       ['ai', '每条都看（默认）'],
       ['mention', '只在被 @ 时回'],
       ['window', '@ 之后接着聊一阵'],
-      ['engaged', '聊开了就接下去'],
     ]
+
+    /**
+     * 覆写下拉里只剩三档，但**老配置**（历史 `mode: 'engaged'`）仍被后端接受。
+     * 老值的显示名留一份在这里，只用于「旧档」兜底那一项。
+     */
+    const LEGACY_MODE_LABELS: Record<string, string> = { engaged: '聊开了就接下去' }
+
+    /**
+     * 覆写下拉的选项：三档 + **旧档兜底**。
+     *
+     * 值不在选项里时（历史 `mode: 'engaged'`）必须补一项把原值显示出来——
+     * 下拉的匹配逻辑是「找不到就落第一项」，于是老值看起来像「跟全局」/「没设过」，
+     * 而盘上那份其实一直在生效，最容易让人改错群。
+     *
+     * **不迁移、不洗盘**：`mode` 是用户配置，改不改由他自己重选；这里只负责
+     * 把真话显示出来。两个覆写页签（单群 / 按频道）共用这一份。
+     */
+    const ovSelectOptions = (value: unknown): [string, string][] => {
+      const v = value === undefined || value === null ? '' : String(value)
+      const known = DECIDE_MODES.some(([k]) => k === v)
+      return v && !known
+        ? [...DECIDE_MODES, [v, `旧档：${LEGACY_MODE_LABELS[v] || v}（建议重选）`]]
+        : DECIDE_MODES
+    }
+
+    /**
+     * 判定层给每一条消息标了「走了哪一层」（`mode`）。决策链里显示出来，
+     * 否则「已经连着接了 6 次」和「连聊已关闭」长得一样，看不出是哪道闸拦的。
+     */
+    const MODE_TAGS = { must: '必回', engaged: '连聊', interject: '插话' }
+
+    /**
+     * 接话方式的一句话说明。下拉里写不下，放在下拉下方随选择变化——
+     * 三档的差别是「什么情况下她才主动开口」，光看标签分不清。
+     *
+     * 原来的第四档「聊开了就接下去」已删：它等于「每条都看 + 连聊开关=开」，
+     * 连聊有独立的开关和窗口，留着这一档只会让人以为必须选它才有连聊。
+     */
+    const DECIDE_MODE_HINTS = {
+      ai: '每条都看：按概率决定要不要接',
+      mention: '只在被 @ 时回：其余不接（引用/叫名字/追问可在下面单独打开）',
+      window: '@ 之后接着聊一阵：窗口内每句都接，窗口外静默',
+    }
 
     /** 群聊策略页的四个页签；默认「单个群」——日常最常调的就是某一个群 */
     const PAGE_TABS = [
@@ -14243,6 +14285,14 @@ window.__ModuleLoader__.load({
       { key: 'mode', label: '接话方式', kind: 'select', options: DECIDE_MODES },
       { key: 'windowMin', label: '@ 之后接着聊多久', kind: 'num', min: 1, max: 60, unit: '分钟' },
       { key: 'engagedMaxTurns', label: '连聊最多接几次', kind: 'num', min: 0, max: 30, unit: '次' },
+      /**
+       * 连聊开关是**三态**（跟全局 / 开 / 关），所以单独一个 kind：
+       * `select` 的通用写法只存字符串，存出来 `'false'` 会被 `typeof === 'boolean'`
+       * 判掉，等于永远关不掉。
+       */
+      { key: 'engageMin', label: '连聊窗口', kind: 'num', min: 1, max: 60, unit: '分钟' },
+      { key: 'engagedEnabled', label: '连聊开关', kind: 'tri' },
+      { key: 'replyToMe', label: '引用她的消息就回', kind: 'switch' },
       { key: 'interruptChance', label: '插话概率', kind: 'num', min: 0, max: 100, unit: '%' },
       { key: 'minRelevance', label: '话题相关度门槛', kind: 'pct', min: 0, max: 100 },
       { key: 'minRecentMessages', label: '群冷清：最少几条', kind: 'num', min: 0, max: 50, unit: '条' },
@@ -14285,6 +14335,81 @@ window.__ModuleLoader__.load({
           },
         }),
         unit ? h('span', { className: 'roost-g-unit' }, unit) : null)
+    }
+
+    /**
+     * 覆写字段的渲染分派：**单群页与频道页共用这一份**。
+     *
+     * 按 `kind` 决定控件与存储形态，五条一条都不能漏：
+     *   · `num`   数字框，min / max / 单位用字段自己的（`activeWindowSec` 到 3600 秒）
+     *   · `pct`   面板显示百分数，**配置存 0–1**（换算只在这里做一次）
+     *   · `tri`   三态下拉：不覆写 / 开 / 关 —— 存 `undefined` / `true` / `false`
+     *   · `select` 下拉 + 旧档兜底（026）
+     *   · `switch` 开关 —— 关 = 不覆写（`undefined`），与「跟全局」同形
+     *
+     * **为什么必须共用**：频道页原来只特判了 `select`，其余全落到 `GNum`——
+     * `pct` 的阈值被存成 100 倍、`switch`/`tri` 被存成数字（`=== true` 判不出来），
+     * `num` 的 min/max 被 0–100 顶掉。覆写一旦真正生效（027），那页就是
+     * 「一碰就写坏配置」。
+     *
+     * `emptyLabel` 是「不覆写」那一项的文案：群页叫「跟全局」、频道页叫「跟随全局」，
+     * 两页各自的既有说法都保留。
+     */
+    function OvField({ field, value, disabled, onSave, emptyLabel = '跟全局' }) {
+      const f = field
+      /**
+       * `pct` 的显示：配置存 0–1，面板显示百分数。
+       *
+       * **旧值兼容**：027 之前频道页用 0–100 的数字框，用户填 30 写盘就是
+       * `30`（合法值是 `0.3`）。判定层读时已折回（`resolveGroupPolicy` 的迁移
+       * 兜底），这里显示也必须跟着认，否则那一行会显示成 **3000%**。
+       * `n > 1` 才当旧值：`1` 是合法的 100%，乘出去还是 100。
+       */
+      const pctShow = (v) => {
+        const n = Number(v)
+        if (v === undefined || v === null || !Number.isFinite(n)) return undefined
+        return n > 1 ? Math.round(n) : Math.round(n * 100)
+      }
+      return f.kind === 'num'
+        ? h(GOvNum, {
+            value, min: f.min, max: f.max, unit: f.unit, disabled,
+            onSave,
+          })
+        : f.kind === 'pct'
+          /** 面板用百分数、配置存 0–1；换算只在这一处做，别散到各处 */
+          ? h(GOvNum, {
+              value: pctShow(value),
+              min: f.min, max: f.max, unit: '%', disabled,
+              onSave: (v) => onSave(v === undefined ? undefined : Math.round(v) / 100),
+            })
+          : f.kind === 'tri'
+            /**
+             * 三态：`undefined`（不覆写）/ `true` / `false`。**不能存字符串**——
+             * 后端 `engagedEnabledOf` 用 `typeof === 'boolean'` 判显式覆盖。
+             */
+            ? h(Dropdown, {
+                className: 'roost-g-sel',
+                value: typeof value === 'boolean' ? String(value) : '',
+                disabled,
+                onChange: (e) => onSave(e.target.value === ''
+                  ? undefined : e.target.value === 'true'),
+              }, [
+                h('option', { key: '', value: '' }, emptyLabel),
+                h('option', { key: 'true', value: 'true' }, '开'),
+                h('option', { key: 'false', value: 'false' }, '关'),
+              ])
+            : f.kind === 'select'
+              ? h(Dropdown, {
+                  className: 'roost-g-sel', value: value || '', disabled,
+                  onChange: (e) => onSave(e.target.value || undefined),
+                }, [
+                  h('option', { key: '', value: '' }, emptyLabel),
+                  ...ovSelectOptions(value).map(([v, t]) => h('option', { key: v, value: v }, t)),
+                ])
+              : h(Switch, {
+                  on: value === true, label: f.label, disabled,
+                  onToggle: (v) => onSave(v ? true : undefined),
+                })
     }
 
     /**
@@ -14510,6 +14635,30 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 「叫这些词就回」输入框 → 配置数组。
+     *
+     * 和忽略词**相反**：清空就是关（存 `[]`），不是恢复默认——这一项默认本来就是空。
+     * 换行 / 逗号 / 顿号都当分隔（用户不会记得该用哪个），去空、去重（不区分
+     * 大小写，和后端 `wakeHitOf` 的子串口径一致），上限 50 条。
+     */
+    function parseWakeWords(text) {
+      const arr = String(text ?? '')
+        .split(/[\n,，、]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const seen = new Set()
+      const out = []
+      for (const w of arr) {
+        const k = w.toLowerCase()
+        if (seen.has(k)) continue
+        seen.add(k)
+        out.push(w)
+        if (out.length >= 50) break
+      }
+      return out
+    }
+
+    /**
      * @param {object} props `decisions` / `loadDecisions` 由 `RoostPage` 预拉后传入。
      *   给默认值是为了 `exports.GroupChatTab` 被单独渲染时不炸（点「刷新」会调它）。
      */
@@ -14538,6 +14687,21 @@ window.__ModuleLoader__.load({
       const overrides = groupCfg.overrides || {}
       const responseModes = groupCfg.responseModes || {}
       const defaultResponse = groupCfg.responseDefault || 'chat'
+      /**
+       * `mode: 'engaged'` 是 1.4.13 之前的老档位，现在**完全等价于**
+       * 「接话方式=每条都看 + 连聊开关=开」——判定层里它只剩 `engagedEnabledOf`
+       * 一处兜底，`mention` / `window` 两个分支对它本来就不适用。
+       *
+       * 所以面板不再露这一档，但**读的时候要归一化**：老配置盘上是 engaged，
+       * 若直接按原值渲染，下拉会回落成「每条都看」而连聊实际还开着——
+       * 显示与行为不一致，用户永远查不出来。写的时候顺手把 mode 洗成 ai，
+       * 否则「连聊开关=跟随」会被 mode 的兜底重新盖成 true。
+       */
+      const legacyEngaged = decide.mode === 'engaged'
+      const effMode = legacyEngaged ? 'ai' : (decide.mode || 'ai')
+      const effEngaged = legacyEngaged
+        ? true
+        : (typeof decide.engagedEnabled === 'boolean' ? decide.engagedEnabled : null)
       const groups = (chats || []).filter((c) => c.kind === 'group')
       const [busy, setBusy] = useState(false)
       /** 页签只控制显示，状态不进 URL / localStorage */
@@ -14550,6 +14714,8 @@ window.__ModuleLoader__.load({
       const [wordsDraft, setWordsDraft] = useState(null)
       /** 感兴趣的话题（一行一个），和忽略词同一套草稿语义 */
       const [topicDraft, setTopicDraft] = useState(null)
+      /** 唤醒词（「叫这些词就回」）：同样「null = 跟随后端值，编辑中才有内容」 */
+      const [wakeDraft, setWakeDraft] = useState(null)
       /** 按群覆写：选中的群 + 编辑草稿（null = 用盘上的值） */
       const [ovGid, setOvGid] = useState('')
       const [ovDraft, setOvDraft] = useState(null)
@@ -14623,11 +14789,25 @@ window.__ModuleLoader__.load({
         } finally { setBusy(false) }
       }
       const setDecide = (k, v) => put({ roostHost: { decide: { [k]: v } } })
+      /**
+       * 一次写多个 `decide` 键。
+       *
+       * 只为一件事存在：老配置的 `mode: 'engaged'` 要洗成 `'ai'` 时，
+       * 必须**和 `engagedEnabled` 一起提交**。分两次写的话中间那一下
+       * `mode` 还是 engaged，`engagedEnabledOf` 的兜底会把开关的意图盖掉。
+       */
+      const setDecideMulti = (patch) => put({ roostHost: { decide: { ...patch } } })
       const setMerge = (k, v) => put({ roostHost: { merge: { [k]: v } } })
       const setChat = (k, v) => put({ chat: { [k]: v } })
       const setLongTask = (k, v) => put({ chat: { longTask: { ...(chat.longTask || {}), [k]: v } } })
       const setGroup = (k, v) => put({ group: { [k]: v } })
 
+      /**
+       * 覆写草稿。老档位 `mode: 'engaged'` **原样留着**，不在这里归一化：
+       * 归一化等于悄悄把用户存的值改成 `ai`（下次保存就落盘洗掉了），而他要的
+       * 只是「这个群怎么设的」。下拉那边用 `ovSelectOptions` 补「旧档：…（建议重选）」
+       * 把它显示出来，值本身不动（026 收口）。
+       */
       const ov = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) }
       /**
        * 静默剩余分钟**现算**，不用服务端回的 `now`：本机时钟偏几分钟不至于
@@ -14703,11 +14883,22 @@ window.__ModuleLoader__.load({
       const words = wordsDraft !== null
         ? wordsDraft
         : (Array.isArray(decide.ignoreWords) ? decide.ignoreWords.join('\n') : '/')
+      /** 唤醒词草稿：null = 用盘上的值；清空 = 关（存 `[]`），不像忽略词那样恢复默认 */
+      const wake = wakeDraft !== null
+        ? wakeDraft
+        : (Array.isArray(decide.wakeWords) ? decide.wakeWords.join('\n') : '')
+      /** 接话方式的一句话说明（老档位 engaged 已被归一化成 ai，见上面的 `effMode`） */
+      const modeHint = DECIDE_MODE_HINTS[effMode] || DECIDE_MODE_HINTS.ai
 
       return h('div', null,
         /**
-         * 顶部快捷卡：只放最常调的 4 项，改的是**所有群默认**。
+         * 顶部快捷卡：最常调的 8 项，改的是**所有群默认**。
          * 单群有例外时仍按例外走，所以文案必须写清，别让人以为改这里就改了当前群。
+         *
+         * 行序按「怎么判 → 让不让说 → 连聊三项 → 静默」排：接话方式和插话概率是同一件事
+         * （怎么判要不要接），群响应模式是上一层（要不要开口），连聊三项跟着连聊开关走。
+         * 「@ 之后接着聊多久」「引用她的消息就回」「叫这些词就回」「忽略词」「摘要条数」
+         * 不进快捷卡：要么只在某一档下生效，要么要填长文本，放这里会把卡撑成第二张 01 卡。
          */
         h('div', { className: 'roost-quick' },
           h('div', { className: 'roost-quick-h' },
@@ -14717,17 +14908,56 @@ window.__ModuleLoader__.load({
               : '所有群默认；单个群的例外见下面')),
           h(GRow, { label: '接话方式', hint: '所有群默认；设了例外的群仍按例外' },
             h(Dropdown, {
-              className: 'roost-g-sel', value: decide.mode || 'ai', disabled: busy,
+              className: 'roost-g-sel', value: effMode, disabled: busy,
               onChange: (e) => setDecide('mode', e.target.value),
             }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))),
+          /** 和 01 卡同一句说明：快捷卡里也能看懂三档的差别 */
+          h('div', { className: 'roost-g-note' }, modeHint),
           h(GRow, { label: '插话概率', hint: '100 = 句句都接；0 = 只在明确被叫到时才说话' },
             h(GNum, {
-              value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%', disabled: busy,
+              value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
+              /** 和 01 卡同一口径：不是「每条都看」就不掷骰子，别在这里留个假开关 */
+              disabled: busy || effMode !== 'ai',
               onSave: (v) => setGroup('interruptChance', v),
+            })),
+          /**
+           * 群响应模式：比接话方式更上一层——它决定「让不让她在这个群说话」。
+           * 放在快捷卡里是因为「这个群别说话了」是最常调的一件事，比插话概率更常用。
+           */
+          h(GRow, { label: '群响应模式默认', hint: '没单独设过的群按这个来；设了例外的群在 10 里单独改' },
+            h(Dropdown, {
+              className: 'roost-g-sel', value: defaultResponse, disabled: busy,
+              onChange: (e) => setGroup('responseDefault', e.target.value),
+            }, RESPONSE_MODE_OPTIONS.filter(([v]) => v).map(([v, t]) => h('option', {
+              key: v, value: v,
+            }, t)))),
+          /**
+           * 连聊三项：开关 / 窗口 / 上限。开关必须在窗口前面——
+           * 窗口关着的时候改了也不生效（下面两行会置灰），先给开关才讲得通。
+           */
+          h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' },
+            h(Dropdown, {
+              className: 'roost-g-sel',
+              value: effEngaged === true ? 'true' : 'false',
+              disabled: busy,
+              onChange: (e) => {
+                const v = e.target.value === 'true'
+                setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v })
+              },
+            }, [
+              h('option', { key: 'true', value: 'true' }, '开'),
+              h('option', { key: 'false', value: 'false' }, '关'),
+            ])),
+          h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；默认 3 分钟' },
+            h(GNum, {
+              value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
+              disabled: busy || effEngaged !== true,
+              onSave: (v) => setDecide('engageMin', v),
             })),
           h(GRow, { label: '连聊最多接几次', hint: '聊开了之后最多再连着接几次；默认 6' },
             h(GNum, {
-              value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次', disabled: busy,
+              value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
+              disabled: busy || effEngaged !== true,
               onSave: (v) => setDecide('engagedMaxTurns', v),
             })),
           h(GRow, { label: '一键静默', hint: '所有群默认；单群也可以在下面单独静默' },
@@ -14748,13 +14978,15 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: pageTab === 'all' ? '' : 'none' } },
         h(GCard, {
           n: '01', title: '什么时候接话',
-          desc: '只对群里没被 @ 的消息生效。私聊、被 @、命令永远直接接——这些是明确在叫她，不该被策略拦。',
+          desc: '只对群里没被 @ 的消息生效。私聊、被 @、引用她的消息、叫到唤醒词、追问永远直接接——这些是明确在叫她，不该被策略拦。',
         },
           h(GRow, { label: '接话方式', hint: '选了之后她每条群消息都会先过这一道，再去问模型' },
             h(Dropdown, {
-              className: 'roost-g-sel', value: decide.mode || 'ai', disabled: busy,
+              className: 'roost-g-sel', value: effMode, disabled: busy,
               onChange: (e) => setDecide('mode', e.target.value),
             }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))),
+          /** 四档的差别光看标签分不清，说明放在下拉下方随选择变化 */
+          h('div', { className: 'roost-g-note' }, modeHint),
           /**
            * 群响应模式：「让不让她说话」这一层，和上面的「接话方式」（怎么判断）
            * 正交。放在这里而不是 02 插话概率：它管的是**要不要开口**，
@@ -14770,12 +15002,65 @@ window.__ModuleLoader__.load({
             }, RESPONSE_MODE_OPTIONS.filter(([v]) => v).map(([v, t]) => h('option', {
               key: v, value: v,
             }, t)))),
-          h(GRow, { label: '@ 之后接着聊多久', hint: '只在「@ 之后接着聊一阵」模式下有用；窗口只由真 @ 打开，命令不算' },
-            h(GNum, { value: decide.windowMin ?? 3, min: 1, max: 60, unit: '分钟', disabled: busy,
-              onSave: (v) => setDecide('windowMin', v) })),
-          h(GRow, { label: '连聊最多接几次', hint: '聊开了之后，没人接话时最多再连着接几次就先停；默认 6' },
-            h(GNum, { value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次', disabled: busy,
+          /**
+           * 连聊三项：开关 / 窗口 / 上限。
+           *
+           * 开关是**两态**（开 / 关），写的一定是布尔值——后端用
+           * `typeof === 'boolean'` 判「有没有显式覆盖」，`null` / 空串会被当成
+           * 「没配」而跟随 mode，用户点「关」就永远关不掉。
+           * 原来的第三态「跟随接话方式」已删：第四档 `engaged` 删掉之后，
+           * `null` 的兜底恒等于「关」，留着是个假选项（见报告 §4.6）。
+           */
+          h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' },
+            h(Dropdown, {
+              className: 'roost-g-sel',
+              value: effEngaged === true ? 'true' : 'false',
+              disabled: busy,
+              onChange: (e) => {
+                const v = e.target.value === 'true'
+                /** 老档位 engaged 要顺手洗成 ai，否则 mode 的兜底会把「关」盖成 true */
+                setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v })
+              },
+            }, [
+              h('option', { key: 'true', value: 'true' }, '开'),
+              h('option', { key: 'false', value: 'false' }, '关'),
+            ])),
+          h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；1–60；打开连聊后才生效' },
+            h(GNum, { value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
+              disabled: busy || effEngaged !== true,
+              onSave: (v) => setDecide('engageMin', v) })),
+          h(GRow, { label: '连聊最多接几次', hint: '聊开了之后，没人接话时最多再连着接几次就先停；默认 6；填 0 = 关掉连聊' },
+            h(GNum, { value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
+              disabled: busy || effEngaged !== true,
               onSave: (v) => setDecide('engagedMaxTurns', v) })),
+          h(GRow, { label: '@ 之后接着聊多久', hint: '只在「@ 之后接着聊一阵」下生效；窗口只由真 @ 打开，命令不算' },
+            h(GNum, { value: decide.windowMin ?? 3, min: 1, max: 60, unit: '分钟',
+              disabled: busy || effMode !== 'window',
+              onSave: (v) => setDecide('windowMin', v) })),
+          /**
+           * 两条「必回」触发：默认关，打开后**不受接话方式限制**。
+           * 引用判定只认她最近 8 条（出站动作层的那份环），更早的引用识别不到，
+           * 降级成「不按引用判」——不影响其它三条触发。
+           */
+          h(GRow, { label: '引用她的消息就回', hint: '不受接话方式限制；只认她最近 8 条消息，更早的引用识别不到' },
+            h(Switch, {
+              on: decide.replyToMe === true, label: '引用她的消息就回', disabled: busy,
+              onToggle: (v) => setDecide('replyToMe', v),
+            })),
+          h(GRow, { label: '叫这些词就回', hint: '一行一个或逗号分隔；正文里包含这个词就回，别填太短的词；空 = 关' },
+            h('textarea', {
+              className: 'roost-g-area', value: wake, disabled: busy,
+              placeholder: '大肥鱼\n米饭',
+              onChange: (e) => setWakeDraft(e.target.value),
+              onBlur: async () => {
+                if (wakeDraft === null) return
+                const arr = parseWakeWords(wakeDraft)
+                const r = await setDecide('wakeWords', arr)
+                /** 没存上就留着草稿：打了十个词、网络抖一下全丢是最难受的一类 */
+                if (r?.ok === false) return
+                setWakeDraft(null)
+              },
+            })),
         ),
 
         /**
@@ -14785,11 +15070,18 @@ window.__ModuleLoader__.load({
 
         h(GCard, {
           n: '02', title: '插话概率',
-          desc: '只管「群里没人明确叫她」的普通一句：她有多大概率主动接。被 @、私聊、命令、喊「在吗」、已经聊开了，都不掷骰子。',
+          desc: '只管「群里没人明确叫她」的普通一句：她有多大概率主动接。被 @、私聊、命令、喊「在吗」都不掷骰子；'
+            + '「正在连聊」也要先在 01 卡把连聊打开才算。',
         },
-          h(GRow, { label: '插话概率', hint: '100 = 句句都接（升级前的行为）；0 = 只在明确被叫到时才说话' },
+          h(GRow, {
+            label: '插话概率',
+            hint: effMode === 'ai'
+              ? '100 = 句句都接（升级前的行为）；0 = 只在明确被叫到时才说话'
+              : '当前接话方式下不掷骰子（只在「每条都看」时生效），这一项暂时不生效',
+          },
             h(GNum, {
-              value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%', disabled: busy,
+              value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
+              disabled: busy || effMode !== 'ai',
               onSave: (v) => setGroup('interruptChance', v),
             })),
           h(GRow, { label: '群聊摘要回几条', hint: '主人在私聊里问「某群刚聊了什么」时最多带回几条时间线；只读，不记任何东西' },
@@ -15122,35 +15414,17 @@ window.__ModuleLoader__.load({
             key: f.key, label: f.label,
             hint: f.kind === 'select'
               ? '选「跟全局」= 不覆写这一项'
-              : f.kind === 'pct'
-                ? '留空 / 不改 = 跟全局；0 = 不看话题'
-                : '留空 / 不改 = 跟全局',
+              : f.kind === 'tri'
+                ? '跟全局 = 不覆写；开 / 关 = 只改这个群'
+                : f.kind === 'pct'
+                  ? '留空 / 不改 = 跟全局；0 = 不看话题'
+                  : '留空 / 不改 = 跟全局',
           },
-            f.kind === 'num'
-              ? h(GOvNum, {
-                  value: ov[f.key], min: f.min, max: f.max, unit: f.unit, disabled: busy,
-                  onSave: (v) => setOv(f.key, v),
-                })
-              : f.kind === 'pct'
-                /** 面板用百分数、配置存 0–1；换算只在这一处做，别散到各处 */
-                ? h(GOvNum, {
-                    value: ov[f.key] === undefined || ov[f.key] === null
-                      ? undefined : Math.round(Number(ov[f.key]) * 100),
-                    min: f.min, max: f.max, unit: '%', disabled: busy,
-                    onSave: (v) => setOv(f.key, v === undefined ? undefined : Math.round(v) / 100),
-                  })
-              : f.kind === 'select'
-                ? h(Dropdown, {
-                    className: 'roost-g-sel', value: ov[f.key] || '', disabled: busy,
-                    onChange: (e) => setOv(f.key, e.target.value || undefined),
-                  }, [
-                    h('option', { key: '', value: '' }, '跟全局'),
-                    ...f.options.map(([v, t]) => h('option', { key: v, value: v }, t)),
-                  ])
-                : h(Switch, {
-                    on: ov[f.key] === true, label: f.label, disabled: busy,
-                    onToggle: (v) => setOv(f.key, v ? true : undefined),
-                  }))),
+            /** 字段分派只有一份，见 `OvField`；群页「不覆写」的说法是「跟全局」 */
+            h(OvField, {
+              field: f, value: ov[f.key], disabled: busy,
+              onSave: (v) => setOv(f.key, v),
+            }))),
           h(GRow, {
             label: '感兴趣的话题（这个群）',
             hint: '跟全局 = 不覆写；自定义留空 = 这个群不看话题（相关度门槛也就不生效）',
@@ -15188,7 +15462,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'roost-btn', disabled: busy || !pickOv,
               onClick: () => setResponseMode(''),
             }, '响应模式恢复默认'),
-            h('span', { className: 'roost-g-unit' }, '「恢复成全局」只清 20 项覆写，不清响应模式'),
+            h('span', { className: 'roost-g-unit' }, '「恢复成全局」只清 24 项覆写，不清响应模式'),
             h('span', { className: 'roost-g-unit' },
               Object.keys(ov).length ? `这个群已覆写 ${Object.keys(ov).length} 项` : '这个群目前跟全局一致'),
           ),
@@ -15241,7 +15515,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: pageTab === 'decisions' ? '' : 'none' } },
         h(GCard, {
           n: '11', title: '刚才为什么回 / 不回',
-          desc: '每条消息进来都会过一遍上面的规则，这里按时间列出最近 20 条的判定和原因。和排障页日志是同一份 reason，只是排好了队；只在内存里，不落盘。「旁听」= 这个群设成只旁听，她照样读、照样记，只是不说话。',
+          desc: '每条消息进来都会过一遍上面的规则，这里按时间列出最近 20 条的判定和原因。和排障页日志是同一份 reason，只是排好了队；只在内存里，不落盘。「旁听」= 这个群设成只旁听，她照样读、照样记，只是不说话。「必回 / 连聊 / 插话」= 这一条是走哪一层放行的。',
           right: h('button', { type: 'button', className: 'roost-btn', onClick: loadDecisions }, '刷新'),
         },
           h('div', { className: 'roost-g-log' },
@@ -15256,6 +15530,11 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'roost-g-tag' }, d.kind === 'c2c' ? '私聊' : '群'),
                     /** 「旁听」单独一态：go 也是 false，但和「不接」不是一回事——她还在读、还记账 */
                     h('span', { className: 'roost-g-tag' }, d.observe ? '旁听' : d.go ? '接' : '不接'),
+                    /**
+                     * 走了哪一层。不给的话「已经连着接了 6 次没人接」和「连聊已关闭」
+                     * 只差一句 reason，看不出是哪道闸拦的；老记录没有 mode 就不显示。
+                     */
+                    MODE_TAGS[d.mode] ? h('span', { className: 'roost-g-tag' }, MODE_TAGS[d.mode]) : null,
                     h('span', null, d.reason || '（没写原因）'),
                     h('span', { style: { opacity: 0.72 } },
                       d.text ? '「' + d.text + '」' : chatName(d.chatId))))),
@@ -15732,7 +16011,13 @@ window.__ModuleLoader__.load({
           h('div', { className: 'roost-g-card' },
             h('p', { className: 'roost-g-desc' },
               '只影响选中的那个频道；没填的项跟随全局「群聊策略」。键用 guild:<guildId>，'
-              + '所以同一频道的所有子频道共用这份覆写。'),
+              + '所以同一频道的所有子频道共用这份覆写。'
+              /**
+               * 027：这些值原来存得下去、判定层从不读（`guild.overrides` 是死配置）。
+               * 现在真的读了，历史覆写会开始起作用——必须在这页说清，否则用户
+               * 不知道自己半年前设过什么、为什么突然变了。
+               */
+              + '这些覆写会**真正生效**（以前存了不读）；同一个频道同时写了群覆写时，以这里的为准。'),
             guilds === null
               ? h('p', { className: 'roost-note' }, '正在问 QQ 要频道列表…')
               : (guilds.length || Object.keys(overrides).length)
@@ -15752,17 +16037,12 @@ window.__ModuleLoader__.load({
                     '拉不到频道列表：先确认机器人已经被拉进频道（「频道总览 → 01」有加机器人的链接）。'),
             key
               ? OV_FIELDS.map((f) => h(GRow, { key: f.key, label: f.label, hint: '留空 = 跟随全局' },
-                  f.kind === 'select'
-                    ? h(Dropdown, {
-                        className: 'roost-g-sel', value: ov[f.key] ?? '', disabled: busy,
-                        onChange: (e) => setOv(f.key, e.target.value || undefined),
-                      },
-                        h('option', { value: '' }, '跟随全局'),
-                        (f.options || []).map(([v, t]) => h('option', { key: v, value: v }, t)))
-                    : h(GNum, {
-                        value: ov[f.key] ?? 0, min: 0, max: 100, disabled: busy,
-                        onSave: (v) => setOv(f.key, v),
-                      })))
+                  /** 与群页同一份字段分派（见 `OvField`）；这里「不覆写」叫「跟随全局」 */
+                  h(OvField, {
+                    field: f, value: ov[f.key], disabled: busy,
+                    emptyLabel: '跟随全局',
+                    onSave: (v) => setOv(f.key, v),
+                  })))
               : null)),
 
         h(Sec, { n: '02', title: '接话与节奏（全局）', right: h('button', {
