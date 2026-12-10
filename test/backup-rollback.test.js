@@ -226,3 +226,99 @@ test('T6 .restore-failed.json 不进下一次备份（shouldSkip）', (t) => {
   const exp = createBackup({ root, out: join(root, 'backups'), now: fixedNow });
   assert.equal(exp.files, 2, '只有 config.json + f1.txt，失败标记不该进包');
 });
+
+/* ---------------- T7 回滚顺序：sqlite 主库必须最后还原（023） ---------------- */
+
+/**
+ * 为什么单列一条：`keepOld()` 恰好先挪主库、后挪 `-wal`/`-shm`，反序回滚后
+ * 主库「碰巧」落在最后——顺序一改就会变成「旧 WAL + 新主库」，回滚中途断电时
+ * SQLite 会把旧事务重放到刚换上的新库。规则必须显式，且由测试钉住。
+ *
+ * 分两段：
+ *  · 规则面：`restoreOrderOf()` 直接吃**打乱过的** `moved`，主库仍在最后；
+ *  · 行为面：真跑一次失败回滚（带 sqlite + sidecar），看实际还原调用顺序。
+ */
+test('T7 回滚顺序：打乱 moved 顺序，sqlite 主库仍最后还原', (t) => {
+  /** ① 规则面：把「主库先被挪走」和「sidecar 先被挪走」两种顺序都试一遍 */
+  const mainFirst = ['config.json', 'journal.sqlite', 'journal.sqlite-wal', 'journal.sqlite-shm', 'zz.txt'];
+  const sidecarFirst = ['config.json', 'journal.sqlite-wal', 'journal.sqlite-shm', 'journal.sqlite', 'zz.txt'];
+
+  /**
+   * 前置：**裸反序**在 sidecarFirst 这一组上主库不在最后。
+   * 这条不成立，下面的断言就退化成「顺序巧合」的复述，失去鉴别力。
+   */
+  const naive = sidecarFirst.slice().reverse();
+  assert.notEqual(naive[naive.length - 1], 'journal.sqlite',
+    '前置：裸反序这里会把主库排在中段——正因如此才需要显式规则');
+
+  for (const moved of [mainFirst, sidecarFirst]) {
+    const order = backup.restoreOrderOf(moved);
+    assert.equal(order.length, moved.length, '不能漏掉或多出文件');
+    assert.equal(order[order.length - 1], 'journal.sqlite',
+      `主库必须最后还原，实际顺序 ${JSON.stringify(order)}`);
+    const pos = (rel) => order.indexOf(rel);
+    assert.ok(pos('journal.sqlite-wal') < pos('journal.sqlite'), '旧 WAL 先于主库还原');
+    assert.ok(pos('journal.sqlite-shm') < pos('journal.sqlite'), '旧 SHM 先于主库还原');
+  }
+
+  /** 没有 sqlite 的组：仍是纯反序（既有行为不变） */
+  assert.deepEqual(
+    backup.restoreOrderOf(['a.txt', 'b.txt', 'c.txt']),
+    ['c.txt', 'b.txt', 'a.txt'],
+    '不含 sqlite 时保持「最后动的先还原」',
+  );
+
+  /** ② 行为面：真回滚一次，按实际调用顺序看主库是不是最后一个 */
+  const dirs = [];
+  const mk = (prefix) => {
+    const d = mkdtempSync(join(tmpdir(), prefix));
+    dirs.push(d);
+    return d;
+  };
+  t.after(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  const src = mk('roost-rb-sql-src-');
+  const root = mk('roost-rb-sql-root-');
+  const out = mk('roost-rb-sql-zip-');
+
+  /** 备份里只有主库（`shouldSkip` 保证 `-wal`/`-shm` 不进包），数据目录里有 sidecar */
+  writeFileSync(join(src, 'config.json'), '{}');
+  /** `.sqlite` 走一致性快照，必须是**真的** sqlite 文件（假文本会在打包时被拒） */
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const newDb = new DatabaseSync(join(src, 'journal.sqlite'));
+  newDb.exec("CREATE TABLE t (a TEXT); INSERT INTO t VALUES ('NEW')");
+  newDb.close();
+  writeFileSync(join(src, 'zz.txt'), 'NEW-Z');
+
+  writeFileSync(join(root, 'config.json'), '{}');
+  const oldDb = new DatabaseSync(join(root, 'journal.sqlite'));
+  oldDb.exec("CREATE TABLE t (a TEXT); INSERT INTO t VALUES ('OLD')");
+  oldDb.close();
+  writeFileSync(join(root, 'journal.sqlite-wal'), 'OLD-WAL');
+  writeFileSync(join(root, 'journal.sqlite-shm'), 'OLD-SHM');
+  writeFileSync(join(root, 'zz.txt'), 'OLD-Z');
+  /** 还原后要逐字节等于恢复前那份（不靠打开库去读，避免假 sidecar 干扰） */
+  const oldDbBytes = readFileSync(join(root, 'journal.sqlite'));
+
+  const exp = createBackup({ root: src, out, now: fixedNow });
+  stageRestore({ zip: exp.file, root });
+  assert.ok(existsSync(join(root, '.restore')), '前置：暂存已就绪');
+
+  /** 第 3 个替换失败（config → journal.sqlite 成功，zz.txt 失败）→ 触发回滚 */
+  const mv = mover((from, to, n) => (n === 3 ? '磁盘满' : ''));
+  assert.ok(catchIt(() => run(root, { now: 1700000000500, moveImpl: mv })), '要先真的失败');
+
+  /** 还原调用 = 从 keep 搬回数据目录的那些 */
+  const restoreOrder = mv.calls
+    .filter((c) => inKeep(c.from) && !inStage(c.to))
+    .map((c) => base(c.to));
+  assert.ok(restoreOrder.includes('journal.sqlite'), `前置：主库要真被还原过，实际 ${JSON.stringify(restoreOrder)}`);
+  assert.equal(restoreOrder[restoreOrder.length - 1], 'journal.sqlite',
+    `回滚时主库必须最后落地，实际顺序 ${JSON.stringify(restoreOrder)}`);
+
+  /** 内容回到恢复前：主库与 sidecar 是同一代（旧 + 旧），不会留下「旧 WAL + 新库」 */
+  assert.deepEqual(readFileSync(join(root, 'journal.sqlite')), oldDbBytes, '主库要逐字节回到恢复前那份');
+  assert.equal(text(root, 'journal.sqlite-wal'), 'OLD-WAL');
+  assert.equal(text(root, 'journal.sqlite-shm'), 'OLD-SHM');
+});
