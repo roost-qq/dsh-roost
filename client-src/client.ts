@@ -14212,19 +14212,19 @@ window.__ModuleLoader__.load({
       ['ai', '每条都看（默认）'],
       ['mention', '只在被 @ 时回'],
       ['window', '@ 之后接着聊一阵'],
-      ['engaged', '聊开了就接下去'],
     ]
 
     /**
      * 接话方式的一句话说明。下拉里写不下，放在下拉下方随选择变化——
-     * 四档的差别是「什么情况下她才主动开口」，光看标签分不清。
-     * `engaged` 里的 `N` 由面板按 `engageMin` 填。
+     * 三档的差别是「什么情况下她才主动开口」，光看标签分不清。
+     *
+     * 原来的第四档「聊开了就接下去」已删：它等于「每条都看 + 连聊开关=开」，
+     * 连聊有独立的开关和窗口，留着这一档只会让人以为必须选它才有连聊。
      */
     const DECIDE_MODE_HINTS = {
       ai: '每条都看：按概率决定要不要接',
       mention: '只在被 @ 时回：其余不接（引用/叫名字/追问可在下面单独打开）',
       window: '@ 之后接着聊一阵：窗口内每句都接，窗口外静默',
-      engaged: '聊开了就接下去：她说完话的 N 分钟内继续接',
     }
 
     /** 群聊策略页的四个页签；默认「单个群」——日常最常调的就是某一个群 */
@@ -14582,6 +14582,21 @@ window.__ModuleLoader__.load({
       const overrides = groupCfg.overrides || {}
       const responseModes = groupCfg.responseModes || {}
       const defaultResponse = groupCfg.responseDefault || 'chat'
+      /**
+       * `mode: 'engaged'` 是 1.4.13 之前的老档位，现在**完全等价于**
+       * 「接话方式=每条都看 + 连聊开关=开」——判定层里它只剩 `engagedEnabledOf`
+       * 一处兜底，`mention` / `window` 两个分支对它本来就不适用。
+       *
+       * 所以面板不再露这一档，但**读的时候要归一化**：老配置盘上是 engaged，
+       * 若直接按原值渲染，下拉会回落成「每条都看」而连聊实际还开着——
+       * 显示与行为不一致，用户永远查不出来。写的时候顺手把 mode 洗成 ai，
+       * 否则「连聊开关=跟随」会被 mode 的兜底重新盖成 true。
+       */
+      const legacyEngaged = decide.mode === 'engaged'
+      const effMode = legacyEngaged ? 'ai' : (decide.mode || 'ai')
+      const effEngaged = legacyEngaged
+        ? true
+        : (typeof decide.engagedEnabled === 'boolean' ? decide.engagedEnabled : null)
       const groups = (chats || []).filter((c) => c.kind === 'group')
       const [busy, setBusy] = useState(false)
       /** 页签只控制显示，状态不进 URL / localStorage */
@@ -14669,12 +14684,29 @@ window.__ModuleLoader__.load({
         } finally { setBusy(false) }
       }
       const setDecide = (k, v) => put({ roostHost: { decide: { [k]: v } } })
+      /**
+       * 一次写多个 `decide` 键。
+       *
+       * 只为一件事存在：老配置的 `mode: 'engaged'` 要洗成 `'ai'` 时，
+       * 必须**和 `engagedEnabled` 一起提交**。分两次写的话中间那一下
+       * `mode` 还是 engaged，`engagedEnabledOf` 的兜底会把开关的意图盖掉。
+       */
+      const setDecideMulti = (patch) => put({ roostHost: { decide: { ...patch } } })
       const setMerge = (k, v) => put({ roostHost: { merge: { [k]: v } } })
       const setChat = (k, v) => put({ chat: { [k]: v } })
       const setLongTask = (k, v) => put({ chat: { longTask: { ...(chat.longTask || {}), [k]: v } } })
       const setGroup = (k, v) => put({ group: { [k]: v } })
 
-      const ov = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) }
+      /**
+       * 覆写草稿。老档位 `mode: 'engaged'` 在这里也要归一化：单群 select 里
+       * 已经没有这一项，按原值渲染会回落成「跟全局」——看起来这个群没设过，
+       * 实际它一直在连聊。归一化成「每条都看 + 连聊开」后行为不变，下次保存
+       * 就顺手把盘上那份洗掉了。
+       */
+      const ovRaw = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) }
+      const ov = ovRaw.mode === 'engaged'
+        ? { ...ovRaw, mode: 'ai', engagedEnabled: true }
+        : ovRaw
       /**
        * 静默剩余分钟**现算**，不用服务端回的 `now`：本机时钟偏几分钟不至于
        * 显示成负数。数字自己往下走靠上面那个 30 秒 tick 触发重渲染。
@@ -14753,12 +14785,8 @@ window.__ModuleLoader__.load({
       const wake = wakeDraft !== null
         ? wakeDraft
         : (Array.isArray(decide.wakeWords) ? decide.wakeWords.join('\n') : '')
-      /** 接话方式的一句话说明（engaged 那档把实际窗口分钟填进 `N`） */
-      const modeHint = (() => {
-        const m = decide.mode || 'ai'
-        const base = DECIDE_MODE_HINTS[m] || DECIDE_MODE_HINTS.ai
-        return m === 'engaged' ? base.replace('N', String(Number(decide.engageMin) || 3)) : base
-      })()
+      /** 接话方式的一句话说明（老档位 engaged 已被归一化成 ai，见上面的 `effMode`） */
+      const modeHint = DECIDE_MODE_HINTS[effMode] || DECIDE_MODE_HINTS.ai
 
       return h('div', null,
         /**
@@ -14773,7 +14801,7 @@ window.__ModuleLoader__.load({
               : '所有群默认；单个群的例外见下面')),
           h(GRow, { label: '接话方式', hint: '所有群默认；设了例外的群仍按例外' },
             h(Dropdown, {
-              className: 'roost-g-sel', value: decide.mode || 'ai', disabled: busy,
+              className: 'roost-g-sel', value: effMode, disabled: busy,
               onChange: (e) => setDecide('mode', e.target.value),
             }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))),
           /** 和 01 卡同一句说明：快捷卡里也能看懂四档的差别 */
@@ -14816,7 +14844,7 @@ window.__ModuleLoader__.load({
         },
           h(GRow, { label: '接话方式', hint: '选了之后她每条群消息都会先过这一道，再去问模型' },
             h(Dropdown, {
-              className: 'roost-g-sel', value: decide.mode || 'ai', disabled: busy,
+              className: 'roost-g-sel', value: effMode, disabled: busy,
               onChange: (e) => setDecide('mode', e.target.value),
             }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))),
           /** 四档的差别光看标签分不清，说明放在下拉下方随选择变化 */
@@ -14843,13 +14871,16 @@ window.__ModuleLoader__.load({
            * 后端用 `typeof === 'boolean'` 判「有没有显式覆盖」，空串会被当成
            * 「没配」而跟随 mode，用户点「关」就永远关不掉。
            */
-          h(GRow, { label: '连聊开关', hint: '跟随 = 只有「聊开了就接下去」才连聊' },
+          h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；跟随 = 只有「每条都看」才连聊' },
             h(Dropdown, {
               className: 'roost-g-sel',
-              value: typeof decide.engagedEnabled === 'boolean' ? String(decide.engagedEnabled) : '',
+              value: effEngaged === null ? '' : String(effEngaged),
               disabled: busy,
-              onChange: (e) => setDecide('engagedEnabled', e.target.value === ''
-                ? null : e.target.value === 'true'),
+              onChange: (e) => {
+                const v = e.target.value === '' ? null : e.target.value === 'true'
+                /** 老档位 engaged 要顺手洗成 ai，否则「跟随」会被 mode 的兜底盖成 true */
+                setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v })
+              },
             }, [
               h('option', { key: '', value: '' }, '跟随接话方式'),
               h('option', { key: 'true', value: 'true' }, '开'),
