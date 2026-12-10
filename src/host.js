@@ -15221,7 +15221,13 @@ export function apply(ctx) {
                                 rank: i + 1,
                                 score: h.score,
                                 why: h.why || '',
-                                when: h.at ? new Date(h.at).toISOString().slice(0, 10) : '',
+                                /**
+                                 * 日期口径与「按天统计」一致：走本地日期，不用 `toISOString()`（永远 UTC）。
+                                 * UTC+8 的 00:00–08:00 在用户眼里已经是今天，UTC 却还算昨天——
+                                 * 命中时间显示成前一天，会让人以为「这条不是今天的」。
+                                 * 也不用 `toLocaleDateString`：格式随 locale 变，前端按 `YYYY-MM-DD` 用。
+                                 */
+                                when: h.at ? localDayOf(h.at) : '',
                                 level: h.level || '',
                                 text: String(h.digest || h.text || '').slice(0, 120),
                             })),
@@ -18878,6 +18884,15 @@ export function apply(ctx) {
                     catch (e) {
                         chain = { ok: false, reason: String(e?.message || e) };
                     }
+                    /**
+                     * `rows` 是**全部**解析成功的行，条数随自驱运行线性增长——原样发给面板，
+                     * 响应体与面板 state 就跟着无限长大。它本来只给 `/autotelic/task-detail`
+                     * 内部反查用（那条路由自己调 `verifyDecisionLog`，不依赖这里）。
+                     *
+                     * 摘的是**路由响应**里的 `rows`，不是 `verifyDecisionLog()` 的返回值：
+                     * 改后者会让 task-detail 恒空。面板要看「最近几轮」用下面的 `tail` 就够。
+                     */
+                    const { rows: _rows, ...chainView } = chain;
                     let tail = [];
                     try {
                         const lines = readFileSync(file, 'utf8').split('\n').filter((l) => l.trim());
@@ -18889,7 +18904,7 @@ export function apply(ctx) {
                         } }).reverse();
                     }
                     catch { /* 还没有决策日志 */ }
-                    return send(res, 200, { ok: true, chain, tail });
+                    return send(res, 200, { ok: true, chain: chainView, tail });
                 }),
                 /**
                  * 她调节奏（P2）：只许动 TUNABLE 里的几个键，其余主人面板改。

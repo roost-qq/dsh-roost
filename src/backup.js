@@ -511,6 +511,33 @@ export function cancelRestore(root) {
     rmSync(pendingFile(root), { force: true });
 }
 /**
+ * 回滚的还原顺序：**显式规则**，不靠「反序」的副产物。
+ *
+ * 基准仍是「最后动的先还原」（`moved` 反序）。在此之上，**同一组 sqlite 的主库
+ * 必须排在它的 `-wal` / `-shm` 之后**——即主库最后落地。原因：回滚中途断电时，
+ * 磁盘上若是「旧 WAL + 新主库」，SQLite 会把旧事务重放到刚换上的新库
+ * （见文件头那条警告）。
+ *
+ * 改之前「主库最后」纯属巧合：`keepOld()` 恰好先挪主库、再挪 sidecar，反序后
+ * 主库就落到最后。一旦 `keepOld()` 的调用顺序变成先 sidecar 再主库，反序就会让
+ * 主库先落地。这里把规则写成排序键，`moved` 顺序怎么变都成立。
+ *
+ * 导出只为让测试能直接钉住这条规则（生产只有 `rollbackFailedRestore` 用它）。
+ *
+ * @param {Iterable<string>} moved 旧文件被挪走的顺序（与替换顺序一致）
+ * @returns {string[]} 还原顺序
+ */
+export function restoreOrderOf(moved) {
+    const rev = [...moved].reverse();
+    /** 主库（`x.sqlite`）排 1，sidecar（`-wal`/`-shm`）与其它文件排 0 */
+    const rank = (rel) => (String(rel).endsWith('.sqlite') ? 1 : 0);
+    return rev
+        .map((rel, i) => ({ rel, i, r: rank(rel) }))
+        /** 下标兜底：不依赖 `Array#sort` 的稳定性，同一档内仍是「最后动的先还原」 */
+        .sort((a, b) => (a.r - b.r) || (a.i - b.i))
+        .map((x) => x.rel);
+}
+/**
  * 替换到一半失败时的**反序回滚**（A4）。
  *
  * 为什么必须做：`keepOld()` 在替换开始前就把所有旧文件挪进了
@@ -520,7 +547,7 @@ export function cancelRestore(root) {
  *
  * 三条设计点：
  *  · **反序**：`moved` 的插入顺序就是「旧文件被挪走」的顺序（与替换顺序
- *    一致），倒着走，最后动的先还原。
+ *    一致），倒着走，最后动的先还原；sqlite 主库还要再往后（见 `restoreOrderOf`）。
  *  · **容错**：单个文件回滚失败只记账、继续回滚其余。Windows 上 `rmSync`
  *    对占用文件会抛，不能因为一个删不掉就中断整轮回滚。
  *  · **新内容不直接丢**：已经换上去了的那份先退回 `.restore/` 原位（它本来
@@ -534,7 +561,7 @@ export function cancelRestore(root) {
 function rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveImpl, error }) {
     const residual = [];
     let restored = 0;
-    for (const rel of [...moved].reverse()) {
+    for (const rel of restoreOrderOf(moved)) {
         const cur = join(root, ...rel.split('/'));
         const old = join(keep, ...rel.split('/'));
         const wasApplied = applied.includes(rel);
@@ -656,6 +683,11 @@ export function applyPendingRestore({ root, now = Date.now(), moveImpl = move } 
             keepOld(`${rel}-shm`);
         }
     }
+    /**
+     * 注意：这里的**插入顺序不再决定回滚顺序**。回滚侧由 `restoreOrderOf()`
+     * 显式保证「sqlite 主库最后还原」，与下面的调用次序无关——别把那条规则
+     * 又退化成「反序恰好对」。
+     */
     /** 已替换成功的 rel（按完成顺序）：失败时靠它算「哪些要反序还原」 */
     const applied = [];
     try {

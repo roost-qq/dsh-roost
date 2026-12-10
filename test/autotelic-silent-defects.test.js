@@ -283,9 +283,17 @@ test('D3 来源统计：显示扩展名；扩展删了退回 extId 且不抛错'
 /* ---------------- D4 handOf.python 的 await ---------------- */
 
 test('D4 Python：真解释器跑完是「跑完了（Nms）」，产物里必须有 await', async (t) => {
+  // handOf 是 host.apply() 里的闭包，没有 HTTP 入口（工具只在真实消息的 mount 时注册），
+  // 测试内存里够不到它；行为面由下面「返回 Promise」钉住，产物面在这里钉住 await。
+  //
+  // **产物断言放最前**：它不需要 Python，是这条用例在任何机器上都有的覆盖率。
+  // 原来 `t.skip` 写在它之前就 return，没装 Python 的机器上这条等于零覆盖。
+  const artifact = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
+  assert.match(artifact, /const r = await runPython\(/, '产物里 handOf.python 必须 await runPython');
+
   const py = await import('../src/autotelic-python.js');
   const env = await py.probePython({ configured: '' }).catch(() => null);
-  if (!env?.pythonBin) return t.skip('本机没探测到 Python，D4 未做端到端');
+  if (!env?.pythonBin) return t.skip('本机没探测到 Python：只做了产物断言，端到端未做');
 
   const dir = mkdtempSync(join(tmpdir(), 'roost-py-'));
   try {
@@ -300,11 +308,6 @@ test('D4 Python：真解释器跑完是「跑完了（Nms）」，产物里必�
     assert.ok(Number.isFinite(r.ms), `ms 必须是数字，实际 ${r.ms}`);
     assert.match(String(r.stdout || ''), /hi from py/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-
-  // handOf 是 host.apply() 里的闭包，没有 HTTP 入口（工具只在真实消息的 mount 时注册），
-  // 测试内存里够不到它；行为面由上面「返回 Promise」钉住，产物面在这里钉住 await。
-  const artifact = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
-  assert.match(artifact, /const r = await runPython\(/, '产物里 handOf.python 必须 await runPython');
 });
 
 /* ---------------- D5 试运行分支的 log 调用 ---------------- */
