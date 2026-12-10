@@ -195,6 +195,13 @@ export function createExtPanel({
        * 会漏判。清单被改写后校验和必须置空，并在这里如实反映。
        */
       const locallyModified = Boolean(src?.locallyModified || e.manifest?.locallyModified);
+      /**
+       * 声明表只算一次：`hasConfig` 与下面的 `configStatus` 都要它，
+       * 各算一遍等于每次开面板把 `plugin.json` 多读一遍。
+       * `configSpecOf` 内部就是 `normalizeConfigSpec`（形状归一在那一层），
+       * 所以这里拿到的已经是「字段数组」，不用再判 `config` 是对象还是数组。
+       */
+      const spec = registry.configSpecOf(e.id);
       return {
         id: e.id,
         /** 目录给「打开文件夹」用；只展示，不让前端拿它拼任意路径请求 */
@@ -219,7 +226,35 @@ export function createExtPanel({
          * 有没有可调设置。前端据此决定要不要画「设置」按钮 ——
          * 每个扩展都挂一个点进去说「没有设置项」的按钮纯属添乱。
          */
-        hasConfig: registry.configSpecOf(e.id).length > 0,
+        hasConfig: spec.length > 0,
+        /**
+         * 必填完整度：只算「声明了 required 且当前为空」的项。
+         *
+         * **只用于展示，不参与任何接入判定**。老用户机器上存在「必填为空但
+         * 一直在跑」的扩展，按它硬拦会让这些扩展直接起不来（见 handoff/015
+         * 的 §一）。这里只回答「面板上要不要提醒」。
+         *
+         * 三个口径都复用现成实现，不另写一套判断：
+         *   · 值走 `extCfg.read()`（面板与保存读写的是同一份 config.json，
+         *     不是 `cfg.ext`——那是 purpose 专用的）；
+         *   · 必填走 `validateValues()`，它已经处理了 secret 的取值方式；
+         *   · `secretPresent` 必须传 `secretKeys`，否则「密钥已配好但读不到
+         *     明文」会被误判成缺（`validateValues` 对 secret 只看这一项）。
+         */
+        configStatus: (() => {
+          if (!spec.length) return { ok: true, missing: [] };
+          const present = new Set(extCfg.secretKeys(e.id));
+          const checked = validateValues(spec, extCfg.read(e.id), { secretPresent: present });
+          /**
+           * 只挑必填，不挑格式：`errors` 是「label：原因」的字符串，
+           * 「必须是数字」这种是**值不合法**，不是「没填」——混进来会让
+           * 红点变成「配置写错了」，指错方向。
+           */
+          const missing = (checked.errors || [])
+            .filter((s) => String(s).endsWith('：必填'))
+            .map((s) => String(s).slice(0, -'：必填'.length));
+          return { ok: missing.length === 0, missing };
+        })(),
         /**
          * 这个扩展的令牌**实际**拿到哪些 scope。
          *

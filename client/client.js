@@ -588,6 +588,13 @@ window.__ModuleLoader__.load({
 .roost-sec.is-folded .roost-sec-h{margin-bottom:0;padding-bottom:6px}
 .roost-sec.is-folded > *:not(.roost-sec-h){display:none}
 .roost-note{font-size:11.5px;line-height:1.62;color:var(--dsw-alias-label-tertiary, inherit);margin-top:4px}
+/* 必填配置缺失的标记（015）：一个圆点 + 一句「缺几项」，点一下展开设置。
+   颜色沿用既有 --warn，不新增主题变量。 */
+.roost-warn-dot{display:inline-flex;align-items:center;gap:4px;margin-left:6px;
+  padding:0 5px;font-size:10.5px;line-height:16px;border-radius:4px;
+  color:var(--warn);border:1px solid currentColor;cursor:pointer;user-select:none}
+.roost-warn-dot::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+.roost-warn-dot:hover{opacity:.82}
 .roost-empty{font-size:12px;line-height:1.65;color:var(--dsw-alias-label-tertiary, inherit);padding:4px 0}
 
 /* ---------------- 账号迁移 ---------------- */
@@ -18861,6 +18868,29 @@ window.__ModuleLoader__.load({
                     setMarketBusy('');
                 }
             };
+            /**
+             * 015：装完之后「必填还差几项」——只提示、不拦截。
+             *
+             * 为什么只是提示：扩展是 MCP 子进程，装完就已经接入了，宿主**没有**独立的
+             * 「启用」动作；老用户机器上存在「必填为空但一直在跑」的扩展，硬拦会让
+             * 它们直接起不来（见 handoff/015 的 §一）。
+             *
+             * 安装接口的返回结构**不动**（会牵动别的调用方），所以从列表里按 id 取
+             * 那一行的 `configStatus`——`load()` 本来就要拉这份清单，不额外发请求。
+             *
+             * @param {object} r 安装 / 卸载接口的返回
+             * @param {string} fallbackId 请求里带的 id（返回没带 id 时兜底）
+             * @param {object|null} fresh 刚刷新的清单
+             * @returns {{id:string, missing:string[]}|null}
+             */
+            const installGapOf = (r, fallbackId, fresh) => {
+                if (r?.ok !== true)
+                    return null;
+                const id = r.id || fallbackId;
+                const row = ((fresh?.rows) || []).find((x) => x.id === id);
+                const missing = Array.isArray(row?.configStatus?.missing) ? row.configStatus.missing : [];
+                return missing.length ? { id, missing } : null;
+            };
             const marketAct = async (op, id, extra = {}) => {
                 setMarketBusy(id);
                 if (op === 'extensions.market.install')
@@ -18890,11 +18920,28 @@ window.__ModuleLoader__.load({
                         return;
                     }
                     toast(r.message || (r.ok ? '完成' : '失败'));
-                    await load();
+                    /**
+                     * 015：装完把「必填还差几项」摆出来，并展开设置区（只提示、不拦截）。
+                     *
+                     * 安装接口的返回结构不动（会牵动别的调用方），装完从列表里按 id 取那一行
+                     * 的 `configStatus`——`load()` 本来就要拉这份清单，不额外发请求。
+                     * 提示放在这里而不是上面那句：`missing` 要先拿到刷新后的清单才知道。
+                     */
+                    let fresh = null;
+                    try {
+                        fresh = await load();
+                    }
+                    catch { /* 刷新失败不能吞掉安装结果 */ }
+                    const gap = installGapOf(r, id, fresh);
                     if (reloadExtPages)
                         await reloadExtPages();
                     if (market)
                         await loadMarket(true, marketFilters());
+                    if (gap) {
+                        toast(`已装好，但还差 ${gap.missing.length} 项必填：${gap.missing.join('、')}`);
+                        /** 一步定位：直接展开这一行的设置区，不用再去找「设置」按钮 */
+                        await openCfg(gap.id);
+                    }
                 }
                 finally {
                     stopProgress();
@@ -18920,11 +18967,21 @@ window.__ModuleLoader__.load({
                         ...(ask.tier ? { confirmTier: ask.tier } : {}),
                     });
                     toast(r.message || (r.ok ? '完成' : '失败'));
-                    await load();
+                    /** 授权后重发这条路也是「装完」，同样要给必填提示（015） */
+                    let fresh = null;
+                    try {
+                        fresh = await load();
+                    }
+                    catch { /* 刷新失败不能吞掉安装结果 */ }
+                    const gap = installGapOf(r, ask.id, fresh);
                     if (reloadExtPages)
                         await reloadExtPages();
                     if (market)
                         await loadMarket(true, marketFilters());
+                    if (gap) {
+                        toast(`已装好，但还差 ${gap.missing.length} 项必填：${gap.missing.join('、')}`);
+                        await openCfg(gap.id);
+                    }
                 }
                 finally {
                     stopProgress();
@@ -19080,6 +19137,8 @@ window.__ModuleLoader__.load({
                 for (const x of (r.rows || []))
                     d[x.id] = x.usage;
                 setDrafts(d);
+                /** 把清单原样交回去：装完要按 id 找那一行的 `configStatus`，不必再拉一次。 */
+                return r;
             };
             /** 进扩展页就把市场拉出来，别让用户自己找「加载市场」按钮 */
             const loadSource = async () => {
@@ -19536,6 +19595,22 @@ window.__ModuleLoader__.load({
                             },
                             title: x.tier.summary || '',
                         }, `${x.tier.id} · ${x.tier.label}`)
+                        : null, 
+                    /**
+                     * 015：必填配置缺失要**看得见**。
+                     *
+                     * 以前装完不填配置，面板上一点提示都没有，扩展照样接入，
+                     * 直到调用时 401 / 缺 token 才暴露——那时用户只会怀疑「扩展坏了」。
+                     * 这里把「缺哪几项」直接摆出来，点一下展开设置。
+                     *
+                     * 只展示、不拦截：见上面 `installGapOf` 的注释与 handoff/015 §一。
+                     */
+                    x.configStatus && x.configStatus.ok === false
+                        ? h('span', {
+                            className: 'roost-warn-dot',
+                            title: `缺 ${x.configStatus.missing.length} 项必填：${x.configStatus.missing.join('、')}（点击展开设置）`,
+                            onClick: () => openCfg(x.id),
+                        }, `配置不完整 · 缺 ${x.configStatus.missing.length} 项`)
                         : null), h('textarea', {
                         className: 'roost-input', rows: 2, style: { width: '100%', marginTop: 6 },
                         value: drafts[x.id] ?? '', spellCheck: false, disabled: x.foreign,
