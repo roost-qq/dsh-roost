@@ -1215,15 +1215,34 @@ export const DEFAULTS = {
          *   mode: ai       —— 每条都看（默认）
          *         mention  —— 只在被 @ 时回
          *         window   —— @ 之后 windowMin 分钟内继续接
-         *         engaged  —— 在 ai 基础上，刚说过话的 3 分钟内算「在聊」接着聊
+         *         engaged  —— 在 ai 基础上，刚说过话的 engageMin 分钟内算「在聊」接着聊
          *
          * 其余是刹车：冷却（冷却期内的消息攒着不丢）、每分钟/每小时条数、
          * 静默时段、两分钟突发上限、短问必答。数值 0 / 起止相同 = 关闭。
+         *
+         * **「必回 / 连聊 / 插话」是三层正交的**（025）：必回四触发（@ / 引用 /
+         * 唤醒词 / 追问）不受接话方式限制，排在静默与连聊之前；连聊不受冷却与
+         * 每分钟配额约束（次数由 `engagedMaxTurns` 管）；插话概率只管最后剩下的
+         * 「群里普普通通一句」。`replyToMe` / `wakeWords` 默认关 = 升级零变化。
          */
         decide: {
             mode: 'ai',
             /** 连聊最多接几次（旧 ai-chat `policyEngagedMaxTurns` 默认 6）。直连后曾在代码里硬编码成 3 */
             engagedMaxTurns: 6,
+            /**
+             * 连聊开关。**三态**：`null` = 跟随 `mode`（只有「聊开了就接下去」这一档
+             * 才连聊），`true` / `false` 显式覆盖。
+             *
+             * 用 `null` 而不是布尔，是为了让「老配置一个字不改」和「升级零变化」同时
+             * 成立：`mode` 是 `ai` / `mention` / `window` 的群读出来就是 false。
+             */
+            engagedEnabled: null,
+            /** 连聊窗口（分钟，1–60）：她说完话后这么久之内继续接 */
+            engageMin: 3,
+            /** 有人引用她的消息 → 必回（不受接话方式限制）；默认关 */
+            replyToMe: false,
+            /** 叫到这些词 → 必回（不区分大小写、子串命中）；空数组 = 关 */
+            wakeWords: [],
             windowMin: 3,
             cooldownSec: 20,
             maxRepliesPerMin: 3,
