@@ -12314,9 +12314,16 @@ window.__ModuleLoader__.load({
                 : '所有群默认；单个群的例外见下面')), h(GRow, { label: '接话方式', hint: '所有群默认；设了例外的群仍按例外' }, h(Dropdown, {
                 className: 'roost-g-sel', value: decide.mode || 'ai', disabled: busy,
                 onChange: (e) => setDecide('mode', e.target.value),
-            }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))), h(GRow, { label: '插话概率', hint: '100 = 句句都接；0 = 只在明确被叫到时才说话' }, h(GNum, {
+            }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))), 
+            /** 和 01 卡同一句说明：快捷卡里也能看懂四档的差别 */
+            h('div', { className: 'roost-g-note' }, modeHint), h(GRow, { label: '插话概率', hint: '100 = 句句都接；0 = 只在明确被叫到时才说话' }, h(GNum, {
                 value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%', disabled: busy,
                 onSave: (v) => setGroup('interruptChance', v),
+            })), 
+            /** 连聊两项挨着放：开关 / 窗口在 01 卡，这里只放最常调的两个数值 */
+            h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；默认 3 分钟' }, h(GNum, {
+                value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟', disabled: busy,
+                onSave: (v) => setDecide('engageMin', v),
             })), h(GRow, { label: '连聊最多接几次', hint: '聊开了之后最多再连着接几次；默认 6' }, h(GNum, {
                 value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次', disabled: busy,
                 onSave: (v) => setDecide('engagedMaxTurns', v),
