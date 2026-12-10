@@ -4678,3 +4678,92 @@ test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () =
   )
   assert.ok(!quickText.includes('聊开了就接下去'), '快捷卡也不该再有第四档')
 })
+
+/* ------------------------------------------------------------------ */
+/* 025 用户视角修正：两态开关 / 无效项置灰 / 边界写清 / 决策链标层        */
+/* ------------------------------------------------------------------ */
+
+test('群聊页 025b：连聊开关两态、无效项置灰、边界说明与决策链分层标签', () => {
+  const rt = makeReact()
+  const mod = loadClient(rt.React)
+
+  /**
+   * 按行标签取该行第一个 input 的 disabled；找不到这一行返回 null。
+   * 快捷卡（`roost-quick`）里有同名行，直接跳过——这里要测的是 01 卡那一份。
+   */
+  const rowDisabled = (tree, label) => {
+    let out = null
+    ;(function walk(n) {
+      if (out !== null || !n || typeof n !== 'object') return
+      if (Array.isArray(n)) return n.forEach(walk)
+      const cls = String(n.props?.className || '').split(/\s+/)
+      if (cls.includes('roost-quick')) return
+      if (cls.includes('roost-g-row')) {
+        /** 第一层是 label 容器，里面第一个子节点才是 `h('b', null, label)` */
+        if (textOf(n.props?.children?.[0]?.props?.children?.[0]) === label) {
+          ;(function inner(m) {
+            if (out !== null || !m || typeof m !== 'object') return
+            if (Array.isArray(m)) return m.forEach(inner)
+            if (m.type === 'input') { out = m.props?.disabled === true; return }
+            inner(m.props?.children)
+          })(n.props?.children)
+          if (out !== null) return
+        }
+      }
+      walk(n.props?.children)
+    })(tree)
+    return out
+  }
+
+  const render = (decide) => expand(mod.GroupChatTab({
+    config: { roostHost: { decide, merge: {}, chat: {} }, chat: {}, group: { overrides: {} } },
+    chats: [{ chatId: 'G_1', kind: 'group', title: 'QQ · 斗罗内测' }],
+    saveCfg: () => {}, saveAll: () => {}, toast: () => {}, setTab: () => {},
+  }), rt)
+
+  /**
+   * 全局「连聊开关」已收敛成开 / 关两态：原来的「跟随接话方式」等于
+   * 「ai 时开、其它时候关」，用户看不出自己在选什么，还和接话方式互相打结。
+   */
+  const txtAi = textOf(render({ mode: 'ai' }))
+  assert.ok(!txtAi.includes('跟随接话方式'), '全局连聊开关已收成开 / 关两态，不该再有「跟随接话方式」')
+  assert.ok(
+    txtAi.includes('开 = 不管接话方式都连聊；默认关'),
+    '两态开关的说明要写清「开」的语义与默认值',
+  )
+
+  /**
+   * 边界必须写在 hint 里：引用只认最近 8 条（出站环上限），
+   * 唤醒词是「正文包含」而不是「正好等于」——否则用户填个「在」会以为没事。
+   */
+  assert.ok(txtAi.includes('只认她最近 8 条消息'), '引用判定要说明只认最近 8 条')
+  assert.ok(txtAi.includes('正文里包含这个词就回'), '唤醒词要说明是包含匹配')
+  assert.ok(txtAi.includes('填 0 = 关掉连聊'), '连聊上限要说明 0 的语义')
+
+  /** 连聊关着的时候，连聊窗口 / 上限不该还能点（点了也不生效，纯误导） */
+  const off = render({ mode: 'ai', engagedEnabled: false })
+  assert.strictEqual(rowDisabled(off, '连聊窗口'), true, '连聊关闭时「连聊窗口」要置灰')
+  assert.strictEqual(rowDisabled(off, '连聊最多接几次'), true, '连聊关闭时「连聊上限」要置灰')
+  assert.strictEqual(rowDisabled(off, '@ 之后接着聊多久'), true, '接话方式不是 window 时该项要置灰')
+  assert.strictEqual(rowDisabled(off, '插话概率'), false, '「每条都看」下插话概率是可用的')
+
+  /** 打开连聊后同一行要能改回来，别灰死 */
+  const on = render({ mode: 'ai', engagedEnabled: true })
+  assert.strictEqual(rowDisabled(on, '连聊窗口'), false, '连聊打开后「连聊窗口」要能改')
+
+  /** 接话方式切到 window：windowMin 生效，插话概率置灰 */
+  const win = render({ mode: 'window', engagedEnabled: false })
+  assert.strictEqual(rowDisabled(win, '@ 之后接着聊多久'), false, 'window 档下窗口时长要能改')
+  assert.strictEqual(rowDisabled(win, '插话概率'), true, 'window 档不掷骰子，插话概率要置灰')
+
+  /**
+   * 决策链每行标出「走了哪一层」。这段是异步取数后渲染的，渲染态测不到，
+   * 所以直接对产物断言常量与使用点都在。
+   */
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  assert.ok(
+    src.includes("MODE_TAGS = { must: '必回', engaged: '连聊', interject: '插话' }"),
+    '缺接话分层标签常量',
+  )
+  assert.ok(src.includes('MODE_TAGS[d.mode]'), '决策链要标出这一条走的是哪一层')
+})
