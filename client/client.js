@@ -12339,8 +12339,13 @@ window.__ModuleLoader__.load({
             const modeHint = DECIDE_MODE_HINTS[effMode] || DECIDE_MODE_HINTS.ai;
             return h('div', null, 
             /**
-             * 顶部快捷卡：只放最常调的 5 项，改的是**所有群默认**。
+             * 顶部快捷卡：最常调的 8 项，改的是**所有群默认**。
              * 单群有例外时仍按例外走，所以文案必须写清，别让人以为改这里就改了当前群。
+             *
+             * 行序按「怎么判 → 让不让说 → 连聊三项 → 静默」排：接话方式和插话概率是同一件事
+             * （怎么判要不要接），群响应模式是上一层（要不要开口），连聊三项跟着连聊开关走。
+             * 「@ 之后接着聊多久」「引用她的消息就回」「叫这些词就回」「忽略词」「摘要条数」
+             * 不进快捷卡：要么只在某一档下生效，要么要填长文本，放这里会把卡撑成第二张 01 卡。
              */
             h('div', { className: 'roost-quick' }, h('div', { className: 'roost-quick-h' }, h('b', null, '群聊通用设置'), h('span', { className: 'roost-note' }, Object.keys(overrides).length
                 ? `所有群默认；${Object.keys(overrides).length} 个群有例外，仍按例外走`
@@ -12348,15 +12353,39 @@ window.__ModuleLoader__.load({
                 className: 'roost-g-sel', value: effMode, disabled: busy,
                 onChange: (e) => setDecide('mode', e.target.value),
             }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))), 
-            /** 和 01 卡同一句说明：快捷卡里也能看懂四档的差别 */
+            /** 和 01 卡同一句说明：快捷卡里也能看懂三档的差别 */
             h('div', { className: 'roost-g-note' }, modeHint), h(GRow, { label: '插话概率', hint: '100 = 句句都接；0 = 只在明确被叫到时才说话' }, h(GNum, {
                 value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
                 /** 和 01 卡同一口径：不是「每条都看」就不掷骰子，别在这里留个假开关 */
                 disabled: busy || effMode !== 'ai',
                 onSave: (v) => setGroup('interruptChance', v),
             })), 
-            /** 连聊两项挨着放：开关 / 窗口在 01 卡，这里只放最常调的两个数值 */
-            h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；默认 3 分钟' }, h(GNum, {
+            /**
+             * 群响应模式：比接话方式更上一层——它决定「让不让她在这个群说话」。
+             * 放在快捷卡里是因为「这个群别说话了」是最常调的一件事，比插话概率更常用。
+             */
+            h(GRow, { label: '群响应模式默认', hint: '没单独设过的群按这个来；设了例外的群在 10 里单独改' }, h(Dropdown, {
+                className: 'roost-g-sel', value: defaultResponse, disabled: busy,
+                onChange: (e) => setGroup('responseDefault', e.target.value),
+            }, RESPONSE_MODE_OPTIONS.filter(([v]) => v).map(([v, t]) => h('option', {
+                key: v, value: v,
+            }, t)))), 
+            /**
+             * 连聊三项：开关 / 窗口 / 上限。开关必须在窗口前面——
+             * 窗口关着的时候改了也不生效（下面两行会置灰），先给开关才讲得通。
+             */
+            h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' }, h(Dropdown, {
+                className: 'roost-g-sel',
+                value: effEngaged === true ? 'true' : 'false',
+                disabled: busy,
+                onChange: (e) => {
+                    const v = e.target.value === 'true';
+                    setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v });
+                },
+            }, [
+                h('option', { key: 'true', value: 'true' }, '开'),
+                h('option', { key: 'false', value: 'false' }, '关'),
+            ])), h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；默认 3 分钟' }, h(GNum, {
                 value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
                 disabled: busy || effEngaged !== true,
                 onSave: (v) => setDecide('engageMin', v),
