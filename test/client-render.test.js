@@ -1768,7 +1768,7 @@ test('群聊页四页签：通用设置、响应模式、15 键与恢复默认�
     '这个群的响应模式', '跟随默认', '正常接话', '只旁听', '不接话',
     '对外静默（这个群）', '忽略词（这个群）', '响应模式恢复默认',
     '感兴趣的话题（这个群）',
-    '「恢复成全局」只清 20 项覆写，不清响应模式',
+    '「恢复成全局」只清 24 项覆写，不清响应模式',
   ]) {
     assert.ok(txt.includes(must), `群聊页缺少「${must}」`)
   }
@@ -4602,4 +4602,51 @@ test('群管页：七块齐全，写入都带确认，成员来源要说清', ()
 
   /* 换群必须清掉上一群的勾选，否则会把 A 群的人名带到 B 群执行 */
   assert.ok(body.includes('setSel([])'), '换群要清空选中')
+})
+
+/* ------------------------------------------------------------------ */
+/* 025 接话分层：01 卡四控件 / 单群三项 / 24 项文案                     */
+/* ------------------------------------------------------------------ */
+
+test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () => {
+  const rt = makeReact()
+  const mod = loadClient(rt.React)
+  const cfg = {
+    roostHost: {
+      decide: { mode: 'engaged', engageMin: 5, engagedEnabled: null, replyToMe: true, wakeWords: ['米饭'] },
+      merge: {}, chat: {},
+    },
+    chat: {},
+    group: {
+      overrides: { G_1: { engageMin: 4, engagedEnabled: false, replyToMe: true } },
+    },
+  }
+  const tree = expand(mod.GroupChatTab({
+    config: cfg,
+    chats: [{ chatId: 'G_1', kind: 'group', title: 'QQ · 斗罗内测' }],
+    saveCfg: () => {}, saveAll: () => {}, toast: () => {}, setTab: () => {},
+  }), rt)
+  const txt = textOf(tree)
+
+  /** 01 卡四个新控件（标签就是断言口径，改文案要同步改这里） */
+  for (const must of [
+    '连聊开关', '连聊窗口', '引用她的消息就回', '叫这些词就回',
+    /** 既有那行必须留着：连聊上限还在，只是和窗口分开了 */
+    '连聊最多接几次', '@ 之后接着聊多久',
+  ]) {
+    assert.ok(txt.includes(must), `01 卡缺少「${must}」`)
+  }
+
+  /** 接话方式的一句话说明要跟着当前 mode 走（engaged 档把实际分钟数填进去） */
+  assert.ok(
+    txt.includes('聊开了就接下去：她说完话的 5 分钟内继续接'),
+    'engaged 档的说明要带上实际窗口分钟数',
+  )
+
+  /** 单群覆写三项：连聊窗口 / 连聊开关 / 引用她的消息就回 */
+  assert.ok(txt.includes('跟全局 = 不覆写；开 / 关 = 只改这个群'), '单群连聊开关要是三态')
+
+  /** 覆写项数文案跟着 OVERRIDE_KEYS 走（20 → 24） */
+  assert.ok(txt.includes('「恢复成全局」只清 24 项覆写，不清响应模式'))
+  assert.ok(!txt.includes('只清 20 项覆写'), '文案没同步到 24 项')
 })
