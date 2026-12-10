@@ -5,13 +5,14 @@
  * 「能连上、就是很慢 / 被重置」——而同一份 `index.json` 在 Gitee 镜像上是现成的。
  * 改前只有单源，主源一失败市场就整个打不开。
  *
- * 六条：
+ * 七条：
  *   T1 主源成功 → **只请求一次**，镜像一次都没被请求（正常路径零变化）
  *   T2 主源抛错 → 用镜像的内容（且镜像同样过验签）
  *   T3 全失败 → 聚合错误，含**每个** URL 与各自原因
  *   T4 `custom` 源 → custom 在前，github / gitee 作为后备
  *   T5 候选去重 → `repo` 为空时 github / gitee 落到同一地址，只留一个
  *   T6 主源内容坏了（缺 `plugins`）→ 与「请求失败」同等对待，换镜像
+ *   T7 主源**验签失败** → **不换源**，镜像一次都不被请求（供应链告警不能被换源掩盖）
  *
  * 跑法：node --test test/ext-market-mirror.test.js
  */
@@ -149,4 +150,40 @@ test('T6 主源内容坏了（缺 plugins）：与请求失败同等对待，换
   const out = await market.list();
   assert.deepEqual(calls, [PRIMARY, MIRROR], '坏 JSON / 缺 plugins 也要换源，不能锁死在主源');
   assert.deepEqual(out.rows.map((r) => r.id), ['from-mirror']);
+});
+
+/**
+ * T7 主源**验签失败** → 不换源，镜像一次都不被请求。
+ *
+ * 与 T2/T6 的区别是判据的性质：请求失败 / 坏 JSON 是「这个源坏了」，可以换；
+ * 验签失败是「这份内容不可信（可能被篡改）」——换个源拿到能验过的内容就把
+ * 供应链告警静默盖掉了，主源被篡改这件事对用户完全不可见。所以这条必须
+ * 「宁可打不开市场」。
+ *
+ * 这条不是回归用例，是**安全性质的唯一守门人**：基线代码已经有 `throw e`，
+ * 但没有一条用例钉住它，删掉那个 `if` 也没有测试会红。
+ */
+test('T7 主源验签失败：不换源，镜像一次都没被请求', async () => {
+  const verified = [];
+  const { market, calls } = rig({
+    plan: {
+      [PRIMARY]: indexBody('from-primary'),
+      // 镜像**不该**被请求：真被请求了，fetchText 会抛「不该请求这个地址」
+      [MIRROR]: indexBody('from-mirror'),
+    },
+    verifyIndex: async ({ url }) => {
+      verified.push(url);
+      return { ok: false, why: '签名不匹配（内容可能被篡改）' };
+    },
+  });
+
+  await assert.rejects(market.list(), (e) => {
+    assert.equal(e.code, 'VERIFY_FAILED', `要按「内容不可信」原样上报，实际 code=${e.code}`);
+    assert.match(e.message, /索引验签未通过/);
+    assert.match(e.message, /签名不匹配/, '验签原因要带给用户，别降级成笼统的「取不回来」');
+    return true;
+  });
+
+  assert.deepEqual(calls, [PRIMARY], '验签失败不换源：镜像一次都不许请求');
+  assert.deepEqual(verified, [PRIMARY], '只验了主源那一份');
 });
