@@ -4637,11 +4637,13 @@ test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () =
     assert.ok(txt.includes(must), `01 卡缺少「${must}」`)
   }
 
-  /** 接话方式的一句话说明要跟着当前 mode 走（engaged 档把实际分钟数填进去） */
-  assert.ok(
-    txt.includes('聊开了就接下去：她说完话的 5 分钟内继续接'),
-    'engaged 档的说明要带上实际窗口分钟数',
-  )
+  /**
+   * 老档位 `mode: 'engaged'` 已被归一化：接话方式显示「每条都看」，
+   * 第四档「聊开了就接下去」整个从下拉里删掉了（它等价于 ai + 连聊开关=开）。
+   */
+  assert.ok(txt.includes('每条都看：按概率决定要不要接'), 'engaged 老档位要按 ai 的说明显示')
+  assert.ok(!txt.includes('聊开了就接下去'), '第四档「聊开了就接下去」已删，不该再出现')
+  assert.ok(txt.includes('每条都看（默认）'), '老配置的接话方式下拉要落在「每条都看」上')
 
   /** 单群覆写三项：连聊窗口 / 连聊开关 / 引用她的消息就回 */
   assert.ok(txt.includes('跟全局 = 不覆写；开 / 关 = 只改这个群'), '单群连聊开关要是三态')
@@ -4671,7 +4673,8 @@ test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () =
   assert.ok(quickText.includes('连聊窗口'), '快捷卡要有「连聊窗口」')
   assert.ok(quickText.includes('连聊最多接几次'), '快捷卡原有的连聊上限别被挤掉')
   assert.ok(
-    quickText.includes('聊开了就接下去：她说完话的 5 分钟内继续接'),
+    quickText.includes('每条都看：按概率决定要不要接'),
     '快捷卡也要有接话方式说明（和 01 卡同一句）',
   )
+  assert.ok(!quickText.includes('聊开了就接下去'), '快捷卡也不该再有第四档')
 })
