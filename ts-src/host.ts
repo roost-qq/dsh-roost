@@ -365,7 +365,7 @@ import { createLocalEmbedder } from './local-embed.js';
 import { createLocalReranker } from './local-rerank.js';
 import { parseTemporal } from './temporal.js';
 import { createTurnScenes, sceneClock } from './turn-scene.js';
-import { markerCaps, pickMarkerContract } from './marker-contract.js';
+import { markerCaps, pickMarkerContract, usableToolNames } from './marker-contract.js';
 import { applyWeights, createGptSovits, shouldAutoStartGpt, startOptsFromConfig, weightReadyConfig } from './gpt-sovits.js';
 import { probeGptFeatures } from './tts-providers.js';
 import {
@@ -9920,13 +9920,19 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
              * 三个判据全是运行态：会话类型取自本轮场景快照、工具取自本轮
              * 注册清单、主人档与 907 段「能不能写记忆」同一判据。算在外面
              * 会跨轮串会话——群里一轮算出的 caps 被私聊一轮拿去用。
+             *
+             * 034：工具不能只读注册清单。`registeredToolNames()` 走
+             * `tools.schemas()`，看不到 `restrict({ deny })`——追问轮 `noTools`
+             * 收走 `qq_retract` 后它照旧报这个名字，于是这一轮还在教
+             * `<<retract>>`。本轮被收走了什么，唯一权威是 `deniedOf(agent)`
+             * （与 `buildOutputPrompt` 的 `denied` 同一来源），先扣再算 caps。
              */
             const sc = turnScenes.get(chat.chatId);
             const picked = pickMarkerContract(cur?.system, {
               picks: roostRef?.connected === true,
               caps: markerCaps({
                 kind: sc?.kind || '',
-                tools: registeredToolNames(agent),
+                tools: usableToolNames(registeredToolNames(agent), qqToolRegistry.deniedOf(agent)),
                 connected: roostRef?.connected === true,
                 canWriteFacts: cur?.bucket === 'owner',
               }),

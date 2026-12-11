@@ -74,16 +74,21 @@ test('T2 频道会话：不含 button / quote / retract，其余照常', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* T3 群友轮次：不教全局记忆与心情，群内记忆照常（修前红）               */
+/* T3 群友轮次：不教全局记忆、群内记忆与心情（修前红）                    */
 /* ------------------------------------------------------------------ */
 
-test('T3 群友轮次（canWriteFacts=false）：不含 mood / 全局 remember，保留 remember-here', () => {
+test('T3 群友轮次（canWriteFacts=false）：不含 mood / 全局 remember / remember-here', () => {
   const t = text({ kind: 'group', tools: ALL_TOOLS, canWriteFacts: false });
   assert.ok(!t.includes('<<mood:'), '群友写 mood 会被 apply-markers 静默摘掉');
   assert.ok(!/<<remember:/.test(t), '全局记忆只有主人能写');
   assert.ok(!t.includes('<<replace:'), 'replace 与 remember 同一道闸门');
   assert.ok(!t.includes('<<forget:'), 'forget 与 remember 同一道闸门');
-  assert.ok(t.includes('<<remember-here:'), '群内记忆照常教');
+  /**
+   * 034：`remember-here` 原来被 028 判成「永远」，但解析侧
+   * （`apply-markers.ts:60`）与 `remember` 是同一个 `canWriteFacts` 闸门。
+   * 群友轮次教它 = 教一句写了会被静默摘掉的标记。
+   */
+  assert.ok(!t.includes('<<remember-here:'), 'remember-here 与 remember 同一道闸门，群友轮次不教');
   assert.ok(t.includes('<<skip>>'), '群里最常用的 skip 不能因为降权被摘');
   assert.ok(t.includes('<<quote:'), '群里能引用（有 #N 序号）');
   assert.ok(t.includes('<<retract>>'), '工具在、又不是频道，撤回照常');
@@ -154,4 +159,76 @@ test('T8 裁剪表与全量契约同源：每行文本都能在旧契约里找�
   }
   const caps = M.markerCaps ? [...M.markerCaps({ kind: 'c2c', tools: ALL_TOOLS, canWriteFacts: true, connected: true })] : [];
   for (const l of MARKER_LINES) assert.ok(caps.includes(l.cap), `标签 ${l.cap} 没有被 markerCaps 认领`);
+});
+
+/* ================================================================== */
+/* 034：把「教什么」和「解析侧认什么」对齐                              */
+/*                                                                    */
+/* 028 收口时漏了两处：`remember-here` 被当成「永远可用」，工具判据也   */
+/* 只看注册清单、看不到本轮 `restrict({deny})`。两处都是同一个病——      */
+/* 教了一句写了会被静默摘掉 / 点了没有反应的标记。                       */
+/* ================================================================== */
+
+/**
+ * 034 的扣减接缝。基线（028 之后、034 之前）没有 `usableToolNames`，
+ * 取到 `undefined` 时退回注册清单——于是 T10 红在**真因**上（deny 没被扣），
+ * 而不是红在「函数不存在」。
+ */
+const usable = (reg, denied) => (M.usableToolNames ? M.usableToolNames(reg, denied) : reg);
+
+/* ------------------------------------------------------------------ */
+/* T9 群友轮次：两条记忆标记一起消失（修前红：remember-here 恒在）        */
+/* ------------------------------------------------------------------ */
+
+test('T9 群友轮次：<<remember:>> 与 <<remember-here:>> 一起消失', () => {
+  const t = text({ kind: 'group', tools: ALL_TOOLS, canWriteFacts: false });
+  assert.ok(!/<<remember:/.test(t), '全局记忆只有主人能写');
+  assert.ok(!t.includes('<<remember-here:'), '群内记忆与全局记忆同一道闸门（apply-markers.ts:60）');
+  /**
+   * 反证：主人轮次两条都在——说明这是「按档裁剪」，不是把整行删了。
+   * 少了这半条，`MARKER_LINES` 里误删 remember-here 也能过。
+   */
+  const owner = text({ kind: 'group', tools: ALL_TOOLS, canWriteFacts: true });
+  assert.ok(/<<remember:/.test(owner), '主人轮次必须教全局记忆');
+  assert.ok(owner.includes('<<remember-here:'), '主人轮次必须教群内记忆');
+});
+
+/* ------------------------------------------------------------------ */
+/* T10 本轮 deny 收走 qq_retract：不教撤回（修前红：只看注册清单）        */
+/* ------------------------------------------------------------------ */
+
+test('T10 本轮 deny 含 qq_retract：契约不含 retract', () => {
+  const tools = usable(ALL_TOOLS, new Set(['qq_retract']));
+  const t = text({ kind: 'c2c', tools, canWriteFacts: true });
+  assert.ok(!t.includes('<<retract>>'), 'deny 收走了 qq_retract，这一轮教了也点不动');
+  assert.ok(t.includes('<<quote:'), 'deny 只收走一个工具，其余照常');
+  assert.ok(t.includes('<<close:'), '私聊的收束与工具无关');
+});
+
+/* ------------------------------------------------------------------ */
+/* T11 deny 不含 qq_retract、注册清单有：照常教（防回归，修前绿）        */
+/* ------------------------------------------------------------------ */
+
+test('T11 deny 不含 qq_retract、注册清单有：照常教 retract', () => {
+  const t = text({ kind: 'c2c', tools: usable(ALL_TOOLS, new Set()), canWriteFacts: true });
+  assert.ok(t.includes('<<retract>>'), '没被收走就该教，别把扣减写成一律不教');
+});
+
+/* ------------------------------------------------------------------ */
+/* T12 主人 + 全能力：输出与 028 逐字节一致，remember-here 仍续写行末     */
+/* ------------------------------------------------------------------ */
+
+test('T12 主人 + 全能力：整段与全量常量逐字节相同，remember-here 仍续在 remember 行末', () => {
+  const t = text({ kind: 'c2c', tools: ALL_TOOLS, canWriteFacts: true, connected: false });
+  assert.equal(t, MARKER_CONTRACT, '主人全能力轮不能因为 034 动一个字（prompt 缓存按字节命中）');
+  const line = t.split('\n').find((l) => l.includes('<<remember:'));
+  assert.ok(line, 'remember 行不见了');
+  assert.ok(
+    line.endsWith('只想在这个群记得：`<<remember-here: 内容>>`。'),
+    `remember-here 必须续在 remember 行末（1.4.13 的写法），实际：${line}`,
+  );
+  assert.ok(
+    !t.split('\n').some((l) => l.startsWith('· 只想在这个群记得')),
+    '不能变成单独一行——那会改掉 system 前缀',
+  );
 });
