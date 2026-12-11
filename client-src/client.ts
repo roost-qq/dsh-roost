@@ -8938,6 +8938,54 @@ window.__ModuleLoader__.load({
         ),
       )
     }
+    /* ---------------- 人物墙筛选（纯函数，导出给单测） ---------------- */
+
+    /** 备注上限，与 `ts-src/profiles.ts` 的 `NOTES_MAX` 一致（超长由服务端截断，不报错） */
+    const NOTES_MAX = 200
+
+    /**
+     * 标签池：把所有人身上的标签去重成一个可点的集合。
+     *
+     * 比对口径大小写归一（标签是用户手输的，`Work` / `work` 不该变成两个 chip），
+     * 但**显示保留第一次出现的原样**——用户填什么就显示什么。
+     */
+    function collectTags(rows) {
+      const seen = new Set()
+      const out = []
+      for (const r of rows || []) {
+        for (const t of Array.isArray(r?.tags) ? r.tags : []) {
+          const label = String(t ?? '').trim()
+          if (!label) continue
+          const k = label.toLowerCase()
+          if (seen.has(k)) continue
+          seen.add(k)
+          out.push(label)
+        }
+      }
+      return out
+    }
+
+    /**
+     * 人物墙筛选：标签取**并集**（选中多个时命中任一即显示），再按关键字过。
+     *
+     * 关键字命中 name / key / alias / notes 四处：前三个回答"这是谁"，
+     * notes 是主人自己写的备注（"这人是我同事，别聊工作"）——搜「同事」要能搜到人。
+     * 空条件原样返回（顺序不动）：清空筛选必须恢复全量、原顺序。
+     */
+    function filterPeople(rows, { q = '', tags = [] } = {}) {
+      const kw = String(q ?? '').trim().toLowerCase()
+      const want = (Array.isArray(tags) ? tags : []).map((t) => String(t ?? '').trim().toLowerCase()).filter(Boolean)
+      return (rows || []).filter((r) => {
+        if (want.length) {
+          const own = (Array.isArray(r?.tags) ? r.tags : []).map((x) => String(x ?? '').trim().toLowerCase())
+          if (!want.some((t) => own.includes(t))) return false
+        }
+        if (!kw) return true
+        const hay = [r?.name, r?.key, r?.alias, r?.notes].map((x) => String(x ?? '').toLowerCase()).join('\n')
+        return hay.includes(kw)
+      })
+    }
+
     function PeopleTab({ mem, toast, reload, quick, busy, setTab, feat, reloadCaps }) {
       const profiles = mem?.profiles || []
       const events = mem?.events || []
@@ -8979,10 +9027,13 @@ window.__ModuleLoader__.load({
         month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
       })
 
-      /** 4.1 人物墙：搜索 + 状态筛选。profiles 是跨群按 openid 归户的，没有群/标签维度，
-       *  不造假的筛选项——维度只有「最近有没有互动」（状态）和名字 */
+      /** 4.1 人物墙：搜索 + 标签 + 状态筛选。profiles 是跨群按 openid 归户的，没有群维度，
+       *  不造假的筛选项——维度只有「最近有没有互动」（状态）、名字/称呼/备注（搜索）
+       *  和档案里**真的存了**的标签 */
       const DAY = 86_400_000
       const [wallQ, setWallQ] = useState('')
+      /** 多选标签：空数组 = 不筛（不是"筛不出"），清空筛选要能回到全量 */
+      const [wallTags, setWallTags] = useState([])
       const [wallState, setWallState] = useState('all')
       const [picked, setPicked] = useState(null)
       const [detail, setDetail] = useState(null)
@@ -9073,18 +9124,48 @@ window.__ModuleLoader__.load({
         const d = (Date.now() - at) / DAY
         return d <= 7 ? '7 天内互动' : d <= 30 ? '30 天内互动' : '久未联系'
       }
-      const wall = profiles
-        .filter((p) => !wallQ || String(p.name || '').toLowerCase().includes(wallQ.toLowerCase()))
+      const tagPool = collectTags(profiles)
+      const wall = filterPeople(profiles, { q: wallQ, tags: wallTags })
         .filter((p) => {
           if (wallState === 'all') return true
           const d = p.at ? (Date.now() - p.at) / DAY : Infinity
           return wallState === 'idle' ? d > 30 : d <= Number(wallState)
         })
+      /**
+       * 备注（notes）：主人手写的一段话，**只在这个面板里看得见，不进提示词**。
+       *
+       * 草稿单独放一个 state、失焦才写盘：边打字边发请求会打断中文输入法，
+       * 而且备注是"编辑"不是"累积"，写多少次都该只有一段。
+       * `null` = 还没动过，直接显示档案里的原值；切人时清回 null，免得 A 的草稿串到 B。
+       */
+      const [notesDraft, setNotesDraft] = useState(null)
+      const [notesBusy, setNotesBusy] = useState(false)
+      const saveNotes = async () => {
+        if (!picked || notesDraft === null) return
+        const key = picked.key || picked.name
+        const before = String(detail?.person?.notes ?? '')
+        const v = String(notesDraft).trim()
+        /** 没改过（或只是多了空格）就不写盘：每次失焦都存一遍会把 at 刷得没意义 */
+        if (v === before) { setNotesDraft(null); return }
+        setNotesBusy(true)
+        try {
+          const r = await quick('persona.edit', { key, patch: { notes: v } })
+          toast(r?.message || (r?.ok === false ? '没存上' : '备注已保存'), r?.ok === false ? 'err' : 'ok')
+          if (r?.ok !== false) {
+            setNotesDraft(null)
+            /** 服务端会按码点截到 NOTES_MAX，这里跟着截一次，免得面板显示的和库里不一致 */
+            const saved = Array.from(v).slice(0, NOTES_MAX).join('')
+            if (detail?.person) setDetail({ ...detail, person: { ...detail.person, notes: saved } })
+            if (reload) reload()
+          }
+        } finally { setNotesBusy(false) }
+      }
       const openPerson = async (p) => {
         if (!p) return
         setPicked(p)
         setDetail(null)
         setEditForm(null) // 切人必清表单，免得 A 群草稿串到 B 群
+        setNotesDraft(null) // 备注草稿同理
         setDetailBusy(true)
         try {
           const r = await get('/person?key=' + encodeURIComponent(p.key || p.name)
@@ -9123,7 +9204,29 @@ window.__ModuleLoader__.load({
                 key: v, type: 'button',
                 className: wallState === v ? 'roost-primary' : 'roost-btn',
                 onClick: () => setWallState(v),
-              }, label))),
+              }, label)),
+            /** 有任何一个筛选在生效才出现：没筛的时候多一个按钮只会让人以为它在做事 */
+            (wallQ || wallTags.length || wallState !== 'all')
+              ? h('button', {
+                  type: 'button', className: 'roost-btn',
+                  onClick: () => { setWallQ(''); setWallTags([]); setWallState('all') },
+                }, '清空筛选')
+              : null),
+          /**
+           * 标签 chips：池子来自档案里**真的存了**的标签（不是预设词表）。
+           * 全不选 = 不筛；选中多个 = 命中任一即显示（并集），见 `filterPeople`。
+           */
+          tagPool.length
+            ? h('div', { className: 'ov-filter', style: { marginBottom: 8 } },
+                h('span', { className: 'roost-muted', style: { fontSize: 12 } }, '标签'),
+                tagPool.map((t) => h('button', {
+                  key: t, type: 'button', className: 'roost-chip',
+                  'data-on': wallTags.includes(t) ? '1' : '0',
+                  onClick: () => setWallTags(wallTags.includes(t)
+                    ? wallTags.filter((x) => x !== t)
+                    : [...wallTags, t]),
+                }, t)))
+            : null,
           wall.length
             ? h('div', { className: 'roost-people-grid' },
                 wall.map((p, i) => h('div', {
@@ -9141,7 +9244,8 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'roost-empty' },
                 profiles.length ? '没有符合条件的人' : '还没写过人物档案。'),
           h('div', { className: 'roost-note', style: { marginTop: 8 } },
-            '档案是跨群按 openid 归户的，没有群/标签维度——筛选只按「最近有没有互动」，不造假维度。'),
+            '档案是跨群按 openid 归户的，没有群维度；搜索匹配名字 / 称呼 / 备注，标签筛选可多选（命中任一即算），'
+            + '标签池只来自档案里手填过的那些，不造假维度。'),
           /**
            * 2026-11-26：`profiles`（给熟人写小档案）从权限页搬来。
            * 它管的就是这一页展示的东西「要不要自动攒」，放这里才对得上。
@@ -9163,7 +9267,7 @@ window.__ModuleLoader__.load({
                   ? null
                   : h('div', null,
                       h('div', { className: 'roost-note', style: { marginBottom: 8 } },
-                        '档案可以在这里改（印象/称呼/相处/雷区/标签）；关系与日记的逐条操作仍在「记忆」页。'),
+                        '档案可以在这里改（印象/称呼/相处/雷区/标签/备注）；关系与日记的逐条操作仍在「记忆」页。'),
                       h('div', { style: { display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))' } },
                         h('div', null,
                           h('div', { className: 'roost-diag-h' },
@@ -9273,7 +9377,7 @@ window.__ModuleLoader__.load({
                                   }, '彻底遗忘…')),
                               )
                             : h('div', null,
-                                detail.person?.impression || detail.person?.tips || detail.person?.dislikes || detail.person?.alias || detail.person?.style || detail.person?.persona || (detail.person?.tags || []).length
+                                detail.person?.impression || detail.person?.tips || detail.person?.dislikes || detail.person?.alias || detail.person?.style || detail.person?.persona || detail.person?.notes || (detail.person?.tags || []).length
                                   ? h('div', { className: 'roost-note' },
                                       /**
                                        * 称呼分两档显示：通用（`addresses['*']`，老数据在 `alias`）
@@ -9296,12 +9400,34 @@ window.__ModuleLoader__.load({
                                       + (detail.person.style ? `（说话方式：${detail.person.style}）` : '')
                                       + (detail.person.tips ? `（相处：${detail.person.tips}）` : '')
                                       + (detail.person.dislikes ? `（别踩：${detail.person.dislikes}）` : '')
+                                      + (detail.person.notes ? `（备注：${detail.person.notes}）` : '')
                                       + ((detail.person.tags || []).length ? ` [${detail.person.tags.join('、')}]` : ''))
                                   : h('div', { className: 'roost-empty' }, '档案里还没写过这个人'),
                                 detail.person?.noMemory
                                   ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, '已标记「不再记住」')
-                                  : null),
-                        ),
+                                  : null,
+                                /**
+                                 * 备注：主人自己写的一段话（"这人是我同事，别聊工作"）。
+                                 *
+                                 * 失焦才存——边打字边发请求会打断中文输入法；写的是**覆盖值**
+                                 * 不是累积（服务端 `edit()` 对 notes 直接赋值，不走 accumulate）。
+                                 * 它**不进提示词**，只是面板里的记事本。
+                                 */
+                                h('div', { style: { marginTop: 10 } },
+                                  h('div', { style: { fontSize: 12, marginBottom: 2 } }, '备注（只在这里看得见，不进提示词）'),
+                                  h('textarea', {
+                                    className: 'roost-input', rows: 4,
+                                    style: { display: 'block', width: '100%', marginTop: 2, resize: 'vertical', fontSize: 12 },
+                                    placeholder: '写给自己看的备注，比如「这人是我同事，别聊工作」',
+                                    value: notesDraft !== null ? notesDraft : (detail.person?.notes || ''),
+                                    onChange: (e) => setNotesDraft(e.target.value),
+                                    onBlur: saveNotes,
+                                    disabled: notesBusy,
+                                  }),
+                                  h('div', { className: 'roost-note', style: { margin: '4px 0 0' } },
+                                    notesBusy ? '保存中…' : `最多 ${NOTES_MAX} 字，改完点别处自动保存`)),
+                                ),
+                              ),
                         h('div', null,
                           h('div', { className: 'roost-diag-h' }, '关系'),
                           (detail.edges || []).length
@@ -30602,6 +30728,9 @@ window.__ModuleLoader__.load({
     exports.wheelZoom = wheelZoom
     exports.placeLabels = placeLabels
     exports.StarMap = StarMap
+    /** 人物墙筛选：标签并集 + 名字/称呼/备注关键字，纯函数，单独断言 */
+    exports.filterPeople = filterPeople
+    exports.collectTags = collectTags
     exports.Dropdown = Dropdown
     exports.dropdownPos = dropdownPos
     exports.ConfirmModal = ConfirmModal
