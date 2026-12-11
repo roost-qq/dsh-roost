@@ -36,6 +36,14 @@ export const STYLE_MAX = 40;
 export const PERSONA_MAX = 40;
 /** E4：讨厌/雷区。比印象更敏感——只在模型明确提炼到才写，渲染时单独标"别踩" */
 export const DISLIKES_MAX = 80;
+/**
+ * 主人手写的自由备注（"这人是我同事，别聊工作"）。
+ *
+ * 和上面几个字段的区别：那些是**模型提炼**的、按句累积；备注是**人写给人看**的
+ * 一段话，只覆盖不累积（`edit()` 里直接赋值），而且**不进提示词**（`render()` 不读）
+ * ——面板里自己看得见就行，免得白占 token、还让稳定段跟着变。
+ */
+export const NOTES_MAX = 200;
 export const PROFILE_LINES_MAX = 3;
 /**
  * 人物墙人工标签（对齐 aurabot /persona/person/save）：最多 8 个、每个 8 字。
@@ -248,6 +256,8 @@ export function createProfiles({
 
   function render(limit) {
     /** `noMemory` 的人在档案段一律不注入，哪怕旧数据里还留着正文字段 */
+    /** 注意这里**不含 `notes`**：备注是面板里自己看的，不进提示词（省 token、
+     *  也免得稳定段跟着变把 prompt cache 打掉）。要注入是另一件事，另开任务。 */
     const list = load().filter((r) => !r.noMemory && !forgotten(r.key)
       && (r.impression || r.tips || r.dislikes || r.style || r.persona));
     const picked = limit > 0 ? list.slice(-limit).reverse() : [...list].reverse();
@@ -348,6 +358,8 @@ export function createProfiles({
     /**
      * 人物墙人工编辑（对齐 aurabot /persona/person/save 与 #604 ownerFields）。
      * 只覆盖 patch 里显式给的字段，模型提炼的其余字段原样留着；
+     * `notes`（主人手写的备注）也走这里：覆盖式写入、上限 `NOTES_MAX`，
+     * 和其它手填字段一样受 `ownerFields` 保护，清空即交还自动提炼。
      * 用户主动改 → 当场作废当日渲染缓存（隐私优先于 prompt cache）。
      * 手工填过的字段记进 ownerFields，后续 note() 不再自动覆盖；
      * 清空某字段（传空串）＝交还给自动印象，从 ownerFields 里移除。
@@ -360,7 +372,7 @@ export function createProfiles({
       const row = all.find((r) => String(r.key ?? '').trim().toLowerCase() === k);
       if (!row) return { ok: false, message: '还没有这个人的档案' };
       /** G7：style 说话方式 / persona 性格 独立维度；handle 沿用 tips（怎么相处） */
-      const fields = ['alias', 'impression', 'tips', 'dislikes', 'style', 'persona'];
+      const fields = ['alias', 'impression', 'tips', 'dislikes', 'style', 'persona', 'notes'];
       const has = (f) => Object.prototype.hasOwnProperty.call(patch, f);
       if (!fields.some(has) && !has('tags') && !has('name')) return { ok: false, message: '没有要保存的内容' };
       const manual = new Set(Array.isArray(row.ownerFields) ? row.ownerFields : []);
@@ -377,8 +389,14 @@ export function createProfiles({
           : f === 'dislikes' ? DISLIKES_MAX
           : f === 'style' ? STYLE_MAX
           : f === 'persona' ? PERSONA_MAX
+          : f === 'notes' ? NOTES_MAX
           : 24;
         const v = clipChars(String(patch[f] ?? '').trim(), max);
+        /**
+         * 只有模型提炼的那三样按句累积（同一件事换个说法就再来一条）；
+         * `style/persona/alias/notes` 一律**覆盖**——备注尤其不能 accumulate，
+         * 否则用户每次失焦保存都会把旧备注再接一遍。
+         */
         if (f === 'impression' || f === 'tips' || f === 'dislikes') row[f] = accumulate('', v, max);
         else row[f] = v;
         /** 填了就锁住，清空就交还自动提炼；alias 不参与模型写入，记了也无害 */
@@ -464,7 +482,7 @@ export function createProfiles({
     /**
      * 不再记住某人（对齐 aurabot setNoMemory + deleteExisting 的轻量版）。
      *
-     * 打开：当场清掉档案正文（印象/相处/雷区/风格/性格/标签/ownerFields），
+     * 打开：当场清掉档案正文（印象/相处/雷区/风格/性格/标签/备注/ownerFields），
      * 只留 key + noMemory 标记——档案段当天就不再注入这个人（render 过滤）。
      * 日记/facts 是纯文本、没有「关于谁」的结构字段，物理删除要动数据模型，
      * 这一档不做；撤回标记后旧日记仍会被正常想起（对应用户目的「不再记住」优先）。
@@ -478,7 +496,11 @@ export function createProfiles({
       if (enabled) {
         row.noMemory = true;
         /** 称呼/别名一起清：既然"不再记住"，就没人该被称呼了 */
-        for (const f of ['impression', 'tips', 'dislikes', 'style', 'persona', 'alias', 'tags', 'tagsBy', 'ownerFields', 'addresses', 'nicknames']) {
+        /**
+         * 备注也要清：它是**人写的一段话**，比模型印象更具体（"这人是同事、
+         * 别聊工作"）。"不再记住"却把备注留着，等于档案正文只清了一半。
+         */
+        for (const f of ['impression', 'tips', 'dislikes', 'style', 'persona', 'alias', 'notes', 'tags', 'tagsBy', 'ownerFields', 'addresses', 'nicknames']) {
           delete row[f];
         }
       } else {
