@@ -136,6 +136,32 @@ export const MARKER_CONTRACT = `${CONTRACT_HEAD}\n\n${buildBody(ALL_CAPS)}\n\n${
 export const PICK_CONTRACT_LINE = '· 想给对方几个选项、选了就替你传回来：'
     + '`<<pick: 选项文字|值>>`（同一组点一个，其余变灰）。';
 /**
+ * 从注册清单里扣掉**本轮被收走**的工具。
+ *
+ * 为什么需要这一步：`registeredToolNames()` 读的是 `agent.ctx.tools.schemas()`，
+ * 那是**注册清单**，看不到 `restrict({ deny })` 的调用期掩码（见
+ * `qq-tool-state.ts:22-24`）。追问轮 `noTools` 收走 `qq_retract` 之后，注册清单
+ * 照旧报它，900 段就照旧教 `<<retract>>`——又一例「教了做不到」。
+ *
+ * 权威来源是 `qqToolRegistry.deniedOf(agent)`，它返回 `Set<string> | undefined`
+ * （`qq-tool-state.ts:365-366`）。这里只做集合差，不读运行态、不碰配置，方便单测。
+ *
+ * `reg` 为 `null`（读不到注册清单）时原样返回 `null`：沿用「不知道就当都有」的
+ * 旧行为，宁可多教也不静默少教。`denied` 为空同样直接返回 `reg`，不复制集合。
+ *
+ * @param {Set<string>|string[]|null} reg 注册清单（`registeredToolNames()` 的返回）
+ * @param {Set<string>|null} [denied] 本轮被收走的工具名（`deniedOf()` 的返回）
+ * @returns {Set<string>|string[]|null} 这一轮真正能用的工具名
+ */
+export function usableToolNames(reg, denied) {
+    if (!reg)
+        return reg;
+    if (!denied || denied.size === 0)
+        return reg;
+    const keep = (n) => !denied.has(n);
+    return reg instanceof Set ? new Set([...reg].filter(keep)) : reg.filter(keep);
+}
+/**
  * 算这一轮该教哪些能力。
  *
  * 只认运行态，不查平台能力表——那张表会过期，而过期在这里的后果是
@@ -143,8 +169,8 @@ export const PICK_CONTRACT_LINE = '· 想给对方几个选项、选了就替你
  *
  * | 标签 | 判据 | 依据 |
  * |---|---|---|
- * | `core` / `persona` / `memoryHere` | 永远 | 任何会话都执行 |
- * | `memory` / `mood` | `canWriteFacts` | `apply-markers.js` 的 `denyFact()` |
+ * | `core` / `persona` | 永远 | 任何会话都执行 |
+ * | `memory` / `memoryHere` / `mood` | `canWriteFacts` | `apply-markers.js` 的 `denyFact()` |
  * | `close` | 私聊 | 群里的「告一段落」没有承接方 |
  * | `quote` / `button` | 非频道 | 频道通道没有引用与按钮回传 |
  * | `retract` | 非频道且工具在 | `qq_retract` 没挂上就点不动 |
@@ -159,9 +185,16 @@ export function markerCaps({ kind = '', tools = null, connected = false, canWrit
     const isPrivate = k === 'c2c' || k === 'dm';
     /** `guild` 与 `channel` 都算频道（`normalizeKind` 实际只产 `guild`，宁严不松） */
     const isGuild = k === 'guild' || k === 'channel';
-    const caps = new Set(['core', 'persona', 'memoryHere']);
+    const caps = new Set(['core', 'persona']);
+    /**
+     * `remember-here` 与 `remember` / `replace` / `forget` 在解析侧是**同一道闸门**
+     * （`apply-markers.ts:60` 的 `if (!canWriteFacts) return denyFact('remember-here')`），
+     * 所以必须同进同出。028 把它留在「永远」那一组，等于群里教一句写了会被静默
+     * 摘掉的标记——正是 028 要消灭的「教了做不到」。034 补上。
+     */
     if (canWriteFacts) {
         caps.add('memory');
+        caps.add('memoryHere');
         caps.add('mood');
     }
     if (isPrivate)
