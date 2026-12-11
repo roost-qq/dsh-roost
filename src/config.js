@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
  * 这里只展开一次。该模块不 import 本文件，不会形成循环依赖。
  */
 import { POST_DEFAULTS } from './channel-post.js';
-import { isOff, isExplicitOn } from './toggle.js';
+import { isOff, isOn, isExplicitOn } from './toggle.js';
 /** 数据目录：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖 */
 export function dataDir() {
     const d = process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
@@ -601,6 +601,20 @@ export const DEFAULTS = {
          * 别催、可沉默），没有明确 question 的跟进一律跳过。
          */
         followUp: { enabled: false, allowChats: [] },
+        /**
+         * 群印象自动生成（030，**默认开**，主人 2026-12-11 定）。
+         *
+         * 搭的是凌晨按群整理那一次**已有的**模型调用（同一次输出里多一个 `chat`
+         * 键），不新增请求、不进消息热链路——所以默认开也不会多花钱。
+         * 只有「确认是群」的会话才写（私聊/频道不建行）；面板手动编辑的入口
+         * （`chatprofile.save`）与自动生成共用 `chat-profiles.json`。
+         *
+         * `chatImpressionChars` 是每栏字数上限，默认 120（与借鉴项目一致）；
+         * 落盘时 `group-chat-profile.save()` 还会按 80/120/80 再截一次。
+         * 关掉时 prompt 与未上线前逐字节一致（模型连这个键都看不到）。
+         */
+        chatImpression: true,
+        chatImpressionChars: 120,
         /**
          * 做梦（默认关）：巩固跑完之后，趁夜里没人说话把今天过一遍，
          * 留下几句「以后还用得上」的话。
@@ -2027,6 +2041,25 @@ export function normalizeMoodEmotions(mood) {
     }
     mood.emotions = out;
 }
+/**
+ * 群印象自动生成（030）的读盘/写盘归一化。
+ *
+ * 为什么需要：`pruneTo` 只裁键不裁值。手改 `chatImpression: "false"` 时，
+ * consolidate 那边判的是 `=== true`（字符串 → 判成关，碰巧对），面板判的是
+ * `isOff()`（也对）；但手改 `"true"` / `1` / `"yes"` 就各说各话了。
+ * 这里统一成真布尔，让「默认开」这一件事只有一处定义。
+ *
+ * `undefined`（老配置没写过这个键）→ **开**：这是默认开的项，
+ * 不能照搬 `isOn()`（它把 undefined 判成关，那是给默认关的项用的）。
+ */
+export function normalizeChatImpression(memory) {
+    if (!memory || typeof memory !== 'object' || Array.isArray(memory))
+        return;
+    memory.chatImpression = memory.chatImpression === undefined ? true : isOn(memory.chatImpression);
+    const n = Math.round(Number(memory.chatImpressionChars));
+    /** 20 字以下写不出"气氛"，1000 字以上塞进面板会撑破；超界一律回落 120 */
+    memory.chatImpressionChars = Number.isFinite(n) ? Math.min(1000, Math.max(20, n)) : 120;
+}
 /** 群响应模式只有这三档；未知值一律回 chat，避免手改配置把群聊弄哑。 */
 const GROUP_RESPONSE_MODES = new Set(['chat', 'observe', 'off']);
 /**
@@ -2247,6 +2280,8 @@ export function loadConfig() {
      * 会原样留在内存里；不归一化的话面板显示 99999、运行时按 3600，对不上。
      */
     cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
+    /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
+    normalizeChatImpression(cfg.memory);
     return cfg;
 }
 /**
@@ -2508,6 +2543,8 @@ export function saveConfig(next) {
     const cfg = coerceSecrets(pruneTo(DEFAULTS, merged));
     /** 存盘也归一化：非法值不落盘，面板下次读到的就是运行时的真实值 */
     cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
+    /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
+    normalizeChatImpression(cfg.memory);
     normalizeChatGroup(cfg.group);
     normalizeChatCommandsCfg(cfg.commands);
     /** 自定义情绪项：读盘兜底（面板存过、手改过都要过一遍） */

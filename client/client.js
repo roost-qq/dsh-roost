@@ -8348,6 +8348,245 @@ window.__ModuleLoader__.load({
             }, '去记忆页')));
         }
         /**
+         * 数据页（031）：只读浏览日记库。
+         *
+         * 记忆页给的是**加工结果**（事实 / 摘要 / TopK），这页给的是**原始行**：
+         * 用户说了什么、什么时候、落在哪个会话，出了问题能自己核对。
+         *
+         * 四条硬约束（与宿主 `db-readonly.ts` 同源）：
+         *   · 没有写入口，也没有 SQL 输入框——筛选只给结构化条件；
+         *   · 列表里正文只显示前 200 字，点开一行再取全文；
+         *   · 全文一律当**纯文本**渲染（`h('div', null, text)`），不碰 `innerHTML`；
+         *   · 空库 / 库正被写 / 筛不到，都给一句人话，不白屏也不报 500。
+         */
+        function DbTab({ toast }) {
+            /** 每页固定 50；宿主侧上限 200，这里不给用户调 */
+            const PAGE = 50;
+            const EMPTY = { dayFrom: '', dayTo: '', chatId: '', kind: '', q: '' };
+            const [tables, setTables] = useState(null);
+            const [draft, setDraft] = useState(EMPTY);
+            const [filters, setFilters] = useState(EMPTY);
+            const [data, setData] = useState({ rows: [], total: 0, limit: PAGE, offset: 0, message: '' });
+            const [openId, setOpenId] = useState('');
+            const [detail, setDetail] = useState(null);
+            const [busy, setBusy] = useState(false);
+            /** 空条件不拼进查询串（后端也会把空串当没填，少传一节省得看日志时分不清） */
+            const qsOf = (f, offset) => {
+                const p = new URLSearchParams();
+                for (const k of ['dayFrom', 'dayTo', 'chatId', 'kind', 'q'])
+                    if (f[k])
+                        p.set(k, f[k]);
+                p.set('limit', String(PAGE));
+                p.set('offset', String(offset));
+                return p.toString();
+            };
+            const load = async (f, offset) => {
+                setBusy(true);
+                try {
+                    const r = await get('/db/query?' + qsOf(f || EMPTY, offset || 0));
+                    if (r?.ok === false) {
+                        setData({ rows: [], total: 0, limit: PAGE, offset: 0, message: r.message || '读库失败' });
+                        return;
+                    }
+                    setData({
+                        rows: Array.isArray(r?.rows) ? r.rows : [],
+                        total: Number(r?.total) || 0,
+                        limit: Number(r?.limit) || PAGE,
+                        offset: Number(r?.offset) || 0,
+                        message: r?.message || '',
+                    });
+                }
+                finally {
+                    setBusy(false);
+                }
+            };
+            const loadTables = async () => {
+                const r = await get('/db/tables');
+                setTables({
+                    list: Array.isArray(r?.tables) ? r.tables : [],
+                    total: Number(r?.total) || 0,
+                    message: r?.message || '',
+                });
+            };
+            useEffect(() => { loadTables(); load(EMPTY, 0); }, []);
+            /**
+             * 展开一行：再点一次收起。
+             *
+             * 全文单独取（`?id=`），不把整页 50 行的正文都拉下来——
+             * 一页 50 条 × 4,000 字是几百 KB 的无用负载。
+             */
+            const openRow = async (id) => {
+                if (openId === id) {
+                    setOpenId('');
+                    setDetail(null);
+                    return;
+                }
+                setOpenId(id);
+                setDetail(null);
+                const r = await get('/db/query?id=' + encodeURIComponent(id));
+                if (r?.ok === false) {
+                    toast?.(r.message || '这一行打不开');
+                    return;
+                }
+                setDetail(r?.row || null);
+            };
+            /**
+             * 导出：先 fetch 再看 content-type。
+             *
+             * 成功是 `text/csv`（带 `Content-Disposition`），失败是 JSON——
+             * 这样「还没有日记库」也能用一句人话告诉用户，而不是下载一个装着
+             * `{"ok":false}` 的 .csv。
+             */
+            const exportCsv = async () => {
+                setBusy(true);
+                try {
+                    const res = await fetch(API + '/db/export?' + qsOf(filters, 0));
+                    const ct = String(res.headers.get('content-type') || '');
+                    if (ct.includes('json')) {
+                        const j = await res.json().catch(() => ({}));
+                        toast?.(j.message || '导出失败');
+                        return;
+                    }
+                    const blob = await res.blob();
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'journal-' + new Date().toISOString().slice(0, 10) + '.csv';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 2000);
+                    toast?.('已导出当前筛选结果（上限 5,000 行）');
+                }
+                catch (e) {
+                    toast?.('导出失败：' + e.message);
+                }
+                finally {
+                    setBusy(false);
+                }
+            };
+            /** 时间列：只到分钟。日记是按天分组看的，秒对用户没意义 */
+            const stamp = (at) => new Date(Number(at) || 0).toLocaleString('zh-CN', {
+                month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+            });
+            /** 表里只放最常看的几列；其余字段在展开里给全 */
+            const COLS = [
+                { key: 'at', label: '时间', of: (r) => (r.at ? stamp(r.at) : '') },
+                { key: 'day', label: '日期', of: (r) => r.day || '' },
+                { key: 'chat_id', label: '会话', of: (r) => r.chat_id || '（全局）' },
+                { key: 'sender', label: '谁', of: (r) => r.sender || '' },
+                { key: 'kind', label: '类型', of: (r) => r.kind || '' },
+                { key: 'level', label: '级别', of: (r) => r.level || '' },
+                { key: 'text', label: '正文（前 200 字）', of: (r) => r.text || '' },
+            ];
+            const cell = { padding: '5px 8px', verticalAlign: 'top', fontVariantNumeric: 'tabular-nums' };
+            const head = {
+                ...cell,
+                position: 'sticky',
+                top: 0,
+                zIndex: 1,
+                textAlign: 'left',
+                fontWeight: 600,
+                background: 'var(--dsw-alias-bg-l1, #fff)',
+                borderBottom: '1px solid var(--line-soft)',
+            };
+            const rows = data.rows || [];
+            const from = rows.length ? data.offset + 1 : 0;
+            const to = data.offset + rows.length;
+            const setF = (k) => (e) => setDraft({ ...draft, [k]: e?.target?.value ?? '' });
+            const detailView = !openId
+                ? null
+                : !detail
+                    ? h('div', { className: 'roost-note' }, '读取全文…')
+                    : h('div', null, h('div', { className: 'roost-note' }, 'id ' + String(detail.id || '') + '　' + String(detail.day || '')
+                        + '　' + String(detail.chat_id || '（全局）')), h('div', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: '6px 0' } }, String(detail.text || '')), detail.evidence
+                        ? h('div', null, h('div', { className: 'roost-diag-h' }, '出处（evidence 原文快照）'), h('div', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, String(detail.evidence)))
+                        : null, detail.digest
+                        ? h('div', { className: 'roost-note' }, '摘要：' + String(detail.digest))
+                        : null, detail.event_ids
+                        ? h('div', { className: 'roost-note' }, '来源事件：' + String(detail.event_ids))
+                        : null, h('div', { className: 'roost-note' }, '级别 ' + String(detail.level || '') + '　类型 ' + String(detail.kind || '')
+                        + '　角色 ' + String(detail.role || '') + '　状态 ' + String(detail.status || 'fact')
+                        + '　向量 ' + (detail.vec_model ? String(detail.vec_model) : '无')
+                        + (Number(detail.invalid_at) ? '　已作废' : '')
+                        + (detail.superseded_by ? '　被 ' + String(detail.superseded_by) + ' 推翻' : '')));
+            return h('div', null, h(Sec, { n: '01', title: '日记库' }, h('div', { className: 'roost-note' }, '只读：能翻、能筛、能导出，没有写入口，也不能输入 SQL。'
+                + '列表里正文只显示前 200 字，点开一行看全文。', tables
+                ? h('span', null, '　表：' + (tables.list.map((t) => `${t.name}（${t.rows} 行）`).join('、') || '无'))
+                : null), tables && tables.message ? h('div', { className: 'roost-empty' }, tables.message) : null, h('div', { className: 'ov-filter' }, h('input', {
+                className: 'roost-input ov-search', type: 'search', placeholder: '正文关键词',
+                value: draft.q, onChange: setF('q'), 'aria-label': '正文关键词',
+            }), h('input', {
+                className: 'roost-input', type: 'date', value: draft.dayFrom,
+                onChange: setF('dayFrom'), 'aria-label': '起始日期', title: '起始日期（含）',
+            }), h('input', {
+                className: 'roost-input', type: 'date', value: draft.dayTo,
+                onChange: setF('dayTo'), 'aria-label': '结束日期', title: '结束日期（含）',
+            }), h('input', {
+                className: 'roost-input', type: 'text', placeholder: '会话 chat_id',
+                value: draft.chatId, onChange: setF('chatId'), 'aria-label': '会话',
+            }), h('input', {
+                className: 'roost-input', type: 'text', placeholder: '类型 kind',
+                value: draft.kind, onChange: setF('kind'), 'aria-label': '类型',
+            }), h('button', {
+                type: 'button', className: 'roost-btn roost-primary', disabled: busy,
+                onClick: () => {
+                    setFilters(draft);
+                    setOpenId('');
+                    setDetail(null);
+                    load(draft, 0);
+                },
+            }, '筛选'), h('button', {
+                type: 'button', className: 'roost-btn', disabled: busy,
+                onClick: () => {
+                    setDraft(EMPTY);
+                    setFilters(EMPTY);
+                    setOpenId('');
+                    setDetail(null);
+                    load(EMPTY, 0);
+                },
+            }, '清空'), h('button', {
+                type: 'button', className: 'roost-btn', disabled: busy, onClick: exportCsv,
+            }, '导出 CSV')), data.message ? h('div', { className: 'roost-empty' }, data.message) : null, rows.length
+                ? h('div', {
+                    style: {
+                        maxHeight: 460, overflow: 'auto',
+                        border: '1px solid var(--line-soft)', borderRadius: 8,
+                    },
+                }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, h('thead', null, h('tr', null, COLS.map((c) => h('th', { key: c.key, style: head }, c.label)))), h('tbody', null, rows.map((r, i) => {
+                    const isOpen = openId === r.id;
+                    return [
+                        h('tr', {
+                            key: r.id,
+                            onClick: () => openRow(r.id),
+                            style: {
+                                cursor: 'pointer',
+                                /** 斑马纹用行内样式：这一页不加 CSS，免得和主题变量打架 */
+                                background: i % 2 ? 'transparent' : 'color-mix(in srgb, currentColor 4%, transparent)',
+                            },
+                        }, COLS.map((c) => h('td', { key: c.key, style: cell }, c.of(r)))),
+                        isOpen
+                            ? h('tr', { key: r.id + ':detail' }, h('td', {
+                                colSpan: COLS.length,
+                                style: { ...cell, background: 'var(--roost-card-fill)', borderTop: '1px solid var(--line-soft)' },
+                            }, detailView))
+                            : null,
+                    ];
+                }))))
+                : h('div', { className: 'roost-empty' }, 
+                /** 首屏还没拿到表清单时别急着说「没有记录」——那会让人以为库是空的 */
+                tables === null
+                    ? '读取中…'
+                    : (data.total ? '这一页没有记录' : '这个筛选下没有记录')), h('div', { className: 'ov-filter', style: { marginTop: 8 } }, h('button', {
+                type: 'button', className: 'roost-btn', disabled: busy || data.offset <= 0,
+                onClick: () => load(filters, Math.max(0, data.offset - PAGE)),
+            }, '上一页'), h('button', {
+                type: 'button', className: 'roost-btn', disabled: busy || data.offset + rows.length >= data.total,
+                onClick: () => load(filters, data.offset + PAGE),
+            }, '下一页'), h('span', { className: 'roost-note', style: { margin: 0 } }, `第 ${from}–${to} 行 / 共 ${data.total} 行`))), h('div', { className: 'roost-note' }, '写操作（记一条、改一条、删一条）这里一个都没有：日记的写入只走她说话那条路。'
+                + '库里没有表或打不开时，这一页只给一句提示，不影响别的页。'));
+        }
+        /**
          * 备份页：E4 那块从记忆页里长出一个正门。
          *
          * **导入在这里，但语义必须说死**：整包恢复只暂存到 `.restore/`、下次启动才换上。
@@ -23521,6 +23760,11 @@ window.__ModuleLoader__.load({
             ['backup', '备份'],
             /** A6：安全防护同上，正式页签 */
             ['security', '安全防护'],
+            /**
+             * 数据（031）：只读翻日记库。tab key 用 `db` 而不是 `data`——
+             * 记忆页内部已经有一个叫 `data` 的子页签，同名会让深链和状态互相串。
+             */
+            ['db', '数据'],
             ['about', '关于'],
         ];
         /**
@@ -24026,7 +24270,7 @@ window.__ModuleLoader__.load({
                 tabs: ['groupchat', 'groupadmin', 'ch-home', 'ch-policy', 'ch-api', 'ch-diag'] },
             { id: 'power', label: '能力', icon: 'M12 3.2 4.8 6v5.6c0 4.4 3 7.7 7.2 9.2 4.2-1.5 7.2-4.8 7.2-9.2V6L12 3.2zM8.8 12l2.2 2.2 4.2-4.4', tabs: ['caps', 'model', 'deps'] },
             { id: 'mods', label: '扩展', icon: 'M4 9.5 5.5 4h13L20 9.5M4 9.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0M5.5 12.5V20h13v-7.5M10 20v-4.5h4V20', tabs: ['ext', 'ext-market', 'ext-api'] },
-            { id: 'system', label: '系统', icon: 'M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1M15 5v4M9 10v4M17 15v4', tabs: ['connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'about'] },
+            { id: 'system', label: '系统', icon: 'M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1M15 5v4M9 10v4M17 15v4', tabs: ['connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'db', 'about'] },
         ];
         /**
          * 合并前的一级组 id（2026-11-16 群聊并入「群与频道」）。
@@ -25574,6 +25818,8 @@ window.__ModuleLoader__.load({
                 mem, toast, reload: loadMemory, quick, busy, setTab,
                 feat: capFeat, reloadCaps: loadCaps,
             }) : null, tab === 'backup' ? h(BackupTab, { mem, toast, reload: loadMemory, quick, busy, setTab, config, saveCfg }) : null, 
+            /** 031：只读翻日记库（表清单 / 筛选 / 分页 / 导出 CSV） */
+            tab === 'db' ? h(DbTab, { toast }) : null, 
             /** 2026-11-12 新增：心情从「主动搭话」拆出，表达/模型从「设置」拆出 */
             tab === 'mood' ? h(MoodTab, {
                 mood: her?.mood ?? null, reloadMood: loadHer, toast, quick, config, saveCfg,

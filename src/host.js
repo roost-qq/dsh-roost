@@ -53,6 +53,8 @@ import { refreshMindModel } from './mind-model-refresh.js';
 import { queryAudit } from './audit-query.js';
 import { statsSnapshot, dayOf as localDayOf } from './stats-snapshot.js';
 import { createJournal } from './journal.js';
+/** 数据页（031）：只读开库、结构化筛选、CSV 导出。**不给任意 SQL** */
+import { openReadOnly, sqliteAvailable, listTables, queryRows, countRows, readRow, exportRows, toCsv, normalizeQuery, JOURNAL_COLUMNS, } from './db-readonly.js';
 import { createLedgerReader } from './ledger-read.js';
 import { createGapMark } from './gap-mark.js';
 import { mergeRecentRows, inBody, normText } from './recent-rows.js';
@@ -4941,6 +4943,24 @@ export function apply(ctx) {
             linksEnabled: () => cfg.memory?.links?.enabled === true,
             /** 语义改口：默认关；开着时巩固结束后再判一次「旧说法被新说法取代」 */
             semanticEnabled: () => cfg.memory?.semantic?.enabled === true,
+            /**
+             * 群印象自动生成（030，默认开）：搭巩固**同一次**调用，不新增模型请求。
+             * 开关与上限实时读 cfg（面板改了不用重启）。
+             */
+            chatImpression: () => cfg.memory?.chatImpression !== false,
+            chatImpressionChars: () => Number(cfg.memory?.chatImpressionChars) || 120,
+            /**
+             * 「这是不是群」只有收消息那条链路知道（`turnScenes` 里的内存快照，
+             * 最多 64 条）。凌晨整理时该群可能已被挤出缓存 → 拿不到类型 → 不写。
+             * **这是有意为之**：宁可少写一行群印象，也不去猜/持久化类型。
+             */
+            isGroupChatId: (cid) => turnScenes.get(String(cid || ''))?.kind === 'group',
+            /** 落盘交给 `chatProfiles.save()`（内部已按 80/120/80 截断并吞写盘异常） */
+            onChatProfile: ({ chatId, profile }) => {
+                if (cfg.memory?.chatImpression === false)
+                    return;
+                chatProfiles.save(chatId, profile);
+            },
             /** 巩固时补算日记向量（之前漏了这一步，语义检索的向量路一直是空的） */
             embed: embedder,
             log: (m) => log.info(m),
@@ -12840,6 +12860,45 @@ export function apply(ctx) {
                     message: note || (isUrl ? '已在浏览器里打开框架日志页' : `已打开 ${target}`),
                 });
             });
+            /**
+             * 数据页（031）的三个小工具。
+             *
+             * 放在 `offs` 数组**外面**：路由是数组元素（`offs = [route(...), …]`），
+             * 数组元素之间只能写表达式，`const` 放不进去。
+             */
+            const dbFileOf = () => join(dataDir(), 'journal.sqlite');
+            /**
+             * 打不开时的人话。
+             *
+             * 三种原因分开说，都不回 500：库还没生成、Node 没有 `node:sqlite`
+             * （22.0~22.4，见 `backup.ts` 同一处注释）、有文件但正被写。
+             */
+            const dbFailMessage = () => (sqliteAvailable()
+                ? '数据库正被写入，稍后再试'
+                : '当前 Node 不支持 node:sqlite（要 22.5 以上），这一页读不了库');
+            /**
+             * 请求参数 → 结构化筛选。
+             *
+             * POST 读 JSON 体、GET 读查询串，两边同形；**只取这几个白名单键**，
+             * 多传的一律丢掉（不给「拼一个我想要的 SQL」留缝）。
+             */
+            const dbFiltersOf = (req, body) => {
+                const url = new URL(req.url || '/', 'http://x');
+                const src = body && typeof body === 'object' ? body : {};
+                const pick = (k) => (src[k] !== undefined && src[k] !== null ? src[k] : url.searchParams.get(k));
+                return {
+                    table: pick('table'),
+                    dayFrom: pick('dayFrom'),
+                    dayTo: pick('dayTo'),
+                    chatId: pick('chatId'),
+                    kind: pick('kind'),
+                    q: pick('q'),
+                    limit: pick('limit'),
+                    offset: pick('offset'),
+                    /** 单行全文（展开一行用），不参与筛选 */
+                    id: pick('id'),
+                };
+            };
             const offs = [
                 /** 扩展作者引导那四条（在上面注册，见 authorOffs 的注释） */
                 ...authorOffs,
@@ -15506,6 +15565,155 @@ export function apply(ctx) {
                         authz: memory.authz(chatId),
                         personaOverride: memory.getPersonaOverride(chatId, aliasesOf(chatId)),
                     });
+                }),
+                /**
+                 * 数据页（031）：只读浏览 `journal.sqlite`。
+                 *
+                 * 为什么不塞进 `/journal`：那条是「她记了什么」的**业务视图**（检索 / 遗忘 /
+                 * 摘要），这里是「库里有什么」的**原始视图**（分页 / 筛选 / 导出 CSV）。
+                 * 两种语义的参数混在一条路由里，很快就会互相绊住。
+                 *
+                 * 三条路由共用同一条硬边界：**每次请求新开只读连接 + 只认结构化参数**。
+                 * 没有 SQL 输入框（主人 2026-12-11 定）；表名只认白名单 `journal`；
+                 * `vec`（BLOB）不出库。写操作在这里没有入口，后端也不接受非 SELECT。
+                 *
+                 * 信任模型沿用面板现状：这些路由与 `/memory`、`/journal` 同处，
+                 * 过同一道 `fence`，不额外发明鉴权层。
+                 *
+                 * 三个小工具（`dbFileOf` / `dbFailMessage` / `dbFiltersOf`）在 `offs` 数组
+                 * 外面定义——数组元素之间放不了 `const`。
+                 */
+                /** 表清单：只有白名单里的表会出现在这里 */
+                route('/db/tables', (req, res) => {
+                    const file = dbFileOf();
+                    if (!existsSync(file)) {
+                        return send(res, 200, {
+                            ok: true,
+                            tables: [],
+                            total: 0,
+                            message: existsSync(join(dataDir(), 'journal.jsonl'))
+                                ? '日记现在用 JSONL 后端，这一页只读 SQLite 库'
+                                : '还没有日记库',
+                        });
+                    }
+                    const db = openReadOnly(file);
+                    if (!db)
+                        return send(res, 200, { ok: true, tables: [], total: 0, message: dbFailMessage() });
+                    try {
+                        const tables = listTables(db);
+                        return send(res, 200, {
+                            ok: true,
+                            tables,
+                            total: tables.reduce((n, t) => n + (Number(t.rows) || 0), 0),
+                        });
+                    }
+                    catch (e) {
+                        return send(res, 200, { ok: false, tables: [], total: 0, message: `读库失败：${e.message}` });
+                    }
+                    finally {
+                        try {
+                            db.close();
+                        }
+                        catch { }
+                    }
+                }),
+                /**
+                 * 翻页 / 筛选 / 单行全文。
+                 *
+                 * POST 也只是查询：方法不同只影响参数从哪儿读，**不改变只读这件事**。
+                 */
+                route('/db/query', async (req, res) => {
+                    const body = req.method === 'POST' ? await bodyOf(req) : {};
+                    const raw = dbFiltersOf(req, body);
+                    let f;
+                    try {
+                        f = normalizeQuery(raw);
+                    }
+                    catch (e) {
+                        return send(res, e?.code === 'DB_REFUSED' ? 400 : 500, { ok: false, message: e.message });
+                    }
+                    const file = dbFileOf();
+                    if (!existsSync(file)) {
+                        return send(res, 200, { ok: true, ...f, rows: [], total: 0, columns: JOURNAL_COLUMNS, message: '还没有日记库' });
+                    }
+                    const db = openReadOnly(file);
+                    if (!db) {
+                        return send(res, 200, { ok: true, ...f, rows: [], total: 0, columns: JOURNAL_COLUMNS, message: dbFailMessage() });
+                    }
+                    try {
+                        /**
+                         * `?id=` 走单行全文：列表里正文只有 200 字，展开要看全。
+                         * 做成参数而不是第四条路由——「看这一行」本来就是查询的一种。
+                         */
+                        const id = String(raw.id ?? '').trim();
+                        if (id) {
+                            const row = readRow(db, id);
+                            if (!row)
+                                return send(res, 200, { ok: false, message: '这一行已经不在了（可能被淡出清理）' });
+                            return send(res, 200, { ok: true, row, columns: JOURNAL_COLUMNS });
+                        }
+                        const total = countRows(db, f);
+                        const rows = queryRows(db, f);
+                        return send(res, 200, { ok: true, ...f, rows, total, columns: JOURNAL_COLUMNS });
+                    }
+                    catch (e) {
+                        return send(res, e?.code === 'DB_REFUSED' ? 400 : 500, { ok: false, message: `读库失败：${e.message}` });
+                    }
+                    finally {
+                        try {
+                            db.close();
+                        }
+                        catch { }
+                    }
+                }),
+                /**
+                 * 导出当前筛选结果（CSV，上限 5,000 行）。
+                 *
+                 * 直接回文本而不是 JSON：浏览器拿到 `Content-Disposition` 就落盘，
+                 * 前端不用把几 MB 字符串再塞进 Blob。失败才回 JSON，前端按 content-type 分岔。
+                 */
+                route('/db/export', async (req, res) => {
+                    const body = req.method === 'POST' ? await bodyOf(req) : {};
+                    const raw = dbFiltersOf(req, body);
+                    let f;
+                    try {
+                        f = normalizeQuery(raw);
+                    }
+                    catch (e) {
+                        return send(res, e?.code === 'DB_REFUSED' ? 400 : 500, { ok: false, message: e.message });
+                    }
+                    const file = dbFileOf();
+                    if (!existsSync(file))
+                        return send(res, 200, { ok: false, message: '还没有日记库' });
+                    const db = openReadOnly(file);
+                    if (!db)
+                        return send(res, 200, { ok: false, message: dbFailMessage() });
+                    try {
+                        const rows = exportRows(db, f);
+                        const csv = toCsv(rows, JOURNAL_COLUMNS);
+                        const t = new Date();
+                        const p2 = (n) => String(n).padStart(2, '0');
+                        const name = `journal-${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}`
+                            + `-${p2(t.getHours())}${p2(t.getMinutes())}.csv`;
+                        res.writeHead(200, {
+                            'content-type': 'text/csv; charset=utf-8',
+                            /** 文件名只留 ASCII：头里塞中文在部分浏览器上会被截成乱码 */
+                            'content-disposition': `attachment; filename="${name}"`,
+                            'cache-control': 'no-store',
+                        });
+                        /** BOM：不加的话 Excel 按本地代码页解，中文全是乱码 */
+                        res.end('\ufeff' + csv);
+                        return undefined;
+                    }
+                    catch (e) {
+                        return send(res, 500, { ok: false, message: `导出失败：${e.message}` });
+                    }
+                    finally {
+                        try {
+                            db.close();
+                        }
+                        catch { }
+                    }
                 }),
                 /**
                  * 日记：查 / 搜 / 忘。
