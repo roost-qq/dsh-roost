@@ -342,7 +342,7 @@ import { createLocalEmbedder } from './local-embed.js';
 import { createLocalReranker } from './local-rerank.js';
 import { parseTemporal } from './temporal.js';
 import { createTurnScenes, sceneClock } from './turn-scene.js';
-import { pickMarkerContract } from './marker-contract.js';
+import { markerCaps, pickMarkerContract } from './marker-contract.js';
 import { applyWeights, createGptSovits, shouldAutoStartGpt, startOptsFromConfig, weightReadyConfig } from './gpt-sovits.js';
 import { probeGptFeatures } from './tts-providers.js';
 import { applyPendingRestore, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups, pendingRestore, restoreRetentionRows, stageRestore, versionGapText, } from './backup.js';
@@ -10010,8 +10010,23 @@ export function apply(ctx) {
                          * `picks` 只在内置契约里起作用：`<<pick:>>` 靠外接协议把
                          * `INTERACTION_CREATE` 推回来才结算，没连框架时教了只会得到
                          * 一堆点了没反应的按钮。
+                         *
+                         * 028：`caps` 也**必须在这个闭包里算**（惰性求值，每轮一个会话）。
+                         * 三个判据全是运行态：会话类型取自本轮场景快照、工具取自本轮
+                         * 注册清单、主人档与 907 段「能不能写记忆」同一判据。算在外面
+                         * 会跨轮串会话——群里一轮算出的 caps 被私聊一轮拿去用。
                          */
-                        const picked = pickMarkerContract(cur?.system, { picks: roostRef?.connected === true });
+                        const sc = turnScenes.get(chat.chatId);
+                        const picked = pickMarkerContract(cur?.system, {
+                            picks: roostRef?.connected === true,
+                            caps: markerCaps({
+                                kind: sc?.kind || '',
+                                tools: registeredToolNames(agent),
+                                connected: roostRef?.connected === true,
+                                canWriteFacts: cur?.bucket === 'owner',
+                            }),
+                            legacy: cfg.chat?.marker?.legacyContract === true,
+                        });
                         if (!contractLogged) {
                             contractLogged = true;
                             log.debug(`标记契约来源：${picked.source === 'builtin' ? '宿主内置（调用方没给 system）' : '调用方 payload.system'}`);

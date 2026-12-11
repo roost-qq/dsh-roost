@@ -17,22 +17,40 @@
  * 图库（901）、卡片 / 语音（900 后面紧跟的两段）、发言方式（907）都已有
  * 专门段落。这里再写一遍只会让模型在两份措辞之间犹豫——实测过：同一段
  * system 里「写完整路径」和「只写序号」并存时，选哪个全看运气。
+ *
+ * ## 028：按会话能力裁剪
+ *
+ * 2026-12-11 之前这里是一整条常量：不管这一轮能不能执行都教给模型，于是
+ * 群里教 `<<mood:>>`（写了会被 `apply-markers` 静默摘掉）、频道里教
+ * `<<button:>>` / `<<quote:>>`（通道没有按钮回传与引用能力）、工具没挂上
+ * 时教 `<<retract>>`。**教了做不到** 比不教更糟：模型会照着写，然后发现
+ * 没反应，再写，再没反应。
+ *
+ * 现在正文拆成带能力标签的行（`MARKER_LINES`），由 `markerCaps()` 按**运行态**
+ * 算这一轮支持哪些，`pickMarkerContract()` 只拼该拼的。判据一律取运行态
+ * （会话 kind / 本轮注册工具 / 主人档 / 框架是否连上），**不维护平台能力表**
+ * ——那张表一定会过期。
  */
-/**
- * 正文各行。结尾那句**单独留**：`<<pick:>>` 要插在它前面——
- * 追加到 `MARKER_CONTRACT` 末尾会让那一行落到「这些标记要单独写清楚」之后，
- * 读起来像句外补充，模型容易漏。
- */
-const CONTRACT_BODY = [
-    '【回复里的标记】下面这些写在回复里的标记，宿主会执行并从消息里摘掉，对方看不到；不要向对方解释它们。',
-    '',
-    '· 不想接这句、或者没什么可说的：只写 `<<skip>>`，别写别的。这是正常结局，不是失败。',
-    '· 想让这个群安静一阵：`<<silence: 2h>>`（时长写 `30m` / `2h` / `1d`）。',
-    '· 要记住一件以后都用得上的事：`<<remember: 内容>>`（所有会话都记得）；'
-        + '只想在这个群记得：`<<remember-here: 内容>>`。',
-    '· 要纠正之前记错的说法：`<<replace: 旧说法 | 新说法>>`。',
-    '· 要忘掉某件事：`<<forget: 内容>>`。',
-    '· 想在这个群里换一种说话方式：`<<persona: 一两句人设>>`；要清掉这个群的记忆和人设：`<<clear>>`。',
+/** 正文各行。结尾那句**单独留**：`<<pick:>>` 要插在它前面 */
+export const MARKER_LINES = [
+    { cap: 'core', text: '· 不想接这句、或者没什么可说的：只写 `<<skip>>`，别写别的。这是正常结局，不是失败。' },
+    { cap: 'core', text: '· 想让这个群安静一阵：`<<silence: 2h>>`（时长写 `30m` / `2h` / `1d`）。' },
+    /**
+     * `remember` 与 `replace` / `forget` 同属「全局事实写入」，`apply-markers.js`
+     * 对三者是**同一个闸门**：`canWriteFacts`（`bucket === 'owner'`）不满足就
+     * `denyFact()` 静默摘掉。所以三者共用一个 `memory` 标签，要教一起教。
+     */
+    { cap: 'memory', text: '· 要记住一件以后都用得上的事：`<<remember: 内容>>`（所有会话都记得）；' },
+    {
+        cap: 'memoryHere',
+        text: '· 只想在这个群记得：`<<remember-here: 内容>>`。',
+        /** 与 `remember` 同时出现时接在它后面，保持 1.4.13 的逐字节输出 */
+        cont: '只想在这个群记得：`<<remember-here: 内容>>`。',
+        after: 'memory',
+    },
+    { cap: 'memory', text: '· 要纠正之前记错的说法：`<<replace: 旧说法 | 新说法>>`。' },
+    { cap: 'memory', text: '· 要忘掉某件事：`<<forget: 内容>>`。' },
+    { cap: 'persona', text: '· 想在这个群里换一种说话方式：`<<persona: 一两句人设>>`；要清掉这个群的记忆和人设：`<<clear>>`。' },
     /**
      * 心情：`apply-markers.js` 一直在解析它，`host.js` 的注释也写着「模型只要把
      * `<<mood:>>` 写进 qq_send」——但从来没有任何一段教过写法，等于能力不存在。
@@ -43,30 +61,70 @@ const CONTRACT_BODY = [
      *   · 取值范围照 `mood.js` 的 clamp（valence -1~1，另外两个 0~1），
      *     写 `valence=5` 不会报错、只会被夹到 1，模型以为「特别高兴」生效了。
      */
-    '· 心情变了（被夸、被凶、聊得开心或不开心）：`<<mood: valence=-0.5 reason=被凶了>>`——'
-        + 'valence 是情绪好坏（-1～1），energy 是精力、sociability 是想不想说话（都是 0～1），reason 一句话说明。'
-        + '只有跟主人说话时才算数；不想变就不写，别硬凑。',
-    '· 这段对话告一段落：`<<close: 收在哪 | 下次怎么接>>`（给自己看的备忘，不发给对方）。',
+    {
+        cap: 'mood',
+        text: '· 心情变了（被夸、被凶、聊得开心或不开心）：`<<mood: valence=-0.5 reason=被凶了>>`——'
+            + 'valence 是情绪好坏（-1～1），energy 是精力、sociability 是想不想说话（都是 0～1），reason 一句话说明。'
+            + '只有跟主人说话时才算数；不想变就不写，别硬凑。',
+    },
+    { cap: 'close', text: '· 这段对话告一段落：`<<close: 收在哪 | 下次怎么接>>`（给自己看的备忘，不发给对方）。' },
     /**
      * 2026-11-28：一批攒了好几句时，自动引用固定挂末条会「回 A 却引用 B」。
      * 现在模型按本轮消息前的 `#N` 选；序号必须真出现在眼前，编的不认。
      */
-    '· 要引用本轮某句再回：`<<quote: #序号>>`（序号就是那几句前面的 #1、#2）；'
-        + '只写 `<<quote>>` 引用刚发来的那条；本轮没有这个序号就别写，不要猜。',
-    '· 想撤回自己刚发的那条：`<<retract>>`（只能在发下一条时一起用）。',
+    {
+        cap: 'quote',
+        text: '· 要引用本轮某句再回：`<<quote: #序号>>`（序号就是那几句前面的 #1、#2）；'
+            + '只写 `<<quote>>` 引用刚发来的那条；本轮没有这个序号就别写，不要猜。',
+    },
+    { cap: 'retract', text: '· 想撤回自己刚发的那条：`<<retract>>`（只能在发下一条时一起用）。' },
     /**
      * 按钮：`outbound-actions.js` 的 `<<button:>>` 是 type:2 指令型——点下去
      * **data 会当成一条用户消息发出来**，走 message 通道，不依赖框架的交互事件，
      * 所以可以无条件教。措辞必须把这个语义说清楚，否则模型会把「按钮文字」
      * 和「点击后发出的话」写反。
      */
-    '· 想让对方点一下就替他说一句话：`<<button: 按钮上显示的字|点下去会发出的那句话>>`'
-        + '（一条消息最多 4 个）。点下去那句话算他说，所以右侧要写成他会说的话。',
-].join('\n');
+    {
+        cap: 'button',
+        text: '· 想让对方点一下就替他说一句话：`<<button: 按钮上显示的字|点下去会发出的那句话>>`'
+            + '（一条消息最多 4 个）。点下去那句话算他说，所以右侧要写成他会说的话。',
+    },
+];
+/**
+ * 正文第一句（说明「标记会被摘掉、别解释」）。
+ *
+ * 它不属于任何可选标签：**任何裁剪结果都带它**。少了这句，模型会把
+ * `<<skip>>` 之类的写法当成对话内容讲给对方听。
+ */
+const CONTRACT_HEAD = '【回复里的标记】下面这些写在回复里的标记，宿主会执行并从消息里摘掉，对方看不到；不要向对方解释它们。';
 /** 收尾那句。单独放，`<<pick:>>` 要插在它前面 */
 const CONTRACT_TAIL = '这些标记要单独写清楚，别套在句子里，也别写进代码块。';
-/** 这些标记会被宿主摘掉，不会出现在对方看到的消息里 */
-export const MARKER_CONTRACT = `${CONTRACT_BODY}\n\n${CONTRACT_TAIL}`;
+/** 全部标签。全能力拼接与「旧行为」都用它，与 `MARKER_LINES` 永远同源 */
+const ALL_CAPS = new Set(MARKER_LINES.map((l) => l.cap));
+/**
+ * 按标签集合拼正文（不含首句与收尾句）。
+ *
+ * 纯函数：不读配置、不碰运行态，标签为 `null` 时才由调用方走全量分支。
+ * `cont` 只在「上一行是它的 `after`」时使用——见 `MarkerLine` 的说明。
+ */
+function buildBody(caps) {
+    const out = [];
+    let prev = '';
+    for (const l of MARKER_LINES) {
+        if (!caps.has(l.cap))
+            continue;
+        if (l.cont && l.after && prev === l.after && out.length) {
+            out[out.length - 1] += l.cont;
+        }
+        else {
+            out.push(l.text);
+        }
+        prev = l.cap;
+    }
+    return out.join('\n');
+}
+/** 这些标记会被宿主摘掉，不会出现在对方看到的消息里。全能力 = 1.4.13 的输出 */
+export const MARKER_CONTRACT = `${CONTRACT_HEAD}\n\n${buildBody(ALL_CAPS)}\n\n${CONTRACT_TAIL}`;
 /**
  * `<<pick:>>` 单独一行，**只在框架交互通道连上时追加**。
  *
@@ -78,20 +136,74 @@ export const MARKER_CONTRACT = `${CONTRACT_BODY}\n\n${CONTRACT_TAIL}`;
 export const PICK_CONTRACT_LINE = '· 想给对方几个选项、选了就替你传回来：'
     + '`<<pick: 选项文字|值>>`（同一组点一个，其余变灰）。';
 /**
+ * 算这一轮该教哪些能力。
+ *
+ * 只认运行态，不查平台能力表——那张表会过期，而过期在这里的后果是
+ * 「教了一条点不动的」。判据逐条对应解析侧的真实现：
+ *
+ * | 标签 | 判据 | 依据 |
+ * |---|---|---|
+ * | `core` / `persona` / `memoryHere` | 永远 | 任何会话都执行 |
+ * | `memory` / `mood` | `canWriteFacts` | `apply-markers.js` 的 `denyFact()` |
+ * | `close` | 私聊 | 群里的「告一段落」没有承接方 |
+ * | `quote` / `button` | 非频道 | 频道通道没有引用与按钮回传 |
+ * | `retract` | 非频道且工具在 | `qq_retract` 没挂上就点不动 |
+ *
+ * `pick` 不在这里：它由 `picks` 参数单独控制（同一份 `connected` 判据）。
+ *
+ * @returns {Set<string>} 标签集合，直接喂 `pickMarkerContract({ caps })`
+ */
+export function markerCaps({ kind = '', tools = null, connected = false, canWriteFacts = false, } = {}) {
+    const has = (n) => !tools || (tools instanceof Set ? tools.has(n) : tools.includes(n));
+    const k = String(kind || '').trim().toLowerCase();
+    const isPrivate = k === 'c2c' || k === 'dm';
+    /** `guild` 与 `channel` 都算频道（`normalizeKind` 实际只产 `guild`，宁严不松） */
+    const isGuild = k === 'guild' || k === 'channel';
+    const caps = new Set(['core', 'persona', 'memoryHere']);
+    if (canWriteFacts) {
+        caps.add('memory');
+        caps.add('mood');
+    }
+    if (isPrivate)
+        caps.add('close');
+    /**
+     * 频道里 `quote` / `button` 点了不会有回传，`retract` 也没有对应能力
+     * （`CHANNEL_QQ_FALLBACK` 只列 `retractChannelMessage` / `retractDmMessage`，
+     * 不是 `qq_retract` 走的那条）。工具清单在频道里照样报 `qq_retract`
+     * （`capabilities.js` 的 admin/member 档都允许），所以这里必须**同时**看
+     * 会话类型，只判工具会把「教了做不到」原样留下。
+     */
+    if (!isGuild) {
+        caps.add('quote');
+        caps.add('button');
+        if (has('qq_retract'))
+            caps.add('retract');
+    }
+    if (connected)
+        caps.add('pick');
+    return caps;
+}
+/**
  * 取 900 段要用的契约正文。
  *
+ * 三条分支，优先级从高到低：
+ *   1. 调用方给了 `payload.system` → **原样返回，一个字节都不裁**（那份和
+ *      调用方的解析侧配套，我们不知道它教了什么、解析侧认什么）；
+ *   2. `legacy` 或没给 `caps` → 全量常量（= 1.4.13 的输出，逐字节相同）；
+ *   3. 否则按 `caps` 过滤行。
+ *
  * @param {string} [callerSystem] 调用方（插件 / 扩展）通过 `payload.system` 给的正文
- * @param {{picks?:boolean}} [opts] `picks` 为真时补 `<<pick:>>` 那一行
  * @returns {{text:string, source:'caller'|'builtin'}} `source` 只用于日志与排查
  */
-export function pickMarkerContract(callerSystem, { picks = false } = {}) {
+export function pickMarkerContract(callerSystem, { picks = false, caps = null, legacy = false } = {}) {
     const base = String(callerSystem ?? '').trim();
     if (base)
         return { text: base, source: 'caller' };
+    const body = !caps || legacy ? buildBody(ALL_CAPS) : buildBody(caps);
     return {
         text: picks
-            ? `${CONTRACT_BODY}\n${PICK_CONTRACT_LINE}\n\n${CONTRACT_TAIL}`
-            : MARKER_CONTRACT,
+            ? `${CONTRACT_HEAD}\n\n${body}\n${PICK_CONTRACT_LINE}\n\n${CONTRACT_TAIL}`
+            : `${CONTRACT_HEAD}\n\n${body}\n\n${CONTRACT_TAIL}`,
         source: 'builtin',
     };
 }
