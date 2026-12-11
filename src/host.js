@@ -4941,6 +4941,24 @@ export function apply(ctx) {
             linksEnabled: () => cfg.memory?.links?.enabled === true,
             /** 语义改口：默认关；开着时巩固结束后再判一次「旧说法被新说法取代」 */
             semanticEnabled: () => cfg.memory?.semantic?.enabled === true,
+            /**
+             * 群印象自动生成（030，默认开）：搭巩固**同一次**调用，不新增模型请求。
+             * 开关与上限实时读 cfg（面板改了不用重启）。
+             */
+            chatImpression: () => cfg.memory?.chatImpression !== false,
+            chatImpressionChars: () => Number(cfg.memory?.chatImpressionChars) || 120,
+            /**
+             * 「这是不是群」只有收消息那条链路知道（`turnScenes` 里的内存快照，
+             * 最多 64 条）。凌晨整理时该群可能已被挤出缓存 → 拿不到类型 → 不写。
+             * **这是有意为之**：宁可少写一行群印象，也不去猜/持久化类型。
+             */
+            isGroupChatId: (cid) => turnScenes.get(String(cid || ''))?.kind === 'group',
+            /** 落盘交给 `chatProfiles.save()`（内部已按 80/120/80 截断并吞写盘异常） */
+            onChatProfile: ({ chatId, profile }) => {
+                if (cfg.memory?.chatImpression === false)
+                    return;
+                chatProfiles.save(chatId, profile);
+            },
             /** 巩固时补算日记向量（之前漏了这一步，语义检索的向量路一直是空的） */
             embed: embedder,
             log: (m) => log.info(m),

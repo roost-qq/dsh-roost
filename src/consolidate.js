@@ -418,7 +418,31 @@ export function planAgreementOp(item, facts = []) {
     }
     return { ...base, will: 'supersede', reason: `唯一定位「${hits[0]}」`, match: hits[0] };
 }
-export function buildPrompt({ day, chatName, items, revocation = null, facts = [], profiles = null, followUp = false }) {
+/**
+ * 群印象（030）：把模型给的 `chat` 归一化成可写进 `chat-profiles.json` 的 patch。
+ *
+ * 三条规矩（对齐借鉴项目 `extract.ts:122-148`，宁可少写）：
+ *   · 只认 `vibe` / `topics` / `impression` 三个键，其余一律丢；
+ *   · 空串/非字符串当没写——**不写空值**，否则会把面板上人工填的那栏抹掉；
+ *   · 三个都空（或压根没给）→ `null`，调用方据此「不建行、不覆盖」。
+ *
+ * 为什么在 consolidate 里截一次：`group-chat-profile.save()` 还会按各自上限
+ * （80/120/80）再截一次，这里先按 `chatImpressionChars`（默认 120）截，
+ * 是为了让 prompt 里写的上限和实际落盘的上限一致，模型不用猜。
+ */
+export function parseChatProfile(raw, { max = 120 } = {}) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        return null;
+    const limit = Math.max(1, Math.round(Number(max) || 120));
+    const out = {};
+    for (const k of ['vibe', 'topics', 'impression']) {
+        const v = typeof raw[k] === 'string' ? raw[k].trim() : '';
+        if (v)
+            out[k] = v.slice(0, limit);
+    }
+    return Object.keys(out).length ? out : null;
+}
+export function buildPrompt({ day, chatName, items, revocation = null, facts = [], profiles = null, followUp = false, chatImpression = false, chatImpressionChars = 120 }) {
     const factLines = (Array.isArray(facts) ? facts : [])
         .map((f) => String(f ?? '').trim()).filter(Boolean)
         .slice(0, MAX_PROMPT_FACTS)
@@ -429,6 +453,16 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
      * 巩固提示词（模型输出会跟着变，属于静默回归）。
      */
     const withProfiles = Boolean(profiles?.enabled);
+    /**
+     * 群印象（030）：同样**可选**、同样默认不拼。
+     *
+     * 关着时这一整块（JSON 里的 `chat` 键 + 正文第 9 条）都不出现，
+     * prompt 与未上线前**逐字节一致**——否则等于给所有默认用户改了巩固提示词，
+     * 模型输出形状跟着变，属于静默回归（和 D7 的 profiles 同一个理由）。
+     */
+    const withChat = chatImpression === true;
+    /** 字数上限进 prompt 时夹一下：模型照着写，超了这边也会截 */
+    const chatMax = Math.max(1, Math.round(Number(chatImpressionChars) || 120));
     const fmt = [
         '{"summary":"...","ranks":[["id","level"]],"compress":[{"id":"...","digest":"..."}],',
         ' "triples":[{"s":"...","rel":"...","o":"...","scope":"global"}],',
@@ -436,6 +470,7 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
         revocation ? ',"revoked":[]' : '',
         /** dislikes 用方括号表示可选——写进模板当必填会诱导模型硬凑雷区 */
         withProfiles ? ',"profiles":[{"who":"显示名","openid":"拿不到就留空","impression":"一小句","tips":"一小句","dislikes":"（可选，没有就不写这个键）"}]' : '',
+        withChat ? `,"chat":{"vibe":"这个群的气氛（≤${chatMax}字）","topics":"长期在聊什么（≤${chatMax}字）","impression":"你对这个群的整体印象（≤${chatMax}字）"}` : '',
         '}',
     ].join('');
     return [
@@ -499,6 +534,17 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
             '   · 只写当天真有依据的，别猜、别把群里的玩笑当结论，也别写身份事实（那是 triples 的活）',
             '   · 已有的档案列在下面，改口就照实写新的一条，别重复',
             '   · 没有就给空数组——宁可漏，也别编一个出来',
+        ] : []),
+        /**
+         * 群印象（030）：和 profiles 一样搭这一次调用，不另开请求。
+         * 措辞上强调「长期成立 / 没把握就省略」——当天琐事写进去，
+         * 面板上这个群的印象每天变一次，比空着还没用。
+         */
+        ...(withChat ? [
+            '9. chat：这个群**长期成立**的气氛（vibe）、常聊的话题（topics）、你对它的整体印象（impression），',
+            `   各不超过 ${chatMax} 字，口语、一句话就够。`,
+            '   · `chat` 只写这个群**长期成立**的气氛、常聊话题与整体印象；当天的琐事、一次性的事件不要写。没有把握就整个省略。',
+            '   · 这是「待久了形成的印象」，不是今天的流水账；宁可省略，也别硬凑。',
         ] : []),
         /**
          * 第 7 项只在 L3 候选成立时才加。合并进巩固这一次调用，不再单独调模型：
@@ -587,7 +633,31 @@ embed = null,
  * 待跟进（E2，默认关）：开着时 prompt 多教模型一个可选的 `followUp` 键，
  * 约定上挂「到点该问一句」。关着时 prompt 与未上线前逐字节一致。
  */
-followUpEnabled = false } = {}) {
+followUpEnabled = false, 
+/**
+ * 群印象自动生成（030，默认关）：开着时 prompt 多一个可选的 `chat` 键，
+ * 模型顺带产出这个群的气氛/话题/印象，落盘交给 `onChatProfile`。
+ *
+ * **不新增任何模型调用**：搭的是每群每天本来就有的那一次整理调用。
+ * 关着时 prompt 与未上线前逐字节一致。
+ */
+chatImpression = false, 
+/** 群印象每栏字数上限（默认 120，与借鉴项目一致） */
+chatImpressionChars = 120, 
+/**
+ * 这个会话是不是群（可选）：chatId → 是否群聊。
+ *
+ * 为什么要宿主注入：`chat.kind` 只有收消息那条链路知道（`turnScenes` 里那份
+ * 内存快照），consolidate 拿不到。**判不到就按"不是群"处理**——私聊/频道
+ * 不该出现"群印象"，宁可不写，也不给私聊建一行假档案。
+ */
+isGroupChatId = () => false, 
+/**
+ * 群印象写入口（可选）：`{ chatId, day, profile }`。
+ * 落盘、开关、容错都在宿主那一层（consolidate 不认识 chat-profiles.json）。
+ * 抛错只记一行日志，不影响整理主流程。
+ */
+onChatProfile = null } = {}) {
     /**
      * D7：开关判据留在 host（config 是唯一真相），这里只认「有没有实例 + 开没开」。
      * 传函数是为了运行时改配置能立刻生效，不用重启 DSH。
@@ -603,6 +673,15 @@ followUpEnabled = false } = {}) {
     /** 语义改口（B1，默认关）：同样运行时读开关 */
     const semanticOn = () => (typeof semanticEnabled === 'function'
         ? semanticEnabled() === true : semanticEnabled === true);
+    /** 群印象（030）：同样运行时读开关，面板改了不用重启 */
+    const ciOn = () => (typeof chatImpression === 'function'
+        ? chatImpression() === true : chatImpression === true);
+    /** 群印象字数上限：同样运行时读，非法值回落 120 */
+    const ciChars = () => {
+        const n = Math.round(Number(typeof chatImpressionChars === 'function'
+            ? chatImpressionChars() : chatImpressionChars));
+        return Number.isFinite(n) && n > 0 ? n : 120;
+    };
     /**
      * 相关链接的整轮判定（默认关）。
      *
@@ -759,6 +838,8 @@ followUpEnabled = false } = {}) {
             profiles: 0,
             /** E2：这次挂上的待跟进条数（默认关时恒 0） */
             followUps: 0,
+            /** 030：这次写下的群印象次数（默认关 / 非群 / 模型没给时恒 0） */
+            chatProfiles: 0,
             /** D6：dry-run 预览会列出每条约定的处置计划；另记护栏退化/作废的次数 */
             agreementOps: [],
             fallback: 0,
@@ -884,6 +965,9 @@ followUpEnabled = false } = {}) {
                                 facts: factsForPrompt(chatId),
                                 profiles: profilesForPrompt(),
                                 followUp: fuOn(),
+                                /** 030：关着时不拼 `chat` 契约，prompt 与未上线前逐字节一致 */
+                                chatImpression: ciOn(),
+                                chatImpressionChars: ciChars(),
                             });
                             let raw = await generate(prompt);
                             plan = parseJsonLoose(raw);
@@ -911,6 +995,37 @@ followUpEnabled = false } = {}) {
                         catch (e) {
                             log(`巩固 ${target}/${chatName} 调模型失败：${e.message}`);
                             stats.errors.push(`调模型失败：${e.message}`);
+                        }
+                    }
+                    /**
+                     * 030 群印象：**搭上面那一次调用**，不新增任何模型请求。
+                     *
+                     * 三道门（缺一条都可能给不该有的会话建一行假档案）：
+                     *   · `isGroupChatId` 说这是群——私聊/频道一律不写，判不到也不写；
+                     *   · 开关开着（关着时 prompt 里根本没有 `chat` 这个键）；
+                     *   · 模型真给了非空字段（`parseChatProfile` 全空返回 null）。
+                     * dry-run 不写盘；回调抛错只记一行，整理主流程照常算成功。
+                     *
+                     * 分批的后果：同一个群一天跑多批时，后一批覆盖前一批（非空覆盖），
+                     * 这是借鉴项目的既有行为，不在这里合并累积。
+                     */
+                    if (plan && ciOn() && !dry && typeof onChatProfile === 'function') {
+                        let isGroup = false;
+                        try {
+                            isGroup = isGroupChatId(chatId) === true;
+                        }
+                        catch {
+                            isGroup = false;
+                        }
+                        const cp = isGroup ? parseChatProfile(plan.chat, { max: ciChars() }) : null;
+                        if (cp) {
+                            try {
+                                onChatProfile({ chatId, day: target, profile: cp });
+                                stats.chatProfiles += 1;
+                            }
+                            catch (e) {
+                                log(`群印象回调失败（不影响整理）：${e?.message ?? e}`);
+                            }
                         }
                     }
                     const res = apply({ day: target, chatId, list: window, plan, dry, revocation });
