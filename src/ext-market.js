@@ -25,6 +25,7 @@ import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf } from './ext-registry.js';
 import { hashDir, extractTarGz, pickSubtree, writeFiles, rmrfSync } from './ext-bundle.js';
 import { normalizeTags, categoryOf, filterMarketRows, facetsOf, phaseView } from './market-browse.js';
 import { deriveTier, riskLines, installNotice } from './ext-tier.js';
+import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_MAX_BYTES, SCRIPT_SOURCE_FILE, describePerms, normalizePerms, permNotice, scriptRootOf, scriptsEnabled, sha256Of, } from './ext-script-perms.js';
 import { EXT_REPO, giteeRepoOf } from './repo.js';
 /** 读一份 JSON：读不到返回 null（清单损坏时按「没有 scope 声明」处理，不崩）。 */
 function readJson(file) {
@@ -90,6 +91,81 @@ export function isExtensionEntry(entry) {
 export function pickExtensions(index) {
     const list = Array.isArray(index?.plugins) ? index.plugins : [];
     return list.filter(isExtensionEntry);
+}
+/**
+ * 单文件脚本条目（任务 032）。
+ *
+ * 索引里与 `plugins` **并存**的一段：`index.scripts`。宿主只读不写
+ * （生成索引是 `build-index` 的事），所以这里只做「认形状」，不做规范化落盘。
+ *
+ * 字段：
+ *   `{ id, version, url, sha256, sha256_v2?, size, permissions: string[],
+ *      entry?: 'index.mjs', name?, description? }`
+ *
+ * `entry` 收进来但**不采信**：落位后的入口固定是 `index.mjs`。允许索引改写
+ * 入口名，等于允许它往 `../` 或绝对路径上指（`safeJoin` 会拒，但没必要
+ * 留一个必然失败的旋钮）。写了别的值只当「声明不一致」拒装。
+ */
+export function pickScripts(index) {
+    const list = Array.isArray(index?.scripts) ? index.scripts : [];
+    return list.filter((e) => e && typeof e === 'object' && !Array.isArray(e));
+}
+/**
+ * 脚本条目的**装前校验**（缺一不可）。
+ *
+ * 四条硬门槛（任务 032 §3.3）：
+ *   1. `size` 是 ≤ 256 KB 的非负整数 —— 这是「先看大小再下载」的那道闸；
+ *   2. `sha256`（或 `sha256_v2`）是 64 位 hex —— 没有它就无法校验内容，
+ *      等于「索引说什么就装什么」；
+ *   3. `permissions` 全部落在 `SCRIPT_PERMS` 内 —— 未知权限一律拒，
+ *      不做「先放过、以后再说」；
+ *   4. `id` 符合 `SCRIPT_ID_RE`，`entry` 写了就必须是 `index.mjs`。
+ *
+ * 返回 `errors` 而不是抛：面板要把原因逐条显示给用户。
+ */
+export function validateScriptEntry(entry) {
+    const errors = [];
+    const id = String(entry?.id ?? '');
+    if (!SCRIPT_ID_RE.test(id))
+        errors.push(`id 不合法（需匹配 ${SCRIPT_ID_RE}）：${id || '(空)'}`);
+    const entryName = entry?.entry === undefined ? SCRIPT_ENTRY : String(entry.entry ?? '');
+    if (entryName !== SCRIPT_ENTRY)
+        errors.push(`entry 只能是 ${SCRIPT_ENTRY}（实际 ${entryName || '(空)'}）`);
+    const size = Number(entry?.size);
+    if (!Number.isFinite(size) || size < 0 || Math.floor(size) !== size) {
+        errors.push('缺 size（字节数，必须是整数）');
+    }
+    else if (size > SCRIPT_MAX_BYTES) {
+        errors.push(`超过 ${SCRIPT_MAX_BYTES / 1024}KB（声明 ${Math.round(size / 1024)}KB），拒绝安装`);
+    }
+    const { legacy, current } = entryScriptHashes(entry);
+    if (!legacy && !current)
+        errors.push('缺 sha256（64 位 hex），无法校验内容，拒绝安装');
+    const perm = normalizePerms(entry?.permissions);
+    errors.push(...perm.errors);
+    return {
+        ok: errors.length === 0,
+        errors,
+        id,
+        /** 权威哈希：新字段在就用新的（与扩展同口径） */
+        sha256: current || legacy,
+        sha256Legacy: legacy,
+        sha256Current: current,
+        size: Number.isFinite(size) ? size : 0,
+        permissions: perm.perms,
+        unknown: perm.unknown,
+    };
+}
+/** 脚本条目声明的哈希：`sha256`（老）/ `sha256_v2`（新），与扩展同一套字段名。 */
+function entryScriptHashes(entry) {
+    const out = { legacy: '', current: '' };
+    const v1 = String(entry?.sha256 ?? '').toLowerCase();
+    const v2 = String(entry?.sha256_v2 ?? '').toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(v1))
+        out.legacy = v1;
+    if (/^[0-9a-f]{64}$/.test(v2))
+        out.current = v2;
+    return out;
 }
 /**
  * 索引条目声明的「各族哈希」。
@@ -286,6 +362,29 @@ export function assertSafeTarballUrl(raw) {
     return u.href;
 }
 /**
+ * 单文件脚本允许的下载主机。
+ *
+ * 与分发包白名单同一口径，另外补上两个 `raw` 域名：脚本是**单文件**，
+ * 天然放在仓库里直接 `raw` 取，没有「整仓归档」这一层。
+ * 不是白名单里的主机一律拒 —— 脚本会被 `import()` 进宿主进程，
+ * 供应链入口不能放开到任意 https。
+ */
+const SCRIPT_HOSTS = new Set([...TARBALL_HOSTS, 'raw.githubusercontent.com', 'raw.giteeusercontent.com']);
+export function assertSafeScriptUrl(raw) {
+    let u;
+    try {
+        u = new URL(String(raw));
+    }
+    catch {
+        throw new Error('脚本地址不是合法 URL');
+    }
+    if (u.protocol !== 'https:')
+        throw new Error('脚本地址必须是 https');
+    if (!SCRIPT_HOSTS.has(u.hostname))
+        throw new Error(`脚本主机不在白名单：${u.hostname}`);
+    return u.href;
+}
+/**
  * 把 undici 的 `TypeError: fetch failed` 翻成人能看的错误。
  *
  * 面板以前原样显示 `fetch failed` —— 那是 undici 的兜底文案，真正的原因在
@@ -447,6 +546,71 @@ async function defaultDownload(entry, dest, { repo, branch, source = 'github', g
     return files.size;
 }
 /**
+ * 脚本默认下载：一个 URL → 一段字节。
+ *
+ * 为什么不能直接复用 `defaultDownload`：那个函数拿到的是整仓 tar.gz，
+ * 必然走 `extractTarGz` + `pickSubtree` 取子树。脚本是**单个文件**，
+ * 没有归档、没有子树，硬套只会在「分发包里找不到 xxx」处失败。
+ * 复用的是它的**三道口径**（主机白名单 → SSRF 逐 IP → 人话错误），
+ * 以及「先算字节、再校验、最后落位」的顺序。
+ *
+ * 两条边界：
+ *   · `content-length` 先看一眼，超上限就不读 body（省内存也省时间）；
+ *   · 没有 `content-length` 时按块读并在超限处**立刻中止**，不先吃满内存
+ *     再判 —— 一个 500 MB 的「脚本」不该把宿主拖死。
+ */
+async function defaultDownloadScript(entry, { guard = {}, onProgress = null } = {}) {
+    const url = assertSafeScriptUrl(entry?.url);
+    await assertSafeUrl(url, guard);
+    let res;
+    try {
+        res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
+    }
+    catch (e) {
+        throw new Error(describeFetchError(e, { url, timeoutMs: 30_000 }));
+    }
+    if (!res.ok)
+        throw new Error(`下载脚本失败：HTTP ${res.status}`);
+    /** `redirect:'follow'` 只校验首跳，最终地址再校一次（raw → CDN 是常见跳法） */
+    assertSafeScriptUrl(res.url || url);
+    const total = Number(res.headers?.get?.('content-length')) || 0;
+    if (total > SCRIPT_MAX_BYTES) {
+        throw new Error(`脚本超过 ${SCRIPT_MAX_BYTES / 1024}KB（服务器报 ${Math.round(total / 1024)}KB），拒绝下载`);
+    }
+    const chunks = [];
+    let got = 0;
+    if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            const buf = Buffer.from(value);
+            got += buf.length;
+            if (got > SCRIPT_MAX_BYTES) {
+                /** 主动断开：继续读只会白占带宽与内存 */
+                try {
+                    await reader.cancel();
+                }
+                catch { /* 取消失败也不影响判定 */ }
+                throw new Error(`脚本超过 ${SCRIPT_MAX_BYTES / 1024}KB，拒绝下载`);
+            }
+            chunks.push(buf);
+            onProgress?.(got, total);
+        }
+    }
+    else {
+        const buf = Buffer.from(await res.arrayBuffer());
+        got = buf.length;
+        if (got > SCRIPT_MAX_BYTES) {
+            throw new Error(`脚本超过 ${SCRIPT_MAX_BYTES / 1024}KB，拒绝下载`);
+        }
+        chunks.push(buf);
+    }
+    onProgress?.(got, total);
+    return Buffer.concat(chunks);
+}
+/**
  * @param {object} o
  * @param {string} [o.dir]           数据目录（暂存目录在它下面的 `.market-tmp/`）
  * @param {string} [o.indexUrl]
@@ -462,8 +626,17 @@ export function createExtMarket({ dir = dataDir(), indexUrl = DEFAULT_EXT_INDEX_
  * 显式传了 `indexUrl` 参数（测试 / 内嵌）时以那个为准。
  */
 marketCfg = () => ({}), 
+/**
+ * `config.scripts`：脚本总开关。传 getter 而不是值 —— 面板上一键停用之后，
+ * 市场段与已装脚本的加载都要立刻跟着变，不能要求重启。
+ *
+ * 不传 = 按「默认开」处理（与 `DEFAULTS.scripts.enabled` 一致）。
+ */
+scriptCfg = () => ({}), 
 /** `null` = 用默认实现（带 SSRF 校验）；注入自定义实现时校验由调用方负责 */
 fetchText = null, download = null, 
+/** 脚本下载（单文件）。注入自定义实现时校验由调用方负责 */
+downloadScript = null, 
 /**
  * `config.security.ssrf`：可以是对象，也可以是 getter（配置热更新后即时生效）。
  * 不传 = 按 1.3.1 的老口径（只放行本机回环）。
@@ -505,6 +678,18 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         }
         catch {
             return {};
+        }
+    };
+    /**
+     * 脚本总开关（现读）。读配置抛错时按**默认开**处理 —— 与 `DEFAULTS` 一致，
+     * 也是「用户没配过」时的正确语义；抛错就当成关会让一次读失败静默停掉功能。
+     */
+    const scriptsOn = () => {
+        try {
+            return scriptsEnabled({ scripts: scriptCfg() || {} });
+        }
+        catch {
+            return true;
         }
     };
     /**
@@ -555,7 +740,17 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
     const fetchIndex = fetchText ?? ((url) => defaultFetchText(url, guardNow()));
     const downloadPkg = download
         ?? ((entry, dest, opts) => defaultDownload(entry, dest, { ...opts, guard: guardNow() }));
+    const downloadScriptPkg = downloadScript
+        ?? ((entry, opts) => defaultDownloadScript(entry, { ...opts, guard: guardNow() }));
     const tmpRoot = join(dir, '.market-tmp');
+    /** `<dataDir>/scripts/<id>/`：脚本落位目录（与扩展目录完全分开） */
+    const scriptDirOf = (id) => scriptRootOf(dir, id);
+    /** 已装脚本的来源记录；读不到返回 null（= 没装过） */
+    const readScriptSource = (id) => readJson(join(scriptDirOf(id), SCRIPT_SOURCE_FILE));
+    const scriptInstalled = (id) => {
+        const s = readScriptSource(id);
+        return Boolean(s && typeof s === 'object');
+    };
     /**
      * 正在装 / 卸的扩展 id。
      *
@@ -719,7 +914,49 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             total: rows.length,
             facets: facetsOf(rows),
             repo: idx.repo ?? '', branch: idx.branch ?? 'main',
+            /**
+             * 脚本段（任务 032）。总闸关掉时返回空数组而不是「标记为不可用」：
+             * 面板据此直接不画这一段，已装脚本也不加载 —— 用户关它就是为了让它消失。
+             *
+             * 每条都带 `errors`（`validateScriptEntry` 的结果），面板能当场说明
+             * 「这条为什么装不了」，而不是等点了安装才报错。
+             */
+            scriptsEnabled: scriptsOn(),
+            scripts: scriptsOn() ? listScripts(idx) : [],
         };
+    }
+    /** 市场里的脚本行：索引声明 + 本地状态并成一行。 */
+    function listScripts(idx) {
+        return pickScripts(idx).map((e) => {
+            const v = validateScriptEntry(e);
+            const mine = readScriptSource(e.id);
+            const installedSha = String(mine?.sha256 ?? '').toLowerCase();
+            const declared = v.sha256;
+            const revoked = isRevoked(idx, e);
+            return {
+                id: String(e.id ?? ''),
+                name: String(e.name ?? e.id ?? ''),
+                description: String(e.description ?? e.shortDesc ?? ''),
+                version: e.version === undefined ? '' : String(e.version),
+                sha256: declared,
+                size: v.size,
+                /** 人话权限行：面板逐项展示，不用自己拼文案 */
+                permissions: v.permissions,
+                permLines: describePerms(v.permissions),
+                installed: Boolean(mine),
+                installedVersion: mine?.version === undefined ? '' : String(mine.version),
+                /**
+                 * 更新判定：与扩展同一口径（比哈希），不引版本号语义 ——
+                 * 作者可以不改 version 就改内容，也可以只改 version 不改内容。
+                 */
+                updateAvailable: Boolean(mine && declared && installedSha && installedSha !== declared),
+                revoked,
+                errors: v.errors,
+                /** 装不了的条目仍然列出来，只是按钮禁用 + 原因可见 */
+                installable: v.ok && !revoked,
+                label: revoked ? '已撤回，拒绝安装' : (v.ok ? '' : v.errors[0] || '条目不合规'),
+            };
+        });
     }
     /**
      * 安装一条。顺序固定：撤回 → foreign → 下载 → 哈希 → 落位 → 权限 → 受管块。
@@ -768,7 +1005,33 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         running.add(key);
         try {
             setPhase('index', '正在准备安装', key);
-            const r = await installInner(key, opts);
+            /**
+             * 先取一次索引，用它判断这个 id 是**扩展**还是**脚本**。
+             *
+             * 为什么不在 `installInner` 里顺手判：那条路径一进去就 `EXT_ID_RE` +
+             * `registry.install()`，脚本根本不进 registry（它落在 `<dataDir>/scripts/`）。
+             * 在这里分流一次，两条路各自保持自己的校验顺序，互不干扰。
+             *
+             * 索引只取一次：判完把结果传给下游，正常路径的请求数不变。
+             */
+            let idx = null;
+            let idxErr = null;
+            try {
+                idx = await index({ refresh: true });
+            }
+            catch (e) {
+                idxErr = e;
+            }
+            if (!idx) {
+                /** 索引都拉不到，两条路都没法走；错误文案与 `installInner` 保持一致 */
+                const r = { ok: false, reason: 'index_failed', message: `索引拉取失败：${idxErr?.message ?? idxErr}` };
+                setPhase('failed', r.message, key);
+                return r;
+            }
+            const isScript = pickScripts(idx).some((s) => String(s?.id ?? '') === key);
+            const r = isScript
+                ? await installScriptInner(key, opts, idx)
+                : await installInner(key, opts, idx);
             if (r?.ok)
                 setPhase('done', r.message || '已安装', key);
             else if (r?.reason === 'needs_scope_confirm' || r?.reason === 'needs_tier_confirm')
@@ -862,16 +1125,22 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         pruneBackups();
         return dest;
     }
-    async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false } = {}) {
+    async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false } = {}, prefetched = null) {
         const key = String(id ?? '');
         if (!EXT_ID_RE.test(key))
             return { ok: false, reason: 'bad_id', message: '扩展 id 不合法' };
         let idx;
-        try {
-            idx = await index({ refresh: true });
+        if (prefetched) {
+            /** `install()` 已经把索引取回来了，别为了同一份数据再打一次 */
+            idx = prefetched;
         }
-        catch (e) {
-            return { ok: false, reason: 'index_failed', message: `索引拉取失败：${e?.message ?? e}` };
+        else {
+            try {
+                idx = await index({ refresh: true });
+            }
+            catch (e) {
+                return { ok: false, reason: 'index_failed', message: `索引拉取失败：${e?.message ?? e}` };
+            }
         }
         const entry = pickExtensions(idx).find((e) => e.id === key);
         if (!entry)
@@ -1079,6 +1348,159 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         }
     }
     /**
+     * 装一个脚本（任务 032）。
+     *
+     * 顺序固定：总闸 → 撤回 → 条目校验 → 已是最新 → **权限确认** → 下载 →
+     * 大小 → 哈希 → 落位。前四步任何一步不过都**一个字节都不落盘**。
+     *
+     * 与扩展的三处不同：
+     *   · 脚本不进 `registry`（它是单文件，落在 `<dataDir>/scripts/<id>/`），
+     *     所以没有 `.source.json` 之外的状态、也没有权限组 / 受管块；
+     *   · **一律要求确认**，哪怕 `permissions` 是空数组 —— 安装确认页要把
+     *     「它什么都没要」也摆给用户看，这本身就是一条信息；
+     *   · 大小上限 256 KB 在**下载前**（索引声明的 size）与**下载后**（实际
+     *     字节数）各判一次，两道缺一不可。
+     */
+    async function installScriptInner(id, { confirmScopes = false, force = false } = {}, idx) {
+        const key = String(id ?? '');
+        if (!SCRIPT_ID_RE.test(key))
+            return { ok: false, reason: 'bad_id', message: '脚本 id 不合法' };
+        if (!scriptsOn()) {
+            return { ok: false, reason: 'scripts_disabled', message: '脚本功能已停用（config.scripts.enabled = false），先打开再来装' };
+        }
+        const entry = pickScripts(idx).find((e) => String(e?.id ?? '') === key);
+        if (!entry)
+            return { ok: false, reason: 'not_found', message: `索引里没有脚本 ${key}` };
+        if (isRevoked(idx, entry))
+            return { ok: false, reason: 'revoked', message: `${key} 已被撤回，拒绝安装` };
+        const v = validateScriptEntry(entry);
+        if (!v.ok) {
+            log.warn?.(`拒绝安装脚本 ${key}：${v.errors.join('；')}`);
+            return {
+                ok: false, reason: 'bad_entry',
+                message: `脚本「${key}」不合规，拒绝安装：${v.errors.join('；')}`,
+                errors: v.errors,
+            };
+        }
+        const mine = readScriptSource(key);
+        const installedSha = String(mine?.sha256 ?? '').toLowerCase();
+        if (!force && installedSha && installedSha === v.sha256) {
+            return {
+                ok: true, id: key, alreadyLatest: true,
+                message: `脚本「${key}」已是最新版（${v.sha256.slice(0, 12)}…），无需重复安装`,
+            };
+        }
+        /**
+         * **权限确认**。复用扩展那条 `needs_scope_confirm` 通道：面板已经有
+         * 「列出来 → 用户点过 → 带 confirmScopes 重发」的完整流程，脚本再走
+         * 一条新通道只会多一份要维护的确认逻辑（也容易漏掉「点一下就装」）。
+         *
+         * `kind: 'script'` 只用来让面板换文案（「我知道了，安装」）。
+         */
+        if (confirmScopes !== true) {
+            const lines = describePerms(v.permissions);
+            return {
+                ok: false, reason: 'needs_scope_confirm',
+                kind: 'script',
+                scopes: v.permissions,
+                permLines: lines,
+                tier: 'L2', tierLabel: '脚本 · 进程内执行',
+                risks: lines.map((p) => ({ text: p.risk })),
+                message: [
+                    permNotice(key, v.permissions),
+                    '',
+                    '脚本跑在宿主进程里：上面的声明是**可审计约定 + 安装确认**，不是安全边界（真隔离见后续计划）。',
+                ].join('\n'),
+            };
+        }
+        setPhase('download', '正在下载脚本', key);
+        const staging = join(tmpRoot, `script-${key}`);
+        rmrfSync(staging);
+        let bytes;
+        try {
+            bytes = await downloadScriptPkg(entry, {
+                onProgress: (got, total) => setPhase('download', `已下载 ${formatBytes(got)}${total ? ` / ${formatBytes(total)}` : ''}`, key),
+            });
+        }
+        catch (e) {
+            log.error?.(`安装脚本 ${key} 失败：${e?.message ?? e}`);
+            return { ok: false, reason: 'install_failed', message: `安装失败：${e?.message ?? e}` };
+        }
+        const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? '');
+        setPhase('verify', '正在校验脚本', key);
+        /** 第二道大小闸：索引声明的 size 可以被伪造，实际字节数不会 */
+        if (buf.length > SCRIPT_MAX_BYTES) {
+            log.warn?.(`拒绝安装脚本 ${key}：实际 ${Math.round(buf.length / 1024)}KB`);
+            return {
+                ok: false, reason: 'too_large',
+                message: `脚本超过 ${SCRIPT_MAX_BYTES / 1024}KB（实际 ${Math.round(buf.length / 1024)}KB），拒绝安装`,
+            };
+        }
+        if (v.size && buf.length !== v.size) {
+            /** 只记 warn 不拒：sha256 才是权威判据，size 是提示性的 */
+            log.warn?.(`脚本 ${key} 声明 ${v.size} 字节，实际 ${buf.length} 字节（以 sha256 为准）`);
+        }
+        /**
+         * 哈希按**文件原始字节**算，不做 CRLF 归一 —— 与扩展的目录哈希（algo2）
+         * 不同：那边是「目录内容指纹」，这边就是「这个文件是不是那一份」。
+         */
+        const got = sha256Of(buf);
+        if (got !== v.sha256Legacy && got !== v.sha256Current) {
+            log.error?.(`脚本 ${key} 哈希不符：索引 ${v.sha256.slice(0, 12)}… 实际 ${got.slice(0, 12)}…`);
+            return {
+                ok: false, reason: 'hash_mismatch',
+                message: `sha256 与索引不一致（索引 ${v.sha256.slice(0, 12)}…，实际 ${got.slice(0, 12)}…），拒绝安装`,
+            };
+        }
+        setPhase('install', '正在落位', key);
+        const destDir = scriptDirOf(key);
+        try {
+            fs.mkdirSync(destDir, { recursive: true });
+            /**
+             * 单文件原子替换：先写 `.part` 再 rename。
+             * 目录级 rename 在 Windows 上要求目标不存在，文件级可以覆盖 ——
+             * 所以这里刻意**不**做「整目录换掉」，只换入口这一个文件。
+             */
+            const tmp = join(destDir, `${SCRIPT_ENTRY}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.part`);
+            fs.writeFileSync(tmp, buf);
+            fs.renameSync(tmp, join(destDir, SCRIPT_ENTRY));
+            const source = {
+                id: key,
+                version: entry.version === undefined ? '' : String(entry.version),
+                sha256: got,
+                size: buf.length,
+                permissions: v.permissions,
+                /** 来源留档：审计时要能回答「这个脚本是从哪来的」 */
+                url: String(entry.url ?? ''),
+                installedAt: now(),
+            };
+            fs.writeFileSync(join(destDir, SCRIPT_SOURCE_FILE), `${JSON.stringify(source, null, 2)}\n`, 'utf8');
+        }
+        catch (e) {
+            log.error?.(`脚本 ${key} 落位失败：${e?.message ?? e}`);
+            return { ok: false, reason: 'install_failed', message: `落位失败：${e?.message ?? e}` };
+        }
+        log.info?.(`已安装脚本 ${key}（权限：${v.permissions.join('、') || '无'}）`);
+        return {
+            ok: true, id: key, kind: 'script',
+            permissions: v.permissions,
+            message: `已安装脚本「${key}」（权限：${v.permissions.length ? v.permissions.join('、') : '无'}），下一条消息生效`,
+        };
+    }
+    /** 卸载脚本：只删 `<dataDir>/scripts/<id>/`，`scripts-data/<id>/` 保留。 */
+    function removeScript(id) {
+        const key = String(id ?? '');
+        if (!SCRIPT_ID_RE.test(key))
+            return { ok: false, reason: 'bad_id', message: '脚本 id 不合法' };
+        if (!scriptInstalled(key))
+            return { ok: false, reason: 'not_found', message: `没有已安装的脚本 ${key}` };
+        rmrfSync(scriptDirOf(key));
+        return {
+            ok: true, id: key, kind: 'script',
+            message: `已卸载脚本「${key}」（它的数据目录 scripts-data/${key}/ 保留，要清就自己删）`,
+        };
+    }
+    /**
      * 受管块按「当前已装 id」整块重算，不是增量追加 —— 卸载后不留悬空条目。
      *
      * `exclude` 只给更新流程用：落位前临时摘掉目标扩展的 `mcp-<id>` 条目，
@@ -1119,6 +1541,14 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         if (running.has(key)) {
             return { ok: false, reason: 'busy', message: `「${key}」正在安装，等这一轮跑完再卸载` };
         }
+        /**
+         * 脚本走自己的卸载（任务 032）：它不在 `registry` 里，`registry.remove()`
+         * 只会回 not_found。判据是「registry 不认识这个 id、但 scripts/ 里有它的
+         * `.source.json`」—— 两边同 id 时以扩展为准，不猜。
+         */
+        const knownExt = typeof registry.list === 'function' && registry.list().some((x) => x.id === key);
+        if (!knownExt && SCRIPT_ID_RE.test(key) && scriptInstalled(key))
+            return removeScript(key);
         /**
          * 手写目录：**先备份再删**。不备份就直接删，等于让「点错一下」变成
          * 不可恢复的丢代码。
@@ -1309,5 +1739,13 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         index, list, install, progress,
         sourceInfo,
         remove, detectUpdates, revoke, syncBlock, clearCache, updateAll,
+        /**
+         * 脚本（任务 032）。`scriptDirOf` 给宿主加载时定位 `<dataDir>/scripts/<id>/`，
+         * `scriptsEnabled` 给宿主判「要不要预热 / 加载已装脚本」—— 两处必须同源，
+         * 各读一次配置迟早出现「市场说关了、加载还在跑」。
+         */
+        scriptsEnabled: scriptsOn,
+        scriptDirOf,
+        listScripts,
     };
 }

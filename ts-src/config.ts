@@ -891,6 +891,19 @@ export const DEFAULTS = {
     backupKeepDays: 7,
   },
   /**
+   * 单文件脚本（任务 032）：一个 `index.mjs`，宿主 `import()` 进来直接调。
+   *
+   * **默认开**（主人 2026-12-11 定）。开关只影响脚本这一形态，不动存量
+   * `inprocess` 扩展 —— 那些扩展没有 `permissions` 声明，行为与改动前一致。
+   *
+   * 关掉之后：市场里的脚本段不展示、已装脚本不加载（连 import 都不做）。
+   * 进程内执行拦不住 `import('node:fs')`，这个开关是**用户意愿**的表达，
+   * 不是安全边界（真隔离见 C1b）。
+   */
+  scripts: {
+    enabled: true,
+  },
+  /**
    * 对话收尾：**她也会把话说完，然后退场**。
    *
    * 只做私聊——群里没有「聊完」这回事，一直有人说话。
@@ -2178,6 +2191,32 @@ export function formatSpan(sec) {
   return `${n} 秒`;
 }
 
+/**
+ * 脚本总开关的**读盘兜底**（任务 032）。
+ *
+ * `pruneTo` 只裁键不裁值：手写 `"scripts": { "enabled": "false" }` 在磁盘上是
+ * 合法配置，而 `!cfg.scripts.enabled` 会把非空字符串判成**开** —— 面板显示关、
+ * 脚本照跑，正是这一批要消灭的那种分裂。字符串 / 数字统一折成布尔，
+ * 认不出的值回落到默认（开）。
+ *
+ * 就地改并返回同一个对象：调用方拿到的仍是 `cfg.scripts` 那个引用。
+ */
+export function normalizeScriptsCfg(scripts) {
+  const box = scripts && typeof scripts === 'object' && !Array.isArray(scripts) ? scripts : { enabled: true };
+  const v = box.enabled;
+  if (typeof v === 'boolean') return box;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    box.enabled = s === 'true' ? true : (s === 'false' ? false : true);
+  } else if (typeof v === 'number') {
+    box.enabled = v !== 0;
+  } else {
+    /** 缺字段 / null / 对象：默认开（主人 2026-12-11 定） */
+    box.enabled = true;
+  }
+  return box;
+}
+
 export function loadConfig() {
   /**
    * 读配置要重试。
@@ -2268,6 +2307,8 @@ export function loadConfig() {
   cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
   /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
   normalizeChatImpression(cfg.memory);
+  /** 032：脚本总开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
+  normalizeScriptsCfg(cfg.scripts);
   return cfg;
 }
 
@@ -2525,6 +2566,8 @@ export function saveConfig(next) {
   cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
   /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
   normalizeChatImpression(cfg.memory);
+  /** 032：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */
+  normalizeScriptsCfg(cfg.scripts);
   normalizeChatGroup(cfg.group);
   normalizeChatCommandsCfg(cfg.commands);
   /** 自定义情绪项：读盘兜底（面板存过、手改过都要过一遍） */

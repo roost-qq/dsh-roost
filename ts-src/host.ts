@@ -349,7 +349,8 @@ import { createPurposePolicy, createSharedBudget } from './outbound-purpose-poli
 import { buildFollowUpCandidates } from './followup-candidate.js';
 import { normalizeUiSpec, readUiData, UI_KINDS, UI_GROUPS } from './ext-ui.js';
 import { createUiActionQueue } from './ext-ui-actions.js';
-import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm } from './ext-inprocess.js';
+import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm, forgetInProcess } from './ext-inprocess.js';
+import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_SOURCE_FILE, hasPerm, scriptRootOf, scriptsEnabled } from './ext-script-perms.js';
 import { createExtContextJoiner } from './ext-context.js';
 import * as sharedDeps from './shared-deps.js';
 import { mergeGroupCandidates, localGroupCandidates, mergeSeenGroups } from './group-list.js';
@@ -2955,6 +2956,13 @@ export function apply(ctx) {
       source: cfg.extensions?.marketSource,
       indexUrl: cfg.extensions?.indexUrl,
     }),
+    /**
+     * 脚本总开关（任务 035）。不传的后果不是「脚本关着」而是「脚本恒开」：
+     * `ext-market.js` 的默认值是 `() => ({})`，`scriptsEnabled({ scripts: {} })`
+     * 收到空对象 → 走默认开。面板上关掉 `config.scripts.enabled` 也不生效。
+     * 传 getter 而不是值：面板改完立刻生效，不要求重启进程。
+     */
+    scriptCfg: () => cfg.scripts,
   });
   const extPanel = createExtPanel({
     dir: dataDir(), registry: extRegistry, clientStore: extClientStore,
@@ -6555,6 +6563,46 @@ export function apply(ctx) {
       return void (reply === null ? await done(true, '') : await done(true, reply));
     }
 
+    /**
+     * 脚本命令（任务 035）：先查扩展，扩展没有这个 id 时再看脚本。
+     *
+     * 脚本没有清单，也就没有 `ui.commands` 可声明 —— 约定「命令名就是动作名」，
+     * 白名单仍然按 `panel:action` + 非 `__` 前缀判（见 `scriptActionOf`）。
+     * 命令名这里用**原始大小写**：扩展的命令是小写约定，脚本的动作名
+     * （`refreshNow` 这类）会被 `name.toLowerCase()` 打坏。
+     */
+    if (!extRegistry.read(extId)) {
+      const s = scriptOf(extId);
+      if (s) {
+        const rawName = String(data?.name ?? '').trim();
+        const gate = scriptActionOf(s, rawName);
+        if (!gate.ok) return void await done(false, '', gate.reason);
+        try {
+          const run = await runInProcessAction({
+            id: s.id,
+            root: s.root,
+            entry: s.entry,
+            action: gate.action,
+            payload: {
+              command: { name: rawName, args: Array.isArray(msg.args) ? msg.args : [], content: String(msg.content ?? '') },
+              msg,
+            },
+            script: true,
+            perms: s.perms,
+            dataDir: dataDir(),
+            host: scriptHostOf(s.id),
+            cfg,
+            log: (m) => log.warn(`[script:${s.id}] ${m}`),
+          });
+          if (!run?.handled) return void await done(false, '', run?.reason || '这个命令没有实现');
+          const reply = typeof run.result === 'string' ? run.result : run.result?.reply;
+          return void await done(true, reply ? String(reply) : '');
+        } catch (e) {
+          return void await done(false, '', e?.message ?? e);
+        }
+      }
+    }
+
     /** 扩展命令：转调它自己声明过的动作，payload 里带上命令上下文 */
     const one = extRegistry.list().find((m) => m.id === extId);
     if (!one) return void await done(false, '', `没有装扩展 ${extId}`);
@@ -6727,6 +6775,37 @@ export function apply(ctx) {
         log.warn(`扩展调用回执送不回去（${requestId}）：${e?.message ?? e}`);
       }
     };
+
+    /**
+     * 脚本动作（任务 035）：先查扩展，扩展没有这个 id 时再看脚本。
+     * 同名以扩展为准 —— 装了扩展又装了同 id 的脚本，走扩展那条老路。
+     */
+    if (!extRegistry.read(extId)) {
+      const s = scriptOf(extId);
+      if (s) {
+        const gate = scriptActionOf(s, action);
+        if (!gate.ok) return void await done(false, null, gate.reason);
+        try {
+          const run = await runInProcessAction({
+            id: s.id,
+            root: s.root,
+            entry: s.entry,
+            action: gate.action,
+            payload: data?.payload ?? null,
+            script: true,
+            perms: s.perms,
+            dataDir: dataDir(),
+            host: scriptHostOf(s.id),
+            cfg,
+            log: (m) => log.warn(`[script:${s.id}] ${m}`),
+          });
+          if (!run?.handled) return void await done(false, null, run?.reason || '这个动作没有实现');
+          return void await done(true, run.result ?? null, '');
+        } catch (e) {
+          return void await done(false, null, e?.message ?? e);
+        }
+      }
+    }
 
     const one = extRegistry.list().find((m) => m.id === extId);
     if (!one) return void await done(false, null, `没有装扩展 ${extId}`);
@@ -8467,6 +8546,211 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
     }
   }
 
+  /**
+   * 单文件脚本（任务 035）：清单 / 预热 / 宿主窄接口 / 动作白名单。
+   *
+   * ## 为什么不把脚本塞进 `extRegistry`
+   *
+   * registry 的 `list()` / `install()` / `detectUpdates()` / `remove()` 全都
+   * 假设「目录里有 `plugin.json`」。往里塞假条目会同时污染市场列表、更新判定
+   * 与卸载路径 —— 一个脚本会以「清单无效的扩展」的形式出现在面板上。
+   * 脚本是**另一种形态**（单文件、权限声明、没有清单），所以单独列。
+   *
+   * ## 缓存
+   *
+   * `join()` 在**每轮 prompt 组装**的路径上。`installedScripts()` 因此带缓存，
+   * 稳态下一轮只做「1 次根目录 stat + 每个已装脚本 1 次目录 stat」，
+   * 既不 readdir 也不 readFile。失效靠三个真实变化，不靠 TTL：
+   *   · 装新脚本 → `<dataDir>/scripts` 的 mtime 变；
+   *   · 卸载 → 目录 stat 抛错（根目录 mtime 也变）；
+   *   · 重装覆盖 → 那个 id 的目录 mtime 变（重装只改目录里的文件，根目录不变）。
+   * 总开关也算进指纹：关掉之后清单必须立刻变空。
+   */
+  /** 脚本根目录。`<dataDir>/scripts` 是 `scriptRootOf()` 的父目录（032 的落位结构） */
+  const scriptsRoot = () => join(dataDir(), 'scripts');
+
+  /** `{ key, list }`。`key` 由 `scriptsFingerprint()` 算，`''` 表示「现在读不到」 */
+  let scriptListCache = null;
+
+  /**
+   * 读一个脚本目录（`<dataDir>/scripts/<id>/`）。
+   *
+   * `.source.json` 读不出、没有 `permissions` 数组、入口文件不在 → 一律 `null`
+   * （不猜、不兜底）：装一半的目录不该被当成可用脚本拉进预热。
+   * `permissions` 从**磁盘上这份**读，不读市场索引 —— 索引可能已经更新，
+   * 而磁盘上才是真正装下来的那份（032 的坑 4）。
+   */
+  function scriptAt(id) {
+    const dir = scriptRootOf(dataDir(), id);
+    let src = null;
+    try {
+      src = JSON.parse(readFileSync(join(dir, SCRIPT_SOURCE_FILE), 'utf8'));
+    } catch { return null; }
+    if (!src || typeof src !== 'object') return null;
+    if (!Array.isArray(src.permissions)) return null;
+    if (!existsSync(join(dir, SCRIPT_ENTRY))) return null;
+    return {
+      id,
+      root: dir,
+      entry: SCRIPT_ENTRY,
+      perms: src.permissions,
+      version: src.version === undefined ? '' : String(src.version),
+    };
+  }
+
+  /**
+   * 全量扫一遍。**只在指纹变了时跑**，稳态下每轮都不进来。
+   *
+   * 顺手清掉「上次在、这次不在」的模块缓存：卸载后 `isInProcessWarm(id)` 仍是
+   * true，不清的话旧模块里的 `__context` 会被继续注入，直到重启进程。
+   */
+  function scanScripts() {
+    const root = scriptsRoot();
+    let ents = [];
+    try { ents = readdirSync(root, { withFileTypes: true }); } catch { ents = []; }
+
+    const out = [];
+    for (const ent of ents) {
+      if (!ent.isDirectory()) continue;
+      const id = ent.name;
+      /** 点开头目录（`.part` / 暂存）与不合法的 id 一律不算已装 */
+      if (!SCRIPT_ID_RE.test(id)) continue;
+      const one = scriptAt(id);
+      if (one) out.push(one);
+    }
+
+    const before = new Set((scriptListCache?.list ?? []).map((s) => s.id));
+    const after = new Set(out.map((s) => s.id));
+    for (const id of before) {
+      if (after.has(id)) continue;
+      try { forgetInProcess(id); } catch { /* 清缓存失败不该让这一轮挂掉 */ }
+      /** 失败计时也一起清：同名重装时不该继承上一次的退避窗口 */
+      try { warmFailedAt.delete(id); } catch { /* 同上 */ }
+    }
+
+    return out.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /**
+   * 缓存指纹。传 `[]` 表示「上一次的清单」（用来判「有没有变化」）。
+   * 读不到根目录时返回 `''`：空串只与空串相等，目录一出现指纹就变。
+   */
+  function scriptsFingerprint(list) {
+    const root = scriptsRoot();
+    let rootMtime = 0;
+    try { rootMtime = Number(statSync(root).mtimeMs) || 0; } catch { return ''; }
+    const parts = [`${root}|${rootMtime}|${scriptsEnabled(cfg) ? 1 : 0}`];
+    for (const s of list) {
+      let mtime = 0;
+      try { mtime = Number(statSync(s.root).mtimeMs) || 0; } catch { return ''; }
+      parts.push(`${s.id}:${mtime}`);
+    }
+    return parts.join('|');
+  }
+
+  /**
+   * 已装脚本清单。**每轮热路径**，所以带缓存（见上面那段注释）。
+   *
+   * 总开关关掉时直接返回空数组：不预热、不注入、动作也调不动 —— 三处都靠
+   * 这一个判据，避免出现「面板说关了、某个入口还在跑」。
+   */
+  function installedScripts() {
+    try {
+      if (!scriptsEnabled(cfg)) {
+        /** 关掉 = 全部当作不存在，模块缓存一并清掉（重新打开时重新加载） */
+        if (scriptListCache && scriptListCache.list.length) {
+          for (const s of scriptListCache.list) {
+            try { forgetInProcess(s.id); } catch { /* 同上 */ }
+          }
+        }
+        scriptListCache = { key: 'off', list: [] };
+        return [];
+      }
+      const key = scriptsFingerprint(scriptListCache?.list ?? []);
+      if (scriptListCache && scriptListCache.key === key) return scriptListCache.list;
+      const list = scanScripts();
+      scriptListCache = { key: scriptsFingerprint(list), list };
+      return list;
+    } catch (e) {
+      /** 扫盘失败当「没有脚本」：注入点不该因为一个坏目录让她的回话失败 */
+      log.debug(`脚本清单读取失败：${e?.message ?? e}`);
+      return [];
+    }
+  }
+
+  /**
+   * 按 id 取一个脚本（动作路由用）。**现读盘、不查缓存**：
+   * 动作是用户点出来的低频路径，读一次 `.source.json` 换「重装后权限立刻生效」。
+   */
+  function scriptOf(id) {
+    try {
+      const key = String(id ?? '');
+      if (!SCRIPT_ID_RE.test(key)) return null;
+      if (!scriptsEnabled(cfg)) return null;
+      /** 同名以扩展为准：扩展装了这个 id，脚本就不参与任何链路 */
+      if (extRegistry.read(key)) return null;
+      return scriptAt(key);
+    } catch (e) {
+      log.debug(`脚本 ${id} 读取失败：${e?.message ?? e}`);
+      return null;
+    }
+  }
+
+  /**
+   * 宿主给脚本的**窄接口**。
+   *
+   * `buildScriptApi` 只认 `llm` / `action` / `memory` 三个键，**没给就是
+   * `undefined`**（这是 032 的核心设计，不要放宽）。宿主目前没有这三个的
+   * 等价窄接口：
+   *   · `llm` —— 宿主的模型入口是 `ctx.get('llm')` 整个服务与 `systemTurn`
+   *     （跑一整轮带人格的会话），都不是「给一段提示词拿一段文本」的窄接口；
+   *   · `action` —— 没有「宿主动作」这一层可回调；
+   *   · `memory` —— `memory` 对象带写方法，直接给等于把写入权限也给了。
+   * 所以这里返回 `{}`：声明了 `llm` / `panel:action` / `memory:read` 的脚本，
+   * 对应 `api.*` 一律是 `undefined`，权限声明落空而不是被宿主全量对象兜底。
+   *
+   * 留这个函数（而不是在调用点写 `{}`）是为了让「以后哪天真有窄接口了」只有
+   * 一个地方要改；`script-wire.test.js` 的 T12 钉住它不许把整个 host 塞进去。
+   */
+  function scriptHostOf(id) {
+    return {};
+  }
+
+  /** 预热一个脚本。`script:true` **不能漏**：漏了总闸就失效（见 `ensureActions`） */
+  function warmScript(s) {
+    return warmInProcess({
+      id: s.id,
+      root: s.root,
+      entry: s.entry,
+      script: true,
+      perms: s.perms,
+      dataDir: dataDir(),
+      host: scriptHostOf(s.id),
+      cfg,
+      log: (m) => log.debug(`脚本 ${s.id} 预热：${m}`),
+    });
+  }
+
+  /**
+   * 脚本动作白名单（任务 035）。
+   *
+   * 扩展靠清单 `ui.actions` 声明；**脚本没有清单**，所以判据换成权限：
+   *   · 必须声明 `panel:action`（它的语义就是「允许被面板调」）；
+   *   · `__` 开头的是宿主与脚本之间的保留名（`__context` 等），一律不可调；
+   *   · 剩下的函数名由 `runInProcessAction` 兜底判（返回 `{handled:false}`）。
+   */
+  function scriptActionOf(s, action) {
+    const name = String(action ?? '').trim();
+    if (!name) return { ok: false, reason: '没带动作名' };
+    if (name.startsWith('__')) {
+      return { ok: false, reason: `「${name}」是保留名，不能从外部调用` };
+    }
+    if (!hasPerm(s.perms, 'panel:action')) {
+      return { ok: false, reason: `脚本 ${s.id} 没有声明 panel:action，不能调动作「${name}」` };
+    }
+    return { ok: true, action: name };
+  }
+
   const joinExtContexts = createExtContextJoiner({
     listOf: () => extRegistry.list(),
     readContext: readInProcessContext,
@@ -8475,6 +8759,17 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
     renderStatic: (chatId) => extPromptContexts.render(chatId),
     /** 扩展靠这个知道"这一轮问了什么"；拿不到就是空串，只注入目录 */
     userTextOf: (chatId) => lastUserText.get(String(chatId ?? '')) || '',
+    /**
+     * 脚本那一组（任务 035）：形状与扩展对称。`installedScripts()` 带缓存，
+     * `readInProcessContext` 已按 `context:inject` 门控（没声明就**不调用**），
+     * 同名冲突在 `join()` 里按扩展清单排除。
+     */
+    scriptSource: {
+      listOf: () => installedScripts(),
+      readContext: readInProcessContext,
+      isWarm: isInProcessWarm,
+      onCold: (s) => scheduleScriptWarm(s),
+    },
   });
 
   /** 预热失败后多久才允许重试：避免一个写坏的扩展每轮都 import 一遍 */
@@ -8531,6 +8826,34 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       .catch((e) => {
         warmFailedAt.set(id, Date.now());
         log.debug(`扩展 ${id} 预热失败：${e?.message ?? e}`);
+      })
+      .finally(() => warming.delete(id));
+  }
+
+  /**
+   * 脚本的预热调度（任务 035）：与 `scheduleExtWarm` 共用退避窗口与去重集合。
+   *
+   * 共用是安全的：两边 id 不可能同时出现（`join()` 与 `scriptOf()` 都按
+   * 「扩展优先」排掉了同名），所以 `warming` / `warmFailedAt` 里一个 id 只属于
+   * 其中一边。合在一起的好处是「写坏的脚本」和「写坏的扩展」走同一套退避，
+   * 不会出现一个每轮重试、另一个静默等 30 秒的分裂。
+   */
+  function scheduleScriptWarm(s) {
+    const id = String(s?.id ?? '');
+    if (!id) return;
+    if (warming.has(id)) return;
+    const last = warmFailedAt.get(id);
+    if (last && Date.now() - last < WARM_RETRY_MS) return;
+
+    warming.add(id);
+    warmScript(s)
+      .then((r) => {
+        if (r?.ok) { warmFailedAt.delete(id); log.debug(`脚本 ${id} 上下文已预热`); }
+        else { warmFailedAt.set(id, Date.now()); log.debug(`脚本 ${id} 预热跳过：${r?.reason ?? ''}`); }
+      })
+      .catch((e) => {
+        warmFailedAt.set(id, Date.now());
+        log.debug(`脚本 ${id} 预热失败：${e?.message ?? e}`);
       })
       .finally(() => warming.delete(id));
   }
@@ -12972,6 +13295,54 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             case 'extensions.ui.action': {
               const id = String(arg?.id ?? '').trim();
               const action = String(arg?.action ?? '').trim();
+              /**
+               * 单文件脚本（任务 035）：脚本没有清单，所以走不了下面那套
+               * `ui.actions` 白名单。判据换成「声明了 `panel:action` + 动作名
+               * 不是保留名」，剩下的由 `runInProcessAction` 兜底判
+               * （脚本没实现那个函数时返回 `{handled:false}`）。
+               *
+               * 先查扩展：同名时扩展优先，脚本这条分支直接不参与。
+               */
+              if (!extRegistry.read(id)) {
+                const s = scriptOf(id);
+                if (s) {
+                  const gate = scriptActionOf(s, action);
+                  if (!gate.ok) return send(res, 400, { ok: false, message: gate.reason });
+                  try {
+                    const run = await runInProcessAction({
+                      id: s.id,
+                      root: s.root,
+                      entry: s.entry,
+                      action: gate.action,
+                      payload: arg?.payload ?? null,
+                      script: true,
+                      perms: s.perms,
+                      dataDir: dataDir(),
+                      host: scriptHostOf(s.id),
+                      cfg,
+                      log: (m) => log.warn?.(`[script:${s.id}] ${m}`),
+                    });
+                    if (!run?.handled) {
+                      return send(res, 400, {
+                        ok: false,
+                        message: run?.reason || `脚本「${id}」没有实现动作「${action}」`,
+                      });
+                    }
+                    const out = run.result && typeof run.result === 'object' ? run.result : {};
+                    return send(res, 200, {
+                      ok: out.ok !== false,
+                      mode: 'inprocess',
+                      message: String(out.message ?? ''),
+                      data: out.data ?? null,
+                    });
+                  } catch (e) {
+                    return send(res, 500, {
+                      ok: false, mode: 'inprocess',
+                      message: String(e?.message ?? e).slice(0, 300),
+                    });
+                  }
+                }
+              }
               const m = extRegistry.read(id);
               if (!m) return send(res, 404, { ok: false, message: `没有「${id}」这个扩展` });
               const spec = normalizeUiSpec(m.ui);
