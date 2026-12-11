@@ -31,13 +31,30 @@
  *   · 只在扩展目录内找入口，`../` 一律拒；
  *   · 模块缓存按内容指纹失效，改完文件不需要重启宿主；
  *   · 动作超时兜底，避免一个死循环把面板请求挂住；
+ *   · 入口文件有 256 KB 上限（见 `SCRIPT_MAX_BYTES`）；
  *   · 模块跑在宿主进程里，能拿到 `process` / `fs` —— 这是形态本身的代价，
  *     靠上架审核兜，不是这里能「校验」掉的。
+ *
+ * ## 单文件脚本（任务 032）
+ *
+ * 「脚本」是这条路径上的第二个形态：一个 `index.mjs`，权限写在声明里，
+ * 宿主按声明**只挂它要到的能力**（`api.fs` / `api.http` / `api.llm` /
+ * `api.action` / `api.memory`），没声明就是 `undefined`。
+ *
+ * 两条兼容口径，别改：
+ *   · **清单里没有 `permissions` 字段 = 存量扩展**，按全量旧行为跑
+ *     （工厂参数一个不多、一个不少，也不注入 `api`）；
+ *   · 判断靠「有没有 permissions 字段」，不靠 `runtime` —— 两者正交，
+ *     存量 inprocess 扩展照样是 inprocess。
+ *
+ * 权限声明**不是**安全边界（进程内拦不住 `import('node:fs')`），
+ * 它是可审计约定 + 安装确认 + 面板上默认可见的权限清单。真隔离见 C1b。
  */
 import { statSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { SCRIPT_MAX_BYTES, buildScriptApi, hasPerm, normalizePerms, scriptsEnabled, } from './ext-script-perms.js';
 /**
  * 单段上限从 `ext-prompt.js` 借过来，而不是在这儿写个 2000。
  *
@@ -46,7 +63,7 @@ import { pathToFileURL } from 'node:url';
  * `ext-prompt.js` 零 import，不会构成循环依赖。
  */
 import { MAX_CONTEXT_CHARS } from './ext-prompt.js';
-/** id -> { stamp, mod, actions, actionsStamp, ctx } */
+/** id -> { stamp, mod, actions, actionsStamp, permKey, perms, script, ctx } */
 const cache = new Map();
 export function clearInProcessCache(id) {
     if (id)
@@ -71,6 +88,8 @@ function ctxOf(id) {
     if (!c) {
         c = {
             stamp: '', mod: null, actions: null, actionsStamp: '', ctx: { config: {}, secrets: {}, env: {} },
+            /** 权限指纹：权限集合一变，动作表必须重建（见 ensureActions） */
+            permKey: '', perms: null, script: false,
             /** 正在建的 actions（Promise）：预热与面板动作可能同时到，靠它去重 */
             building: null,
         };
@@ -87,7 +106,7 @@ function safeJoin(root, entry) {
     }
     return abs;
 }
-async function loadModule({ id, root, entry }) {
+async function loadModule({ id, root, entry, maxBytes = SCRIPT_MAX_BYTES }) {
     const abs = safeJoin(root, entry);
     let st;
     let bytes;
@@ -95,10 +114,24 @@ async function loadModule({ id, root, entry }) {
         st = statSync(abs);
         if (!st.isFile())
             throw new Error(`${entry} 不是文件`);
+        /**
+         * **先看大小再读内容**：`readFileSync` 一个几百 MB 的文件会把宿主内存
+         * 吃掉一截，而这里只需要知道「超了没有」。stat 已经拿到 size，用它判。
+         */
+        if (Number(maxBytes) > 0 && st.size > Number(maxBytes)) {
+            throw new Error(`入口文件超过 ${Math.round(Number(maxBytes) / 1024)}KB（实际 ${Math.round(st.size / 1024)}KB），拒绝加载`);
+        }
         bytes = readFileSync(abs);
     }
     catch (e) {
         throw new Error(`读不到入口文件 ${entry}：${e?.message ?? e}`);
+    }
+    /**
+     * 读完之后再判一次：`stat` 与 `readFile` 之间文件可能被换掉（换成一个更大的）。
+     * 这一道是给「刚写完 stat 就被替换」的竞态兜底，正常路径不会命中。
+     */
+    if (Number(maxBytes) > 0 && bytes.length > Number(maxBytes)) {
+        throw new Error(`入口文件超过 ${Math.round(Number(maxBytes) / 1024)}KB（实际 ${Math.round(bytes.length / 1024)}KB），拒绝加载`);
     }
     /**
      * 版本指纹用**内容 hash 而不是 mtimeMs**：Windows 上同一毫秒内两次改写
@@ -163,12 +196,40 @@ function asLog(v) {
  *
  * @returns {Promise<{ok:true, actions:object}|{ok:false, reason:string}>}
  */
-async function ensureActions({ id, root, entry, config = {}, secrets = {}, env = {}, log = () => { }, systemTurn = null, }) {
+async function ensureActions({ id, root, entry, config = {}, secrets = {}, env = {}, log = () => { }, systemTurn = null, 
+/**
+ * 单文件脚本（任务 032）才传这三项：
+ *   · `script` —— 这个 id 是脚本形态，受 `scripts.enabled` 总闸；
+ *   · `perms`  —— 声明的权限数组；**`null` / 不传 = 存量扩展**（全量旧行为）；
+ *   · `dataDir` —— 给 `fs:data` 拼 `<dataDir>/scripts-data/<id>/`；
+ *   · `host`   —— 宿主窄接口（`llm` / `action` / `memory`），没给就不挂键。
+ */
+script = false, perms = null, dataDir = '', host = {}, cfg = null, }) {
+    /**
+     * 总闸在**最前面**：停用之后连 import 都不做，缓存里已有的也不复用。
+     * 只在脚本形态判 —— 存量扩展不受 `scripts.enabled` 影响（那是新功能的开关，
+     * 不是「所有 inprocess 扩展」的开关）。
+     */
+    if (script === true && !scriptsEnabled(cfg)) {
+        return { ok: false, reason: '脚本功能已停用（config.scripts.enabled = false）' };
+    }
     const { mod, stamp } = await loadModule({ id, root, entry });
     const factory = mod?.createActions ?? mod?.default?.createActions;
     if (typeof factory !== 'function')
         return { ok: false, reason: '入口没有导出 createActions' };
     const rec = ctxOf(id);
+    /**
+     * 权限指纹进缓存键（任务 032 的坑 4）：`actions` 只在「内容指纹没变」时复用，
+     * 而 `api` 是**建动作表那一刻**按权限拼的。权限改了、内容没改的话，
+     * 缓存命中旧 actions —— 表现是「面板上加了 `fs:data`，脚本里 `ctx.fs` 还是
+     * undefined，重启才生效」。所以指纹必须把权限集合一起算进去。
+     *
+     * `~legacy` 与空权限集合（`~`）刻意区分开：前者是「没声明」（全量旧行为），
+     * 后者是「声明了、一条都没有」（什么都不给）。两者行为不同，不能共用缓存键。
+     */
+    const permKey = perms === null || perms === undefined
+        ? '~legacy'
+        : `~${normalizePerms(perms).perms.slice().sort().join(',')}`;
     /**
      * **原地更新**，不是替换引用：工厂可能持有 `config` 这个对象，
      * 换引用等于它手里那个还是旧的。先清空再赋值，删掉的键也能同步消失
@@ -188,7 +249,7 @@ async function ensureActions({ id, root, entry, config = {}, secrets = {}, env =
         delete rec.ctx.env[k];
     Object.assign(rec.ctx.env, env || {});
     /** actions 也按内容指纹缓存：每次点击都重建 api 客户端会重复握手 */
-    let actions = rec.actionsStamp === stamp ? rec.actions : null;
+    let actions = rec.actionsStamp === stamp && rec.permKey === permKey ? rec.actions : null;
     if (!actions) {
         /**
          * **并发去重**：预热（每轮上下文）和面板动作可能同时到达——第一轮对话
@@ -212,6 +273,19 @@ async function ensureActions({ id, root, entry, config = {}, secrets = {}, env =
                     log: asLog(log),
                     id,
                     systemTurn,
+                    /**
+                     * **声明过权限才给 `api`**（任务 032）。
+                     *
+                     * 存量扩展（清单里没有 `permissions`）拿到的工厂参数与改动前**完全一样**，
+                     * 一个键都不多 —— 收紧它们的 `ctx.fs` 挡不住任何东西（它们本来就
+                     * `import('node:fs')`），只会让在跑的扩展突然报错。
+                     *
+                     * 脚本形态按声明拼：没声明 `fs:data` 就没有 `api.fs`（`undefined`，
+                     * 不是「能用但警告」）。见 `ext-script-perms.js` 的 `buildScriptApi`。
+                     */
+                    ...(Array.isArray(perms) ? {
+                        api: buildScriptApi({ id, perms, dataDir, host }),
+                    } : {}),
                 });
                 if (!made || typeof made !== 'object')
                     return { ok: false, reason: 'createActions 没返回对象' };
@@ -241,6 +315,10 @@ async function ensureActions({ id, root, entry, config = {}, secrets = {}, env =
     rec.mod = mod;
     rec.actions = actions;
     rec.actionsStamp = stamp;
+    /** 记住这次的权限集合与形态：`readInProcessContext()` 同步读它判 `context:inject` */
+    rec.permKey = permKey;
+    rec.perms = perms === null || perms === undefined ? null : normalizePerms(perms).perms;
+    rec.script = script === true;
     return { ok: true, actions };
 }
 /**
@@ -293,6 +371,18 @@ export function isInProcessWarm(id) {
  */
 export function readInProcessContext(id, { chatId = '', userText = '' } = {}) {
     const rec = cache.get(id);
+    /**
+     * 脚本没声明 `context:inject` → **连调都不调**（任务 032）。
+     *
+     * 判据取自缓存里上次 `ensureActions` 记下的形态：这里是同步链路，
+     * 没法现读清单。存量扩展 `rec.script === false`，这条路完全不走，
+     * 行为与改动前一致。
+     *
+     * 为什么不「调用后丢弃返回值」：`__context` 是扩展代码，调用本身就可能
+     * 有副作用（写文件、发请求）。没授权就不该让它跑。
+     */
+    if (rec?.script && !hasPerm(rec.perms, 'context:inject'))
+        return '';
     const fn = rec?.actions?.__context;
     if (typeof fn !== 'function')
         return '';
@@ -329,10 +419,15 @@ export function readInProcessContext(id, { chatId = '', userText = '' } = {}) {
  */
 export async function runInProcessAction({ id, root, entry, action, payload = null, config = {}, secrets = {}, env = {}, log = () => { }, timeoutMs = 30_000, 
 /** 宿主内部「系统会话轮次」：让进程内扩展像 aurabot 那样直接跑一轮模型 */
-systemTurn = null, } = {}) {
+systemTurn = null, 
+/** 单文件脚本（任务 032）：见 `ensureActions` 的同名参数 */
+script = false, perms = null, dataDir = '', host = {}, cfg = null, } = {}) {
     if (!id || !root || !entry)
         return { handled: false, reason: '缺参数' };
-    const loaded = await ensureActions({ id, root, entry, config, secrets, env, log, systemTurn });
+    const loaded = await ensureActions({
+        id, root, entry, config, secrets, env, log, systemTurn,
+        script, perms, dataDir, host, cfg,
+    });
     if (!loaded.ok)
         return { handled: false, reason: loaded.reason };
     const fn = loaded.actions[action];

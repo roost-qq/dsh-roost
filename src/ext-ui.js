@@ -24,6 +24,7 @@
  */
 import { existsSync, readFileSync, statSync, realpathSync } from 'node:fs';
 import { join, resolve as resolvePath, sep } from 'node:path';
+import { normalizePerms } from './ext-script-perms.js';
 /**
  * 渲染形态。四种都只是**排版**差别，扩展拿不到样式控制权。
  *
@@ -202,6 +203,22 @@ export function normalizeUiSpec(raw) {
             errors.push('ui.entry 必须是扩展目录内的相对路径（不许绝对路径或 ..）');
         }
     }
+    /**
+     * 权限声明（任务 032）。
+     *
+     * 放在 `ui` 段里，因为权限只对 `runtime: inprocess` 有意义 —— 那就是 `ui`
+     * 的事（`ui.runtime` / `ui.entry` 也在这一段）。`mcp` 形态是独立子进程，
+     * 它的能力边界由 `/v1` 令牌的 scope 管，与这里无关。
+     *
+     * **「有没有这个字段」本身就是契约**：`permissionsDeclared` 为 false = 存量
+     * 扩展，宿主按全量旧行为跑（见 `ext-inprocess.js` 的 `ensureActions`）。
+     * 判据不能换成 `runtime` —— 两者正交，存量 inprocess 扩展照样是 inprocess。
+     *
+     * 未知权限名直接拒收：写错一个字母就静默少一个权限，比报错难查得多。
+     */
+    const permsDeclared = Object.hasOwn(raw, 'permissions');
+    const permsNorm = normalizePerms(raw.permissions);
+    errors.push(...permsNorm.errors);
     const view = raw.view && typeof raw.view === 'object' && !Array.isArray(raw.view) ? raw.view : null;
     if (!view && !page)
         errors.push('ui.view 必填（或者用 ui.page 指向自己的页面）');
@@ -240,6 +257,12 @@ export function normalizeUiSpec(raw) {
             /** 页面动作怎么跑：`inprocess` 直接 import 调函数，`mcp` 走队列 */
             runtime,
             entry,
+            /**
+             * 声明的权限（任务 032）。`permissionsDeclared` 区分「没写」与「写了空数组」：
+             * 前者是存量扩展（全量旧行为），后者是「申请了、一条都没要到」。
+             */
+            permissions: permsNorm.perms,
+            permissionsDeclared: permsDeclared,
             view: view ? {
                 kind,
                 title: String(view.title ?? '').trim().slice(0, 30) || label,
