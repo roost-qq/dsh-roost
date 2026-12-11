@@ -78,6 +78,21 @@ export function clearInProcessCache(id) {
 }
 
 /**
+ * 忘掉一个 id 的模块缓存（任务 035：脚本卸载后调一次）。
+ *
+ * 为什么需要单独一个名字：`clearInProcessCache(id)` 的语义是「缓存维护」，
+ * 而这里要表达的是「这个东西已经不在了，别再拿旧动作表当它还活着」。
+ * 卸载脚本后不清的话，`isInProcessWarm(id)` 仍是 true、`readInProcessContext(id)`
+ * 还会从旧模块里读出 `__context` 并注入进 system prompt —— 用户看到的是
+ * 「删掉的脚本还在影响她的说话方式」，直到重启进程。
+ *
+ * 实现上直接复用 `clearInProcessCache`：只有一份删除逻辑，不复制。
+ */
+export function forgetInProcess(id) {
+  clearInProcessCache(id);
+}
+
+/**
  * 每个扩展一份**活对象**：配置与密钥都写进同一个引用里。
  *
  * 为什么不能每次新建：`createActions()` 只在文件内容指纹变化时调用一次
