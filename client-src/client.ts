@@ -19317,6 +19317,13 @@ window.__ModuleLoader__.load({
       ['update', '更新源', 'npm 源（registry）。留空跟随 pnpm 配置的源（国内常是镜像，同步有延迟）；'
         + '版本检查会同时问官方源、取较新者，装包仍优先走你配的源'],
       ['extensions', '用户扩展', 'enabled：扩展说明要不要进 QQ 会话提示词。关着时清单还在、/v1 与已发令牌照常，只是不挂 usage section'],
+      /**
+       * 脚本总开关（任务 032）。日常在「扩展 → 市场」的脚本段点，
+       * 这里列出来是为了满足那条对齐断言：**后端有的配置段，设置页就要能改**。
+       * 不列的话，`scripts` 会变成「只存在于 config.json、面板改不到」的漏网段。
+       */
+      ['scripts', '单文件脚本', 'enabled：脚本（一个 index.mjs，宿主 import 进来直接调）的总开关。默认开；关掉后市场不展示脚本、已装的不加载。'
+        + '日常在「扩展 → 市场」的脚本段点，这里只给手改'],
     ]
 
     /**
@@ -23735,6 +23742,12 @@ window.__ModuleLoader__.load({
               op, id,
               /** 强制重装的 force 要跟着确认框走，否则第二次请求会被「已是最新版」短路 */
               extra,
+              /**
+               * `kind === 'script'`（任务 032）：脚本的确认页文案与扩展不同——
+               * 脚本没有 scope 令牌，它要的是「进程内能力」，按钮写成
+               * 「我知道了，安装」比「授权并安装」更贴近实际发生的事。
+               */
+              kind: r.kind || '',
               scopes: r.scopes || [],
               tier: r.tier || '', tierLabel: r.tierLabel || '', tierColor: r.tierColor || '',
               confirm: r.confirm || '', risks: r.risks || [], message: r.message || '',
@@ -23799,6 +23812,24 @@ window.__ModuleLoader__.load({
           setScopeAsk(null)
           setTierTyped('')
         }
+      }
+      /**
+       * 脚本总开关（任务 032）。**默认开**（主人 2026-12-11 定）。
+       *
+       * 走 `/config?mode=patch` 而不是整份保存：这里只改一个键，整份提交
+       * 会把用户在别的页签里没保存的改动一起覆盖掉。
+       *
+       * 停用之后市场段不展示、已装脚本也不加载 —— 所以写完必须重新拉一次
+       * 市场（`scripts` 是服务端按当前开关算的），不能只改本地状态。
+       */
+      const toggleScripts = async (on) => {
+        setMarketBusy('scripts')
+        try {
+          const r = await post('/config?mode=patch', { scripts: { enabled: on === true } })
+          if (r?.ok === false) { toast(r.message || '改不了'); return }
+          toast(on === true ? '脚本已启用' : '脚本已停用（已装的不再加载）')
+          await loadMarket(true, marketFilters())
+        } finally { setMarketBusy('') }
       }
       const checkUpdates = async () => {
         setMarketBusy('updates')
@@ -24384,6 +24415,78 @@ window.__ModuleLoader__.load({
                   ? '当前筛选下没有条目，换个词或清掉筛选。'
                   : '市场里还没有扩展条目。') : null),
         ),
+        /**
+         * 脚本段（任务 032）：单文件 `index.mjs`，宿主 `import()` 进来直接调。
+         *
+         * 与上面扩展列表的关系是**并列**，不是子分类：脚本没有子进程、没有
+         * 令牌、没有受管块，运维方式完全不同（装完即生效、卸载只删目录）。
+         * 塞进扩展列表里会让「为什么这个没有『停用』按钮」变成一个反复要解释的问题。
+         *
+         * 权限一律摆在这一行上（`permLines` 是后端给的人话行），不用点开：
+         * 主人 2026-11-14 的要求是「装之前就能看出它会碰到什么」。
+         */
+        h('div', {
+          className: 'roost-diag-h',
+          style: { marginTop: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+        },
+          '脚本（单文件 · 进程内）',
+          h('label', {
+            style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 400 },
+          },
+            h('input', {
+              type: 'checkbox',
+              checked: market?.scriptsEnabled !== false,
+              disabled: marketBusy === 'scripts',
+              onChange: (e) => toggleScripts(e.target.checked),
+            }),
+            market?.scriptsEnabled === false ? '已停用' : '已启用'),
+          h('span', { className: 'roost-faint' }, '默认开；关掉后市场不展示、已装的不加载'),
+        ),
+        market?.scriptsEnabled === false
+          ? null
+          : ((market?.scripts || []).length
+            ? h('div', { className: 'roost-list', style: { marginTop: 6 } },
+                market.scripts.map((x) => h('div', { key: `script-${x.id}`, className: 'ext-row' },
+                  h('span', { className: 't' },
+                    `${x.name || x.id} · ${x.id}`,
+                    x.version ? h('span', { className: 'd' }, ` · v${x.version}`) : null,
+                    h('span', { className: 'd' },
+                      ` · ${x.size ? `${Math.round((x.size / 1024) * 10) / 10} KB` : '大小未知'}`),
+                    x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null,
+                    x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null,
+                    x.installed ? h('span', { className: 'd' }, ' · 已装') : null,
+                    /** 条目不合规的原因（超 256KB / 未知权限 / 缺 sha256）直接摆出来 */
+                    x.label ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ` · ${x.label}`) : null,
+                  ),
+                  x.description ? h('span', { className: 'd' }, x.description) : null,
+                  h('span', { className: 'd', style: { display: 'block', marginTop: 3 } },
+                    (x.permLines || []).length
+                      ? `权限：${x.permLines.map((p) => p.label).join('、')}`
+                      : '权限：无（拿不到文件 / 网络 / 模型 / 记忆）'),
+                  h('div', { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' } },
+                    x.revoked
+                      ? h('span', { className: 'd' }, '拒绝安装')
+                      : (!x.installable
+                        ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, x.label || '条目不合规，拒绝安装')
+                        : h('button', {
+                            type: 'button', className: 'roost-btn',
+                            disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
+                            onClick: () => marketAct('extensions.market.install', x.id),
+                          }, x.installed ? (x.updateAvailable ? '更新' : '重装') : '安装')),
+                    x.installed
+                      ? h(ConfirmLink, {
+                          label: '卸载', confirmLabel: '确认卸载脚本',
+                          disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
+                          onConfirm: () => marketAct('extensions.market.remove', x.id),
+                        })
+                      : null,
+                  ),
+                )),
+              )
+            : h('div', { className: 'roost-empty' },
+                market
+                  ? '市场里还没有脚本条目。'
+                  : '刷新市场后这里会列出可安装的脚本。')),
         ] : []),
         ...(showInstalled ? [
         h('div', { className: 'roost-diag-h', style: { marginTop: 12 } }, '已装扩展'),
@@ -24555,15 +24658,17 @@ window.__ModuleLoader__.load({
         /** 两个 ask 互斥：万一都非空，只显示停用确认，避免两层遮罩叠着误点「授权并安装」 */
         scopeAsk && !revokeAsk
           ? h(ConfirmModal, {
-              title: scopeAsk.tierLabel
-                ? `扩展权限 · ${scopeAsk.tier} ${scopeAsk.tierLabel}`
-                : '扩展索要敏感权限',
-              /** 后端 installNotice() 的人话风险全文优先，英文 scope 只作附录 */
+              title: scopeAsk.kind === 'script'
+                ? `脚本权限确认 · ${scopeAsk.id}`
+                : (scopeAsk.tierLabel
+                  ? `扩展权限 · ${scopeAsk.tier} ${scopeAsk.tierLabel}`
+                  : '扩展索要敏感权限'),
+              /** 后端 installNotice() / permNotice() 的人话风险全文优先，英文 scope 只作附录 */
               message: (scopeAsk.message
                 || `扩展「${scopeAsk.id}」索要：\n\n${scopesText(scopeAsk.scopes)}`)
                 + (scopeAsk.scopes?.length ? `\n\n申请的 scope：${scopesText(scopeAsk.scopes)}` : '')
                 + (scopeAsk.confirm === 'type-name'
-                  ? '' : '\n\n确认授权并安装？'),
+                  ? '' : (scopeAsk.kind === 'script' ? '\n\n确认安装？' : '\n\n确认授权并安装？')),
               /** L3 核心接管：必须手打扩展 id，不给「点一下就授权」 */
               extra: scopeAsk.confirm === 'type-name'
                 ? h('div', { style: { padding: '0 12px 12px' } },
@@ -24575,13 +24680,19 @@ window.__ModuleLoader__.load({
                       onChange: (e) => setTierTyped(e.target.value),
                     }))
                 : null,
-              confirmText: scopeAsk.confirm === 'type-name' ? '我已确认，授权并安装' : '授权并安装',
+              /**
+               * 脚本（任务 032）：必须点一次明确的确认，不许「一路回车就装完」。
+               * 文案不用「授权」——脚本拿的不是令牌 scope，而是进程内的能力。
+               */
+              confirmText: scopeAsk.confirm === 'type-name'
+                ? '我已确认，授权并安装'
+                : (scopeAsk.kind === 'script' ? '我知道了，安装' : '授权并安装'),
               danger: true, busy: scopeBusy,
               onClose: () => {
                 if (scopeBusy) return
                 setScopeAsk(null)
                 setTierTyped('')
-                toast('已取消安装（未授权）')
+                toast(scopeAsk.kind === 'script' ? '已取消安装（未落位）' : '已取消安装（未授权）')
               },
               onConfirm: confirmScopeAct,
             })
