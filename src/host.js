@@ -372,6 +372,7 @@ import { ackAuthReset, applyPendingRestore, authResetStatus, cancelRestore, crea
 import { readRollbackJournal } from './backup-boundary.js';
 import { applyPendingRollback, cancelRollback, createSnapshot, getSnapshotJob, listSnapshots, pendingRollback, recoverInterruptedRollback, scheduleRollback, } from './snapshot.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
+import { checkStorageSchemas } from './sqlite-health.js';
 import { createSubscriptionHub, isValidOrigin, roomKeyOf, normalizeOrigin } from './subscriptions.js';
 import { createSubscriptionStore } from './subscriptions-store.js';
 import { boardView, targetsView } from './subscriptions-view.js';
@@ -705,6 +706,11 @@ export function apply(ctx) {
          */
         let restoreApplied = { applied: 0, kept: null };
         /**
+         * U13：本次启动若真的走过恢复/回滚路径，就做一次只读 SQLite 结构自检并把结果
+         * 缓存在这里供 `/backup/status.schemaHealth` 读取；正常启动保持 `null`（不额外开库）。
+         */
+        let schemaHealth = null;
+        /**
          * 批 2：历史回滚中断自愈（`.rollback-journal.json`）。必须在 zip 恢复与
          * `loadConfig()` 之前：按 journal 反向还原到回滚前（committed 只清残留）。
          */
@@ -723,9 +729,11 @@ export function apply(ctx) {
          * 批 1：先处理上次恢复中途断电留下的 `.restore-journal.json`——
          * `committed` 只清残留；`applying` 反向还原到恢复前并写失败标记拦住重跑。
          */
+        let restoreRecovered = false;
         try {
             const rec = recoverInterruptedRestore({ root: dataDir() });
             if (rec?.recovered) {
+                restoreRecovered = true;
                 log.warn(rec.phase === 'committed'
                     ? '检测到上次备份恢复已提交，已清理残留的暂存状态'
                     : `检测到上次备份恢复被中断，已按 journal 反向还原（残留 ${(rec.residual || []).length} 项）`);
@@ -795,6 +803,28 @@ export function apply(ctx) {
             }
         }
         catch { /* 通知坏了不该影响启动 */ }
+        /**
+         * U13（103 §Q5）：**只在本次启动真的走过恢复/回滚路径时**做一次只读结构自检
+         * （`recoverInterruptedRestore` 有恢复动作 或 `applyPendingRestore` 换上了文件）；
+         * 正常启动不额外打开 SQLite，避免与 WAL 争用。只读断言、只告警，不建表/不 ALTER；
+         * 任何异常都不拖垮启动。结果留在内存供 `/backup/status.schemaHealth` 读取。
+         */
+        if (restoreRecovered || Number(restoreApplied?.applied) > 0) {
+            try {
+                schemaHealth = checkStorageSchemas(dataDir());
+                if (schemaHealth && schemaHealth.ok === false) {
+                    const bad = (schemaHealth.dbs || []).filter((d) => d && d.ok === false);
+                    const desc = bad.map((d) => {
+                        const why = d.needsManual ? '需人工处理' : (d.autoFixable ? '可由现有打开流程自动补列' : '结构异常');
+                        return `${d.file}：${d.message || '结构异常'}（${why}）`;
+                    }).join('；');
+                    log.warn(`恢复后数据库结构自检异常：${desc}`);
+                }
+            }
+            catch (e) {
+                log.warn(`数据库结构自检失败：${e?.message ?? e}`);
+            }
+        }
         /**
          * 主动搭话那一轮，`qq_send` / `qq_close` 必须收走（`AWAKE_DENY_TOOLS`）。
          *
@@ -21311,6 +21341,7 @@ export function apply(ctx) {
                     authReset: authResetStatus(dataDir()),
                     rollbackPending: pendingRollback(dataDir()),
                     snapshotJob: getSnapshotJob(),
+                    schemaHealth,
                 })),
                 /**
                  * 批 1：面板点「知道了」清掉恢复后授权清理通知。
