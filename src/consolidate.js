@@ -840,6 +840,8 @@ onChatProfile = null } = {}) {
             followUps: 0,
             /** 030：这次写下的群印象次数（默认关 / 非群 / 模型没给时恒 0） */
             chatProfiles: 0,
+            /** U46 批 A：自动生成因字段被人工锁定而跳过的次数（初始 0，向后兼容） */
+            chatProfilesSkipped: 0,
             /** D6：dry-run 预览会列出每条约定的处置计划；另记护栏退化/作废的次数 */
             agreementOps: [],
             fallback: 0,
@@ -1020,8 +1022,16 @@ onChatProfile = null } = {}) {
                         const cp = isGroup ? parseChatProfile(plan.chat, { max: ciChars() }) : null;
                         if (cp) {
                             try {
-                                onChatProfile({ chatId, day: target, profile: cp });
-                                stats.chatProfiles += 1;
+                                const ret = onChatProfile({ chatId, day: target, profile: cp });
+                                /** U46 批 A：仅真实写入才计 chatProfiles；被人工锁定跳过计 chatProfilesSkipped。
+                                 *  旧回调返回 undefined 仍按成功计（向后兼容既有测试/调用方）。 */
+                                if (ret && ret.ok === false) {
+                                    if (Array.isArray(ret.skipped) && ret.skipped.length)
+                                        stats.chatProfilesSkipped += 1;
+                                }
+                                else {
+                                    stats.chatProfiles += 1;
+                                }
                             }
                             catch (e) {
                                 log(`群印象回调失败（不影响整理）：${e?.message ?? e}`);

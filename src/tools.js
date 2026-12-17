@@ -335,6 +335,36 @@ export function jsonSafe(value) {
         return `[Unsafe: ${e && e.message ? e.message : String(e)}]`;
     }
 }
+/** 结果预览上限：与 ext-tooldebug 的 2048 字符口径一致 */
+const EXEC_PREVIEW_MAX = 2048;
+/** 模块级 recorder（宿主启动时注入；为 null 时 wrapExecute 直通零开销） */
+let execRecorder = null;
+/**
+ * 注入 / 清除 ToolDebug recorder（宿主 `createToolDebug` 的实例）。
+ * 传 null / 非对象即关闭外挂；关闭时 `wrapExecute` 走原实现路径。
+ */
+export function setToolRecorder(recorder) {
+    execRecorder = recorder && (typeof recorder === 'function' || typeof recorder.record === 'function')
+        ? recorder
+        : null;
+}
+function previewOf(value) {
+    let text;
+    try {
+        text = typeof value === 'string' ? value : JSON.stringify(value);
+    }
+    catch {
+        text = String(value);
+    }
+    if (text === undefined)
+        text = String(value);
+    const truncated = text.length > EXEC_PREVIEW_MAX;
+    return {
+        resultPreview: truncated ? text.slice(0, EXEC_PREVIEW_MAX) : text,
+        resultBytes: Buffer.byteLength(text, 'utf8'),
+        truncated,
+    };
+}
 /**
  * 把 `def.execute` 包成「先跑，再把返回值过 `jsonSafe`」。
  *
@@ -346,25 +376,83 @@ export function jsonSafe(value) {
  * `execute.length` 也照抄原函数：有的注册器按 arity 判参数个数。
  * 没有 `execute` 的 def 原样返回（既有 `shapeTool` 用例就传这种 def）。
  *
+ * B4：可选 `recorder`（对象 `{ record, registerDef? }` 或函数）外挂记录耗时 / 结果 / 异常；
+ * 未传时取模块级 `execRecorder`；仍为 null 时**走原实现路径**（逐字节一致、零额外开销）。
+ *
  * @param {object} def 工具定义
+ * @param {any} [recorderArg] 显式 recorder（undefined = 用模块级；null = 强制关闭）
  * @returns {object} 换了 `execute` 的新 def（**不改入参**）
  */
-export function wrapExecute(def) {
+export function wrapExecute(def, recorderArg) {
     if (!def || typeof def !== 'object' || typeof def.execute !== 'function')
         return def;
     const inner = def.execute;
-    const wrapped = function execute(...args) {
-        const out = inner.apply(this, args);
-        /**
-         * thenable 才算异步：先 await 再净化，返回的仍是 Promise。
-         *
-         * 必须排除**纯对象**——`{ then: fn }` 这种普通数据（比如某个接口的
-         * 回调句柄）不能被误判成 Promise，否则返回值被 `.then` 吃掉，工具变哑巴。
-         */
-        if (out && typeof out.then === 'function' && !isPlainObject(out)) {
-            return Promise.resolve(out).then((v) => jsonSafe(v));
+    const rec = recorderArg !== undefined ? recorderArg : execRecorder;
+    const recordFn = !rec
+        ? null
+        : (typeof rec === 'function' ? rec : (typeof rec.record === 'function' ? (e) => rec.record(e) : null));
+    if (rec && typeof rec === 'object' && typeof rec.registerDef === 'function') {
+        try {
+            rec.registerDef(def);
         }
-        return jsonSafe(out);
+        catch { /* 登记失败不影响工具本身 */ }
+    }
+    const wrapped = function execute(...args) {
+        if (!recordFn) {
+            /** 关闭态：与 B4 之前逐字节一致的原实现 */
+            const out = inner.apply(this, args);
+            if (out && typeof out.then === 'function' && !isPlainObject(out)) {
+                return Promise.resolve(out).then((v) => jsonSafe(v));
+            }
+            return jsonSafe(out);
+        }
+        const t0 = Date.now();
+        const name = String(def.name || '');
+        const rawArgs = args[0];
+        const done = (ok, error, result) => {
+            try {
+                const prev = result === undefined && !ok
+                    ? { resultPreview: '', resultBytes: 0, truncated: false }
+                    : previewOf(result);
+                recordFn({
+                    name,
+                    source: 'host',
+                    phase: 'done',
+                    args: rawArgs,
+                    ms: Math.max(0, Date.now() - t0),
+                    ok,
+                    error,
+                    resultPreview: prev.resultPreview,
+                    resultBytes: prev.resultBytes,
+                    truncated: prev.truncated,
+                    resultKnown: true,
+                });
+            }
+            catch { /* 观测失败不能影响工具返回 */ }
+        };
+        let out;
+        try {
+            out = inner.apply(this, args);
+        }
+        catch (e) {
+            done(false, String(e?.message ?? e));
+            throw e;
+        }
+        if (out && typeof out.then === 'function' && !isPlainObject(out)) {
+            return Promise.resolve(out).then((v) => {
+                const safe = jsonSafe(v);
+                const bad = Boolean(safe && typeof safe === 'object' && safe.ok === false);
+                done(!bad, bad ? String(safe.message ?? safe.error ?? '') : '', safe);
+                return safe;
+            }, (e) => {
+                done(false, String(e?.message ?? e));
+                throw e;
+            });
+        }
+        const safe = jsonSafe(out);
+        const bad = Boolean(safe && typeof safe === 'object' && safe.ok === false);
+        done(!bad, bad ? String(safe.message ?? safe.error ?? '') : '', safe);
+        return safe;
     };
     try {
         Object.defineProperty(wrapped, 'length', { value: inner.length, configurable: true });

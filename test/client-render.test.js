@@ -2568,11 +2568,11 @@ test('4.1：人物页六节 01–06，人物墙 + 详情四栏 + 原三节 + 遗
   assert.ok(src.includes('h(StarMap, {'), '记忆页要挂记忆星图')
 })
 
-test('2.3/4.3：备份页五节 01–05，导出 / 待生效 / 清单 / 不带过去的 / 定时与云备份', () => {
+test('2.3/4.3：备份页六节 01–06，导出 / 待生效 / 清单 / 不带过去的 / 定时与云备份 / 历史回滚', () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
   const tree = expand(mod.BackupTab(tabProps()), rt)
-  assert.deepEqual(numsOf(tree), ['01', '02', '03', '04', '05'], '备份页编号应 01–05 连续')
+  assert.deepEqual(numsOf(tree), ['01', '02', '03', '04', '05', '06'], '备份页编号应 01–06 连续')
   const txt = textOf(tree)
   const options = dropdownOptionText(tree)
   for (const must of [
@@ -5093,4 +5093,16 @@ test('频道覆写 027 T13：旧值 minRelevance:30 显示 30（不是 3000）�
   assert.deepEqual(calls, [
     { guild: { overrides: { 'guild:G1': { minRelevance: 0.3 } } } },
   ], '保存仍按 Math.round(v)/100，旧值改一下也写成 0.3 而不是 30')
+})
+
+test('U45 B1：人物详情记忆栏分页（共 N 条 + 加载更多），节号仍 01–06', () => {
+  const rt = makeReact()
+  const mod = loadClient(rt.React)
+  const tree = expand(mod.PeopleTab(tabProps()), rt)
+  assert.deepEqual(numsOf(tree), ['01', '02', '03', '04', '05', '06'], '分页控件不得新增节号')
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  assert.ok(src.includes('共 ${Number(memBlock?.total) || 0} 条'))
+  assert.ok(src.includes('加载更多'))
+  assert.ok(src.includes('memOffset='))
+  assert.ok(!src.includes('/person/notes'))
 })

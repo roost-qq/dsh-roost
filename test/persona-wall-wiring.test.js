@@ -178,3 +178,21 @@ test('quick(persona.address)：没有档案的人返回 400（不建半条空档
     assert.equal(b.profiles().length, 1, '不能为一次设称呼建空档案');
   } finally { b.done(); }
 });
+
+test('U45 B1：/person 返回 person.notes，/memory profiles 行带 notes 等全字段', async () => {
+  const b = await boot();
+  try {
+    const w = await b.quick('persona.edit', { key: 'u123', patch: { notes: '同事，别聊工作' } });
+    assert.equal(w.ok, true, w.message);
+    const p = await b.call('/roost/api/person?key=u123&chatId=', null, 'GET');
+    assert.equal(p.ok, true, p.message);
+    assert.equal(p.person.notes, '同事，别聊工作');
+    const m = await b.call('/roost/api/memory?chatId=', null, 'GET');
+    const row = (m.profiles || []).find((x) => x.key === 'u123');
+    assert.ok(row, 'profiles 里要有该行');
+    assert.equal(row.notes, '同事，别聊工作');
+    for (const k of ['notes', 'style', 'persona', 'addresses', 'nicknames', 'openid']) {
+      assert.ok(k in row, `profiles 行缺字段 ${k}`);
+    }
+  } finally { b.done(); }
+});

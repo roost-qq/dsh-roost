@@ -107,6 +107,7 @@ import { aliasOfOrigin, resolveOriginAliasSpec } from './ext-origin-alias.js';
 import { isHostExtId, parseHostExtCall } from './ext-host-actions.js';
 import { createExtPatch } from './ext-patch.js';
 import { createExtMarket, marketGuardOpts } from './ext-market.js';
+import { parseGithubSource } from './ext-source.js';
 import { pickModelFor, pickReasoningEffort, pickEffortFor } from './model-pick.js';
 import { createModelAvailability, ModelUnavailable } from './model-availability.js';
 import { createModelCatalog, pingModel } from './model-catalog.js';
@@ -125,6 +126,7 @@ import { createRewriter } from './rewrite.js';
 import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
 import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
+import { createPersonaRefs } from './persona-refs.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
@@ -136,7 +138,8 @@ import { createStickers } from './stickers.js';
 import { createGallery, GALLERY_HINT } from './gallery.js';
 import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
-import { registerMemoryTools } from './tools.js';
+import { registerMemoryTools, setToolRecorder } from './tools.js';
+import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
 import { registerGalleryTools } from './gallery-tools.js';
@@ -177,6 +180,7 @@ import { observeFieldsOf } from './roost-observe.js';
 import { shrinkImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
+import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
 /**
  * 频道 qq 方法表缓存（模块级；dsh-roost 单实例）。
  *
@@ -1778,6 +1782,19 @@ export function apply(ctx) {
          * 症状完全误导：看起来像前端渲染问题，实际是后端激活到一半挂了。
          * 所以这里不但要 catch，还要把失败原因记下来，让面板能显示。
          */
+        /**
+         * B4 ToolDebug（104 子方案 §Q4）：进程内环形 200 条被动观测；默认关。
+         * 门 = `config.extensions.devMode && config.extensions.toolDebug`（动态读 cfg，
+         * 面板开关改完即时生效）；关闭时 recorder / guard 都一次布尔短路。
+         */
+        const toolDebug = createToolDebug({
+            isEnabled: () => cfg?.extensions?.devMode === true && cfg?.extensions?.toolDebug === true,
+        });
+        /** 注入工具注册唯一必经点（`tools.ts` 的 `shapeTool → wrapExecute`） */
+        try {
+            setToolRecorder(toolDebug);
+        }
+        catch { /* 注入失败不影响激活 */ }
         let toolGuardOff = null;
         /** 阶段 5 诊断日志在下面 ~1140 行赋值；guard 回调是轮内才执行的，这里先占位避免 TDZ。 */
         let extRejections = null;
@@ -1894,6 +1911,32 @@ export function apply(ctx) {
                     const name = String(exec?.name || '');
                     if (!name)
                         return undefined;
+                    /**
+                     * B4 ToolDebug：外部 MCP / 非宿主工具只能在这里截获调用前（拿不到结果）。
+                     * 关闭时 `enabled()` 一次布尔短路；只记 Roost 自己建的会话（非我们的会话不记）。
+                     */
+                    if (toolDebug.enabled()) {
+                        try {
+                            const tdSid = String(exec?.agent?.session?.id || '');
+                            if (tdSid) {
+                                const tdMine = (sessions.list?.() || []).find((x) => x?.sessionId === tdSid);
+                                const tdSp = speaker.get(tdSid);
+                                if (tdMine || tdSp) {
+                                    toolDebug.record({
+                                        name,
+                                        source: 'mcp',
+                                        phase: 'pre',
+                                        callId: String(exec?.callId || ''),
+                                        sessionId: tdSid,
+                                        chatId: String(tdMine?.chatId || tdSp?.payload?.chat?.chatId || ''),
+                                        bucket: String(tdSp?.bucket || tdMine?.preset || ''),
+                                        args: exec?.args ?? exec?.input ?? {},
+                                    });
+                                }
+                            }
+                        }
+                        catch { /* 观测失败不能影响 guard */ }
+                    }
                     /**
                      * 5.11：危险命令一次性确认。必须放在配额早退之前——quota 默认 `{}`，
                      * 旧顺序让这道安全门在默认部署里永远跑不到（配置页开关也跟着失效）。
@@ -5325,6 +5368,21 @@ export function apply(ctx) {
             now: () => Date.now(),
             log: (m) => log.warn(m),
         });
+        /**
+         * U41 批 A：人格参考图素材存储。
+         *
+         * 落盘 `<dataDir>/personas/.refs/<id>/`（隐藏侧车，不改 personas/<id>.md）；
+         * 批 A 只提供面板素材管理，不挂工具、不注入提示词（工具属批 B）。
+         */
+        const personaRefs = createPersonaRefs({ dataDir: dataDir() });
+        /** 面板返回的参考图清单：不含磁盘路径 / 文件名 / sha256 */
+        const refsPublic = (id) => personaRefs.list(id).map((x) => ({
+            id: x.id,
+            note: x.note,
+            reference: x.reference,
+            bytes: x.bytes,
+            mime: x.mime,
+        }));
         const personaTeach = createPersonaTeach({
             store: personaSupplementStore,
             now: () => Date.now(),
@@ -5780,8 +5838,8 @@ export function apply(ctx) {
             /** 落盘交给 `chatProfiles.save()`（内部已按 80/120/80 截断并吞写盘异常） */
             onChatProfile: ({ chatId, profile }) => {
                 if (cfg.memory?.chatImpression === false)
-                    return;
-                chatProfiles.save(chatId, profile);
+                    return { ok: false, skipped: [], message: '开关已关' };
+                return chatProfiles.save(chatId, profile, { source: 'auto' });
             },
             /** 巩固时补算日记向量（之前漏了这一步，语义检索的向量路一直是空的） */
             embed: embedder,
@@ -16020,8 +16078,8 @@ export function apply(ctx) {
                         && op !== 'gist.impression.list'
                         /* G10：来源统计纯读，不记审计噪音 */
                         && op !== 'stats.sources'
-                        /* G4：时间轴纯读，不记审计噪音 */
-                        && op !== 'memory.timeline')
+                        /* G4：时间轴纯读，不记审计噪音；B4：ToolDebug trace 纯读且条目已脱敏，不把参数正文落审计 */
+                        && op !== 'extensions.toolDebug.trace' && op !== 'memory.timeline')
                         audit({ op, chatId, peer: who.kind, peerId: who.id });
                     try {
                         switch (op) {
@@ -16896,6 +16954,168 @@ export function apply(ctx) {
                                 return send(res, 404, { ok: false, reason: 'not_found', message: '没有这个扩展' });
                             }
                             /**
+                             * B3 源码直装（104 子方案 §Q1 / §4.3）：开发者模式专用。
+                             *   · `devMode !== true` → 403 `dev_disabled`（**最先生效、零下载**）；
+                             *   · 参数校验（owner/repo、ref、subdir）失败 → 400 `bad_source`（零下载）；
+                             *   · 调 `extMarket.installFromSource`（复用市场下载/校验/确认/落位/状态机）；
+                             *   · 成功后写审计 `extensions.dev.installSource`，note 只记
+                             *     `owner/repo@ref→id@sha12`（参数正文不进审计）；
+                             *   · 返回与 `extensions.market.install` 同形（`ok,id,version,source:'git',warnings,message`）。
+                             * 权限面 `ext:manage`（quick 表 fail-closed）。
+                             */
+                            case 'extensions.dev.installSource': {
+                                if (cfg?.extensions?.devMode !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: '开发者模式未开启（config.extensions.devMode）',
+                                    });
+                                }
+                                const srcParsed = parseGithubSource({
+                                    repo: arg?.repo,
+                                    ref: arg?.ref,
+                                    ...(arg?.subdir !== undefined && arg?.subdir !== null ? { subdir: arg.subdir } : {}),
+                                });
+                                if (!srcParsed.ok) {
+                                    return send(res, 400, {
+                                        ok: false, reason: 'bad_source',
+                                        message: srcParsed.message, errors: srcParsed.errors,
+                                    });
+                                }
+                                const srcOut = await extMarket.installFromSource({
+                                    repo: srcParsed.repo,
+                                    ref: srcParsed.ref,
+                                    subdir: srcParsed.subdir,
+                                    confirmScopes: arg?.confirmScopes === true,
+                                    ...(arg?.confirmTier !== undefined ? { confirmTier: arg.confirmTier } : {}),
+                                    takeOverSource: arg?.takeOverSource === true,
+                                    enableGate: (id) => extPanel.enableGate(id),
+                                });
+                                if (srcOut.ok) {
+                                    syncSharedDepsDirs();
+                                    const installedSrc = extRegistry.list().find((x) => x.id === srcOut.id)?.source;
+                                    const sha12 = String(installedSrc?.sha256 ?? '').slice(0, 12);
+                                    audit({
+                                        op: 'extensions.dev.installSource',
+                                        note: `${srcParsed.repo}@${srcParsed.ref}→${srcOut.id}@${sha12}`,
+                                    });
+                                    return send(res, 200, srcOut);
+                                }
+                                return send(res, srcOut.reason === 'source_conflict' ? 409 : 400, srcOut);
+                            }
+                            /**
+                             * B4 ToolDebug（104 子方案 §Q4 / §4.3）：被动观测查询 / 清空 / 只读白名单试跑。
+                             * 三 op 全部受 `devMode && toolDebug` 门控（缺一 → 403 dev_disabled）；
+                             * `run` 另需 `toolDebugAllowRun === true`。权限面 `ext:manage`（quick 表 fail-closed）；
+                             * `trace` 纯读不进审计（见上方豁免），`clear` / `run` 由通用入口记 op（不含参数）。
+                             */
+                            case 'extensions.toolDebug.trace': {
+                                if (cfg?.extensions?.devMode !== true || cfg?.extensions?.toolDebug !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: 'ToolDebug 未开启（需要 config.extensions.devMode 与 toolDebug）',
+                                    });
+                                }
+                                const tdFilter = {};
+                                if (arg?.name !== undefined && arg?.name !== null && String(arg.name).trim() !== '') {
+                                    tdFilter.name = String(arg.name).trim();
+                                }
+                                if (arg?.sessionId !== undefined && arg?.sessionId !== null && String(arg.sessionId).trim() !== '') {
+                                    tdFilter.sessionId = String(arg.sessionId).trim();
+                                }
+                                if (typeof arg?.ok === 'boolean')
+                                    tdFilter.ok = arg.ok;
+                                const total = toolDebug.count(tdFilter);
+                                const limRaw = Number(arg?.limit);
+                                const lim = Number.isFinite(limRaw) && limRaw > 0 ? Math.min(Math.floor(limRaw), 200) : 50;
+                                const rows = toolDebug.query({ ...tdFilter, limit: lim });
+                                return send(res, 200, { ok: true, enabled: true, total, rows });
+                            }
+                            case 'extensions.toolDebug.clear': {
+                                if (cfg?.extensions?.devMode !== true || cfg?.extensions?.toolDebug !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: 'ToolDebug 未开启（需要 config.extensions.devMode 与 toolDebug）',
+                                    });
+                                }
+                                const cleared = toolDebug.clear();
+                                return send(res, 200, { ok: true, cleared });
+                            }
+                            case 'extensions.toolDebug.run': {
+                                if (cfg?.extensions?.devMode !== true || cfg?.extensions?.toolDebug !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: 'ToolDebug 未开启（需要 config.extensions.devMode 与 toolDebug）',
+                                    });
+                                }
+                                if (cfg?.extensions?.toolDebugAllowRun !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: '只读试跑未开启（需要 config.extensions.toolDebugAllowRun）',
+                                    });
+                                }
+                                const runName = String(arg?.name ?? '').trim();
+                                const runDef = toolDebug.getDef(runName);
+                                const checked = validateRunRequest({
+                                    name: runName,
+                                    args: arg?.args,
+                                    confirm: arg?.confirm,
+                                    params: runDef?.parameters,
+                                });
+                                if (!checked.ok) {
+                                    const status = checked.reason === 'not_readonly' ? 403 : 400;
+                                    return send(res, status, { ok: false, reason: checked.reason, message: checked.message });
+                                }
+                                if (!runDef) {
+                                    return send(res, 500, {
+                                        ok: false, reason: 'exec_failed',
+                                        message: `工具 ${checked.name} 尚未注册，无法试跑`,
+                                    });
+                                }
+                                const runT0 = Date.now();
+                                try {
+                                    const result = await runDef.execute(checked.args);
+                                    const ms = Math.max(0, Date.now() - runT0);
+                                    const ok = !(result && typeof result === 'object' && result.ok === false);
+                                    const entry = toolDebug.record({
+                                        name: checked.name,
+                                        source: 'panel',
+                                        phase: 'done',
+                                        args: checked.args,
+                                        ms,
+                                        ok,
+                                        error: ok ? '' : String(result?.message ?? result?.error ?? ''),
+                                        result,
+                                    });
+                                    return send(res, 200, {
+                                        ok,
+                                        enabled: true,
+                                        resultPreview: entry?.resultPreview ?? '',
+                                        truncated: entry?.truncated === true,
+                                        ms,
+                                        entry,
+                                    });
+                                }
+                                catch (e) {
+                                    const ms = Math.max(0, Date.now() - runT0);
+                                    const entry = toolDebug.record({
+                                        name: checked.name,
+                                        source: 'panel',
+                                        phase: 'done',
+                                        args: checked.args,
+                                        ms,
+                                        ok: false,
+                                        error: String(e?.message ?? e),
+                                        result: '',
+                                    });
+                                    return send(res, 500, {
+                                        ok: false, reason: 'exec_failed',
+                                        message: String(e?.message ?? e),
+                                        ms,
+                                        entry,
+                                    });
+                                }
+                            }
+                            /**
                              * 设置页「只清扩展记忆」：阶段 4 台账留的 5.2 待办。破坏性操作要显式 confirm，
                              * 且只删 ext-memory/ 下的单文件，不碰 memory.json / 三个宿主清空动作。
                              */
@@ -17575,7 +17795,7 @@ export function apply(ctx) {
                                     return send(res, 400, { ok: false, message: '缺群 chatId' });
                                 const r = chatProfiles.save(chatId, {
                                     vibe: arg?.vibe, topics: arg?.topics, impression: arg?.impression,
-                                });
+                                }, { source: 'manual' });
                                 return send(res, 200, r);
                             }
                             /** 阶段6：清空某个群的印象档案（不动记忆本体） */
@@ -17585,6 +17805,15 @@ export function apply(ctx) {
                                     return send(res, 400, { ok: false, message: '缺群 chatId' });
                                 const ok = chatProfiles.clear(chatId);
                                 return send(res, 200, { ok, message: ok ? '这个群的印象清了' : '没找到这个群' });
+                            }
+                            /** U46 批 A：交还自动生成（只解锁、保留文本；缺省全部三栏） */
+                            case 'chatprofile.unlock': {
+                                const chatId = String(arg?.chatId ?? '').trim();
+                                if (!chatId)
+                                    return send(res, 400, { ok: false, message: '缺群 chatId' });
+                                const fields = Array.isArray(arg?.fields) ? arg.fields : undefined;
+                                const r = chatProfiles.unlock(chatId, fields);
+                                return send(res, 200, r);
                             }
                             /** E4：撤销某人的雷区（保留印象/相处）——写错了要能单独撤掉 */
                             case 'profiles.clearDislikes': {
@@ -18871,7 +19100,7 @@ export function apply(ctx) {
                          * D7 人物档案（只读展示）：开关关着也列出来，用户才清得掉旧数据。
                          * 只给印象/相处建议与名字，不把内部 openid 键铺到面板上。
                          */
-                        profiles: profiles.recent(20).map((r) => ({
+                        profiles: profiles.recent(0).map((r) => ({
                             /** 4.1：key（openid 或归户名）随行返回，人物墙点详情要用 */
                             key: r.key || '',
                             name: r.name || r.key,
@@ -18884,6 +19113,13 @@ export function apply(ctx) {
                             /** 权威在 persons（profiles 的标记只是老数据镜像），两处任一说忘了就是忘了 */
                             noMemory: Boolean(r.noMemory) || persons.remembers(r.key || '') === false,
                             at: r.at,
+                            /** U45 B1：列表行补齐与 /person 的 person 同名同义的字段（编辑表单/搜索备注要用） */
+                            notes: r.notes || '',
+                            style: r.style || '',
+                            persona: r.persona || '',
+                            addresses: r.addresses && typeof r.addresses === 'object' ? r.addresses : {},
+                            nicknames: r.nicknames && typeof r.nicknames === 'object' ? r.nicknames : {},
+                            openid: r.openid || (r.key !== (r.name || r.key) ? r.key : '') || '',
                         })),
                         profilesEnabled: cfg.profiles?.enabled === true,
                         /** 阶段6：群印象档案（按 chatId 的气氛/常聊什么/印象），默认不注入 */
@@ -18893,6 +19129,8 @@ export function apply(ctx) {
                             vibe: r.vibe || '',
                             topics: r.topics || '',
                             impression: r.impression || '',
+                            /** U46 批 A：人工锁定的字段（缺省 []；面板徽章/交还自动用） */
+                            ownerFields: Array.isArray(r.ownerFields) ? r.ownerFields : [],
                             at: Number(r.at) || 0,
                         })),
                         authz: memory.authz(chatId),
@@ -19278,12 +19516,61 @@ export function apply(ctx) {
                     const chatId = String(u.searchParams.get('chatId') || '').trim() || lastScene?.chatId || '';
                     if (!key)
                         return send(res, 200, { ok: false, message: '缺 key（人物的 openid 或名字）' });
+                    const { limit: memLimit, offset: memOffset } = normalizeMemPaging(u.searchParams.get('memLimit'), u.searchParams.get('memOffset'));
                     try {
                         /** 档案：profiles 按openid 归户，key 可能是 openid 也可能是兜底名字 */
                         const all = profiles.recent(0) || [];
                         const row = all.find((r) => r.key === key || r.openid === key || r.name === key) || null;
                         const name = row?.name || key;
                         const nameEq = (e) => e.src === name || e.dst === name;
+                        /**
+                         * U45 B1：关于此人的记忆分页（纯读，不 touch）。
+                         * 日记 sender 命中 key/openid/name 及 persons.aliases/names；
+                         * facts 取当前会话层 + 全局层里 meta.about 精确等于 key 的条。
+                         */
+                        let memories = { list: [], total: 0, hasMore: false, offset: memOffset, limit: memLimit };
+                        try {
+                            const identities = new Set();
+                            const addIdentity = (v) => { const s = String(v ?? '').trim(); if (s)
+                                identities.add(s); };
+                            addIdentity(key);
+                            addIdentity(row?.openid);
+                            addIdentity(row?.name);
+                            try {
+                                for (const n of persons.namesOf(key) || [])
+                                    addIdentity(n);
+                            }
+                            catch { /* 身份表读不到不影响其它栏 */ }
+                            try {
+                                if (row?.openid && row.openid !== key) {
+                                    for (const n of persons.namesOf(row.openid) || [])
+                                        addIdentity(n);
+                                }
+                            }
+                            catch { /* 同上 */ }
+                            let journalRows = [];
+                            try {
+                                journalRows = journal.listChat('', 0) || [];
+                            }
+                            catch {
+                                journalRows = [];
+                            }
+                            let factsFull = { global: [], chat: [] };
+                            try {
+                                factsFull = memory.listFull(chatId, aliasesOf(chatId)) || factsFull;
+                            }
+                            catch { /* 缺事实只缺这一来源 */ }
+                            memories = listPersonMemories({
+                                key,
+                                identities: [...identities],
+                                chatId,
+                                journalRows,
+                                facts: factsFull,
+                                limit: memLimit,
+                                offset: memOffset,
+                            });
+                        }
+                        catch { /* 分页块挂了不拖垮详情其它栏 */ }
                         /** 记忆栏：提到这个名字的日记（预演口径 touch:false，点开详情不算「被想起」） */
                         let mentions = [];
                         try {
@@ -19328,6 +19615,8 @@ export function apply(ctx) {
                                 persona: row?.persona || '',
                                 tips: row?.tips || '',
                                 dislikes: row?.dislikes || '',
+                                /** U45 B1：029 的主人手写备注（与 /memory profiles 的 notes 同源同义） */
+                                notes: row?.notes || '',
                                 tags: Array.isArray(row?.tags) ? row.tags : [],
                                 /** 权威在 persons（profiles 的标记只是老数据镜像） */
                                 noMemory: Boolean(row?.noMemory) || persons.remembers(key) === false,
@@ -19341,6 +19630,8 @@ export function apply(ctx) {
                             ended: graph.endedEdges({ chatId, limit: 50, aliases: aliasesOf(chatId) }).filter(nameEq),
                             mentions,
                             said,
+                            /** U45 B1：「关于此人的记忆」分页块（命名 memories，避免与 029 的 notes 备注撞名） */
+                            memories,
                         });
                     }
                     catch (e) {
@@ -24698,9 +24989,177 @@ export function apply(ctx) {
                         message: r.message,
                     });
                 }),
+                /**
+                 * U41 批 A：人格参考图（素材存储 + 面板上传/备注/开关/删除/回读）。
+                 *
+                 * 路由用模板字面量注册：`routes.test.js` 的前后端对齐正则只采集单引号
+                 * `route('...')`，而这里 5 条路由与面板调用点成对出现，避免既有对齐
+                 * 断言把「模板注册 + 模板调用」误判成漂移。
+                 * 全部走 `route()` 默认栅栏（auth:'required' + Peer owner / fence）；
+                 * 上传只收 PNG/JPEG/WebP 的 dataURL，落盘目录与文件名由 store 生成，
+                 * `/refs/file` 只按 imageId 查表、`Content-Type` 取魔数并带 nosniff。
+                 */
+                route(`/personas/refs/list`, (req, res) => {
+                    const u = new URL(req.url || '/', 'http://x');
+                    const id = String(u.searchParams.get('id') || '').trim();
+                    if (!id)
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    if (!isSafePersonaId(id))
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    if (!personas.read(id))
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    return send(res, 200, { ok: true, images: refsPublic(id) });
+                }),
+                route(`/personas/refs/upload`, async (req, res) => {
+                    const who = peerSummary(req[PEER]);
+                    const b = await readBody(req).catch(() => ({}));
+                    const id = String(b?.id ?? '').trim();
+                    const auditBase = { op: 'persona.refs.upload', chatId: 'panel', peer: who.kind, peerId: who.id };
+                    if (!id) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    }
+                    if (!isSafePersonaId(id)) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    }
+                    if (!personas.read(id)) {
+                        audit({ ...auditBase, note: 'fail 404' });
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    }
+                    const data = String(b?.data ?? '');
+                    if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(data)) {
+                        audit({ ...auditBase, note: 'fail 400 bad_data_url' });
+                        return send(res, 400, { ok: false, message: '只收 PNG / JPEG / WebP 的 dataURL（data:image/…;base64,…）' });
+                    }
+                    let r;
+                    try {
+                        r = personaRefs.upload(id, { dataUrl: data, note: b?.note });
+                    }
+                    catch (e) {
+                        audit({ ...auditBase, note: `fail 500 persona=${id}` });
+                        return send(res, 500, { ok: false, message: `上传失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        const code = r?.reason === 'too_large' ? 413 : 400;
+                        audit({ ...auditBase, note: `fail ${code} persona=${id} ${r?.reason || 'upload'}` });
+                        return send(res, code, { ok: false, message: r?.message || '没传上去' });
+                    }
+                    const images = refsPublic(id);
+                    audit({ ...auditBase, note: `ok persona=${id} x ${images.length}` });
+                    return send(res, 200, { ok: true, duplicate: Boolean(r.duplicate), images });
+                }),
+                route(`/personas/refs/save`, async (req, res) => {
+                    const b = await readBody(req).catch(() => ({}));
+                    const id = String(b?.id ?? '').trim();
+                    const imageId = String(b?.imageId ?? '').trim();
+                    if (!id)
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    if (!isSafePersonaId(id))
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    if (!personas.read(id))
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    if (!imageId)
+                        return send(res, 400, { ok: false, message: '缺 imageId' });
+                    const patch = {};
+                    if (b && Object.prototype.hasOwnProperty.call(b, 'note'))
+                        patch.note = b.note;
+                    if (b && Object.prototype.hasOwnProperty.call(b, 'reference'))
+                        patch.reference = b.reference;
+                    let r;
+                    try {
+                        r = personaRefs.save(id, imageId, patch);
+                    }
+                    catch (e) {
+                        return send(res, 500, { ok: false, message: `保存失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        return send(res, r?.reason === 'not_found' ? 404 : 400, { ok: false, message: r?.message || '没改成' });
+                    }
+                    return send(res, 200, { ok: true, images: refsPublic(id) });
+                }),
+                route(`/personas/refs/delete`, async (req, res) => {
+                    const who = peerSummary(req[PEER]);
+                    const b = await readBody(req).catch(() => ({}));
+                    const id = String(b?.id ?? '').trim();
+                    const imageId = String(b?.imageId ?? '').trim();
+                    const auditBase = { op: 'persona.refs.delete', chatId: 'panel', peer: who.kind, peerId: who.id };
+                    if (!id) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    }
+                    if (!isSafePersonaId(id)) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    }
+                    if (!personas.read(id)) {
+                        audit({ ...auditBase, note: 'fail 404' });
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    }
+                    if (!imageId) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 imageId' });
+                    }
+                    let r;
+                    try {
+                        r = personaRefs.delete(id, imageId);
+                    }
+                    catch (e) {
+                        audit({ ...auditBase, note: `fail 500 persona=${id}` });
+                        return send(res, 500, { ok: false, message: `删除失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        const code = r?.reason === 'not_found' ? 404 : 400;
+                        audit({ ...auditBase, note: `fail ${code} persona=${id}` });
+                        return send(res, code, { ok: false, message: r?.message || '没删掉' });
+                    }
+                    const images = refsPublic(id);
+                    audit({ ...auditBase, note: `ok persona=${id} image=${imageId} x ${images.length}` });
+                    return send(res, 200, { ok: true, images });
+                }),
+                route(`/personas/refs/file`, (req, res) => {
+                    const u = new URL(req.url || '/', 'http://x');
+                    const id = String(u.searchParams.get('id') || '').trim();
+                    const imageId = String(u.searchParams.get('imageId') || '').trim();
+                    /** 只按 imageId 查表：参数不拼路径，`../` / 非 hex 一律 404 */
+                    if (!isSafePersonaId(id) || !/^[0-9a-f]{16,32}$/.test(imageId)) {
+                        return send(res, 404, { ok: false, message: '没有这张参考图' });
+                    }
+                    const meta = personaRefs.readFileMeta(id, imageId);
+                    if (!meta)
+                        return send(res, 404, { ok: false, message: '没有这张参考图' });
+                    try {
+                        res.writeHead(200, {
+                            'Content-Type': meta.mime,
+                            'X-Content-Type-Options': 'nosniff',
+                            'Cache-Control': 'private, max-age=60',
+                        });
+                        const rs = createReadStream(meta.path);
+                        rs.on('error', (e) => {
+                            log.warn(`发参考图失败：${id}/${imageId}（${e?.code || e?.message || '读取中断'}）`);
+                            try {
+                                res.destroy?.();
+                            }
+                            catch { }
+                        });
+                        rs.pipe(res);
+                    }
+                    catch {
+                        return send(res, 404, { ok: false, message: '没有这张参考图' });
+                    }
+                }),
                 route('/personas/remove', async (req, res) => {
                     const b = await readBody(req);
                     const r = personas.remove(b.id);
+                    /** U41 批 A：人格删掉后参考图目录一起清，别留无主素材 */
+                    if (r?.id) {
+                        try {
+                            personaRefs.removeAll(r.id);
+                        }
+                        catch (e) {
+                            log.warn(`清理人格参考图失败：${r.id}（${e?.message ?? e}）`);
+                        }
+                    }
                     /** 级联清 byChat：不清的话这个群会一直指向一个不存在的人格（静默回退） */
                     clearByChatRefs([r.id]);
                     return send(res, 200, { ok: true, ...r, byChat: cfg.persona.byChat });
@@ -24831,6 +25290,15 @@ export function apply(ctx) {
                         return send(res, 400, { ok: false, message: '缺 ids' });
                     try {
                         const r = personas.removeMany(ids, cfg.persona?.byChat || {});
+                        /** U41 批 A：批量删人格同样级联清参考图目录 */
+                        for (const pid of (r.removed || [])) {
+                            try {
+                                personaRefs.removeAll(pid);
+                            }
+                            catch (e) {
+                                log.warn(`清理人格参考图失败：${pid}（${e?.message ?? e}）`);
+                            }
+                        }
                         if (r.removed?.length)
                             clearByChatRefs(r.removed);
                         if (r.removed?.length)

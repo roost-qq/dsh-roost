@@ -50,6 +50,19 @@ const EXT_MANAGE_OPS = Object.freeze([
      * 管理面；宿主侧另有一道 `config.extensions.devMode` 门，这里是权限面 fail-closed。
      */
     'extensions.dev.reload',
+    /**
+     * B3 源码直装（104 子方案 §4.3）：拉公开 GitHub 仓库 tarball、落位、发令牌、
+     * 写受管块——与市场安装同面同闸，归 `ext:manage`；宿主侧另有 `extensions.devMode` 门。
+     */
+    'extensions.dev.installSource',
+    /**
+     * B4 ToolDebug（104 子方案 §4.3 / §Q4）：trace 看别家工具入参与结果、clear 清内存、
+     * run 试跑白名单只读工具——跨扩展信息面 / 管理面，统一归 `ext:manage`（L3）；
+     * 宿主侧另有 `devMode && toolDebug`（run 另加 `toolDebugAllowRun`）门控。
+     */
+    'extensions.toolDebug.trace',
+    'extensions.toolDebug.clear',
+    'extensions.toolDebug.run',
 ]);
 /** 只读的宿主状态：`state:read` 就够（和 `/v1/state` 同口径）。 */
 const STATE_READ_OPS = Object.freeze([
@@ -162,6 +175,8 @@ export const OP_SCOPE = Object.freeze({
     /** 阶段7：群印象档案读写，改的是独立档案文件，归 prompt:write */
     'chatprofile.save': 'prompt:write',
     'chatprofile.clear': 'prompt:write',
+    /** U46 批 A：交还自动生成（只解锁），与 save/clear 同组 */
+    'chatprofile.unlock': 'prompt:write',
     'groups.list': 'groups:read',
 });
 /**

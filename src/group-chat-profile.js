@@ -18,13 +18,32 @@ export const VIBE_MAX = 80;
 export const TOPICS_MAX = 120;
 export const IMPRESSION_MAX = 80;
 export const GROUP_MAX = 50;
+/** 可被人工锁定的字段（与 profiles.ts 的 ownerFields 同名同语义） */
+export const CHAT_FIELDS = ['vibe', 'topics', 'impression'];
+/**
+ * 归一 ownerFields：只认三栏、去重、丢弃非字符串/未知键。
+ * 空数组归一为「无锁」（调用方不落 `[]`，兼容旧数据）。
+ */
+export function normalizeOwnerFields(raw) {
+    if (!Array.isArray(raw))
+        return [];
+    const picked = new Set();
+    for (const f of raw) {
+        if (typeof f !== 'string')
+            continue;
+        const v = f.trim();
+        if (CHAT_FIELDS.includes(v))
+            picked.add(v);
+    }
+    return CHAT_FIELDS.filter((f) => picked.has(f));
+}
 export function clip(s, max) {
     const a = Array.from(String(s ?? ''));
     return a.length <= max ? a.join('') : a.slice(0, max).join('');
 }
 /** 规范化/校验一条群印象的 patch；没有可写字段返回 ok:false */
 export function normalizeChatPatch(patch = {}) {
-    const fields = ['vibe', 'topics', 'impression'];
+    const fields = CHAT_FIELDS;
     const out = {};
     for (const f of fields) {
         if (!Object.prototype.hasOwnProperty.call(patch, f))
@@ -50,6 +69,14 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
             all = [];
         }
         rows = all.slice(-max);
+        /** 读入归一：脏 ownerFields（非数组/未知键/重复）丢弃，空数组归一为缺省（不保留 `[]`） */
+        for (const r of rows) {
+            const of = normalizeOwnerFields(r.ownerFields);
+            if (of.length)
+                r.ownerFields = of;
+            else
+                delete r.ownerFields;
+        }
         return rows;
     }
     function save() {
@@ -78,28 +105,111 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
         },
         /**
          * 写入/更新群印象（面板编辑 + consolidate 自动生成共用）。
-         * @returns {{ok:boolean, message:string}}
+         *
+         * `source = 'manual'`（默认，旧调用语义不变）：
+         *   · 只处理 patch 里显式出现的键；非空 → 写入并锁进 ownerFields；
+         *   · 显式传空串 → 该栏写空并从 ownerFields 移除（交还自动生成）。
+         * `source = 'auto'`（自动生成）：
+         *   · 先归一，再剔除 ownerFields 命中的键；剩余非空才写；
+         *   · 全部被锁/为空 → 不写盘、不动 at，返回 `{ ok:false, skipped, message:'已锁定，跳过' }`。
+         *   · 现读内存行再判锁：生成期间面板手改先落盘则本次自动写入被跳过。
+         *
+         * @returns {{ok:boolean, message?:string, ownerFields?:string[], written?:string[], skipped?:string[]}}
          */
-        save(chatId, patch = {}) {
+        save(chatId, patch = {}, { source = 'manual' } = {}) {
             const k = keyOf(chatId);
             if (!k)
                 return { ok: false, message: '缺群 chatId' };
             const n = normalizeChatPatch(patch);
-            if (!n.ok)
+            if (!n.ok) {
+                if (source === 'auto')
+                    return { ok: false, skipped: [], message: n.message };
                 return { ok: false, message: n.message };
+            }
             const all = load();
             let row = all.find((r) => keyOf(r.chatId) === k);
+            if (source === 'auto') {
+                const locked = new Set(normalizeOwnerFields(row?.ownerFields));
+                const written = [];
+                const skipped = [];
+                for (const f of CHAT_FIELDS) {
+                    if (!Object.prototype.hasOwnProperty.call(n.patch, f))
+                        continue;
+                    const v = n.patch[f];
+                    if (locked.has(f)) {
+                        skipped.push(f);
+                        continue;
+                    }
+                    if (v)
+                        written.push(f);
+                }
+                if (!written.length)
+                    return { ok: false, skipped, message: '已锁定，跳过' };
+                if (!row) {
+                    if (all.length >= max)
+                        all.splice(0, all.length - max + 1);
+                    row = { chatId: String(chatId).trim() };
+                    all.push(row);
+                }
+                for (const f of written)
+                    row[f] = n.patch[f];
+                row.at = now();
+                save();
+                return { ok: true, written, skipped };
+            }
             if (!row) {
                 if (all.length >= max)
                     all.splice(0, all.length - max + 1);
                 row = { chatId: String(chatId).trim() };
                 all.push(row);
             }
-            Object.assign(row, n.patch);
+            const manual = new Set(normalizeOwnerFields(row.ownerFields));
+            for (const f of CHAT_FIELDS) {
+                if (!Object.prototype.hasOwnProperty.call(n.patch, f))
+                    continue;
+                const v = n.patch[f];
+                row[f] = v;
+                if (v)
+                    manual.add(f);
+                else
+                    manual.delete(f);
+            }
+            if (manual.size)
+                row.ownerFields = CHAT_FIELDS.filter((f) => manual.has(f));
+            else
+                delete row.ownerFields;
             row.at = now();
             /** 三字段全空视为清空这个群的印象（不是删行，留着空壳让用户看得见清过） */
             save();
-            return { ok: true, message: (n.patch.vibe || n.patch.topics || n.patch.impression) ? '群印象已保存' : '群印象已清空' };
+            return {
+                ok: true,
+                message: (n.patch.vibe || n.patch.topics || n.patch.impression) ? '群印象已保存' : '群印象已清空',
+                ownerFields: row.ownerFields || [],
+            };
+        },
+        /**
+         * 交还自动生成：只从 ownerFields 移除（缺省全部三栏），保留当前文本、不改 at。
+         * 清空某栏（`save` 传空串）等价于逐栏解锁；`clear` 删行连带清锁。
+         */
+        unlock(chatId, fields) {
+            const k = keyOf(chatId);
+            if (!k)
+                return { ok: false, message: '缺群 chatId', ownerFields: [] };
+            const all = load();
+            const row = all.find((r) => keyOf(r.chatId) === k);
+            if (!row)
+                return { ok: false, message: '没找到这个群', ownerFields: [] };
+            const cur = normalizeOwnerFields(row.ownerFields);
+            const drop = new Set(fields === undefined ? CHAT_FIELDS : normalizeOwnerFields(fields));
+            const next = cur.filter((f) => !drop.has(f));
+            if (next.length === cur.length)
+                return { ok: true, ownerFields: next };
+            if (next.length)
+                row.ownerFields = next;
+            else
+                delete row.ownerFields;
+            save();
+            return { ok: true, ownerFields: next };
         },
         /** 注入用的一段文本（默认不调用；显式读时才渲染） */
         text({ chatId, limit = 3 } = {}) {

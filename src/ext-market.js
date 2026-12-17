@@ -21,7 +21,7 @@ import { isIP } from 'node:net';
 import { assertSafeUrl } from './ssrf.js';
 import { join } from 'node:path';
 import { dataDir } from './config.js';
-import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf } from './ext-registry.js';
+import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf, validateManifest } from './ext-registry.js';
 import { verifyIndexWithSig, settleInstallClient } from './ext-trust.js';
 import { hashDir, extractTarGz, pickSubtree, writeFiles, rmrfSync } from './ext-bundle.js';
 import { normalizeTags, categoryOf, filterMarketRows, facetsOf, phaseView } from './market-browse.js';
@@ -30,6 +30,7 @@ import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_MAX_BYTES, SCRIPT_SOURCE_FILE, descr
 import { EXT_REPO, giteeRepoOf } from './repo.js';
 import { versionChoices, resolveVersionEntry } from './ext-versions.js';
 import { normalizePins, decideUpdate, pinnedRow, validPinVersion } from './ext-pins.js';
+import { parseGithubSource, tarballUrlOf, assertSourceTarballUrl, resolveCommitMeta, sourceRecordOf, } from './ext-source.js';
 /** 读一份 JSON：读不到返回 null（清单损坏时按「没有 scope 声明」处理，不崩）。 */
 function readJson(file) {
     try {
@@ -715,6 +716,12 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
     if (!registry || typeof registry.install !== 'function') {
         throw new Error('createExtMarket 需要 registry');
     }
+    /**
+     * 是否注入了自定义 `download`（测试 / 内嵌）。源码直装时，注入了 download
+     * 说明调用方在控制下载链路——commit 元数据的远端解析随之跳过（降级为未解析），
+     * 绝不在测试里偷打 GitHub API。
+     */
+    const hasInjectedDownload = typeof download === 'function';
     const readSsrf = typeof ssrf === 'function' ? ssrf : () => ssrf;
     /**
      * 现读配置，**读不到就当没配**。
@@ -863,6 +870,31 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         ?? ((entry, dest, opts) => defaultDownload(entry, dest, { ...opts, guard: guardNow() }));
     const downloadScriptPkg = downloadScript
         ?? ((entry, opts) => defaultDownloadScript(entry, { ...opts, guard: guardNow() }));
+    /**
+     * 源码直装的 commit 解析（best-effort）：GitHub API 未认证 60 次/时。
+     * 失败 / 限流 / 网络错**一律不阻断安装**，返回未解析降级字段；
+     * `api.github.com` 加进本次出站的 trustedHosts（供应链固定主机，不参与 DNS 逐 IP）。
+     */
+    async function defaultCommitLookup(repo, ref) {
+        const url = `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(ref)}`;
+        const g = guardNow();
+        const guard = {
+            ...g,
+            trustedHosts: [...(Array.isArray(g?.trustedHosts) ? g.trustedHosts : []), 'api.github.com'],
+        };
+        try {
+            const text = await defaultFetchText(url, guard, { retry: 0, timeoutMs: 8_000 });
+            const j = JSON.parse(text);
+            return resolveCommitMeta({ api: j });
+        }
+        catch (e) {
+            const msg = String(e?.message ?? e);
+            if (/HTTP 403|HTTP 429|rate/i.test(msg)) {
+                log.warn?.(`[ext-market] GitHub API 限流，commit 未解析（${repo}@${ref}）：稍后再试或直接填 commit`);
+            }
+            return { commit: '', commitResolved: false };
+        }
+    }
     const tmpRoot = join(dir, '.market-tmp');
     /** 内容寻址的包缓存根：`<tmpRoot>/.pkg/<id>@<sha 前 12 位>/` */
     const pkgRoot = join(tmpRoot, '.pkg');
@@ -1207,7 +1239,8 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 ...(c.revoked ? { revoked: true } : {}),
                 compatible: c.compatible !== false,
             }));
-            const updateAvailable = Boolean(mine && declaredHash && installedHash && !installedMatchesDeclared(installedHash, e));
+            const updateAvailable = Boolean(mine && mine.source?.kind !== 'git'
+                && declaredHash && installedHash && !installedMatchesDeclared(installedHash, e));
             return {
                 id: e.id,
                 name: e.name ?? e.id,
@@ -1473,7 +1506,7 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         pruneBackups();
         return dest;
     }
-    async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false, version = undefined } = {}, prefetched = null) {
+    async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false, version = undefined, replaceSource = false } = {}, prefetched = null) {
         let usedPkgName = ''; // 本次用到 / 建成的缓存目录名（`<id>@<sha12>`），finally 保护它
         const key = String(id ?? '');
         if (!EXT_ID_RE.test(key))
@@ -1535,6 +1568,25 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
              */
             if (!takeOver) {
                 return { ok: false, reason: 'foreign', message: `${key} 是用户手写的扩展，拒绝覆盖；要替换成官方版请确认后用 takeOver（会先备份）` };
+            }
+            try {
+                backupForeign(key);
+            }
+            catch (e) {
+                return { ok: false, reason: 'backup_failed', message: `备份失败，没有覆盖：${e?.message ?? e}` };
+            }
+        }
+        /**
+         * 来源冲突闸（U53 B3）：同 id 已由源码直装（`.source.json.kind === 'git'`）时，
+         * 市场安装一律拒（`source_conflict`），除非显式 `replaceSource` 且先整目录备份——
+         * 身份与来源必须可追溯，不能被一次普通更新悄悄换掉。
+         */
+        if (mineRow && mineRow.source && typeof mineRow.source === 'object' && mineRow.source.kind === 'git') {
+            if (!replaceSource) {
+                return {
+                    ok: false, reason: 'source_conflict',
+                    message: `${key} 是源码安装的扩展（git 来源），市场安装不覆盖；确认替换请带 replaceSource（会先备份）`,
+                };
             }
             try {
                 backupForeign(key);
@@ -1899,6 +1951,341 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         }
     }
     /**
+     * 源码直装（U53 批 B3 · 104 子方案 §Q1 / §4.1 / §4.3）。
+     *
+     * 公开 GitHub 仓库 tarball → 解压 → 校验清单 / serverName → 来源冲突闸 →
+     * tier/scope 二次确认 → 摘受管块 → `registry.install(kind:'git')` →
+     * 先禁用→校验→启用状态机 → 权限组 + 受管块回写。
+     *
+     * 与市场安装的区别只有「来源」：不走索引、不验签、不消费索引 sha256；
+     * 下载后自己算目录哈希写进 `.source.json`，`verified:''`（未审核 → 不封顶）。
+     * 校验 / 确认 / 落位 / 状态机 / 备份全部复用既有机制，不另开旁路。
+     *
+     * `download` 可注入（测试 / 自定义）——签名与 `createExtMarket({download})`
+     * 一致：`(entry, dest, opts) => Promise<number>`；`entry = { tarball, path }`。
+     * `fetchCommit` 可注入（测试）——`({repo, ref}) => {sha}|string`；失败降级不阻断。
+     * `enableGate` 可注入（宿主 strictRequired 闸）——`(id) => {ok:false,...}`。
+     */
+    async function installFromSource({ repo, ref, subdir = '', confirmScopes = false, confirmTier, takeOverSource = false, download: sourceDownload = null, fetchCommit = null, enableGate = null, } = {}) {
+        const parsed = parseGithubSource({ repo, ref, subdir });
+        if (!parsed.ok) {
+            return { ok: false, reason: 'bad_source', message: parsed.message, errors: parsed.errors };
+        }
+        let tarball = '';
+        try {
+            tarball = assertSourceTarballUrl(tarballUrlOf(parsed));
+        }
+        catch (e) {
+            return { ok: false, reason: 'bad_source', message: `源码包地址不合法：${e?.message ?? e}` };
+        }
+        const workRoot = join(tmpRoot, `source-${now()}-${Math.random().toString(36).slice(2, 8)}`);
+        const rawDir = join(workRoot, 'raw');
+        const warnings = [];
+        let id = '';
+        let locked = false;
+        let clientRollback = null;
+        let needsResume = false;
+        const resume = () => {
+            if (!needsResume)
+                return;
+            needsResume = false;
+            setPhase('resume', '正在恢复扩展连接', id);
+            try {
+                syncBlock();
+            }
+            catch (e) {
+                warnings.push(`扩展连接未能自动恢复（${e?.message ?? e}）：请重载 DSH 或手动同步受管块`);
+            }
+        };
+        try {
+            setPhase('download', '正在下载源码包', '');
+            rmrfSync(workRoot);
+            const dl = typeof sourceDownload === 'function' ? sourceDownload : downloadPkg;
+            try {
+                await dl({ tarball, path: parsed.subdir || '' }, rawDir, {
+                    repo: parsed.repo,
+                    branch: parsed.ref,
+                    source: 'github',
+                    guard: guardNow(),
+                    onProgress: (got, total) => setPhase('download', `已下载 ${formatBytes(got)}${total ? ` / ${formatBytes(total)}` : ''}`, ''),
+                });
+            }
+            catch (e) {
+                log.error?.(`源码安装 ${parsed.repo}@${parsed.ref} 下载失败：${e?.message ?? e}`);
+                return { ok: false, reason: 'install_failed', message: `下载源码包失败：${e?.message ?? e}` };
+            }
+            setPhase('verify', '正在校验源码清单', '');
+            const rawManifest = readJson(join(rawDir, MANIFEST_FILE));
+            const validated = validateManifest(rawManifest);
+            if (!validated.ok) {
+                return {
+                    ok: false, reason: 'install_failed',
+                    message: `源码包清单不合规，拒绝安装：${validated.errors.join('；')}`,
+                    errors: validated.errors,
+                };
+            }
+            const manifest = validated.manifest;
+            id = manifest.id;
+            /** 落位源目录名必须等于 id（registry.install 的 expectedId 校验） */
+            const staging = join(workRoot, id);
+            if (running.has(id)) {
+                return { ok: false, reason: 'busy', message: `「${id}」正在安装，等这一轮跑完再点` };
+            }
+            running.add(id);
+            locked = true;
+            fs.renameSync(rawDir, staging);
+            /**
+             * 来源冲突闸：同 id 已有手写目录（foreign）或市场装（无 `kind:'git'`）一律拒，
+             * 仅显式 `takeOverSource:true` 才放行（确认后先整目录备份）；git 覆盖 git
+             * 是正常更新，直接放行。
+             */
+            const existing = typeof registry.list === 'function'
+                ? registry.list().find((x) => x.id === id) || null
+                : null;
+            const existingSource = existing?.source && typeof existing.source === 'object' ? existing.source : null;
+            const existingKind = !existing
+                ? ''
+                : (existing.foreign ? 'manual' : (existingSource ? (existingSource.kind === 'git' ? 'git' : 'market') : 'manual'));
+            const foreignDir = typeof registry.isForeign === 'function' ? registry.isForeign(id) : existingKind === 'manual';
+            let needBackup = false;
+            let takeOver = false;
+            if (foreignDir || existingKind === 'manual') {
+                if (!takeOverSource) {
+                    return {
+                        ok: false, reason: 'source_conflict',
+                        message: `「${id}」已有手写目录，源码安装不覆盖；确认替换请带 takeOverSource（会先备份）`,
+                    };
+                }
+                needBackup = true;
+                takeOver = true;
+            }
+            else if (existingKind === 'market') {
+                if (!takeOverSource) {
+                    return {
+                        ok: false, reason: 'source_conflict',
+                        message: `「${id}」已由市场安装，源码安装不覆盖；确认替换请带 takeOverSource（会先备份）`,
+                    };
+                }
+                needBackup = true;
+            }
+            /** 严格模式闸（宿主注入）：已落位扩展缺必填时禁止启用 / 更新；首次安装天然放行 */
+            if (typeof enableGate === 'function') {
+                const gate = enableGate(id);
+                if (gate && gate.ok === false)
+                    return { ...gate, ok: false };
+            }
+            /**
+             * commit 元数据（best-effort）：ref 本身是 40 位 commit 直接用；否则可注入
+             * `fetchCommit`，默认走 GitHub API；注入了 download 的调用方不偷打网络，
+             * 直接降级 `commitResolved:false`（复查时按内容哈希比对）。
+             */
+            let meta = resolveCommitMeta({ commit: parsed.ref });
+            if (!meta.commitResolved) {
+                if (typeof fetchCommit === 'function') {
+                    try {
+                        const got = await fetchCommit({ repo: parsed.repo, ref: parsed.ref });
+                        meta = resolveCommitMeta({
+                            api: got,
+                            commit: typeof got === 'string' ? got : (got?.sha ?? got?.commit),
+                        });
+                    }
+                    catch {
+                        meta = { commit: '', commitResolved: false };
+                    }
+                }
+                else if (typeof sourceDownload !== 'function' && !hasInjectedDownload) {
+                    meta = await defaultCommitLookup(parsed.repo, parsed.ref);
+                }
+            }
+            setPhase('verify', '正在计算源码目录哈希', id);
+            const treeSha = await hashDir(staging);
+            setPhase('scopes', '正在检查权限声明', id);
+            const sens = sensitiveScopesOf(manifest);
+            /** 无审核（verified:''）→ 不封顶，可能 L3；与市场同一套分级 */
+            const derived = deriveTier(manifest, { verified: '' });
+            if ((derived.level >= 2 || sens.length) && confirmScopes !== true) {
+                return {
+                    ok: false,
+                    reason: 'needs_scope_confirm',
+                    id,
+                    scopes: sens,
+                    tier: derived.id, tierLabel: derived.label, tierColor: derived.color,
+                    confirm: derived.confirm, risks: riskLines(derived),
+                    overrides: derived.overrides, form: derived.form,
+                    message: installNotice(derived, { name: manifest.name ?? id }),
+                };
+            }
+            if (derived.level >= 3 && String(confirmTier ?? '') !== derived.id) {
+                return {
+                    ok: false, reason: 'needs_tier_confirm', id, tier: derived.id,
+                    message: `扩展「${id}」是 ${derived.id}（${derived.label}）等级，需要明确确认后才能安装。${derived.summary}`,
+                };
+            }
+            if (needBackup) {
+                try {
+                    backupForeign(id);
+                }
+                catch (e) {
+                    return { ok: false, reason: 'backup_failed', message: `备份失败，没有覆盖：${e?.message ?? e}` };
+                }
+            }
+            /** 更新已装且正在运行的 stdio 扩展：落位前先摘受管块（同市场安装） */
+            const needPause = Boolean(extPatch && existing && !existing.foreign
+                && (existing.manifest?.transport ?? 'stdio') === 'stdio');
+            if (needPause) {
+                setPhase('pause', '正在暂停扩展连接', id);
+                needsResume = true;
+                syncBlock({ exclude: id });
+            }
+            setPhase('install', '正在落位', id);
+            const source = sourceRecordOf({
+                repo: parsed.repo,
+                ref: parsed.ref,
+                requestedRef: parsed.ref,
+                subdir: parsed.subdir,
+                commit: meta.commit,
+                commitResolved: meta.commitResolved,
+                sha256: treeSha,
+                version: manifest.version ?? '',
+                installedAt: now(),
+            });
+            const priorClient = clientStore && typeof clientStore.get === 'function'
+                ? clientStore.get('ext:' + id) : null;
+            const r = await installWithBusyRetry(staging, source, id, { takeOver });
+            if (!r.ok) {
+                if (r.reason === 'ext_busy')
+                    return { ok: false, reason: r.reason, message: r.message, warnings };
+                throw new Error(r.reason || '落位失败');
+            }
+            /** 状态机：先禁用 → 校验清单 → 通过才启用（与市场安装逐行同口径） */
+            let verifyFailed = false;
+            if (clientStore && typeof clientStore.get === 'function' && typeof clientStore.add === 'function') {
+                const rec = clientStore.get('ext:' + id);
+                if (rec) {
+                    clientRollback = {
+                        existed: Boolean(priorClient),
+                        priorEnabled: priorClient ? priorClient.enabled !== false : false,
+                        errored: false,
+                        decided: false,
+                    };
+                    clientStore.add({ ...rec, enabled: false });
+                    let st = { ok: true, known: false };
+                    let verified = false;
+                    let errored = false;
+                    try {
+                        st = typeof registry.manifestStateOf === 'function'
+                            ? registry.manifestStateOf(id) : { ok: true, known: false };
+                        verified = !st || st.ok !== false;
+                        if (verified && typeof registry.read === 'function')
+                            verified = Boolean(registry.read(id));
+                        if (!verified)
+                            log.warn?.(`[ext-market] 扩展 ${id} 清单校验未通过：${st?.why || '清单不可读'}，保持停用`);
+                    }
+                    catch (e) {
+                        errored = true;
+                        log.warn?.(`[ext-market] 扩展 ${id} 清单校验异常：${e?.message ?? e}`);
+                    }
+                    const dec = settleInstallClient({
+                        verified,
+                        existed: clientRollback.existed,
+                        errored,
+                        priorEnabled: clientRollback.priorEnabled,
+                    });
+                    if (errored) {
+                        clientRollback.errored = true;
+                        verifyFailed = true;
+                    }
+                    else if (dec.enabled) {
+                        const cur = clientStore.get('ext:' + id) ?? rec;
+                        clientStore.add({ ...cur, enabled: true });
+                        clientRollback.decided = true;
+                    }
+                    else {
+                        verifyFailed = true;
+                        clientRollback.decided = true;
+                    }
+                }
+            }
+            if (verifyFailed) {
+                const tail = clientRollback?.errored
+                    ? (clientRollback.existed && clientRollback.priorEnabled
+                        ? '清单校验异常，已恢复安装前的启用状态；请重试安装'
+                        : '清单校验异常，扩展保持停用；请重试安装')
+                    : (clientRollback?.existed
+                        ? `扩展「${id}」清单校验未通过，已停用（重新安装可恢复）`
+                        : `扩展「${id}」清单校验未通过，未启用（重新安装可恢复）`);
+                return { ok: false, reason: 'verify_failed', message: tail, warnings };
+            }
+            setPhase('finalize', '正在写权限组与受管块', id);
+            if (extGroups) {
+                try {
+                    extGroups.add(id, { label: manifest.name ?? id, capStore });
+                }
+                catch (e) {
+                    warnings.push(`权限组初始化失败：${e?.message ?? e}`);
+                }
+            }
+            if (extPatch) {
+                if (needPause)
+                    setPhase('resume', '正在恢复扩展连接', id);
+                try {
+                    syncBlock();
+                    needsResume = false;
+                }
+                catch (e) {
+                    warnings.push(`受管块未写入：${e?.message ?? e}`);
+                }
+            }
+            else {
+                needsResume = false;
+            }
+            setPhase('done', '已安装', id);
+            log.info?.(`已从源码安装扩展 ${id}（${parsed.repo}@${parsed.ref}）`);
+            return {
+                ok: true, id, version: String(manifest.version ?? ''), source: 'git',
+                warnings,
+                message: warnings.length ? `已安装，但有 ${warnings.length} 项没接上：${warnings[0]}` : '已安装，下一条消息生效',
+            };
+        }
+        catch (e) {
+            log.error?.(`源码安装 ${parsed.repo}@${parsed.ref} 失败：${e?.message ?? e}`);
+            return { ok: false, reason: 'install_failed', message: `安装失败：${e?.message ?? e}`, warnings };
+        }
+        finally {
+            if (clientRollback && !clientRollback.decided && clientRollback.errored) {
+                try {
+                    const dec = settleInstallClient({
+                        verified: false,
+                        existed: clientRollback.existed,
+                        errored: true,
+                        priorEnabled: clientRollback.priorEnabled,
+                    });
+                    if (dec.action === 'restore') {
+                        const cur = clientStore?.get?.('ext:' + id);
+                        if (cur)
+                            clientStore.add({ ...cur, enabled: true });
+                    }
+                }
+                catch (e) {
+                    log.warn?.(`[ext-market] 扩展 ${id} 的客户端启用状态恢复失败：${e?.message ?? e}`);
+                }
+            }
+            resume();
+            if (locked)
+                running.delete(id);
+            try {
+                rmrfSync(workRoot);
+            }
+            catch { /* 清理失败不影响结果 */ }
+            try {
+                sweepPkg();
+            }
+            catch (e) {
+                log.warn?.(`[ext-market] 包缓存清理失败（不影响本次安装）：${e?.message ?? e}`);
+            }
+        }
+    }
+    /**
      * 装一个脚本（任务 032）。
      *
      * 顺序固定：总闸 → 撤回 → 条目校验 → 已是最新 → **权限确认** → 下载 →
@@ -2181,6 +2568,12 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         for (const e of pickExtensions(idx)) {
             const mine = local.get(e.id);
             if (!mine)
+                continue;
+            /**
+             * U53 B3：源码直装（`kind:'git'`）不参与市场更新——它不从索引装，
+             * 也不消费索引哈希；更新走再次源码直装 / 面板重装。
+             */
+            if (mine.source?.kind === 'git')
                 continue;
             /**
              * 撤回优先于 pin：被索引标成 revoked 的实例照旧联动 `revoke()`（写 forceDeny）
@@ -2473,6 +2866,8 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
          */
         get indexUrl() { return indexUrlNow(); },
         index, list, install, progress,
+        /** U53 B3：源码直装（公开 GitHub 仓库 tarball；只在 devMode 下由宿主放行） */
+        installFromSource,
         sourceInfo,
         remove, detectUpdates, revoke, syncBlock, clearCache, updateAll,
         /**

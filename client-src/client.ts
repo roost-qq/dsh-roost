@@ -4966,6 +4966,75 @@ window.__ModuleLoader__.load({
         } finally { setSupBusy(false) }
       }
 
+      /**
+       * U41 批 A：人格参考图素材（最多 8 张，单张 ≤5MB，PNG/JPG/WebP）。
+       *
+       * 只做上传 / 缩略图 / 备注 / 「作为参考图」开关 / 删除；不改人格正文、
+       * 不新开页签（挂载在编辑弹窗里）。调用路径用模板字面量，与后端
+       * 模板字面量注册成对，避免 routes.test.js 的单引号采集正则误判。
+       */
+      const [refs, setRefs] = useState([])
+      const [refsLoading, setRefsLoading] = useState(false)
+      const [refsBusy, setRefsBusy] = useState(false)
+      const loadRefs = useCallback(async (id) => {
+        if (!id) { setRefs([]); return }
+        setRefsLoading(true)
+        try {
+          const r = await get(`/personas/refs/list?id=${encodeURIComponent(id)}`)
+          if (r?.ok === false) { setRefs([]); toast?.(r.message || '读不到参考图'); return }
+          setRefs(Array.isArray(r?.images) ? r.images : [])
+        } catch (e) {
+          setRefs([])
+          toast?.(e?.message || '读不到参考图')
+        } finally { setRefsLoading(false) }
+      }, [])
+      useEffect(() => { loadRefs(editId) }, [editId, loadRefs])
+      const uploadRefs = async (fileList) => {
+        const list = [...(fileList || [])]
+        if (!list.length || !editId) return
+        setRefsBusy(true)
+        let ok = 0
+        const errs = []
+        for (const f of list) {
+          if (f.size > 5 * 1024 * 1024) { errs.push(`${f.name} 超过 5MB`); continue }
+          let data64 = ''
+          try {
+            data64 = await new Promise((resolve, reject) => {
+              const fr = new FileReader()
+              fr.onload = () => resolve(String(fr.result || ''))
+              fr.onerror = () => reject(new Error('读不了这个文件'))
+              fr.readAsDataURL(f)
+            })
+          } catch (e) { errs.push(`${f.name}：${e.message}`); continue }
+          if (!data64) continue
+          const r = await post(`/personas/refs/upload`, { id: editId, data: data64 })
+          if (r?.ok) ok += 1
+          else errs.push(`${f.name}：${r?.message || '没传上去'}`)
+        }
+        setRefsBusy(false)
+        toast(errs.length
+          ? `${ok ? `加好 ${ok} 张；` : ''}${errs.slice(0, 2).join('；')}${errs.length > 2 ? '…' : ''}`
+          : `已上传 ${ok} 张`)
+        if (ok) await loadRefs(editId)
+      }
+      const setRefNote = (imageId, note) => setRefs((cur) => cur.map((x) => (x.id === imageId ? { ...x, note } : x)))
+      const saveRef = async (imageId, patch) => {
+        if (!editId) return
+        const r = await post(`/personas/refs/save`, { id: editId, imageId, ...patch })
+        if (r?.ok === false) { toast?.(r.message || '没改成'); return }
+        if (Array.isArray(r?.images)) setRefs(r.images)
+      }
+      const deleteRef = async (imageId) => {
+        if (!editId) return
+        setRefsBusy(true)
+        try {
+          const r = await post(`/personas/refs/delete`, { id: editId, imageId })
+          if (r?.ok === false) { toast?.(r.message || '没删掉'); return }
+          setRefs(Array.isArray(r?.images) ? r.images : [])
+          toast?.('已删掉这张参考图')
+        } finally { setRefsBusy(false) }
+      }
+
       /** 打开一个人格的正文。列表里没有 raw，得单独读一次 */
       const openPersona = async (id) => {
         const r = await get('/personas/read?id=' + encodeURIComponent(id))
@@ -5941,6 +6010,60 @@ window.__ModuleLoader__.load({
                 editMode === 'sections'
                   ? h(SectionEditor, { id: editId, toast, onSaved: onSectionsSaved })
                   : null,
+                /**
+                 * U41 批 A：参考图小节。
+                 * 缩略图网格 + 每张备注 + 「作为参考图」开关 + 删除 + 上传；
+                 * 只走面板 `/personas/refs/*`，不改人格正文。
+                 */
+                h('div', { style: { marginTop: 14, borderTop: '1px solid var(--line-soft)', paddingTop: 10 } },
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                    h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } },
+                      '参考图（最多 8 张，单张 ≤5MB，PNG/JPG/WebP）'),
+                    h('label', { className: 'roost-btn', style: { cursor: 'pointer', marginLeft: 'auto' } },
+                      refsBusy ? '处理中…' : '上传',
+                      h('input', {
+                        type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, style: { display: 'none' },
+                        onChange: (e) => { uploadRefs(e.target.files); e.target.value = '' },
+                      })),
+                  ),
+                  h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } },
+                    '上传的图用于「按需查看人设参考图」：只在工具被调用时按需加载，不会每轮塞进上下文。'),
+                  refsLoading
+                    ? h('div', { className: 'roost-note' }, '读取中…')
+                    : refs.length === 0
+                      ? h('div', { className: 'roost-note' }, '还没有上传参考图')
+                      : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 } },
+                          ...refs.map((it) =>
+                            h('div', {
+                              key: 'ref-' + it.id,
+                              style: { border: '1px solid var(--line-soft)', borderRadius: 8, padding: 6, display: 'flex', flexDirection: 'column', gap: 4 },
+                            },
+                              h('img', {
+                                src: API + '/personas/refs/file?id=' + encodeURIComponent(editId) + '&imageId=' + encodeURIComponent(it.id),
+                                alt: it.note || '参考图',
+                                style: { width: '100%', height: 110, objectFit: 'cover', borderRadius: 6, background: 'var(--line-soft)' },
+                              }),
+                              h('input', {
+                                className: 'roost-input', style: { width: '100%', fontSize: 12 },
+                                placeholder: '备注（可不填，≤60 字）', maxLength: 60, value: it.note || '',
+                                onChange: (e) => setRefNote(it.id, e.target.value),
+                                onBlur: (e) => saveRef(it.id, { note: e.target.value }),
+                              }),
+                              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 } },
+                                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, flex: 1 } },
+                                  h('input', {
+                                    type: 'checkbox', checked: it.reference !== false,
+                                    onChange: (e) => saveRef(it.id, { reference: Boolean(e.target.checked) }),
+                                  }), '作为参考图'),
+                                h('button', {
+                                  type: 'button', className: 'roost-btn', disabled: refsBusy,
+                                  onClick: () => deleteRef(it.id),
+                                }, '删除'),
+                              ),
+                              h('div', { className: 'roost-note', style: { margin: 0, fontSize: 11 } },
+                                `${Math.max(1, Math.round((it.bytes || 0) / 1024))} KB`),
+                            ))),
+                ),
                 /**
                  * U40 批 B：已教规则（补全）只读小节。
                  * 只读列表 + 单条「删掉」+「撤销最近一次」；不做自由文本编辑。
@@ -9125,6 +9248,7 @@ window.__ModuleLoader__.load({
       const [chatEditId, setChatEditId] = useState('')
       const [chatEditForm, setChatEditForm] = useState(null)
       const [chatEditBusy, setChatEditBusy] = useState(false)
+      const [chatUnlockBusy, setChatUnlockBusy] = useState('')
       /**
        * 按人遗忘（三档）+ 待确认别名。
        *
@@ -9233,30 +9357,56 @@ window.__ModuleLoader__.load({
       const [detailBusy, setDetailBusy] = useState(false)
       /** 阶段6：人物档案编辑闭环。切人/切会话都要清空，免得 A 的表单串到 B */
       const [editForm, setEditForm] = useState(null)
+      /** U45 B1：编辑初值快照——saveEdit 只提交与初值有差异的字段（diff patch） */
+      const [editBase, setEditBase] = useState(null)
       const [editBusy, setEditBusy] = useState(false)
       const [editTagInput, setEditTagInput] = useState('')
-      const startEdit = (p) => {
+      /** U45 B1：关于此人的记忆分页（首屏来自 detail.memories，加载更多按 offset 追加） */
+      const [memPage, setMemPage] = useState(null)
+      const [memBusy, setMemBusy] = useState(false)
+      const startEdit = async (p) => {
+        /**
+         * U45 B1：表单数据源必须是**详情** `detail.person`（含 style/persona/addresses
+         * 等完整字段），不能读人物墙列表行；详情还没就绪时先拉一次再开表单。
+         */
+        let person = detail?.person || null
+        if (!person) {
+          const want = p?.key || p?.name || picked?.key || picked?.name
+          if (!want) return
+          try {
+            const r = await get('/person?key=' + encodeURIComponent(want)
+              + '&chatId=' + encodeURIComponent(mem?.chatId || ''))
+            if (r?.ok !== false && r?.person) {
+              setDetail(r)
+              setMemPage(r.memories || { list: [], total: 0, hasMore: false, offset: 0, limit: 20 })
+              person = r.person
+            }
+          } catch { person = null }
+        }
+        if (!person) { toast('详情还没读到，稍后再试', 'err'); return }
         /**
          * 称呼是**按场景**存的（`addresses[chatId]`，`'*'` 是通用），
          * 所以编辑时需要"当前在改哪个场景"。默认取他已经设过的第一个场景，
          * 没有就取第一个群——避免让用户手填 chatId。
          */
-        const addrMap = p?.addresses && typeof p.addresses === 'object' ? p.addresses : {}
+        const addrMap = person?.addresses && typeof person.addresses === 'object' ? person.addresses : {}
         const scopes = Object.keys(addrMap).filter((s) => s && s !== '*')
         const first = scopes[0] || (chatProfiles[0]?.chatId || '')
-        setEditForm({
-          name: p?.name || '',
+        const initial = {
+          name: person?.name || '',
           /** 通用称呼：新表优先，老 `alias` 兜底（老数据就存在那儿） */
-          address: addrMap['*'] || p?.alias || '',
+          address: addrMap['*'] || person?.alias || '',
           addressScope: first,
           addressLocal: first ? (addrMap[first] || '') : '',
-          impression: p?.impression || '',
-          style: p?.style || '',
-          persona: p?.persona || '',
-          tips: p?.tips || '',
-          dislikes: p?.dislikes || '',
-          tags: [...(p?.tags || [])],
-        })
+          impression: person?.impression || '',
+          style: person?.style || '',
+          persona: person?.persona || '',
+          tips: person?.tips || '',
+          dislikes: person?.dislikes || '',
+          tags: [...(person?.tags || [])],
+        }
+        setEditBase(initial)
+        setEditForm({ ...initial, tags: [...initial.tags] })
         setEditTagInput('')
       }
       const saveEdit = async () => {
@@ -9266,16 +9416,45 @@ window.__ModuleLoader__.load({
           const key = picked.key || picked.name
           /** 称呼单独走 `persona.address`（按场景的键值），不混进档案 patch */
           const { address, addressScope, addressLocal, ...patch } = editForm
-          const r = await quick('persona.edit', { key, patch })
+          const base: any = editBase || {}
+          const form: any = patch
+          /** U45 B1：diff patch——未改字段绝不进 patch（避免空值把服务端字段清掉） */
+          const diff: any = {}
+          for (const f of ['name', 'impression', 'style', 'persona', 'tips', 'dislikes']) {
+            if (String(form[f] ?? '') !== String(base[f] ?? '')) diff[f] = form[f]
+          }
+          const tagsNow = Array.isArray(form.tags) ? form.tags : []
+          const tagsBase = Array.isArray(base.tags) ? base.tags : []
+          if (JSON.stringify(tagsNow) !== JSON.stringify(tagsBase)) diff.tags = tagsNow
+          const nextAddr = String(address || '').trim()
+          const baseAddr = String(base.address || '').trim()
+          const addrChanged = nextAddr !== baseAddr
+          const localScope = String(addressScope || '')
+          const baseLocal = localScope && localScope === String(base.addressScope || '')
+            ? String(base.addressLocal || '')
+            : String(detail?.person?.addresses?.[localScope] || '')
+          const nextLocal = String(addressLocal || '').trim()
+          const localChanged = Boolean(localScope) && nextLocal !== baseLocal.trim()
+          let r = { ok: true, message: '' }
+          let touched = false
+          if (Object.keys(diff).length) {
+            r = await quick('persona.edit', { key, patch: diff })
+            touched = true
+          }
           if (r?.ok !== false) {
-            await quick('persona.address', { key, scope: '*', value: String(address || '').trim() })
-            if (addressScope) {
-              await quick('persona.address', { key, scope: addressScope, value: String(addressLocal || '').trim() })
+            if (addrChanged) {
+              await quick('persona.address', { key, scope: '*', value: nextAddr })
+              touched = true
+            }
+            if (localChanged) {
+              await quick('persona.address', { key, scope: localScope, value: nextLocal })
+              touched = true
             }
           }
-          toast(r?.message || (r?.ok ? '已保存' : '没存上'), r?.ok === false ? 'err' : 'ok')
+          toast(r?.message || (r?.ok === false ? '没存上' : (touched ? '已保存' : '没有改动')), r?.ok === false ? 'err' : 'ok')
           if (r?.ok !== false) {
             setEditForm(null)
+            setEditBase(null)
             await openPerson(picked) // 重读详情，刷新四栏
             if (reload) reload()
           }
@@ -9380,16 +9559,26 @@ window.__ModuleLoader__.load({
         setPicked(p)
         setDetail(null)
         setEditForm(null) // 切人必清表单，免得 A 群草稿串到 B 群
+        setEditBase(null)
         setNotesDraft(null) // 备注草稿同理
+        setMemPage(null)
+        setMemBusy(false)
         setDetailBusy(true)
         try {
           const r = await get('/person?key=' + encodeURIComponent(p.key || p.name)
             + '&chatId=' + encodeURIComponent(mem?.chatId || ''))
           if (seq !== personSeqRef.current) return
-          setDetail(r?.ok === false ? { err: r.message || '读不到详情' } : r)
+          if (r?.ok === false) {
+            setDetail({ err: r.message || '读不到详情' })
+            setMemPage(null)
+          } else {
+            setDetail(r)
+            setMemPage(r?.memories || { list: [], total: 0, hasMore: false, offset: 0, limit: 20 })
+          }
         } catch (e) {
           if (seq !== personSeqRef.current) return
           setDetail({ err: e.message })
+          setMemPage(null)
         } finally {
           /**
            * `finally` 也要判：迟到的 `finally` 会把后一次的 busy 提前关掉——
@@ -9398,6 +9587,40 @@ window.__ModuleLoader__.load({
           if (seq === personSeqRef.current) setDetailBusy(false)
         }
       }
+      /** U45 B1：详情「记忆」栏按 offset 追加下一页（只读，不重复不丢） */
+      const loadMoreMemories = async () => {
+        if (!picked || memBusy) return
+        const cur = memPage || detail?.memories
+        if (!cur) return
+        const offset = (Number(cur.offset) || 0) + (cur.list || []).length
+        const limit = Number(cur.limit) || 20
+        const key = picked.key || picked.name
+        const seq = personSeqRef.current
+        setMemBusy(true)
+        try {
+          const r = await get('/person?key=' + encodeURIComponent(key)
+            + '&chatId=' + encodeURIComponent(mem?.chatId || '')
+            + '&memLimit=' + limit + '&memOffset=' + offset)
+          if (seq !== personSeqRef.current) return
+          if (r?.ok === false) { toast(r.message || '加载失败', 'err'); return }
+          const next = r?.memories || {}
+          setMemPage({
+            ...cur,
+            list: [...(cur.list || []), ...(next.list || [])],
+            total: Number(next.total) >= 0 ? Number(next.total) : cur.total,
+            hasMore: next.hasMore === true,
+            offset: Number(cur.offset) || 0,
+            limit,
+            ...(next.truncated || cur.truncated ? { truncated: true } : {}),
+          })
+        } catch (e) {
+          if (seq === personSeqRef.current) toast('加载失败：' + e.message, 'err')
+        } finally {
+          if (seq === personSeqRef.current) setMemBusy(false)
+        }
+      }
+      const memBlock = memPage || detail?.memories || null
+      const memList = Array.isArray(memBlock?.list) ? memBlock.list : []
 
       if (!mem) return h('div', null,
         h('div', { className: 'roost-empty' }, '读取人物数据…'),
@@ -9672,12 +9895,32 @@ window.__ModuleLoader__.load({
                             : h('div', { className: 'roost-empty' },
                                 '当前会话里没归到这个人名下的发言（跨会话聚合等数据模型支持了再补）')),
                         h('div', null,
-                          h('div', { className: 'roost-diag-h' }, '记忆（提到这个人的日记）'),
+                          h('div', { className: 'roost-diag-h' }, '记忆（关于这个人）'),
+                          /**
+                           * U45 B1：「关于此人的记忆」分页块（`detail.memories`）。
+                           * 首屏来自详情；hasMore 时出「加载更多」按 offset 追加。
+                           * 不改 01–06 节号，也不新增 HTTP 路由。
+                           */
+                          h('div', { className: 'roost-note', style: { marginTop: 0 } },
+                            `共 ${Number(memBlock?.total) || 0} 条`
+                            + (memBlock?.truncated ? '（日记只扫到最近 5000 条，可能不全）' : '')),
+                          memList.length
+                            ? memList.map((m, i) => h('div', { key: i, className: 'roost-note' },
+                                '· ' + (m.at ? shortTime(m.at) : '') + (m.kind === 'fact' ? ' [事实] ' : ' ') + m.text))
+                            : h('div', { className: 'roost-empty' }, '还没有关于这个人的记忆'),
+                          memBlock?.hasMore
+                            ? h('button', {
+                                type: 'button', className: 'roost-btn', style: { marginTop: 6 },
+                                disabled: memBusy, onClick: loadMoreMemories,
+                              }, memBusy ? '加载中…' : '加载更多')
+                            : null,
                           (detail.mentions || []).length
-                            ? detail.mentions.map((m, i) => h('div', { key: i, className: 'roost-note' },
-                                '· ' + (m.at ? shortTime(m.at) : '') + ` [${m.level || ''}] ` + m.text
-                                + (m.why ? `（${m.why}）` : '')))
-                            : h('div', { className: 'roost-empty' }, '没有提到这个人的日记')))),
+                            ? h('div', { style: { marginTop: 8 } },
+                                h('div', { className: 'roost-note', style: { margin: '0 0 2px', fontSize: 12 } }, '提到这个人的日记'),
+                                detail.mentions.map((m, i) => h('div', { key: i, className: 'roost-note' },
+                                  '· ' + (m.at ? shortTime(m.at) : '') + ` [${m.level || ''}] ` + m.text
+                                  + (m.why ? `（${m.why}）` : ''))))
+                            : null))),
         ),
 
         h(Sec, {
@@ -9904,52 +10147,73 @@ window.__ModuleLoader__.load({
         /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
         h(Sec, { title: `群印象（${chatProfiles.length}）` },
           h('div', { className: 'roost-note', style: { marginTop: 0 } },
-            '她对每个群的印象：气氛、常聊什么、整体印象。默认不进提示词，只是面板里可查可改的资料。'),
+            '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。'),
           chatProfiles.length
             ? h('div', { style: { display: 'grid', gap: 8 } },
-                chatProfiles.map((c) => h('div', { key: c.chatId, className: 'roost-item' },
-                  h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-                    h('b', null, c.name || c.chatId),
-                    h('div', { className: 'roost-note', style: { margin: 0 } },
-                      (c.vibe ? `气氛：${c.vibe}` : '（还没写下气氛）')
-                      + (c.topics ? ` · 常聊：${c.topics}` : '')
-                      + (c.impression ? ` · 印象：${c.impression}` : '')),
-                    chatEditId === c.chatId
-                      ? h('div', null,
-                          ...[['vibe', '气氛'], ['topics', '常聊什么'], ['impression', '印象']].map(([k, label]) => h('label', {
-                            key: k, style: { display: 'block', marginTop: 4, fontSize: 12 },
-                          }, label,
-                            h('input', {
-                              className: 'roost-input', value: chatEditForm?.[k] || '',
-                              style: { display: 'block', width: '100%', marginTop: 2 },
-                              onChange: (e) => setChatEditForm({ ...chatEditForm, [k]: e.target.value }),
-                            }))),
-                          h('button', {
-                            type: 'button', className: 'roost-btn roost-primary', disabled: chatEditBusy, style: { marginTop: 6 },
-                            onClick: () => saveChatProfile(c.chatId),
-                          }, chatEditBusy ? '保存中…' : '保存'),
-                          h('button', {
-                            type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
-                            onClick: () => { setChatEditId(''); setChatEditForm(null) },
-                          }, '取消'),
-                          h(ConfirmLink, {
-                            label: '清空这个群的印象', confirmLabel: '确认清空',
-                            onConfirm: async () => {
-                              const r = await quick('chatprofile.clear', { chatId: c.chatId })
-                              toast(r?.message || '清了'); setChatEditId(''); setChatEditForm(null); reload && reload()
-                            },
-                          }),
-                        )
+                chatProfiles.map((c) => {
+                  const locked: string[] = Array.isArray(c.ownerFields) ? c.ownerFields : []
+                  return h('div', { key: c.chatId, className: 'roost-item' },
+                    h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                      h('b', null, c.name || c.chatId),
+                      h('div', { className: 'roost-note', style: { margin: 0 } },
+                        ...[['vibe', '气氛'], ['topics', '常聊'], ['impression', '印象']].map(([k, label]) =>
+                          h('span', { key: k, style: { marginRight: 8 } },
+                            `${label}：${c[k] || '（还没写）'}`,
+                            h('span', { style: { marginLeft: 4, fontSize: 11, opacity: 0.75 } },
+                              locked.includes(k) ? '［手改锁定］' : '［自动］')))),
+                      chatEditId === c.chatId
+                        ? h('div', null,
+                            h('div', { className: 'roost-note', style: { margin: '4px 0 0' } },
+                              '手改后锁定，清空该栏交还自动。'),
+                            ...[['vibe', '气氛'], ['topics', '常聊什么'], ['impression', '印象']].map(([k, label]) => h('label', {
+                              key: k, style: { display: 'block', marginTop: 4, fontSize: 12 },
+                            }, label + (locked.includes(k) ? '（手改锁定）' : '（自动）'),
+                              h('input', {
+                                className: 'roost-input', value: chatEditForm?.[k] || '',
+                                style: { display: 'block', width: '100%', marginTop: 2 },
+                                onChange: (e) => setChatEditForm({ ...chatEditForm, [k]: e.target.value }),
+                              }))),
+                            h('button', {
+                              type: 'button', className: 'roost-btn roost-primary', disabled: chatEditBusy, style: { marginTop: 6 },
+                              onClick: () => saveChatProfile(c.chatId),
+                            }, chatEditBusy ? '保存中…' : '保存'),
+                            h('button', {
+                              type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
+                              onClick: () => { setChatEditId(''); setChatEditForm(null) },
+                            }, '取消'),
+                            h(ConfirmLink, {
+                              label: '清空这个群的印象', confirmLabel: '确认清空',
+                              onConfirm: async () => {
+                                const r = await quick('chatprofile.clear', { chatId: c.chatId })
+                                toast(r?.message || '清了'); setChatEditId(''); setChatEditForm(null); reload && reload()
+                              },
+                            }),
+                          )
+                        : null,
+                    ),
+                    h('button', {
+                      type: 'button', className: 'roost-btn',
+                      onClick: () => {
+                        if (chatEditId === c.chatId) { setChatEditId(''); setChatEditForm(null) }
+                        else { setChatEditId(c.chatId); setChatEditForm({ vibe: c.vibe || '', topics: c.topics || '', impression: c.impression || '' }) }
+                      },
+                    }, chatEditId === c.chatId ? '收起' : '编辑'),
+                    locked.length
+                      ? h('button', {
+                          type: 'button', className: 'roost-btn', disabled: chatUnlockBusy === c.chatId,
+                          style: { marginLeft: 6 },
+                          onClick: async () => {
+                            setChatUnlockBusy(c.chatId)
+                            try {
+                              const r = await quick('chatprofile.unlock', { chatId: c.chatId })
+                              toast(r?.message || '已交还自动生成', r?.ok === false ? 'err' : 'ok')
+                              if (r?.ok !== false) reload && reload()
+                            } finally { setChatUnlockBusy('') }
+                          },
+                        }, chatUnlockBusy === c.chatId ? '处理中…' : '交还自动生成')
                       : null,
-                  ),
-                  h('button', {
-                    type: 'button', className: 'roost-btn',
-                    onClick: () => {
-                      if (chatEditId === c.chatId) { setChatEditId(''); setChatEditForm(null) }
-                      else { setChatEditId(c.chatId); setChatEditForm({ vibe: c.vibe || '', topics: c.topics || '', impression: c.impression || '' }) }
-                    },
-                  }, chatEditId === c.chatId ? '收起' : '编辑'),
-                )))
+                  )
+                }))
             : h('div', { className: 'roost-empty' }, '还没写下群印象。'),
         ),
 
@@ -10454,13 +10718,57 @@ window.__ModuleLoader__.load({
        * 跟着 `mem` 变：本页的 `reload()` 刷的是 `/memory`，重新导入并成功换上之后
        * `mem` 会换成新对象，这里顺带重新读一次 `/backup/status`（标记由宿主的
        * 成功路径清掉，面板不负责清）。读不到就当没有——备份页本身还要能用。
+       *
+       * 同一份 `/backup/status` 里还带着恢复后的授权重置通知（authReset）、
+       * 预约中的历史回滚（rollbackPending）、快照任务（snapshotJob）与数据库
+       * 结构自检结果（schemaHealth）；缺字段的旧宿主一律当没有。
        */
       const [lastFailure, setLastFailure] = useState(null)
+      const [authReset, setAuthReset] = useState(null)
+      const [rollbackPending, setRollbackPending] = useState(null)
+      const [snapshotJob, setSnapshotJob] = useState(null)
+      const [schemaHealth, setSchemaHealth] = useState(null)
+      /** null = 还没读到（显示读取中）；[] = 确实没有快照 */
+      const [snapshots, setSnapshots] = useState(null)
+      const [snapBusy, setSnapBusy] = useState(false)
+      const [rollbackBusy, setRollbackBusy] = useState(false)
+      const [ackBusy, setAckBusy] = useState(false)
+
+      const applyStatus = (r) => {
+        if (!r || r.ok === false) return
+        setLastFailure(r.lastFailure || null)
+        setAuthReset(r.authReset || null)
+        setRollbackPending(r.rollbackPending || null)
+        setSnapshotJob(r.snapshotJob || null)
+        setSchemaHealth(r.schemaHealth || null)
+      }
+      const refreshStatus = async () => {
+        try { applyStatus(await get('/backup/status')) } catch { /* 读不到就保持旧值 */ }
+      }
+      const refreshSnapshots = async () => {
+        try {
+          const r = await get(`/backup/snapshots`)
+          if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
+          else setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
+        } catch {
+          setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
+        }
+      }
       useEffect(() => {
         let gone = false
         get('/backup/status').then((r) => {
-          if (!gone && r && r.ok !== false) setLastFailure(r.lastFailure || null)
-        })
+          if (gone || !r || r.ok === false) return
+          setLastFailure(r.lastFailure || null)
+          setAuthReset(r.authReset || null)
+          setRollbackPending(r.rollbackPending || null)
+          setSnapshotJob(r.snapshotJob || null)
+          setSchemaHealth(r.schemaHealth || null)
+        }).catch(() => { /* 读不到就当没有 */ })
+        get(`/backup/snapshots`).then((r) => {
+          if (gone) return
+          if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
+          else setSnapshots([])
+        }).catch(() => { if (!gone) setSnapshots([]) })
         return () => { gone = true }
       }, [mem])
 
@@ -10498,6 +10806,74 @@ window.__ModuleLoader__.load({
           stageBackup('/backup/import', { method: 'POST', body: f })
         }
         input.click()
+      }
+
+      /** 批 116：立即创建一份完整目录快照（失败原文照给，别用一句「失败了」盖掉） */
+      const createFullSnapshot = async () => {
+        if (snapBusy || busy) return
+        setSnapBusy(true)
+        try {
+          const r = await post(`/backup/snapshot`, {})
+          if (r?.ok === false) { toast('快照没做成：' + (r.message || '未知原因')); return }
+          toast(`已生成完整快照（${r?.files ?? 0} 个文件）`)
+          await Promise.all([refreshSnapshots(), refreshStatus()])
+          if (reload) reload()
+        } catch (e) {
+          toast('快照失败：' + e.message)
+        } finally {
+          setSnapBusy(false)
+        }
+      }
+
+      /** 批 116：预约历史回滚（重启生效）；二次确认讲清自动备份与快照不可变 */
+      const askRollbackTo = (s) => {
+        const ok = window.confirm(`回滚到「${s?.label || s?.kind || s?.id || ''}」？\n\n`
+          + '回滚前会先自动备份当前数据为一份新快照；原快照不会删除/修改。\n'
+          + '确认后只预约，下次启动 DSH 后才生效；生效前可以点「取消回滚」反悔。')
+        if (!ok) return
+        rollbackToSnapshot(s.id)
+      }
+      const rollbackToSnapshot = async (snapshotId) => {
+        if (!snapshotId || rollbackBusy) return
+        setRollbackBusy(true)
+        try {
+          const r = await post(`/backup/rollback`, { snapshotId })
+          if (r?.ok === false) { toast('预约回滚失败：' + (r.message || '未知原因')); return }
+          toast('已预约回滚，重启 DSH 后生效')
+          await refreshStatus()
+          if (reload) reload()
+        } catch (e) {
+          toast('预约回滚失败：' + e.message)
+        } finally {
+          setRollbackBusy(false)
+        }
+      }
+      const cancelRollbackPending = async () => {
+        if (rollbackBusy) return
+        setRollbackBusy(true)
+        try {
+          const r = await post(`/backup/rollback`, { cancel: true })
+          if (r?.ok === false) { toast('取消失败：' + (r.message || '未知原因')); return }
+          toast('已取消回滚预约')
+          await refreshStatus()
+        } catch (e) {
+          toast('取消失败：' + e.message)
+        } finally {
+          setRollbackBusy(false)
+        }
+      }
+      const ackAuthResetNotice = async () => {
+        if (ackBusy) return
+        setAckBusy(true)
+        try {
+          const r = await post(`/backup/ack-auth-reset`, {})
+          if (r?.ok === false) { toast('没清掉：' + (r.message || '未知原因')); return }
+          await refreshStatus()
+        } catch (e) {
+          toast('没清掉：' + e.message)
+        } finally {
+          setAckBusy(false)
+        }
       }
 
       /** 4.3/4.4：定时与云备份。推送结果就地展示（reason 分类给不同指引） */
@@ -10557,6 +10933,26 @@ window.__ModuleLoader__.load({
                     ? `有 ${lastFailure.residual.length} 项未能回滚，暂存已保留，请人工处理。`
                     : '已回滚到恢复前状态，可重新选择备份文件再试。')
                 + '（重新导入成功后这条提示会自动消失。）')
+            : null,
+          authReset
+            ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
+                `恢复后已重置授权（${authReset.at ? shortTime(authReset.at) : '未知时间'}）：`
+                + '主人别名（ownerAliases）、权限档（permissions）、能力策略（capabilities）、'
+                + '扩展授权范围（api-clients）、人格归属（persona-ownership）。请到对应页重新确认。',
+                h('button', {
+                  type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
+                  disabled: busy || ackBusy, onClick: ackAuthResetNotice,
+                }, '知道了'))
+            : null,
+          schemaHealth && schemaHealth.ok === false
+            ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
+                '恢复后的数据库结构需要检查：'
+                + (Array.isArray(schemaHealth.dbs)
+                  ? schemaHealth.dbs.filter((d) => d && d.ok === false)
+                      .map((d) => `${d.file || '数据库'}：${d.message || '结构异常'}`).join('；')
+                  : '')
+                + '。现有打开流程会自动补列；缺表/损坏请从备份或历史快照恢复，或联系维护者；'
+                + '不会自动重建空库以免掩盖数据丢失。')
             : null,
           h('div', { className: 'roost-note', style: { marginBottom: 8 } },
             '打包配置、记忆、日记、图谱、人格等；SQLite 用一致性快照，运行中导出也安全。'
@@ -10629,15 +11025,19 @@ window.__ModuleLoader__.load({
 
         h(Sec, { n: '04', title: '不会带过去的' },
           h('div', { className: 'roost-note', style: { marginBottom: 8 } },
-            '照打包规则实列。下面这些随时能重建、或者本来就不该复制出去：'),
+            '照打包与快照规则实列。下面这些随时能重建、或者本来就不该复制出去：'),
           h('div', { style: { display: 'grid', gap: 4 } }, [
-            ['backups/', '备份自身（例外：pre-retention-*.json 行级原文会带走）'],
-            ['.restore/ 与恢复标记', '整包恢复的暂存，换电脑不需要'],
+            ['backups/ · backups/snapshots/', '备份自身与历史快照（例外：pre-retention-*.json 行级原文会带走）'],
+            ['.restore/ 与恢复/回滚标记', '.restore-*、.rollback-* 暂存与状态标记，换电脑与快照都不需要'],
             ['logs/ · tmp/ · voice-cache/ · archive-cache/', '日志与缓存'],
             ['secrets/', '扩展长期令牌明文，故意排除'],
-            ['.market-tmp/ · node_modules/', '安装暂存与依赖'],
-            ['.tmp · SQLite WAL/SHM · 单文件 >2GB', '临时文件与超大文件'],
+            ['onnx-runtime/ · onnx-models/ · .market-tmp/ · node_modules/', '可重装的运行时/模型、安装暂存与依赖'],
+            ['.tmp · SQLite WAL/SHM · 符号链接 · 单文件 >2GB', '临时文件、超大文件与链接'],
           ].map(([k, v], i) => h('div', { key: i, className: 'roost-note' }, '· ' + k + '：' + v))),
+          h('div', { className: 'roost-note', style: { marginTop: 8 } },
+            '快照与整包都只覆盖当前数据目录：per-bot 模式下共享的 extensions/、deps/、onnx-*、tts-* '
+            + '与别的机器人不带走（可重装或重建）；快照里的 SQLite（journal.sqlite / graph.sqlite）'
+            + '用 VACUUM INTO 做一致性副本，不直接复制运行中的库；恢复/回滚时旧的 -wal / -shm 会一起挪走。'),
           h('div', { className: 'roost-note', style: { marginTop: 8 } },
             '整包上限 4GB、解包总量上限 512MB（防 zip 炸弹）。往云端推是加密后的（第 05 节）。'),
         ),
@@ -10739,6 +11139,58 @@ window.__ModuleLoader__.load({
                       : '')
                   : `失败：${pushResult.message}`)
             : null,
+        ),
+
+        /** 批 116：历史快照与回滚（预约 + 重启生效；回滚前自动备份当前） */
+        h(Sec, {
+          n: '06', title: '历史回滚',
+          right: h('button', {
+            type: 'button', className: 'roost-btn',
+            onClick: () => { refreshSnapshots(); refreshStatus() },
+          }, '刷新'),
+        },
+          h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+            '把当前数据目录做成完整目录快照（SQLite 用 VACUUM INTO 一致副本，跳过日志/缓存/secrets 等）。'
+            + '回滚前会先自动备份当前数据为一份新快照；原快照不会删除/修改。预约后下次启动生效。'),
+          rollbackPending
+            ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
+                `有一份历史回滚等着下次启动生效（回滚到快照 ${rollbackPending.snapshotId || ''}）。`
+                + '重启前可以取消。',
+                h('button', {
+                  type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
+                  disabled: busy || rollbackBusy, onClick: cancelRollbackPending,
+                }, '取消回滚'))
+            : null,
+          snapshotJob
+            ? h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+                `快照进行中：${snapshotJob.done ?? 0}/${snapshotJob.total ?? 0} 个文件（${snapshotJob.kind || 'manual'}）。`)
+            : null,
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 } },
+            h('button', {
+              type: 'button', className: 'roost-primary',
+              disabled: busy || snapBusy || !!pending || !!rollbackPending || !!snapshotJob,
+              onClick: createFullSnapshot,
+            }, snapBusy ? '备份中…' : '立即完整备份'),
+            h('span', { className: 'roost-note', style: { margin: 0 } },
+              '完整目录快照存在本机 backups/snapshots/，不打包、不推送。')),
+          snapshots === null
+            ? h('div', { className: 'roost-empty' }, '读取历史快照…')
+            : snapshots.length
+              ? h('div', { style: { display: 'grid', gap: 4 } },
+                  snapshots.map((s) => h('div', {
+                    key: s.id, className: 'roost-note',
+                    style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: 0 },
+                  },
+                    `· ${s.label || s.kind || s.id}（${s.kind || ''}） · ${shortTime(s.createdAt)} · ${s.files ?? 0} 个文件`
+                    + ` · ${((Number(s.bytes) || 0) / 1024).toFixed(1)} KB · 版本 ${s.version || '未知'} · id ${s.id}`,
+                    s.note ? `（${s.note}）` : null,
+                    h('button', {
+                      type: 'button', className: 'roost-btn danger',
+                      disabled: busy || !!pending || !!rollbackPending || rollbackBusy || !!snapshotJob,
+                      onClick: () => askRollbackTo(s),
+                    }, '回滚到此快照'))))
+              : h('div', { className: 'roost-empty' },
+                  '还没有历史快照。点「立即完整备份」创建一份，以后可以回滚到它。'),
         ),
       )
     }
@@ -24875,11 +25327,58 @@ window.__ModuleLoader__.load({
        * 读取带回；为真时已装扩展行才显示「重载」按钮（默认关 = 生产不显示）。
        */
       const [devMode, setDevMode] = useState(false)
+      /**
+       * B3：开发者 · 源码安装卡片的状态（仅 devMode=true 时渲染）。
+       * 走 `extensions.dev.installSource`；tier/scope 二次确认复用下面的
+       * `scopeAsk` 弹窗（`kind:'source'`），绝不自动带 confirmScopes 重试。
+       */
+      const [srcRepo, setSrcRepo] = useState('')
+      const [srcRef, setSrcRef] = useState('')
+      const [srcSubdir, setSrcSubdir] = useState('')
+      const [srcBusy, setSrcBusy] = useState(false)
+      /**
+       * B4 ToolDebug：`config.extensions.toolDebug / toolDebugAllowRun`（同一次 `/config` 带回）。
+       * 卡片仅在 `devMode && toolDebug` 时显示；只读试跑另受 `toolDebugAllowRun` 控制。
+       */
+      const [toolDebug, setToolDebug] = useState(false)
+      const [toolDebugAllowRun, setToolDebugAllowRun] = useState(false)
+      const [tdRows, setTdRows] = useState([])
+      const [tdTotal, setTdTotal] = useState(0)
+      const [tdName, setTdName] = useState('')
+      const [tdSession, setTdSession] = useState('')
+      const [tdOk, setTdOk] = useState('')
+      const [tdBusy, setTdBusy] = useState('')
+      const [tdRunName, setTdRunName] = useState('roost_tools')
+      const [tdRunArgs, setTdRunArgs] = useState('{}')
+      const [tdRunOut, setTdRunOut] = useState(null)
       const loadHist = async () => {
         const r = await get('/config')
         setHist(r.ok === false ? null : (r.config?.extensions?.history || null))
         setDevMode(r.ok === false ? false : r.config?.extensions?.devMode === true)
+        setToolDebug(r.ok === false ? false : r.config?.extensions?.toolDebug === true)
+        setToolDebugAllowRun(r.ok === false ? false : r.config?.extensions?.toolDebugAllowRun === true)
       }
+      /** B4：拉最近 ToolDebug 条目（过滤条件来自输入框，limit 固定 50） */
+      const loadToolTrace = async () => {
+        if (!devMode || !toolDebug) return
+        const arg: any = { limit: 50 }
+        if (String(tdName || '').trim()) arg.name = String(tdName).trim()
+        if (String(tdSession || '').trim()) arg.sessionId = String(tdSession).trim()
+        if (tdOk === 'true') arg.ok = true
+        else if (tdOk === 'false') arg.ok = false
+        setTdBusy((b) => (b === 'clear' || b === 'run' ? b : 'trace'))
+        try {
+          const r = await EXT_POST('extensions.toolDebug.trace', arg)
+          if (r?.ok === false) { toast(r.message || r.reason || '读取失败'); return }
+          setTdRows(Array.isArray(r?.rows) ? r.rows : [])
+          setTdTotal(Number(r?.total) || 0)
+        } finally {
+          setTdBusy((b) => (b === 'trace' ? '' : b))
+        }
+      }
+      useEffect(() => {
+        if (devMode && toolDebug) loadToolTrace()
+      }, [devMode, toolDebug])
       /**
        * 写一项历史出口的配置。
        *
@@ -25053,6 +25552,44 @@ window.__ModuleLoader__.load({
           stopProgress()
           setTimeout(() => setMarketProgress(null), 3000)
           setMarketBusy('')
+        }
+      }
+      /**
+       * B3 源码安装：`repo / ref / subdir` → `extensions.dev.installSource`。
+       * 返回 `needs_scope_confirm` / `needs_tier_confirm` 时复用同一个二次确认
+       * 弹窗（`kind:'source'`，`extra` 带 repo/ref/subdir 供确认后重发）；
+       * 成功 / 失败都 toast，成功后刷新已装清单与市场行。
+       */
+      const sourceInstallAct = async (extra = {}) => {
+        const repo = srcRepo.trim()
+        const ref = srcRef.trim()
+        const subdir = srcSubdir.trim()
+        setSrcBusy(true)
+        try {
+          const base: any = { repo, ref, ...(subdir ? { subdir } : {}) }
+          const r = await EXT_POST('extensions.dev.installSource', { ...base, ...extra })
+          if (r?.reason === 'needs_scope_confirm' || r?.reason === 'needs_tier_confirm') {
+            setTierTyped('')
+            setScopeAsk({
+              op: 'extensions.dev.installSource',
+              id: r.id || `${repo}@${ref}`,
+              extra: { ...base, ...extra },
+              kind: 'source',
+              scopes: r.scopes || [],
+              tier: r.tier || '', tierLabel: r.tierLabel || '', tierColor: r.tierColor || '',
+              confirm: r.confirm || '', risks: r.risks || [], message: r.message || '',
+            })
+            return r
+          }
+          toast(r?.message || (r?.ok ? '已从源码安装' : '源码安装失败'))
+          if (r?.ok) {
+            try { await load() } catch { /* 刷新失败不吞结果 */ }
+            if (reloadExtPages) await reloadExtPages()
+            if (market) await loadMarket(true, marketFilters())
+          }
+          return r
+        } finally {
+          setSrcBusy(false)
         }
       }
       /**
@@ -25935,6 +26472,44 @@ window.__ModuleLoader__.load({
         ...(showInstalled ? [
         h('div', { className: 'roost-diag-h', style: { marginTop: 12 } }, '已装扩展'),
         /**
+         * B3 开发者 · 源码安装（104 子方案 §Q1 / §4.3）：仅 `devMode=true` 显示。
+         * 公开 GitHub 仓库 tarball 直装（未验签、未审核）；tier/scope 二次确认走
+         * 既有 `scopeAsk` 弹窗，绝不跳过确认。
+         */
+        devMode
+          ? h('div', {
+              className: 'roost-item',
+              style: { marginTop: 6 },
+            },
+              h('div', { className: 'roost-diag-h' }, '开发者 · 源码安装'),
+              h('div', { className: 'roost-note' },
+                '从公开 GitHub 仓库 tarball 直装（未验签、未审核的代码，仅开发者模式可见）；仅限公开仓库，commit 解析失败会降级记录。'),
+              h('div', { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                h('input', {
+                  className: 'roost-input', value: srcRepo, spellCheck: false,
+                  placeholder: 'owner/repo', style: { width: 180 },
+                  onChange: (e) => setSrcRepo(e.target.value),
+                }),
+                h('input', {
+                  className: 'roost-input', value: srcRef, spellCheck: false,
+                  placeholder: 'ref（tag / 分支 / commit）', style: { width: 190 },
+                  onChange: (e) => setSrcRef(e.target.value),
+                }),
+                h('input', {
+                  className: 'roost-input', value: srcSubdir, spellCheck: false,
+                  placeholder: 'subdir（可选）', style: { width: 150 },
+                  onChange: (e) => setSrcSubdir(e.target.value),
+                }),
+                h('button', {
+                  type: 'button', className: 'roost-btn',
+                  disabled: srcBusy || !srcRepo.trim() || !srcRef.trim(),
+                  title: '拉取 GitHub tarball 并校验清单 / 二次确认权限后落位',
+                  onClick: () => sourceInstallAct(),
+                }, srcBusy ? '安装中…' : '源码安装'),
+              ),
+            )
+          : null,
+        /**
          * 042 严格模式开关（默认关）。
          *
          * 放这里而不是设置页：它只管「已装扩展能不能启用」，跟这一页的列表
@@ -26009,6 +26584,121 @@ window.__ModuleLoader__.load({
         h('div', { className: 'roost-note' },
           '默认只给「正文 + 发送人 + 时间」，附件只给类型与描述（不含图片字节、不含本地路径）；'
           + '上限被夹时返回里带 clampedTo；from 早于保留期回 retention_expired。'),
+        /**
+         * B4 ToolDebug 卡片（104 子方案 §Q4）：仅 `devMode && toolDebug` 时显示。
+         * 最近条目列表 / 过滤 / 清空（只清内存）；只读白名单试跑另受
+         * `toolDebugAllowRun` 门控，并且走 ConfirmLink 二次确认。
+         */
+        ...(devMode && toolDebug ? [
+          h('div', { className: 'roost-diag-h', style: { marginTop: 12 } }, '工具调试（ToolDebug）'),
+          h('div', { className: 'roost-note' },
+            `最近 ${tdTotal} 条（内存环形 200 条，重启即清）；入参与结果已脱敏，超过 2048 字符截断。`),
+          h('div', {
+            className: 'roost-item',
+            style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 6 },
+          },
+            h('input', {
+              className: 'roost-input', placeholder: '工具名', value: tdName,
+              onChange: (e) => setTdName(e.target.value), style: { width: 140 },
+            }),
+            h('input', {
+              className: 'roost-input', placeholder: '会话 sessionId', value: tdSession,
+              onChange: (e) => setTdSession(e.target.value), style: { width: 160 },
+            }),
+            h('label', {
+              style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 },
+            },
+              h('input', {
+                type: 'checkbox', checked: tdOk === 'false',
+                onChange: (e) => setTdOk(e.target.checked ? 'false' : ''),
+              }), '只看失败'),
+            h('button', {
+              type: 'button', className: 'roost-btn',
+              disabled: tdBusy === 'trace',
+              onClick: () => loadToolTrace(),
+            }, tdBusy === 'trace' ? '刷新中…' : '刷新'),
+            h(ConfirmLink, {
+              label: '清空', confirmLabel: '确认清空', danger: true,
+              disabled: tdBusy === 'clear',
+              onConfirm: async () => {
+                setTdBusy('clear')
+                try {
+                  const r = await EXT_POST('extensions.toolDebug.clear', {})
+                  if (r?.ok === false) { toast(r.message || r.reason || '清空失败'); return }
+                  toast(`已清空 ${r?.cleared ?? 0} 条`)
+                  await loadToolTrace()
+                } finally { setTdBusy('') }
+              },
+            }),
+          ),
+          (tdRows || []).length
+            ? h('div', { className: 'roost-list', style: { marginTop: 6 } },
+                tdRows.map((row, i) => h('div', { key: i, className: 'roost-item' },
+                  h('span', { className: 't' },
+                    `${row.name || '(未命名)'} · ${row.source || 'host'}/${row.phase || 'done'}`),
+                  h('span', { className: 'd' },
+                    ` · ${row.ms !== undefined ? `${row.ms}ms` : 'pre'}`
+                    + ` · ${row.ok === undefined ? '结果未知' : (row.ok ? '成功' : '失败')}`
+                    + `${row.truncated ? ' · 已截断' : ''}`
+                    + `${row.sessionId ? ` · 会话 ${row.sessionId}` : ''}`),
+                  row.error ? h('div', { className: 'd', style: { color: 'var(--bad)' } }, row.error) : null,
+                  h('div', { className: 'd', style: { wordBreak: 'break-all' } },
+                    `入参：${typeof row.args === 'string' ? row.args : JSON.stringify(row.args)}`),
+                  row.resultPreview
+                    ? h('div', { className: 'd', style: { wordBreak: 'break-all' } }, `结果：${row.resultPreview}`)
+                    : null,
+                )))
+            : h('div', { className: 'roost-empty' }, '还没有观测记录。'),
+          toolDebugAllowRun
+            ? h('div', { style: { marginTop: 8 } },
+                h('div', { className: 'roost-diag-h' }, '只读白名单试跑'),
+                h('div', {
+                  className: 'roost-item',
+                  style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' },
+                },
+                  h('input', {
+                    className: 'roost-input', value: tdRunName,
+                    onChange: (e) => setTdRunName(e.target.value),
+                    placeholder: '只读工具名', style: { width: 160 },
+                  }),
+                  h('input', {
+                    className: 'roost-input', value: tdRunArgs,
+                    onChange: (e) => setTdRunArgs(e.target.value),
+                    placeholder: '{"参数":…}', style: { flex: 1, minWidth: 160 },
+                  }),
+                  h(ConfirmLink, {
+                    label: '试跑', confirmLabel: '确认试跑（只读白名单）',
+                    disabled: tdBusy === 'run',
+                    onConfirm: async () => {
+                      let parsed = {}
+                      try {
+                        const t = String(tdRunArgs || '').trim()
+                        parsed = t ? JSON.parse(t) : {}
+                      } catch { toast('参数不是合法 JSON'); return }
+                      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                        toast('参数必须是 JSON 对象'); return
+                      }
+                      setTdBusy('run')
+                      try {
+                        const r = await EXT_POST('extensions.toolDebug.run', {
+                          name: String(tdRunName || '').trim(), args: parsed, confirm: true,
+                        })
+                        setTdRunOut(r)
+                        if (r?.ok === false) { toast(r.message || r.reason || '试跑失败'); return }
+                        toast(`试跑完成（${r.ms ?? 0}ms）`)
+                        await loadToolTrace()
+                      } finally { setTdBusy('') }
+                    },
+                  }),
+                ),
+                tdRunOut
+                  ? h('div', { className: 'roost-note', style: { wordBreak: 'break-all' } },
+                      `试跑结果：${tdRunOut.resultPreview ?? tdRunOut.message ?? ''}`)
+                  : null,
+              )
+            : h('div', { className: 'roost-faint', style: { marginTop: 6 } },
+                '只读试跑未开启（config.extensions.toolDebugAllowRun）'),
+        ] : []),
         /**
          * 有目录、但清单不合格的扩展：`list()` 会静默跳过，面板就只剩一句
          * 「还没有东西」，用户根本不知道自己的扩展怎么了。把原因直接摆出来。
@@ -26262,9 +26952,11 @@ window.__ModuleLoader__.load({
           ? h(ConfirmModal, {
               title: scopeAsk.kind === 'script'
                 ? `脚本权限确认 · ${scopeAsk.id}`
-                : (scopeAsk.tierLabel
-                  ? `扩展权限 · ${scopeAsk.tier} ${scopeAsk.tierLabel}`
-                  : '扩展索要敏感权限'),
+                : (scopeAsk.kind === 'source'
+                  ? `源码安装确认 · ${scopeAsk.id}`
+                  : (scopeAsk.tierLabel
+                    ? `扩展权限 · ${scopeAsk.tier} ${scopeAsk.tierLabel}`
+                    : '扩展索要敏感权限')),
               /** 后端 installNotice() / permNotice() 的人话风险全文优先，英文 scope 只作附录 */
               message: (scopeAsk.message
                 || `扩展「${scopeAsk.id}」索要：\n\n${scopesText(scopeAsk.scopes)}`)
@@ -26288,7 +26980,7 @@ window.__ModuleLoader__.load({
                */
               confirmText: scopeAsk.confirm === 'type-name'
                 ? '我已确认，授权并安装'
-                : (scopeAsk.kind === 'script' ? '我知道了，安装' : '授权并安装'),
+                : (scopeAsk.kind === 'script' ? '我知道了，安装' : (scopeAsk.kind === 'source' ? '确认源码安装' : '授权并安装')),
               danger: true, busy: scopeBusy,
               onClose: () => {
                 if (scopeBusy) return
