@@ -296,7 +296,8 @@ import { createTurnControl } from './turn-control.js';
 import { parseInterruptibleTag } from './interrupt-policy.js';
 import { createInboundDedupe } from './inbound-dedupe.js';
 import { createDecider, guestQuietSkip, resolveGroupPolicy, responseModeOf } from './roost-decide.js';
-import { createChatCommands } from './chat-commands.js';
+import { HOST_COMMANDS, createChatCommands, hostCommandGate, extCommandGate, noteCommandCooldown } from './chat-commands.js';
+import { COMMAND_LIMITS, RESERVED_COMMAND_NAMES, authorityLevelsForGate, getOverride, isBadKey, isReservedName, isValidOverrideKey, mergeAliases, normalizeCommandOverride, normalizeName, normalizeOverrides, parseOverrideKey, } from './command-overrides.js';
 import { createPairing } from './roost-pair.js';
 import { createSetupWizard } from './setup-wizard.js';
 import { createWsDeps } from './ws-deps.js';
@@ -7418,6 +7419,34 @@ export function apply(ctx) {
         function frameworkTakesCommands() {
             return Boolean(caps?.has?.('ext.command.reply'));
         }
+        /** U56：命令冷却表（键 = 命令组合键 + 会话 + 用户），纯内存，重启清零 */
+        const commandCooldowns = new Map();
+        /**
+         * 指令权限覆盖用：按发送者 openid 调框架 `roles.resolve` 取 bucket。
+         * 查不到 / 调用失败一律按 `'unknown'`（fail-closed：覆盖只收紧）。
+         */
+        async function resolveCommandSenderBucket(msg) {
+            const userId = String(msg?.sender?.openid ?? msg?.sender?.id ?? '').trim();
+            if (!userId)
+                return 'unknown';
+            try {
+                const k = String(msg?.chat?.kind ?? '');
+                const kind = ['group', 'c2c', 'guild', 'dm'].includes(k) ? k : 'group';
+                const v = await roost.rpc('roles.resolve', {
+                    userId,
+                    kind,
+                    chatId: String(msg?.chat?.chatId ?? ''),
+                    groupId: String(msg?.chat?.groupId ?? msg?.chat?.chatId ?? ''),
+                    guildId: String(msg?.chat?.guildId ?? ''),
+                    channelId: String(msg?.chat?.channelId ?? ''),
+                });
+                return v?.bucket ? String(v.bucket) : 'unknown';
+            }
+            catch (e) {
+                log.warn(`查询命令发送者档位失败（按无权限处理）：${e?.message ?? e}`);
+                return 'unknown';
+            }
+        }
         /**
          * 处理一条外接命令请求（`ext.command.request`）。
          *
@@ -7455,7 +7484,24 @@ export function apply(ctx) {
                 if (cfg.commands?.enabled === false) {
                     return void await done(false, '', '宿主的聊天命令关着（面板「扩展 → 聊天命令」可以打开）');
                 }
+                /**
+                 * U56：整条禁用 / 触发名禁用（按 `msg.command`，不是 `data.name`）/ 权限覆盖 /
+                 * 冷却。策略拒绝用 `done(true, 文案)`——`done(false)` 会被框架拼成
+                 * 「没接住这个命令：…」当成内部故障。
+                 */
+                const gate = await hostCommandGate({
+                    name,
+                    msg,
+                    commands: cfg.commands,
+                    cooldowns: commandCooldowns,
+                    now: Date.now(),
+                    resolveBucket: resolveCommandSenderBucket,
+                    log: (m) => log.warn(`[chat-commands] ${m}`),
+                });
+                if (!gate.ok)
+                    return void await done(true, gate.message);
                 const reply = await chatCommands.run({ name, msg });
+                noteCommandCooldown(commandCooldowns, gate.cooldownKey);
                 /** `null` = 宿主自己发过了（这一版没有这种命令，留作扩展点） */
                 return void (reply === null ? await done(true, '') : await done(true, reply));
             }
@@ -7522,6 +7568,20 @@ export function apply(ctx) {
             const cmd = (spec.spec.commands ?? []).find((c) => c.name === name);
             if (!cmd)
                 return void await done(false, '', `扩展 ${extId} 没有声明命令 ${name}`);
+            /** U56：扩展命令同样受覆盖（禁用触发名 / 权限 / 冷却），触发词看 `msg.command` */
+            const extGate = await extCommandGate({
+                extId,
+                name: cmd.name,
+                declaredAliases: cmd.aliases ?? [],
+                overrides: cfg.commands?.overrides,
+                msg,
+                cooldowns: commandCooldowns,
+                now: Date.now(),
+                resolveBucket: resolveCommandSenderBucket,
+                log: (m) => log.warn(`[chat-commands] ${m}`),
+            });
+            if (!extGate.ok)
+                return void await done(true, extGate.message);
             try {
                 const rc = typeof extPanel.runtimeOf === 'function'
                     ? extPanel.runtimeOf(extId)
@@ -7544,6 +7604,7 @@ export function apply(ctx) {
                 });
                 if (!run?.handled)
                     return void await done(false, '', run?.reason || '这个命令没有实现');
+                noteCommandCooldown(commandCooldowns, extGate.cooldownKey);
                 /** 扩展可以返回 `{reply}` 让框架代发；不返回就认为它自己发过了 */
                 const reply = typeof run.result === 'string' ? run.result : run.result?.reply;
                 return void await done(true, reply ? String(reply) : '');
@@ -7562,10 +7623,35 @@ export function apply(ctx) {
          */
         function extCatalog() {
             const out = [];
+            const prefix = cfg.commandPrefix || '/';
             for (const m of extRegistry.list()) {
                 const spec = normalizeUiSpec(m.manifest?.ui);
                 if (!spec.ok || spec.spec?.runtime !== 'inprocess')
                     continue;
+                const commands = [];
+                for (const c of spec.spec.commands ?? []) {
+                    const key = `ext:${m.id}:${c.name}`;
+                    const ov = getOverride(cfg.commands?.overrides, key);
+                    const disabled = new Set(ov ? ov.disabledNames : []);
+                    const merged = mergeAliases(c.aliases ?? [], ov ? ov.aliases : []);
+                    const primaryEnabled = !disabled.has(c.name);
+                    const aliases = merged.filter((a) => a !== c.name && !disabled.has(a));
+                    /** 全部触发名被禁用：整条不上报（等同旧 commands.disabled） */
+                    if (!primaryEnabled && aliases.length === 0)
+                        continue;
+                    const item = {
+                        name: c.name,
+                        aliases,
+                        desc: c.desc,
+                        usage: `${prefix}${c.name}`,
+                        admin: c.admin === true,
+                        ownerOnly: c.ownerOnly === true,
+                    };
+                    /** 主名被禁但仍有可用别名：主名保留并置 hidden，框架不会把它列进菜单 */
+                    if (!primaryEnabled)
+                        item.hidden = true;
+                    commands.push(item);
+                }
                 out.push({
                     id: m.id,
                     actions: (spec.spec.actions ?? []).map((a) => ({ id: a.id, label: a.label })),
@@ -7573,14 +7659,7 @@ export function apply(ctx) {
                      * 聊天命令跟着扩展清单一起报（框架 1.2.0 起）。老框架只读 id/actions，
                      * 多出来的字段会被忽略，所以这里不用按能力表分支。
                      */
-                    commands: (spec.spec.commands ?? []).map((c) => ({
-                        name: c.name,
-                        aliases: [...(c.aliases ?? [])],
-                        desc: c.desc,
-                        usage: `${cfg.commandPrefix || '/'}${c.name}`,
-                        admin: c.admin === true,
-                        ownerOnly: c.ownerOnly === true,
-                    })),
+                    commands,
                 });
             }
             return out;
@@ -7623,7 +7702,10 @@ export function apply(ctx) {
                  * （`/model` 撞了就改成 `/dsh-model`）。所以这里写短名 `dsh`，不写包名
                  * `dsh-roost`——后者拼成 `/dsh-roost-model` 太长，16 字上限会截断。
                  */
-                host = { name: 'dsh', commands: chatCommands.specs({ allow: (n) => !disabled.has(n) }) };
+                host = {
+                    name: 'dsh',
+                    commands: chatCommands.specs({ allow: (n) => !disabled.has(n), overrides: cfg.commands?.overrides }),
+                };
             }
             const sig = JSON.stringify({ extensions, host });
             if (sig === lastCatalogSig && Date.now() - lastCatalogAt < CATALOG_REPORT_TTL_MS)
@@ -21193,23 +21275,422 @@ export function apply(ctx) {
                     }
                 }),
                 /**
-                 * 聊天命令面板视图（只读）：命令表 + 逐条禁用状态 + 最近一次框架回执。
-                 * 写仍走「配置全文」的 saveCfg —— 和 commands.enabled/disabled 是同一份配置，
-                 * 不另开一份状态；重报发生在重连（onReady），面板只提示「改完要重连一次」。
+                 * 聊天命令面板视图（只读）：保留旧字段（enabled/disabled/commands/support/
+                 * prefix/report），U56 起追加统一行模型 rows / overrides / reserved /
+                 * limits / revision / framework（旧面板与旧调用方零改动）。
                  */
                 route('/panel/chat-commands', async (req, res) => {
                     if (req.method !== 'GET')
                         return send(res, 405, { ok: false, message: '只读接口' });
                     const disabled = Array.isArray(cfg.commands?.disabled) ? cfg.commands.disabled : [];
+                    const legacyOff = new Set(disabled);
+                    const overrides = normalizeOverrides(cfg.commands?.overrides);
+                    const prefix = cfg.commandPrefix || '/';
+                    const rows = [];
+                    const rowOf = ({ key, name, source, ownerId, ownerName, desc, usage, declaredAliases, gate, override, legacyDisabled }) => {
+                        const ov = override || { aliases: [], disabledNames: [], cooldownSec: 0, authorities: [] };
+                        const declared = Array.isArray(declaredAliases) ? declaredAliases : [];
+                        const customAliases = [];
+                        for (const a of ov.aliases || []) {
+                            const n = normalizeName(a);
+                            if (!n || n === name || declared.includes(n) || customAliases.includes(n))
+                                continue;
+                            customAliases.push(n);
+                        }
+                        const offNames = new Set(ov.disabledNames || []);
+                        const triggers = [];
+                        const addTrigger = (tname, kind) => {
+                            if (!tname || triggers.some((x) => x.name === tname))
+                                return;
+                            triggers.push({ name: tname, kind, enabled: !legacyDisabled && !offNames.has(tname) });
+                        };
+                        addTrigger(name, 'primary');
+                        for (const a of declared)
+                            addTrigger(a, 'declared');
+                        for (const a of customAliases)
+                            addTrigger(a, 'custom');
+                        const primaryEnabled = Boolean(triggers[0]?.enabled);
+                        const anyAliasEnabled = triggers.slice(1).some((x) => x.enabled);
+                        return {
+                            key,
+                            name,
+                            source,
+                            ownerId,
+                            ownerName,
+                            desc: String(desc ?? ''),
+                            usage: String(usage ?? ''),
+                            declaredAliases: [...declared],
+                            customAliases: [...customAliases],
+                            triggers,
+                            disabledNames: [...(ov.disabledNames || [])],
+                            cooldownSec: Number(ov.cooldownSec) || 0,
+                            authorities: Array.isArray(ov.authorities) && ov.authorities.length
+                                ? [...ov.authorities]
+                                : authorityLevelsForGate(gate),
+                            declaredGate: { admin: gate?.admin === true, ownerOnly: gate?.ownerOnly === true },
+                            effectiveDisabled: Boolean(legacyDisabled) || !triggers.some((x) => x.enabled),
+                            hidden: !legacyDisabled && !primaryEnabled && anyAliasEnabled,
+                            editable: true,
+                        };
+                    };
+                    for (const c of HOST_COMMANDS) {
+                        const key = `host:${c.name}`;
+                        rows.push(rowOf({
+                            key, name: c.name, source: 'host', ownerId: '', ownerName: 'DSH 内置',
+                            desc: c.desc,
+                            usage: String(c.usage ?? '').replace(/^\//, prefix),
+                            declaredAliases: c.aliases ?? [],
+                            gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                            override: getOverride(overrides, key),
+                            legacyDisabled: legacyOff.has(c.name),
+                        }));
+                    }
+                    for (const m of extRegistry.list()) {
+                        const spec = normalizeUiSpec(m.manifest?.ui);
+                        if (!spec.ok || spec.spec?.runtime !== 'inprocess')
+                            continue;
+                        for (const c of spec.spec.commands ?? []) {
+                            const key = `ext:${m.id}:${c.name}`;
+                            rows.push(rowOf({
+                                key, name: c.name, source: 'ext', ownerId: m.id,
+                                ownerName: String(m.manifest?.name || m.id),
+                                desc: c.desc,
+                                usage: `${prefix}${c.name}`,
+                                declaredAliases: c.aliases ?? [],
+                                gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                                override: getOverride(overrides, key),
+                                legacyDisabled: false,
+                            }));
+                        }
+                    }
                     return send(res, 200, {
                         ok: true,
                         enabled: cfg.commands?.enabled !== false,
                         disabled,
                         commands: chatCommands.specs({ allow: () => true }),
                         support: frameworkTakesCommands(),
-                        prefix: cfg.commandPrefix || '/',
+                        prefix,
                         report: lastCatalogReport,
+                        rows,
+                        overrides,
+                        reserved: [...RESERVED_COMMAND_NAMES],
+                        limits: {
+                            maxAliases: COMMAND_LIMITS.maxAliases,
+                            maxCustomAliases: COMMAND_LIMITS.maxCustomAliases,
+                            maxCooldownSec: COMMAND_LIMITS.maxCooldownSec,
+                            maxAuthorities: COMMAND_LIMITS.maxAuthorities,
+                        },
+                        revision: configRevision(),
+                        framework: {
+                            editable: false,
+                            note: '框架插件命令由框架注册，本页不可改；重名由框架自动改名',
+                        },
                     });
+                }),
+                /**
+                 * U56：保存单条指令覆盖（POST JSON，≤64KB）。
+                 *
+                 * 写操作只认本机所有者（`route()` 的 `fence()` 统一挡）；成功写审计、
+                 * 立刻触发一次 `reportExtCatalog()` 让别名/禁用生效；读走
+                 * `GET /panel/chat-commands`。状态码：400 字段/JSON 不合法、403 栅栏、
+                 * 404 未知命令、405 非 POST、409 revision/别名/保留名冲突、413 超体、
+                 * 500 落盘异常。
+                 */
+                route('/commands/save', async (req, res) => {
+                    if (req.method !== 'POST') {
+                        return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 POST' });
+                    }
+                    const MAX_BODY = 64 * 1024;
+                    const fail = (status, error, message, extra) => {
+                        log.warn(`保存指令覆盖被拒（${status} ${error}）：${message}`);
+                        return send(res, status, { ok: false, error, message, ...(extra || {}) });
+                    };
+                    try {
+                        const contentType = String(req.headers?.['content-type'] ?? '').toLowerCase();
+                        if (contentType && !contentType.includes('application/json')) {
+                            return fail(400, 'bad_request', '请求体必须是 JSON（Content-Type: application/json）');
+                        }
+                        const declaredLength = Number(req.headers?.['content-length'] ?? 0);
+                        if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY) {
+                            return fail(413, 'payload_too_large', '请求体超过 64KB');
+                        }
+                        let rawBody = null;
+                        let rawText = '';
+                        const pre = req?.body;
+                        if (pre !== undefined && pre !== null) {
+                            if (typeof pre === 'string')
+                                rawText = pre;
+                            else if (Buffer.isBuffer(pre) || pre instanceof Uint8Array)
+                                rawText = Buffer.from(pre).toString('utf8');
+                            else if (typeof pre === 'object' && !Array.isArray(pre))
+                                rawBody = pre;
+                            else
+                                return fail(400, 'bad_request', '请求体必须是 JSON 对象');
+                        }
+                        else {
+                            const chunks = [];
+                            let total = 0;
+                            let tooLarge = false;
+                            try {
+                                for await (const c of req) {
+                                    const buf = typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c);
+                                    total += buf.length;
+                                    if (total > MAX_BODY) {
+                                        tooLarge = true;
+                                        break;
+                                    }
+                                    chunks.push(buf);
+                                }
+                            }
+                            catch { /* 流中断按空体处理，JSON 解析会拒 */ }
+                            if (tooLarge)
+                                return fail(413, 'payload_too_large', '请求体超过 64KB');
+                            rawText = Buffer.concat(chunks).toString('utf8');
+                        }
+                        if (rawBody === null) {
+                            if (Buffer.byteLength(rawText, 'utf8') > MAX_BODY) {
+                                return fail(413, 'payload_too_large', '请求体超过 64KB');
+                            }
+                            try {
+                                rawBody = JSON.parse(rawText || '{}');
+                            }
+                            catch {
+                                return fail(400, 'bad_request', 'JSON 解析失败');
+                            }
+                        }
+                        if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+                            return fail(400, 'bad_request', '请求体必须是 JSON 对象');
+                        }
+                        const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+                        for (const k of Object.keys(rawBody)) {
+                            if (isBadKey(k))
+                                return fail(400, 'bad_request', `请求体含不合法键名：${k}`);
+                        }
+                        const hasKey = hasOwn(rawBody, 'key');
+                        const hasEnabled = hasOwn(rawBody, 'enabled');
+                        if (!hasKey && !hasEnabled) {
+                            return fail(400, 'bad_request', '至少要给 key 或 enabled');
+                        }
+                        let key = '';
+                        if (hasKey) {
+                            if (typeof rawBody.key !== 'string' || !rawBody.key.trim()) {
+                                return fail(400, 'bad_request', 'key 必须是非空字符串');
+                            }
+                            key = rawBody.key.trim();
+                            if (!isValidOverrideKey(key)) {
+                                return fail(400, 'bad_request', `key 不合法：${key}（应为 host:<命令名> 或 ext:<扩展id>:<命令名>）`);
+                            }
+                        }
+                        let nextEnabled = null;
+                        if (hasEnabled) {
+                            if (typeof rawBody.enabled !== 'boolean') {
+                                return fail(400, 'bad_request', 'enabled 必须是布尔值');
+                            }
+                            nextEnabled = !isOff(rawBody.enabled);
+                        }
+                        if (hasOwn(rawBody, 'revision') && rawBody.revision != null && String(rawBody.revision) !== '') {
+                            if (String(rawBody.revision) !== configRevision()) {
+                                return fail(409, 'revision_conflict', '配置在别处改过了，请刷新后再保存', { revision: configRevision() });
+                            }
+                        }
+                        if (hasOwn(rawBody, 'reset') && typeof rawBody.reset !== 'boolean') {
+                            return fail(400, 'bad_request', 'reset 必须是布尔值');
+                        }
+                        /** 目录：宿主 14 条 + 扩展 inprocess 声明的 ui.commands */
+                        const dir = new Map();
+                        for (const c of HOST_COMMANDS) {
+                            const k = `host:${c.name}`;
+                            dir.set(k, {
+                                key: k, source: 'host', ownerId: '', name: c.name,
+                                declaredAliases: (Array.isArray(c.aliases) ? c.aliases : []).map((a) => normalizeName(a)).filter(Boolean),
+                                gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                            });
+                        }
+                        for (const m of extRegistry.list()) {
+                            const spec = normalizeUiSpec(m.manifest?.ui);
+                            if (!spec.ok || spec.spec?.runtime !== 'inprocess')
+                                continue;
+                            for (const c of spec.spec.commands ?? []) {
+                                const k = `ext:${m.id}:${c.name}`;
+                                dir.set(k, {
+                                    key: k, source: 'ext', ownerId: m.id, name: c.name,
+                                    declaredAliases: (Array.isArray(c.aliases) ? c.aliases : []).map((a) => normalizeName(a)).filter(Boolean),
+                                    gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                                });
+                            }
+                        }
+                        let target = null;
+                        if (key) {
+                            target = dir.get(key) || null;
+                            if (!target) {
+                                const parsed = parseOverrideKey(key);
+                                const why = parsed?.source === 'ext'
+                                    ? `扩展 ${parsed.ownerId} 未安装或不支持进程内命令`
+                                    : '没有这个宿主命令';
+                                return fail(404, 'unknown_command', `未知命令：${key}（${why}）`);
+                            }
+                        }
+                        const wantsReset = rawBody.reset === true || rawBody.override === null;
+                        const isDelete = Boolean(key) && wantsReset;
+                        let savedOverride = null;
+                        if (key && !isDelete) {
+                            if (!hasOwn(rawBody, 'override') || rawBody.override === undefined) {
+                                return fail(400, 'bad_request', '缺 override：传对象整体替换，传 null 或 reset:true 删除覆盖');
+                            }
+                            const raw = rawBody.override;
+                            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                                return fail(400, 'bad_request', 'override 必须是对象（或传 null 删除）');
+                            }
+                            for (const k of Object.keys(raw)) {
+                                if (isBadKey(k))
+                                    return fail(400, 'bad_request', `override 含不合法键名：${k}`);
+                            }
+                            const declared = target.declaredAliases;
+                            const aliases = [];
+                            if (hasOwn(raw, 'aliases')) {
+                                if (!Array.isArray(raw.aliases))
+                                    return fail(400, 'bad_request', 'aliases 必须是数组');
+                                for (const x of raw.aliases) {
+                                    if (typeof x !== 'string')
+                                        return fail(400, 'bad_request', '别名必须是字符串');
+                                    const n = normalizeName(x);
+                                    if (!n)
+                                        return fail(400, 'bad_request', `别名不合法：${String(x)}（只允许 1–16 个字母/数字/下划线/连字符，不能有空格或 /）`);
+                                    if (aliases.includes(n))
+                                        continue;
+                                    if (n === target.name || declared.includes(n)) {
+                                        return fail(400, 'bad_request', `别名「${n}」和该命令自身的主名/声明别名重复`);
+                                    }
+                                    aliases.push(n);
+                                }
+                            }
+                            if (declared.length + aliases.length > COMMAND_LIMITS.maxAliases) {
+                                return fail(400, 'bad_request', `别名总数不能超过 ${COMMAND_LIMITS.maxAliases} 个（已有声明别名 ${declared.length} 个，自定义 ${aliases.length} 个）`);
+                            }
+                            const occupied = new Map();
+                            const addOcc = (nm, by) => { if (nm && !occupied.has(nm))
+                                occupied.set(nm, by); };
+                            for (const [k2, ent] of dir) {
+                                if (k2 === key)
+                                    continue;
+                                addOcc(ent.name, k2);
+                                for (const a of ent.declaredAliases)
+                                    addOcc(a, k2);
+                            }
+                            for (const [k2, ov] of Object.entries(normalizeOverrides(cfg.commands?.overrides))) {
+                                if (k2 === key)
+                                    continue;
+                                for (const a of ov.aliases)
+                                    addOcc(a, k2);
+                                for (const a of ov.disabledNames)
+                                    addOcc(a, k2);
+                            }
+                            for (const a of aliases) {
+                                if (isReservedName(a)) {
+                                    return fail(409, 'reserved_name', `「${a}」是框架内核保留命令名，不能用作别名`);
+                                }
+                                const by = occupied.get(a);
+                                if (by)
+                                    return fail(409, 'alias_conflict', `别名「${a}」已被 ${by} 占用（全局触发名唯一）`);
+                            }
+                            const allTriggers = new Set([target.name, ...declared, ...aliases]);
+                            const disabledNames = [];
+                            if (hasOwn(raw, 'disabledNames')) {
+                                if (!Array.isArray(raw.disabledNames))
+                                    return fail(400, 'bad_request', 'disabledNames 必须是数组');
+                                for (const x of raw.disabledNames) {
+                                    if (typeof x !== 'string')
+                                        return fail(400, 'bad_request', '禁用名必须是字符串');
+                                    const n = normalizeName(x);
+                                    if (!n)
+                                        return fail(400, 'bad_request', `禁用名不合法：${String(x)}`);
+                                    if (disabledNames.includes(n))
+                                        continue;
+                                    if (!allTriggers.has(n)) {
+                                        return fail(400, 'unknown_name', `禁用名「${n}」不是该命令的触发名（主名/声明别名/自定义别名）`);
+                                    }
+                                    disabledNames.push(n);
+                                }
+                                if (disabledNames.length > COMMAND_LIMITS.maxDisabledNames) {
+                                    return fail(400, 'bad_request', `禁用名最多 ${COMMAND_LIMITS.maxDisabledNames} 个`);
+                                }
+                            }
+                            let cooldownSec = 0;
+                            if (hasOwn(raw, 'cooldownSec')) {
+                                const c = raw.cooldownSec;
+                                if (typeof c !== 'number' || !Number.isFinite(c)) {
+                                    return fail(400, 'bad_request', 'cooldownSec 必须是数字（秒）');
+                                }
+                                cooldownSec = Math.round(c);
+                                if (cooldownSec < 0 || cooldownSec > COMMAND_LIMITS.maxCooldownSec) {
+                                    return fail(400, 'bad_request', `冷却秒数要在 0–${COMMAND_LIMITS.maxCooldownSec} 之间`);
+                                }
+                            }
+                            const gateAllowed = authorityLevelsForGate(target.gate);
+                            const authorities = [];
+                            if (hasOwn(raw, 'authorities')) {
+                                if (!Array.isArray(raw.authorities))
+                                    return fail(400, 'bad_request', 'authorities 必须是数组');
+                                for (const x of raw.authorities) {
+                                    if (typeof x !== 'number' || !Number.isInteger(x) || x < 1 || x > COMMAND_LIMITS.maxAuthorities) {
+                                        return fail(400, 'bad_request', 'authorities 只能填 1–5 的整数（5 主人 / 4 管理员 / 3 群管 / 2 助手 / 1 普通成员）');
+                                    }
+                                    if (!gateAllowed.includes(x)) {
+                                        return fail(400, 'bad_request', `权限只能收紧：该命令声明门只允许 ${gateAllowed.join('/')} 档`);
+                                    }
+                                    if (!authorities.includes(x))
+                                        authorities.push(x);
+                                }
+                            }
+                            const normalized = normalizeCommandOverride({ aliases, disabledNames, cooldownSec, authorities }, gateAllowed);
+                            if (!normalized)
+                                return fail(400, 'bad_request', 'override 归一化失败');
+                            savedOverride = normalized;
+                        }
+                        const cmdPatch = {};
+                        if (nextEnabled !== null)
+                            cmdPatch.enabled = nextEnabled;
+                        if (key) {
+                            cmdPatch.overrides = isDelete ? { [key]: null } : { [key]: savedOverride };
+                        }
+                        cfg = patchConfig({ commands: cmdPatch });
+                        const who = peerSummary(req[PEER]);
+                        let note = '';
+                        if (key && isDelete)
+                            note = `${key} reset`;
+                        else if (key) {
+                            note = `${key} aliases=${savedOverride.aliases.length} disabledNames=${savedOverride.disabledNames.length}`
+                                + ` cooldown=${savedOverride.cooldownSec} authorities=${savedOverride.authorities.join(',') || 'default'}`;
+                        }
+                        if (nextEnabled !== null)
+                            note = note ? `${note} enabled=${nextEnabled}` : `enabled=${nextEnabled}`;
+                        audit({ op: 'commands.save', chatId: 'panel', peer: who.kind, peerId: who.id, note });
+                        log.info(`面板已保存指令覆盖｜${note}`);
+                        const report = lastCatalogReport
+                            ? {
+                                renamed: Array.isArray(lastCatalogReport.renamed) ? lastCatalogReport.renamed : [],
+                                rejected: Array.isArray(lastCatalogReport.rejected) ? lastCatalogReport.rejected : [],
+                            }
+                            : null;
+                        try {
+                            Promise.resolve(reportExtCatalog()).catch((e) => log.warn(`保存指令覆盖后重报失败：${e?.message ?? e}`));
+                        }
+                        catch (e) {
+                            log.warn(`保存指令覆盖后重报失败：${e?.message ?? e}`);
+                        }
+                        return send(res, 200, {
+                            ok: true,
+                            revision: configRevision(),
+                            key: key || null,
+                            override: key ? (isDelete ? null : savedOverride) : null,
+                            enabled: cfg.commands?.enabled !== false,
+                            report,
+                        });
+                    }
+                    catch (e) {
+                        log.warn(`保存指令覆盖失败：${e?.message ?? e}`);
+                        return send(res, 500, { ok: false, error: 'internal_error', message: `保存失败：${e?.message ?? e}` });
+                    }
                 }),
                 /**
                  * 主动发言出站策略面板（P3 完整移植）：GET 看中文视图；POST 改档位/策略源。

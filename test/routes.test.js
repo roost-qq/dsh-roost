@@ -2393,7 +2393,7 @@ test('路由：/stickers/delete 能删「未分类」子目录里的图（显示
 /* ---------------- 聊天命令面板（只读视图） ---------------- */
 
 test('路由：/panel/chat-commands 暴露命令表与开关状态，且只读', async () => {
-  const { call, off } = await bootHost({ commands: { enabled: false, disabled: ['mood', 'diary'] } });
+  const { call, off, routes } = await bootHost({ commands: { enabled: false, disabled: ['mood', 'diary'] } });
 
   const r = await call('/panel/chat-commands');
   assert.equal(r.status, 200, JSON.stringify(r.json));
@@ -2406,9 +2406,20 @@ test('路由：/panel/chat-commands 暴露命令表与开关状态，且只读',
     '每条都要带说明与中文别名，面板才能逐条勾选');
   assert.equal(r.json.support, false, '假 ctx 没声明 ext.command.reply 能力');
   assert.equal(r.json.report, null, '还没上报过框架');
+  /** U56 追加字段：统一行模型 / 归一覆盖 / 保留名 / 限额 / 版本 / 框架只读说明 */
+  assert.equal(Array.isArray(r.json.rows), true);
+  assert.equal(r.json.rows.length, 14);
+  assert.equal(r.json.rows[0].key, 'host:model');
+  assert.equal(r.json.rows[0].source, 'host');
+  assert.deepEqual(r.json.overrides, {});
+  assert.equal(r.json.reserved.length, 17);
+  assert.deepEqual(r.json.limits, { maxAliases: 4, maxCustomAliases: 4, maxCooldownSec: 86400, maxAuthorities: 5 });
+  assert.equal(typeof r.json.revision, 'string');
+  assert.equal(r.json.framework.editable, false);
 
   const post = await call('/panel/chat-commands', { method: 'POST', body: {} });
-  assert.equal(post.status, 405, '这里只读，写仍走配置全文的 saveCfg');
+  assert.equal(post.status, 405, '这里只读，写走 /commands/save');
+  assert.ok(routes.has('/roost/api/commands/save'), '缺新路由 /commands/save');
   off?.();
 });
 

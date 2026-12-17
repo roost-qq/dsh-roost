@@ -252,3 +252,16 @@ test('C15 构造时缺依赖要立刻炸', () => {
   assert.throws(() => createExtConfigHooks({}), /readConfig/);
   assert.throws(() => createExtConfigHooks({ readConfig: () => ({}) }), /applyPatch/);
 });
+
+test('C16 patch：commands 进 CONFIG_DENY，扩展不能从配置口改指令覆盖', async () => {
+  assert.equal(CONFIG_DENY.commands, '聊天指令覆盖（别名/禁用/冷却/权限），请走面板');
+  const { api, host } = build();
+  const r = await api['config.patch']({
+    body: { patch: { commands: { overrides: { 'host:model': { aliases: ['选模型'] } } } } },
+  });
+  assert.equal(r.status, 403);
+  assert.equal(r.body.error, 'forbidden');
+  assert.match(r.body.message, /commands/);
+  assert.match(r.body.message, /请走面板/);
+  assert.equal(host.state.calls.length, 0, '被拒请求不落到写配置层');
+});

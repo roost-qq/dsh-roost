@@ -22,6 +22,8 @@ import { isOff, isOn, isExplicitOn } from './toggle.js';
  * 配置归一化与运行时读档因此共用**同一份**校验，不会「面板能存、运行时认不出」。
  */
 import { levelsOf, validateLevels } from './affinity.js';
+/** U56：聊天指令覆盖（别名 / 禁用触发名 / 冷却 / 0–5 权限）的归一化规则唯一出口 */
+import { normalizeOverrides } from './command-overrides.js';
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
 function dataRoot() {
     return process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
@@ -126,6 +128,14 @@ export const DEFAULTS = {
     commands: {
         enabled: true,
         disabled: [],
+        /**
+         * U56：逐条命令覆盖（键 `host:<命令名>` / `ext:<扩展 id>:<命令名>`）。
+         *
+         * **必须是空对象**（`pruneTo` 对空 shape 的语义是保留整值，同 `ext: {}`）；
+         * 写成有键的形状会把用户保存的其它覆盖键在每次保存时静默裁掉。
+         * 旧配置没有这个键 → 归一为 `{}`，默认行为与加入前逐字节一致。
+         */
+        overrides: {},
     },
     server: {
         /** 固定服务的端口（/v1 控制面、TTS、健康检查）。端口被占会自动顺延 */
@@ -2245,6 +2255,12 @@ function normalizeChatCommandsCfg(cmds) {
             break;
     }
     cmds.disabled = out;
+    /**
+     * U56：`overrides` 是开放字典，读盘/存盘双向归一（非法键、原型键、
+     * 越界冷却 / 权限 / 非法别名在这一步被丢掉）。旧配置没有该键 → `{}`；
+     * legacy `commands.disabled` 原样保留，二者语义不混。
+     */
+    cmds.overrides = normalizeOverrides(cmds.overrides);
 }
 /** 自定义情绪项最多几条：3 条核心 + 7 条自定义 = 十维 */
 export const MAX_EXTRA_EMOTIONS = 7;

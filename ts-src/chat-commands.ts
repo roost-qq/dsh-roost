@@ -24,6 +24,20 @@
  *     宿主不重判——两侧各判一次只会出现「框架放行、宿主拒绝」的鬼故事。
  */
 
+/**
+ * U56：指令覆盖（U56）的纯规则：别名合并、触发名过滤、权限刻度、冷却键。
+ * 规则本体在 `command-overrides.ts`（零 IO），这里只做宿主命令的接线。
+ */
+import {
+  COMMAND_LIMITS,
+  normalizeCommandOverride,
+  getOverride,
+  mergeAliases,
+  effectiveTriggerNames,
+  cooldownKeyOf,
+  authorityAllowed,
+} from './command-overrides.js';
+
 /** 单条命令的回复正文上限：QQ 一条放不下更多，截断比报错友好 */
 const MAX_REPLY = 1200;
 
@@ -84,26 +98,57 @@ const BY_NAME = (() => {
   return m;
 })();
 
-export function canonicalCommand(name) {
-  return BY_NAME.get(String(name ?? '').trim().toLowerCase()) || null;
+/**
+ * 规范名解析。静态主名/声明别名照旧；U56 起可传入覆盖表，自定义别名
+ * （`aliases`）也能解析回主名——权限/禁用仍由触发名校验把关，这里只做归类。
+ */
+export function canonicalCommand(name, overrides?) {
+  const n = String(name ?? '').trim().toLowerCase();
+  const base = BY_NAME.get(n);
+  if (base) return base;
+  if (!overrides || typeof overrides !== 'object') return null;
+  for (const c of HOST_COMMANDS) {
+    const ov = getOverride(overrides, `host:${c.name}`);
+    if (ov && ov.aliases.includes(n)) return c.name;
+  }
+  return null;
 }
 
 /**
- * 下发给框架的清单。`enabled` 关 / 单条被禁时由调用方过滤，这里不做。
+ * 下发给框架的清单。`enabled` 关 / 单条 legacy 被禁时由调用方过滤。
+ *
+ * U56：合并自定义别名（声明在前、总数 ≤4）；禁用触发名从 `aliases` 剔除，
+ * 主名被禁用但还有可用别名时保留主名并置 `hidden: true`；全部触发名被禁用
+ * 时整条不上报。默认无覆盖时输出与加入前逐字段一致。
  *
  * @param {object} [opt]
  * @param {string} [opt.prefix='/']  当前命令前缀
  * @param {(name:string)=>boolean} [opt.allow]  单条开关（`commands.disabled`）
+ * @param {object} [opt.overrides]  归一化后的 `commands.overrides`
  */
-export function hostCommandSpecs({ prefix = '/', allow = () => true }: any = {}) {
-  return HOST_COMMANDS.filter((c) => allow(c.name)).map((c) => ({
-    name: c.name,
-    aliases: [...(c.aliases ?? [])],
-    desc: c.desc,
-    usage: String(c.usage ?? '').replace(/^\//, prefix),
-    admin: c.admin === true,
-    ownerOnly: c.ownerOnly === true,
-  }));
+export function hostCommandSpecs({ prefix = '/', allow = () => true, overrides = {} }: any = {}) {
+  const out = [];
+  for (const c of HOST_COMMANDS) {
+    if (!allow(c.name)) continue;
+    const ov = getOverride(overrides, `host:${c.name}`);
+    const declared = Array.isArray(c.aliases) ? c.aliases : [];
+    const disabled = new Set(ov ? ov.disabledNames : []);
+    const merged = mergeAliases(declared, ov ? ov.aliases : []);
+    const primaryEnabled = !disabled.has(c.name);
+    const aliases = merged.filter((a) => a !== c.name && !disabled.has(a));
+    if (!primaryEnabled && aliases.length === 0) continue;
+    const spec: any = {
+      name: c.name,
+      aliases,
+      desc: c.desc,
+      usage: String(c.usage ?? '').replace(/^\//, prefix),
+      admin: c.admin === true,
+      ownerOnly: c.ownerOnly === true,
+    };
+    if (!primaryEnabled) spec.hidden = true;
+    out.push(spec);
+  }
+  return out;
 }
 
 /** 一律按「人话」截断：宁可少一句，也不要让框架因为超长把整条回执丢掉 */
@@ -346,4 +391,165 @@ export function createChatCommands({ prefix = () => '/', api, log = () => {} }: 
   }
 
   return { run, specs: (opt: any = {}) => hostCommandSpecs({ prefix: P(), ...opt }) };
+}
+
+/* ------------------------------------------------------------------ */
+/* U56：指令覆盖的运行时判定（宿主 / 扩展共用）                          */
+/* ------------------------------------------------------------------ */
+
+function senderIdsOf(msg) {
+  return {
+    chatId: String(msg?.chat?.chatId ?? msg?.chat?.groupId ?? '').trim(),
+    userId: String(msg?.sender?.openid ?? msg?.sender?.id ?? '').trim(),
+  };
+}
+
+/**
+ * 覆盖的四道判定（顺序：触发名禁用 → 权限覆盖 → 冷却）。
+ * 整条禁用（`commands.enabled=false` / legacy `commands.disabled`）由调用方先判。
+ *
+ * 返回 `{ ok:true, cooldownKey, cooldownSec }` 或 `{ ok:false, code, message }`。
+ * 不写冷却时间戳——只有执行成功后才由调用方 `noteCommandCooldown()` 写，
+ * 被权限拒绝的命令不占冷却。
+ */
+async function evaluateOverrideGate({
+  key,
+  name,
+  declaredAliases = [],
+  override = null,
+  msg,
+  cooldowns = null,
+  now = Date.now(),
+  resolveBucket = null,
+  log = () => {},
+}: any = {}) {
+  const ov = normalizeCommandOverride(override) || { aliases: [], disabledNames: [], cooldownSec: 0, authorities: [] };
+  const triggers = effectiveTriggerNames({
+    name,
+    declaredAliases,
+    customAliases: ov.aliases,
+    disabledNames: ov.disabledNames,
+  });
+  const trigger = String(msg?.command ?? '').trim().toLowerCase() || String(name ?? '').trim().toLowerCase();
+  if (!triggers.includes(trigger)) {
+    return { ok: false, code: 'disabled', message: '这个命令已被禁用' };
+  }
+
+  if (Array.isArray(ov.authorities) && ov.authorities.length) {
+    let bucket: any = 'unknown';
+    if (typeof resolveBucket === 'function') {
+      try {
+        bucket = await resolveBucket(msg);
+      } catch (e: any) {
+        log(`查询发送者档位失败（按无权限处理）：${e?.message ?? e}`);
+        bucket = 'unknown';
+      }
+    }
+    if (!authorityAllowed(ov.authorities, bucket)) {
+      return { ok: false, code: 'forbidden', message: '你的权限不够用这个命令' };
+    }
+  }
+
+  const cooldownSec = Number.isFinite(Number(ov.cooldownSec))
+    ? Math.max(0, Math.min(COMMAND_LIMITS.maxCooldownSec, Math.round(Number(ov.cooldownSec))))
+    : 0;
+  let cooldownKey = '';
+  if (cooldownSec > 0) {
+    const { chatId, userId } = senderIdsOf(msg);
+    cooldownKey = cooldownKeyOf(key, chatId, userId);
+    if (cooldownKey && cooldowns && typeof cooldowns.get === 'function') {
+      const last = Number(cooldowns.get(cooldownKey));
+      const t = Number(now);
+      if (Number.isFinite(last) && last > 0 && Number.isFinite(t) && t - last < cooldownSec * 1000) {
+        const left = Math.max(1, Math.ceil((cooldownSec * 1000 - (t - last)) / 1000));
+        return { ok: false, code: 'cooldown', message: `这个命令 ${left} 秒后才能再用`, left };
+      }
+    }
+  }
+  return { ok: true, code: '', cooldownKey, cooldownSec };
+}
+
+/**
+ * 宿主内置命令的分发前判定（`handleExtCommandRequest` 的 `target==='host'` 分支）。
+ * `name` 是框架传的 `data.name`（主名），真实触发词取 `msg.command`。
+ */
+export async function hostCommandGate({
+  name,
+  msg,
+  commands = {},
+  cooldowns = null,
+  now = Date.now(),
+  resolveBucket = null,
+  log = () => {},
+}: any = {}) {
+  const canon = canonicalCommand(name, commands?.overrides);
+  if (!canon) return { ok: true, canonical: '', cooldownKey: '', cooldownSec: 0 };
+  const legacy = Array.isArray(commands?.disabled) ? commands.disabled : [];
+  if (legacy.includes(canon)) {
+    return { ok: false, canonical: canon, code: 'disabled', message: '这个命令已被禁用' };
+  }
+  const decl = HOST_COMMANDS.find((c) => c.name === canon);
+  const r = await evaluateOverrideGate({
+    key: `host:${canon}`,
+    name: canon,
+    declaredAliases: decl?.aliases ?? [],
+    override: getOverride(commands?.overrides, `host:${canon}`),
+    msg,
+    cooldowns,
+    now,
+    resolveBucket,
+    log,
+  });
+  return { ...r, canonical: canon };
+}
+
+/**
+ * 扩展命令的分发前判定（`handleExtCommandRequest` 的扩展分支）。
+ * 与宿主同一套判定：按 `msg.command` 查禁用触发名、权限覆盖、冷却。
+ */
+export async function extCommandGate({
+  extId,
+  name,
+  declaredAliases = [],
+  overrides = null,
+  override,
+  msg,
+  cooldowns = null,
+  now = Date.now(),
+  resolveBucket = null,
+  log = () => {},
+}: any = {}) {
+  const key = `ext:${String(extId ?? '')}:${String(name ?? '')}`;
+  const raw = override !== undefined ? override : getOverride(overrides, key);
+  return evaluateOverrideGate({
+    key,
+    name: String(name ?? ''),
+    declaredAliases,
+    override: raw,
+    msg,
+    cooldowns,
+    now,
+    resolveBucket,
+    log,
+  });
+}
+
+/**
+ * 执行成功后记冷却时间戳（只存内存 Map）。
+ * 超过 2000 条时惰性清理 24h 之前的；清完仍超就丢最早插入的，防无限增长。
+ */
+export function noteCommandCooldown(cooldowns, key, now = Date.now()) {
+  if (!cooldowns || typeof cooldowns.set !== 'function' || !key) return;
+  const t = Number(now) || Date.now();
+  cooldowns.set(key, t);
+  if (cooldowns.size <= 2000) return;
+  const ttl = 24 * 60 * 60 * 1000;
+  for (const [k, v] of cooldowns) {
+    if (t - Number(v) > ttl) cooldowns.delete(k);
+  }
+  while (cooldowns.size > 2000) {
+    const first = cooldowns.keys().next().value;
+    if (first === undefined) break;
+    cooldowns.delete(first);
+  }
 }

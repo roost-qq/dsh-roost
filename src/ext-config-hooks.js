@@ -51,6 +51,12 @@ export const CONFIG_DENY = Object.freeze({
     update: '升级源',
     persona: '人格选择请用 POST /v1/session.configure',
     model: '模型选择请用 POST /v1/session.configure',
+    /**
+     * U56：聊天指令覆盖（别名/禁用/冷却/权限）属于扩展自我治理——
+     * 有 `config:write` 的扩展若能从配置口改，就能给自己起别名、撤掉别人的禁用。
+     * 只能由主人从面板指令管理页改；`/v1/config` 读写其它段不受影响。
+     */
+    commands: '聊天指令覆盖（别名/禁用/冷却/权限），请走面板',
 });
 /** 一次最多投影多少个配置项（`config.read?keys=`） */
 export const MAX_READ_KEYS = 64;
