@@ -28,6 +28,10 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { writeFileAtomic } from './atomic.js';
+import { DEFAULTS } from './config.js';
+import { EXT_DEFAULT_SCOPES } from './ext-registry.js';
+import { checkPath, clearAuthReset, clearRestoreJournal, dataBoundary, moveChecked, readAuthReset, readRestoreJournal, restoreOrderOf, safeRel, unsafePath, writeAuthReset, writeRestoreJournal, } from './backup-boundary.js';
+export { safeRel, restoreOrderOf };
 export const MANIFEST = 'dsh-roost-backup.json';
 export const SCHEMA = 1;
 export const APP = 'dsh-roost';
@@ -38,9 +42,19 @@ const DEFLATE_MAX = 64 * 1024 * 1024; // 再大的单文件直接 store，别占
 const MAX_FILES = 20000;
 const MAX_UNPACKED = 512 * 1024 * 1024; // 解包总量上限，挡 zip 炸弹
 const STORE_EXT = /\.(png|jpe?g|gif|webp|mp3|mp4|m4a|ogg|opus|webm|zip|7z|rar|pth|index|onnx|safetensors|wav|bin)$/i;
+/**
+ * 批 1 新增的恢复状态标记：不进备份（都是运行态，不是用户数据）。
+ * `.restore-journal.json` 是 zip 恢复 apply journal；`.restore-auth-reset.json`
+ * 是恢复后授权清理通知；`.rollback-*` 是批 2 的回滚标记（先一并排除，
+ * 免得旧版本或降级时被打包/覆盖）。
+ */
+const BATCH1_MARKERS = [
+    '.restore-journal.json', '.restore-auth-reset.json',
+    '.rollback-pending.json', '.rollback-journal.json', '.rollback-stage',
+];
 /** 不进备份的东西：备份自身、恢复暂存、日志、缓存、依赖。 */
 const SKIP = [
-    'backups', '.restore', '.restore-pending.json', 'logs', 'tmp',
+    'backups', '.restore', '.restore-pending.json', ...BATCH1_MARKERS, 'logs', 'tmp',
     /**
      * 恢复失败标记（A4）：是**给面板看的状态**，不是用户数据。打进包等于把
      * 「上次恢复失败」复制到新机器上——恢复过去只会立刻被标记拦住，白折腾一趟。
@@ -67,19 +81,6 @@ const SKIP = [
  */
 const RETENTION_BACKUP = /^backups\/pre-retention-[\w.-]+\.json$/;
 export const isRetentionBackup = (name) => RETENTION_BACKUP.test(`backups/${name}`);
-/** 路径安全：只允许 `a/b/c.json` 这种相对 POSIX 路径。 */
-export function safeRel(rel) {
-    if (!rel || typeof rel !== 'string')
-        return false;
-    if (rel.includes('\\') || rel.includes('\0') || rel.startsWith('/'))
-        return false;
-    if (/^[a-zA-Z]:/.test(rel))
-        return false;
-    /** Windows 文件名禁用字符；`data/aa:b.txt` 会在 NTFS 上写进备用数据流，内容凭空消失 */
-    if (/[<>:"|?*\x00-\x1f]/.test(rel))
-        return false;
-    return rel.split('/').every((s) => s && s !== '.' && s !== '..');
-}
 /** 跳过规则同时用于打包与解包，防止有人往包里塞 `backups/` 覆盖掉备份。 */
 export function shouldSkip(rel) {
     if (RETENTION_BACKUP.test(rel))
@@ -423,6 +424,20 @@ function readEntry(fh, e) {
 export function stageRestore({ zip, root, now = new Date() } = {}) {
     if (!zip || !root)
         throw new Error('没给备份文件或数据目录');
+    /** 批 1 源校验：备份文件本身必须是单链接普通文件（拒符号链接 / 硬链接） */
+    let zipSt;
+    try {
+        zipSt = lstatSync(zip);
+    }
+    catch (e) {
+        throw new Error(`读不到备份文件：${e?.message ?? e}`);
+    }
+    if (zipSt.isSymbolicLink() || !zipSt.isFile()) {
+        throw new Error(`备份文件必须是普通文件（拒绝符号链接）：${zip}`);
+    }
+    if (zipSt.nlink !== 1) {
+        throw new Error(`备份文件存在硬链接（nlink=${zipSt.nlink}），已拒绝：${zip}`);
+    }
     const size = statSync(zip).size;
     const fh = openSync(zip, 'r');
     const stage = stageDir(root);
@@ -511,31 +526,38 @@ export function cancelRestore(root) {
     rmSync(pendingFile(root), { force: true });
 }
 /**
- * 回滚的还原顺序：**显式规则**，不靠「反序」的副产物。
- *
- * 基准仍是「最后动的先还原」（`moved` 反序）。在此之上，**同一组 sqlite 的主库
- * 必须排在它的 `-wal` / `-shm` 之后**——即主库最后落地。原因：回滚中途断电时，
- * 磁盘上若是「旧 WAL + 新主库」，SQLite 会把旧事务重放到刚换上的新库
- * （见文件头那条警告）。
- *
- * 改之前「主库最后」纯属巧合：`keepOld()` 恰好先挪主库、再挪 sidecar，反序后
- * 主库就落到最后。一旦 `keepOld()` 的调用顺序变成先 sidecar 再主库，反序就会让
- * 主库先落地。这里把规则写成排序键，`moved` 顺序怎么变都成立。
- *
- * 导出只为让测试能直接钉住这条规则（生产只有 `rollbackFailedRestore` 用它）。
- *
- * @param {Iterable<string>} moved 旧文件被挪走的顺序（与替换顺序一致）
- * @returns {string[]} 还原顺序
+ * `restoreOrderOf` 已移到 `backup-boundary.ts`（由本文件 re-export，保持既有导入面）。
+ * 这里保留一段说明：回滚顺序规则仍是「最后动的先还原 + sqlite 主库排在
+ * `-wal`/`-shm` 之后」，见 `backup-boundary.ts:restoreOrderOf`。
  */
-export function restoreOrderOf(moved) {
-    const rev = [...moved].reverse();
-    /** 主库（`x.sqlite`）排 1，sidecar（`-wal`/`-shm`）与其它文件排 0 */
-    const rank = (rel) => (String(rel).endsWith('.sqlite') ? 1 : 0);
-    return rev
-        .map((rel, i) => ({ rel, i, r: rank(rel) }))
-        /** 下标兜底：不依赖 `Array#sort` 的稳定性，同一档内仍是「最后动的先还原」 */
-        .sort((a, b) => (a.r - b.r) || (a.i - b.i))
-        .map((x) => x.rel);
+/** 暂存区逐文件校验：拒符号链接 / 非普通文件 / 硬链接，返回 POSIX 相对路径清单。 */
+function stageFilesChecked(b) {
+    const stageChk = checkPath(b, '.restore', { dir: true });
+    if (stageChk.kind !== 'present')
+        throw unsafePath('.restore', '暂存目录不存在');
+    const out = [];
+    const walkStage = (rel) => {
+        const dir = join(b.root, '.restore', ...(rel ? rel.split('/') : []));
+        for (const item of readdirSync(dir, { withFileTypes: true })) {
+            const next = rel ? `${rel}/${item.name}` : item.name;
+            const stageRel = `.restore/${next}`;
+            if (item.isSymbolicLink())
+                throw unsafePath(stageRel, '暂存区含符号链接');
+            if (item.isDirectory())
+                walkStage(next);
+            else if (item.isFile()) {
+                const chk = checkPath(b, stageRel);
+                if (chk.kind !== 'present')
+                    throw unsafePath(stageRel, '暂存文件缺失');
+                out.push(next);
+            }
+            else {
+                throw unsafePath(stageRel, '暂存区含非普通文件');
+            }
+        }
+    };
+    walkStage('');
+    return out;
 }
 /**
  * 替换到一半失败时的**反序回滚**（A4）。
@@ -553,34 +575,55 @@ export function restoreOrderOf(moved) {
  *  · **新内容不直接丢**：已经换上去了的那份先退回 `.restore/` 原位（它本来
  *    就从那儿来），退不回去才删；有残留时暂存区保留，人工还能捞。
  *
- * 回滚本身要碰 `config.json` 吗？**不碰**——路径改写发生在全部替换成功之后，
+ * 批 1 起每次搬动都走 `moveChecked`（边界 + `nlink===1` + 目标非普通文件拒绝）；
+ * 失败标记新增 `kind:'restore'`（旧读取方不传/不认也无害）。
+ *
+ * 回滚本身要碰 `config.json` 吗？**不碰**——路径改写与授权清理发生在全部替换成功之后，
  * 失败时它还是备份里那份原样的配置，回滚只按 keep 里的旧内容还原。
  *
  * @returns {Error} 由调用方 `throw`（错误里带「已替换 / 已回滚 / 待回滚」）
  */
-function rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveImpl, error }) {
+function rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveImpl, error, renameImpl, copyImpl }) {
     const residual = [];
     let restored = 0;
+    let b = null;
+    try {
+        b = dataBoundary(root);
+    }
+    catch {
+        b = null;
+    }
+    const rootPath = b?.root ?? root;
+    const keepRel = relative(rootPath, keep).split(sep).join('/');
+    const stageRelBase = relative(rootPath, stage).split(sep).join('/');
+    const relAbs = (rel) => join(rootPath, ...rel.split('/'));
+    const checkedMove = (srcRel, dstRel) => {
+        if (!b)
+            throw new Error('数据目录边界不可用');
+        return moveChecked({
+            srcBoundary: b, dstBoundary: b, srcRel, dstRel,
+            ...(typeof moveImpl === 'function' ? { moveImpl } : {}),
+            renameImpl, copyImpl,
+        });
+    };
     for (const rel of restoreOrderOf(moved)) {
-        const cur = join(root, ...rel.split('/'));
+        const cur = relAbs(rel);
         const old = join(keep, ...rel.split('/'));
         const wasApplied = applied.includes(rel);
         try {
             if (existsSync(old)) {
-                if (existsSync(cur)) {
+                if (wasApplied && existsSync(cur)) {
                     /** 新内容（或半截拷贝）先退回暂存区原位；退不回去就删，别卡住整轮 */
-                    const back = join(stage, ...rel.split('/'));
                     try {
-                        mkdirSync(dirname(back), { recursive: true });
-                        moveImpl(cur, back);
+                        checkedMove(rel, `${stageRelBase}/${rel}`);
                     }
                     catch {
                         rmSync(cur, { force: true });
                     }
                 }
-                moveImpl(old, cur);
+                checkedMove(`${keepRel}/${rel}`, rel);
             }
-            else if (existsSync(cur)) {
+            else if (wasApplied && existsSync(cur)) {
                 /** 恢复前本来没有这个文件：只删新内容 */
                 rmSync(cur, { force: true });
             }
@@ -603,6 +646,7 @@ function rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveI
     const info = {
         at: Date.now(),
         atText: new Date().toISOString(),
+        kind: 'restore',
         error: String(error?.message || error),
         /** 替换成功的 rel（按完成顺序） */
         applied: applied.slice(),
@@ -615,7 +659,12 @@ function rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveI
     };
     /** 标记**先**写：后面清暂存/pending 时万一断电，下次启动还靠它拦住重跑 */
     try {
-        writeFileSync(failedFile(root), JSON.stringify(info, null, 2), 'utf8');
+        writeFileSync(failedFile(rootPath), JSON.stringify(info, null, 2), 'utf8');
+    }
+    catch { }
+    /** journal 已走完回滚，删掉它免得下次启动把已回滚的状态再走一遍 */
+    try {
+        clearRestoreJournal(rootPath);
     }
     catch { }
     const head = `恢复失败：替换 ${files[applied.length] || '?'} 时出错（${error?.message || error}）；`
@@ -627,31 +676,330 @@ function rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveI
          * 拦住下一次靠 `.restore-failed.json`（见 `applyPendingRestore` 开头）。
          */
         return new Error(`${head}（${residual.join('；')}）。暂存与 pending 已保留，请人工处理；`
-            + `标记：${failedFile(root)}`);
+            + `标记：${failedFile(rootPath)}`);
     }
     rmSync(stage, { recursive: true, force: true });
-    rmSync(pendingFile(root), { force: true });
+    rmSync(join(rootPath, '.restore-pending.json'), { force: true });
     return new Error(`${head}，数据目录已还原到恢复前（新内容仍在备份包里，可重新导入）`);
+}
+/**
+ * 恢复成功后清理授权回退面（H-P0-2 / D1 五项）。
+ *
+ * 为什么在「恢复成功那一刻」做：下一行 `loadConfig()` 就会把盘上配置读进内存，
+ * 面板也可能立刻读到旧授权；放到下次启动异步清已经晚了一轮。
+ * 五项固定映射（即使某项文件不存在也照列在 `.restore-auth-reset.json` 里）：
+ *   1. `config.json.ownerAliases` → `[]`
+ *   2. `config.json.permissions` → `DEFAULTS.permissions`
+ *   3. `capabilities.json` → 隔离到 `backups/pre-restore-auth-<ts>/`（active 不存在=停用）
+ *   4. `api-clients.json` → 逐条保留 id/hash/extId/enabled，scopes 降为
+ *      `EXT_DEFAULT_SCOPES` 并写 `authResetAt`（不整份删除，避免已有 secrets 的扩展
+ *      因 `ensure()` 只在 secrets 缺失时重建而永久 401）
+ *   5. `persona-ownership.json` → 隔离 + `config.persona.scope.enabled=false`
+ * `secrets/` 不进包、也不在这里动。
+ */
+export function sanitizeRestoredAuth(root, opts = {}) {
+    if (!root)
+        throw new Error('没给数据目录');
+    const keep = typeof opts.keep === 'string' ? opts.keep : '';
+    const keepTs = keep
+        ? /pre-restore-(\d+)[\\/]*$/.exec(keep.replace(/[\\/]+$/, ''))
+        : null;
+    const now = opts.now !== undefined && Number.isFinite(Number(opts.now))
+        ? Number(opts.now)
+        : (keepTs ? Number(keepTs[1]) : Date.now());
+    const base = root;
+    const items = [
+        { file: 'config.json', field: 'ownerAliases', action: 'cleared' },
+        { file: 'config.json', field: 'permissions', action: 'reset-default' },
+        { file: 'capabilities.json', action: 'quarantined' },
+        { file: 'api-clients.json', action: 'scopes-reset-to-default' },
+        { file: 'persona-ownership.json', action: 'quarantined' },
+    ];
+    /** 1/2/5（配置侧）：损坏或空 config 不崩，按默认字段补齐后原子写 */
+    const configFile = join(base, 'config.json');
+    let cfg = {};
+    try {
+        cfg = JSON.parse(readFileSync(configFile, 'utf8'));
+    }
+    catch {
+        cfg = {};
+    }
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg))
+        cfg = {};
+    cfg.ownerAliases = [];
+    cfg.permissions = { ...DEFAULTS.permissions };
+    if (!cfg.persona || typeof cfg.persona !== 'object' || Array.isArray(cfg.persona))
+        cfg.persona = {};
+    if (!cfg.persona.scope || typeof cfg.persona.scope !== 'object' || Array.isArray(cfg.persona.scope)) {
+        cfg.persona.scope = {};
+    }
+    cfg.persona.scope.enabled = false;
+    writeFileAtomic(configFile, `${JSON.stringify(cfg, null, 2)}\n`);
+    /** 3/5：隔离 capabilities.json 与 persona-ownership.json（存在才搬，不建空隔离目录） */
+    let quarantinedDir = null;
+    let qBoundary = null;
+    const ensureQuarantineDir = () => {
+        if (!qBoundary)
+            qBoundary = dataBoundary(base);
+        if (!quarantinedDir) {
+            let n = 1;
+            let dirName = `pre-restore-auth-${now}`;
+            while (existsSync(join(base, 'backups', dirName))) {
+                n += 1;
+                dirName = `pre-restore-auth-${now}-${n}`;
+            }
+            mkdirSync(join(base, 'backups', dirName), { recursive: true });
+            quarantinedDir = `backups/${dirName}`;
+        }
+        return join(base, ...quarantinedDir.split('/'));
+    };
+    const quarantine = (name) => {
+        const src = join(base, name);
+        let st;
+        try {
+            st = lstatSync(src);
+        }
+        catch {
+            return;
+        }
+        if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1)
+            return;
+        try {
+            ensureQuarantineDir();
+            moveChecked({
+                srcBoundary: qBoundary, dstBoundary: qBoundary,
+                srcRel: name, dstRel: `${quarantinedDir}/${name}`,
+            });
+        }
+        catch { /* 隔离失败不拖垮恢复收尾；标记里仍列出该项 */ }
+    };
+    quarantine('capabilities.json');
+    quarantine('persona-ownership.json');
+    /** 4：api-clients.json 逐条降 scope，不删除记录；原文件先留一份在隔离目录可查 */
+    const clientsFile = join(base, 'api-clients.json');
+    let rawClients = null;
+    try {
+        rawClients = readFileSync(clientsFile, 'utf8');
+    }
+    catch {
+        rawClients = null;
+    }
+    if (rawClients !== null) {
+        try {
+            const dstDir = ensureQuarantineDir();
+            const orig = join(dstDir, 'api-clients.json');
+            if (!existsSync(orig))
+                copyFileSync(clientsFile, orig);
+        }
+        catch { /* 原记录留底失败不影响降 scope */ }
+    }
+    if (rawClients !== null) {
+        try {
+            const parsed = JSON.parse(rawClients);
+            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.clients)) {
+                const resetAt = new Date(now).toISOString();
+                const next = {
+                    ...parsed,
+                    clients: parsed.clients.map((c) => (c && typeof c === 'object'
+                        ? { ...c, scopes: [...EXT_DEFAULT_SCOPES], authResetAt: resetAt }
+                        : c)),
+                };
+                writeFileAtomic(clientsFile, `${JSON.stringify(next, null, 2)}\n`);
+            }
+        }
+        catch { /* 坏 JSON 保留原样，不崩 */ }
+    }
+    const info = { at: now, items, quarantinedDir };
+    writeAuthReset(base, info);
+    return info;
+}
+/** 读取 `.restore-auth-reset.json`（坏文件当「没有」）。 */
+export function authResetStatus(root) {
+    if (!root)
+        return null;
+    return readAuthReset(root);
+}
+/** 面板点「知道了」：清掉授权清理通知，`/backup/status` 的 `authReset` 变回 null。 */
+export function ackAuthReset(root) {
+    if (!root)
+        return false;
+    try {
+        clearAuthReset(root);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * **启动时、`applyPendingRestore` 之前**调用：读 `.restore-journal.json`。
+ *
+ *  · `committed`：上次已经全部换上并写好了配置/授权清理，只把没来得及删的
+ *    暂存 / pending / 失败标记清掉；
+ *  · `applying`（或 `prepared`）：进程在替换半途被杀/断电。按 journal 步骤
+ *    反序把已换上的新内容退回 `.restore/`、把已搬进 keep 的旧内容搬回数据目录，
+ *    还原到恢复前 → 写 `.restore-failed.json`（带 `kind:'restore'`）拦住自动重跑。
+ *    有残留时保留 stage/pending 并写明，残留绝不当作新恢复再跑一遍。
+ */
+export function recoverInterruptedRestore(rootOrOpts = {}) {
+    const opts = typeof rootOrOpts === 'string' ? { root: rootOrOpts } : (rootOrOpts || {});
+    const root = opts.root;
+    if (!root)
+        throw new Error('没给数据目录');
+    let journal;
+    try {
+        journal = readRestoreJournal(root);
+    }
+    catch {
+        journal = null;
+    }
+    if (!journal) {
+        /** 坏文件也清掉，别每次启动都卡在它身上 */
+        try {
+            if (existsSync(join(root, '.restore-journal.json')))
+                clearRestoreJournal(root);
+        }
+        catch { }
+        return { recovered: false };
+    }
+    const now = opts.now !== undefined && Number.isFinite(Number(opts.now)) ? Number(opts.now) : Date.now();
+    let b;
+    try {
+        b = dataBoundary(root);
+    }
+    catch (e) {
+        return { recovered: false, error: String(e?.message ?? e) };
+    }
+    const rootPath = b.root;
+    const stageAbs = join(rootPath, '.restore');
+    const pendingAbs = join(rootPath, '.restore-pending.json');
+    const failedAbs = join(rootPath, '.restore-failed.json');
+    if (journal.phase === 'committed') {
+        rmSync(stageAbs, { recursive: true, force: true });
+        rmSync(pendingAbs, { force: true });
+        rmSync(failedAbs, { force: true });
+        clearRestoreJournal(rootPath);
+        return { recovered: true, phase: 'committed', residual: [], restored: 0, applied: [] };
+    }
+    const steps = Array.isArray(journal.steps) ? journal.steps.slice() : [];
+    const keepRel = safeRel(journal.keep) ? String(journal.keep) : '';
+    const keepAbs = keepRel ? join(rootPath, keepRel) : '';
+    const residual = [];
+    const appliedRels = [];
+    let restoredOld = 0;
+    for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (!step || typeof step.rel !== 'string' || !safeRel(step.rel))
+            continue;
+        const rel = step.rel;
+        try {
+            if (step.sys === 'stage') {
+                /** 新内容（stage → root）：若已落到 root，搬回 `.restore/rel` */
+                const rootChk = checkPath(b, rel);
+                const stageRel = `.restore/${rel}`;
+                const stageChk = checkPath(b, stageRel);
+                if (rootChk.kind === 'present') {
+                    if (stageChk.kind === 'absent') {
+                        moveChecked({ srcBoundary: b, dstBoundary: b, srcRel: rel, dstRel: stageRel });
+                    }
+                    else {
+                        /** 两边都在（copy 回退中途被杀）：stage 已有新内容，root 这份多余 */
+                        rmSync(join(rootPath, ...rel.split('/')), { force: true });
+                    }
+                    appliedRels.push(rel);
+                }
+            }
+            else if (step.sys === 'old') {
+                /** 旧内容（root → keep）：若在 keep，搬回 root（root 必须为空） */
+                if (!keepRel)
+                    throw new Error('journal 缺 keep 路径');
+                const keepFileRel = `${keepRel}/${rel}`;
+                const keepChk = checkPath(b, keepFileRel);
+                if (keepChk.kind === 'present') {
+                    const rootChk = checkPath(b, rel);
+                    if (rootChk.kind === 'present')
+                        throw new Error('还原目标位置已存在内容');
+                    moveChecked({ srcBoundary: b, dstBoundary: b, srcRel: keepFileRel, dstRel: rel });
+                    restoredOld += 1;
+                }
+            }
+        }
+        catch (e) {
+            residual.push(`${rel}：${e?.message ?? e}`);
+        }
+    }
+    let kept = null;
+    if (keepAbs && existsSync(keepAbs)) {
+        if (residual.length) {
+            kept = keepAbs;
+        }
+        else {
+            try {
+                if (readdirSync(keepAbs).length)
+                    kept = keepAbs;
+                else
+                    rmSync(keepAbs, { recursive: true, force: true });
+            }
+            catch {
+                kept = keepAbs;
+            }
+        }
+    }
+    if (!residual.length) {
+        rmSync(stageAbs, { recursive: true, force: true });
+        rmSync(pendingAbs, { force: true });
+    }
+    const marker = {
+        at: now,
+        atText: new Date(now).toISOString(),
+        kind: 'restore',
+        error: residual.length
+            ? `上次恢复在替换过程中被中断，反向还原有 ${residual.length} 项残留`
+            : '上次恢复在替换过程中被中断，已按 journal 反向还原到恢复前',
+        applied: appliedRels,
+        restored: restoredOld,
+        residual,
+        kept,
+        stage: residual.length ? '.restore' : null,
+    };
+    try {
+        writeFileSync(failedAbs, JSON.stringify(marker, null, 2), 'utf8');
+    }
+    catch { }
+    try {
+        clearRestoreJournal(rootPath);
+    }
+    catch { }
+    return {
+        recovered: true,
+        phase: String(journal.phase || 'applying'),
+        restored: restoredOld,
+        applied: appliedRels,
+        residual,
+    };
 }
 /**
  * **启动时、读配置之前**调用：把 `.restore/` 换上去。
  * 被换掉的文件（含 SQLite 的 -wal/-shm）挪到 `backups/pre-restore-<时间戳>/`。
  *
- * 替换到一半失败会**反序回滚**（见 `rollbackFailedRestore`）：数据目录必须
- * 回到恢复前的样子，并留下 `.restore-failed.json`；下次启动不再自动重跑。
+ * 批 1 起全程走边界校验：逐组件拒 symlink/junction/目录占位；源/目标要求
+ * `nlink===1`；每步先落 journal（`.restore-journal.json`），成功后置
+ * `committed` 再清理；失败走 018 反序回滚。
+ * 全部替换成功后，同一收尾阶段做配置路径改写 + `sanitizeRestoredAuth` 清理
+ * 五项授权回退面。
  *
  * @param {{root:string, now?:number, moveImpl?:Function}} opts
  *        `moveImpl` 只为测试注入（模拟「第 N 个文件替换失败」），默认就是 `move`。
  * @returns {{applied:number, kept:string|null}}
  */
-export function applyPendingRestore({ root, now = Date.now(), moveImpl = move } = {}) {
+export function applyPendingRestore({ root, now = Date.now(), moveImpl, renameImpl, copyImpl } = {}) {
     if (!root)
         throw new Error('没给数据目录');
     const pending = pendingRestore(root);
     if (!pending)
         return { applied: 0, kept: null };
-    const stage = stageDir(root);
-    if (!existsSync(stage)) {
+    const stageAbs = stageDir(root);
+    if (!existsSync(stageAbs)) {
         rmSync(pendingFile(root), { force: true });
         return { applied: 0, kept: null };
     }
@@ -664,50 +1012,88 @@ export function applyPendingRestore({ root, now = Date.now(), moveImpl = move } 
     const previous = failedRestore(root);
     if (previous && !(Number(pending.at) > Number(previous.at)))
         return { applied: 0, kept: null };
-    const keep = join(dirOf(root), `pre-restore-${now}`);
-    const files = listFiles(stage).map((rel) => relative(stage, join(stage, ...rel.split('/'))).split(sep).join('/'));
+    const b = dataBoundary(root);
+    const rootPath = b.root;
+    const keepRel = `backups/pre-restore-${now}`;
+    const keep = join(rootPath, ...keepRel.split('/'));
+    const files = stageFilesChecked(b);
+    const journal = {
+        v: 1, phase: 'applying', at: now, keep: keepRel, stage: '.restore', steps: [],
+    };
+    writeRestoreJournal(rootPath, journal);
+    const record = (step) => {
+        journal.steps.push(step);
+        writeRestoreJournal(rootPath, journal);
+    };
+    const markDone = (step, toKey) => {
+        step.done = true;
+        if (toKey)
+            step.toKey = toKey;
+        writeRestoreJournal(rootPath, journal);
+    };
+    const realCheckedMove = (srcRel, dstRel) => moveChecked({
+        srcBoundary: b, dstBoundary: b, srcRel, dstRel, renameImpl, copyImpl,
+    });
     const moved = new Set();
     const keepOld = (rel) => {
         if (moved.has(rel))
             return;
+        /** 先校验：目标位置是目录 / symlink / 硬链接时抛错（旧逻辑会静默跳过） */
+        const cur = checkPath(b, rel);
         moved.add(rel);
-        const cur = join(root, ...rel.split('/'));
-        if (existsSync(cur) && lstatSync(cur).isFile())
-            move(cur, join(keep, ...rel.split('/')));
+        if (cur.kind !== 'present')
+            return;
+        const step = { rel, sys: 'old', fromKey: cur.key, toKey: '', done: false };
+        record(step);
+        const res = realCheckedMove(rel, `${keepRel}/${rel}`);
+        markDone(step, res.key);
     };
-    for (const rel of files) {
-        keepOld(rel);
-        /** 旧 WAL/SHM 不能留：SQLite 会把旧事务重放到刚换上的新库 */
-        if (rel.endsWith('.sqlite')) {
-            keepOld(`${rel}-wal`);
-            keepOld(`${rel}-shm`);
-        }
-    }
     /**
-     * 注意：这里的**插入顺序不再决定回滚顺序**。回滚侧由 `restoreOrderOf()`
-     * 显式保证「sqlite 主库最后还原」，与下面的调用次序无关——别把那条规则
-     * 又退化成「反序恰好对」。
+     * 已替换成功的 rel（按完成顺序）：失败时靠它算「哪些要反序还原」
      */
-    /** 已替换成功的 rel（按完成顺序）：失败时靠它算「哪些要反序还原」 */
     const applied = [];
     try {
         for (const rel of files) {
-            const from = join(stage, ...rel.split('/'));
-            const to = join(root, ...rel.split('/'));
-            mkdirSync(dirname(to), { recursive: true });
-            moveImpl(from, to);
+            keepOld(rel);
+            /** 旧 WAL/SHM 不能留：SQLite 会把旧事务重放到刚换上的新库 */
+            if (rel.endsWith('.sqlite')) {
+                keepOld(`${rel}-wal`);
+                keepOld(`${rel}-shm`);
+            }
+        }
+        /**
+         * 注意：这里的**插入顺序不再决定回滚顺序**。回滚侧由 `restoreOrderOf()`
+         * 显式保证「sqlite 主库最后还原」，与下面的调用次序无关——别把那条规则
+         * 又退化成「反序恰好对」。
+         */
+        for (const rel of files) {
+            const stageRel = `.restore/${rel}`;
+            const srcChk = checkPath(b, stageRel);
+            if (srcChk.kind !== 'present')
+                throw unsafePath(stageRel, '暂存源文件缺失');
+            const step = { rel, sys: 'stage', fromKey: srcChk.key, toKey: '', done: false };
+            record(step);
+            const res = moveChecked({
+                srcBoundary: b, dstBoundary: b, srcRel: stageRel, dstRel: rel,
+                ...(typeof moveImpl === 'function' ? { moveImpl } : {}),
+                renameImpl, copyImpl,
+            });
             applied.push(rel);
+            markDone(step, res.key);
         }
     }
     catch (e) {
-        throw rollbackFailedRestore({ root, stage, keep, files, applied, moved, moveImpl, error: e });
+        throw rollbackFailedRestore({
+            root: rootPath, stage: join(rootPath, '.restore'), keep, files,
+            applied, moved, moveImpl, error: e, renameImpl, copyImpl,
+        });
     }
     /**
      * 配置里可能写着旧机器的数据目录绝对路径（tts 安装目录、模型路径等）。
      * 只把「旧数据目录」这段换成这台机器的路径，别动别的内容；JSON 字符串
      * 里的反斜杠要按转义后的形式替换，用 JSON.stringify 取字面量片段。
      */
-    const config = join(root, 'config.json');
+    const config = join(rootPath, 'config.json');
     if (pending.dataDir && resolve(pending.dataDir) !== resolve(root) && existsSync(config)) {
         const esc = (s) => JSON.stringify(s).slice(1, -1);
         const raw = readFileSync(config, 'utf8');
@@ -720,10 +1106,16 @@ export function applyPendingRestore({ root, now = Date.now(), moveImpl = move } 
         if (raw.includes(old))
             writeFileAtomic(config, raw.replaceAll(old, esc(resolve(root))));
     }
-    rmSync(stage, { recursive: true, force: true });
-    rmSync(pendingFile(root), { force: true });
+    /** 恢复成功后清理授权回退面（与配置原子写同一收尾阶段，早于 loadConfig()） */
+    sanitizeRestoredAuth(rootPath, { keep, now });
+    /** 全部成功：先落 committed，再清理暂存/pending/失败标记，最后删 journal */
+    journal.phase = 'committed';
+    writeRestoreJournal(rootPath, journal);
+    rmSync(join(rootPath, '.restore'), { recursive: true, force: true });
+    rmSync(join(rootPath, '.restore-pending.json'), { force: true });
     /** 成功一次就把上一次的失败标记清掉，否则面板会一直显示「上次恢复失败」 */
-    rmSync(failedFile(root), { force: true });
+    rmSync(join(rootPath, '.restore-failed.json'), { force: true });
+    clearRestoreJournal(rootPath);
     return { applied: files.length, kept: moved.size ? keep : null };
 }
 /** 备份清单：完整包 + D11 purge 的行级备份，供面板只读展示。 */

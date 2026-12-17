@@ -129,7 +129,7 @@ test('T8 /backup/status：无标记 lastFailure:null，有标记原样返回；�
   t.after(clean.done);
   const r1 = await clean.status();
   assert.equal(r1.statusCode, 200);
-  assert.deepEqual(r1.body, { ok: true, lastFailure: null }, '干净时要给 null');
+  assert.deepEqual(r1.body, { ok: true, lastFailure: null, authReset: null }, '干净时要给 null');
   assert.ok(
     !clean.logs.some((x) => x.text.includes('上次备份恢复失败')),
     `没有标记就不许有这条日志（零噪声），实际：${JSON.stringify(clean.logs)}`,
@@ -203,5 +203,8 @@ test('T10 重新导入并成功换上之后，/backup/status 的 lastFailure 变
   assert.equal(readFileSync(join(b.data, 'f1.txt'), 'utf8'), 'NEW-1');
 
   const after = await b.status();
-  assert.deepEqual(after.body, { ok: true, lastFailure: null }, '成功换上之后警告要消失');
+  assert.equal(after.body.ok, true);
+  assert.equal(after.body.lastFailure, null, '成功换上之后警告要消失');
+  /** 111 批 1：成功恢复后会留下授权清理通知（authReset） */
+  assert.equal(after.body.authReset?.items?.length, 5, '成功换上后 authReset 应列出 5 项授权清理');
 });

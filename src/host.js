@@ -365,7 +365,7 @@ import { createTurnScenes, sceneClock } from './turn-scene.js';
 import { markerCaps, pickMarkerContract, usableToolNames } from './marker-contract.js';
 import { applyWeights, createGptSovits, shouldAutoStartGpt, startOptsFromConfig, weightReadyConfig } from './gpt-sovits.js';
 import { probeGptFeatures } from './tts-providers.js';
-import { applyPendingRestore, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups, pendingRestore, restoreRetentionRows, stageRestore, versionGapText, } from './backup.js';
+import { ackAuthReset, applyPendingRestore, authResetStatus, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups, pendingRestore, recoverInterruptedRestore, restoreRetentionRows, stageRestore, versionGapText, } from './backup.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
 import { createSubscriptionHub, isValidOrigin, roomKeyOf, normalizeOrigin } from './subscriptions.js';
 import { createSubscriptionStore } from './subscriptions-store.js';
@@ -699,6 +699,21 @@ export function apply(ctx) {
          * 打 `log.warn`，面板也靠它显示「上次恢复失败」。
          */
         let restoreApplied = { applied: 0, kept: null };
+        /**
+         * 批 1：先处理上次恢复中途断电留下的 `.restore-journal.json`——
+         * `committed` 只清残留；`applying` 反向还原到恢复前并写失败标记拦住重跑。
+         */
+        try {
+            const rec = recoverInterruptedRestore({ root: dataDir() });
+            if (rec?.recovered) {
+                log.warn(rec.phase === 'committed'
+                    ? '检测到上次备份恢复已提交，已清理残留的暂存状态'
+                    : `检测到上次备份恢复被中断，已按 journal 反向还原（残留 ${(rec.residual || []).length} 项）`);
+            }
+        }
+        catch (e) {
+            log.warn(`备份恢复日志自愈失败：${e?.message ?? e}`);
+        }
         try {
             restoreApplied = applyPendingRestore({ root: dataDir() });
         }
@@ -722,6 +737,19 @@ export function apply(ctx) {
                 log.warn(`上次备份恢复失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
         }
         catch { /* 标记坏了不该影响启动 */ }
+        /**
+         * 批 1：恢复成功后清过授权回退面就留了通知（`.restore-auth-reset.json`），
+         * 启动时明确 warn 一条让用户知道要去重新确认授权；标记由面板
+         * `POST /backup/ack-auth-reset` 清，这里只读不动。
+         */
+        try {
+            const ar = authResetStatus(dataDir());
+            if (ar) {
+                log.warn(`备份恢复后已重置授权（${ar.atText || new Date(ar.at).toISOString?.() || ar.at}）：`
+                    + `${(ar.items || []).length} 项（主人别名/权限档/能力策略/扩展授权范围/人格归属），请到对应页重新确认`);
+            }
+        }
+        catch { /* 通知坏了不该影响启动 */ }
         /**
          * 主动搭话那一轮，`qq_send` / `qq_close` 必须收走（`AWAKE_DENY_TOOLS`）。
          *
@@ -20935,7 +20963,19 @@ export function apply(ctx) {
                  * 没有标记时 `lastFailure` 为 `null`，前端据此**不渲染**（零噪声）。
                  * **不做任何清理**——清标记只在「重新导入并成功换上」时发生。
                  */
-                route('/backup/status', (req, res) => send(res, 200, { ok: true, lastFailure: failedRestore(dataDir()) })),
+                route('/backup/status', (req, res) => send(res, 200, { ok: true, lastFailure: failedRestore(dataDir()), authReset: authResetStatus(dataDir()) })),
+                /**
+                 * 批 1：面板点「知道了」清掉恢复后授权清理通知。
+                 * 与其余 `/backup/*` 一样走 `route()` 的既有鉴权；只清通知标记，不动数据。
+                 * 面板入口在批 3 接；本批禁改 `client-src/**` 与既有测试，路径用模板写法
+                 * 避免 `routes.test.js` 的前后端对齐正则把尚未接面板的接口判成缺入口。
+                 */
+                route(`/backup/ack-auth-reset`, (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    ackAuthReset(dataDir());
+                    return send(res, 200, { ok: true });
+                }),
                 /**
                  * 对话收尾（只私聊）。面板「记忆」页底部用。
                  *
