@@ -22,6 +22,8 @@ import { isOff, isOn, isExplicitOn } from './toggle.js';
  * 配置归一化与运行时读档因此共用**同一份**校验，不会「面板能存、运行时认不出」。
  */
 import { levelsOf, validateLevels } from './affinity.js';
+/** U56：聊天指令覆盖（别名 / 禁用触发名 / 冷却 / 0–5 权限）的归一化规则唯一出口 */
+import { normalizeOverrides } from './command-overrides.js';
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
 function dataRoot() {
     return process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
@@ -126,6 +128,14 @@ export const DEFAULTS = {
     commands: {
         enabled: true,
         disabled: [],
+        /**
+         * U56：逐条命令覆盖（键 `host:<命令名>` / `ext:<扩展 id>:<命令名>`）。
+         *
+         * **必须是空对象**（`pruneTo` 对空 shape 的语义是保留整值，同 `ext: {}`）；
+         * 写成有键的形状会把用户保存的其它覆盖键在每次保存时静默裁掉。
+         * 旧配置没有这个键 → 归一为 `{}`，默认行为与加入前逐字节一致。
+         */
+        overrides: {},
     },
     server: {
         /** 固定服务的端口（/v1 控制面、TTS、健康检查）。端口被占会自动顺延 */
@@ -630,6 +640,12 @@ export const DEFAULTS = {
             perTier: {},
         },
         enabled: true,
+        /**
+         * 导入/迁移前自动对 5 类 PII 打码（U42，默认开）。
+         * 旧版记忆导入与粘贴人格导入生效；显式 `false` 才关闭。
+         * 只影响此后发生的导入，旧数据不回溯。
+         */
+        importMask: true,
         /**
          * 这些会话**不记也不读**（纯净模式）。
          *
@@ -2056,6 +2072,14 @@ export const DEFAULTS = {
          * 设 0 表示不裁剪（回到以前的全量注入）。
          */
         maxChars: 8000,
+        /**
+         * U40 批 A：人格「现场教学」。
+         *
+         * enabled=false 时工具拒绝、提示词不注入；confirmDestructive 控制 replace/clear
+         * 是否需要同人 120 秒内再回一句「确认」（默认开）。
+         * **必须写在这里**：saveConfig 用 pruneTo(DEFAULTS) 裁键，漏了会被静默丢掉。
+         */
+        teach: { enabled: true, confirmDestructive: true },
     },
     /**
      * 本体自更新（设置页最上面那一块）。
@@ -2231,6 +2255,12 @@ function normalizeChatCommandsCfg(cmds) {
             break;
     }
     cmds.disabled = out;
+    /**
+     * U56：`overrides` 是开放字典，读盘/存盘双向归一（非法键、原型键、
+     * 越界冷却 / 权限 / 非法别名在这一步被丢掉）。旧配置没有该键 → `{}`；
+     * legacy `commands.disabled` 原样保留，二者语义不混。
+     */
+    cmds.overrides = normalizeOverrides(cmds.overrides);
 }
 /** 自定义情绪项最多几条：3 条核心 + 7 条自定义 = 十维 */
 export const MAX_EXTRA_EMOTIONS = 7;
@@ -2416,6 +2446,18 @@ export function normalizeChatImpression(memory) {
     const n = Math.round(Number(memory.chatImpressionChars));
     /** 20 字以下写不出"气氛"，1000 字以上塞进面板会撑破；超界一律回落 120 */
     memory.chatImpressionChars = Number.isFinite(n) ? Math.min(1000, Math.max(20, n)) : 120;
+}
+/**
+ * 导入脱敏开关的读盘/写盘归一化（U42）。
+ *
+ * 默认开；`undefined`（老配置没写过）按开处理，只有显式 `false`
+ * （含字符串 `'false'`）才关。`pruneTo` 只裁键不裁值，手改字符串值
+ * 在这里统一成布尔，读盘与存盘同一口径。
+ */
+export function normalizeMemoryImportMask(memory) {
+    if (!memory || typeof memory !== 'object' || Array.isArray(memory))
+        return;
+    memory.importMask = memory.importMask === undefined ? true : isOn(memory.importMask);
 }
 /** 群响应模式只有这三档；未知值一律回 chat，避免手改配置把群聊弄哑。 */
 const GROUP_RESPONSE_MODES = new Set(['chat', 'observe', 'off']);
@@ -2628,6 +2670,30 @@ export function normalizeChatInterrupt(interrupt) {
     box.hard = bool(box.hard, true);
     return box;
 }
+/**
+ * U40 批 A：`persona.teach` 读盘/存盘归一化（与 normalizeReview 同一口径：
+ * 缺省/认不出的值按默认开，只有显式 `false` / `'false'` 才算关）。
+ */
+export function normalizePersonaTeach(persona) {
+    const box = persona && typeof persona === 'object' && !Array.isArray(persona) ? persona : {};
+    const teach = box.teach && typeof box.teach === 'object' && !Array.isArray(box.teach) ? box.teach : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'false')
+            return false;
+        if (s === 'true')
+            return true;
+        return d;
+    };
+    teach.enabled = bool(teach.enabled, true);
+    teach.confirmDestructive = bool(teach.confirmDestructive, true);
+    box.teach = teach;
+    return box;
+}
 export function normalizeScriptsCfg(scripts) {
     const box = scripts && typeof scripts === 'object' && !Array.isArray(scripts) ? scripts : { enabled: true };
     const v = box.enabled;
@@ -2749,10 +2815,14 @@ export function loadConfig() {
     cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
     /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
     normalizeChatImpression(cfg.memory);
+    /** U42：导入脱敏开关的读盘/写盘兜底（默认开；仅显式 false 关） */
+    normalizeMemoryImportMask(cfg.memory);
     /** 032：脚本总开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
     normalizeScriptsCfg(cfg.scripts);
     /** 051：发送前审核的读盘兜底（默认开；非法 mode / 越界数值 / 缺 scopes 键都归一化） */
     normalizeReview(cfg.review);
+    /** U40 批 A：人格现场教学开关的读盘兜底（`"false"` 字符串也要判成关） */
+    normalizePersonaTeach(cfg.persona);
     return cfg;
 }
 /**
@@ -3018,6 +3088,8 @@ export function saveConfig(next) {
     cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
     /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
     normalizeChatImpression(cfg.memory);
+    /** U42：存盘也归一化导入脱敏开关（与 loadConfig 出口同一口径） */
+    normalizeMemoryImportMask(cfg.memory);
     /** 032：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */
     normalizeScriptsCfg(cfg.scripts);
     /** 051：存盘也归一化（与 loadConfig 出口同一口径） */
@@ -3028,6 +3100,8 @@ export function saveConfig(next) {
     normalizeMoodEmotions(cfg.mood);
     /** 好感度（043）：`enabled: "false"` 这种手写值也要真的算关（读盘/写盘同一口径） */
     normalizeAffinity(cfg.affinity);
+    /** U40 批 A：存盘也归一化 persona.teach（与 loadConfig 出口同一口径） */
+    normalizePersonaTeach(cfg.persona);
     writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
     /**
      * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。

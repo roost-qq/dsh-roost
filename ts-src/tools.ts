@@ -401,7 +401,7 @@ export function shapeTool(def, defineTool) {
  * @param {() => {bucket:string, chatId:string, aliases?:string[]}} o.callerOf  当前这一轮是谁在说
  * @param {() => object} o.cfgOf
  */
-export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null }) {
+export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null }) {
   /** 当前调用者的档位、所属会话、以及这个会话的别名键 */
   const caller = () => {
     const s = callerOf?.() || {};
@@ -873,6 +873,46 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
   };
 
   /**
+   * U40 批 A：人格「现场教学」工具。
+   *
+   * **只收 action（与仅 undo 用的 scope），绝不接收规则正文 / 范围 / messageId**：
+   * 原话来源由宿主从本轮授权发言者本人的消息里取，工具参数只能选动作。
+   * `personaSupplement` 未注入时（老测试夹具）不挂，既有工具清单保持不变。
+   */
+  const supplement = personaSupplement
+    ? {
+      name: 'persona_supplement',
+      description:
+        '人格现场教学：只有主人或管理员明确要求「以后怎么接话/待人/用语」时，'
+        + '用 action=teach 把这条要求沉淀进人格补全（原话由宿主从本轮消息里取，不用传）。'
+        + 'action=get 查看当前补全；action=undo 撤销上一次修改（可带 scope=persona|group，默认 persona）。',
+      parameters: {
+        action: {
+          type: 'string',
+          enum: ['teach', 'get', 'undo'],
+          required: true,
+          description: 'teach=按本轮原话抽取并写入人格补全；get=查看当前补全；undo=撤销上一次修改',
+        },
+        scope: {
+          type: 'string',
+          enum: ['persona', 'group'],
+          description: '仅 undo 使用：persona=全局人格补全（默认）；group=本群补全',
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
+      },
+      async execute(args: any = {}) {
+        /** 只透传 action / scope，其余参数一律丢弃（不接受规则正文/范围/messageId） */
+        const action = typeof args?.action === 'string' ? args.action : undefined;
+        const scope = typeof args?.scope === 'string' ? args.scope : undefined;
+        return personaSupplement({ action, scope }, { turnRef: caller().turnRef });
+      },
+    }
+    : null;
+
+  /**
    * 按功能开关挑要挂哪几个。
    *
    * 记忆工具和翻记录是**两个开关**：记忆关着时她照样该知道「群里刚才聊了什么」，
@@ -882,6 +922,7 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
   const defs = [];
   if (allowMemory && cfg.memory?.tools !== false) defs.push(search, note);
   if (cfg.chat?.tools !== false) defs.push(look);
+  if (supplement && cfg.persona?.teach?.enabled !== false) defs.push(supplement);
   /**
    * 阶段 4.2：扩展记忆的两个模型工具由 `ext-memory.js` 提供定义，这里只负责
    * 挂上去，不重复实现 ACL / 截断。`extMemory` 没注入时（老测试夹具）两个工具
@@ -910,9 +951,10 @@ export async function registerMemoryTools({
   sessionOf = null,
   allowMemory = true,
   extMemory = null,
+  personaSupplement = null,
   log = () => {},
 }: any) {
-  const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory });
+  const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement });
   const registry = agent?.ctx?.tools;
   if (!registry?.register) {
     /**

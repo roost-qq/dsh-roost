@@ -337,7 +337,13 @@ export function applyPurposeOutcome(state, {
     confidence: goal?.confidence ?? planned?.confidence ?? null,
   });
 
+  /**
+   * U15：只有明确失败（failed / delivery-failed）才走 retryMs。
+   * unknown（审核中或结果不明）与 interrupted（重启恢复）一律按可能已发处理，
+   * 顺延到正常间隔——重试可能让主人收到两条。
+   */
   const retry = state.lastOutcome !== 'sent' && state.lastOutcome !== 'silent'
+    && state.lastOutcome !== 'unknown' && state.lastOutcome !== 'interrupted'
     && Number(state.attempts) < Number(config.maxAttempts);
   /**
    * 沉默轮**不叠加星期位移**。

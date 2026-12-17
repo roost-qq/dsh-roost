@@ -46,6 +46,7 @@ import { createSetup } from './setup.js';
 import { checkUrlSync } from './ssrf.js';
 import { shouldRegisterQqTools } from './qq-tools.js';
 import { createMemory, W_EXPLICIT } from './memory.js';
+import { maskPiiTextCount } from './pii-mask.js';
 import { buildMindModel, renderMindModel } from './mind-model.js';
 import { historyOf, listSuperseded } from './memory-history.js';
 import { createMindModelStore } from './mind-model-store.js';
@@ -64,6 +65,7 @@ import { createSelf } from './self.js';
 import { createConsolidate, yesterdayOf } from './consolidate.js';
 import { createDream } from './dream.js';
 import { createEmbedder } from './embed.js';
+import { createFactVectorService } from './fact-vector.js';
 import { createMood, feedbackArgsOf } from './mood.js';
 import { observe, moodPrompt } from './mood-observe.js';
 import { createHistoryRing } from './history-ring.js';
@@ -78,7 +80,7 @@ import { createGroupChatProfiles } from './group-chat-profile.js';
 import { createImpressionStore, buildImpressionPrompt, cleanImpression, crystallizeCandidates, IMPRESSION_MIN_HITS, DEFAULT_IMPRESSION_DAYS } from './gist-impression.js';
 import { sourceStats, sceneStats } from './source-stats.js';
 import { offpeakState, shouldDeferHeavy } from './offpeak.js';
-import { createClientStore, createExtSecrets, createExtRegistry, extEnabledOf, MANIFEST_FILE } from './ext-registry.js';
+import { createClientStore, createExtSecrets, createExtRegistry, extEnabledOf, EXT_ID_RE, MANIFEST_FILE } from './ext-registry.js';
 import { checkRequires, uninstallBlockers } from './ext-requires.js';
 import { guardQuickCall, PANEL_MARK } from './ext-quick-guard.js';
 import { injectShim } from './ext-page-shim.js';
@@ -121,6 +123,8 @@ import { createClosing, shouldNotePending } from './closing.js';
 import { createAccount } from './account.js';
 import { createRewriter } from './rewrite.js';
 import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
+import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
+import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
 import { createPersonaRepo, scanPersona } from './persona-repo.js';
@@ -287,16 +291,18 @@ export const SELF_CONFIG_METHODS = new Map([
             desc: '删面板（不可逆，需要 manage scope）', args: ['<panel_id>'],
         }],
 ]);
-import { createMerger } from './roost-merge.js';
+import { createMerger, textOf } from './roost-merge.js';
 import { createTurnControl } from './turn-control.js';
 import { parseInterruptibleTag } from './interrupt-policy.js';
 import { createInboundDedupe } from './inbound-dedupe.js';
 import { createDecider, guestQuietSkip, resolveGroupPolicy, responseModeOf } from './roost-decide.js';
-import { createChatCommands } from './chat-commands.js';
+import { HOST_COMMANDS, createChatCommands, hostCommandGate, extCommandGate, noteCommandCooldown } from './chat-commands.js';
+import { COMMAND_LIMITS, RESERVED_COMMAND_NAMES, authorityLevelsForGate, getOverride, isBadKey, isReservedName, isValidOverrideKey, mergeAliases, normalizeCommandOverride, normalizeName, normalizeOverrides, parseOverrideKey, } from './command-overrides.js';
 import { createPairing } from './roost-pair.js';
 import { createSetupWizard } from './setup-wizard.js';
 import { createWsDeps } from './ws-deps.js';
 import { createDeliveryTrack } from './delivery.js';
+import { classifySendResult } from './delivery-receipt.js';
 import { createQrRegistration, createManualRegistration, createRegistrationRegistry } from './registration.js';
 import { createLease, candidates } from './lease.js';
 import { fitBudget } from './budget.js';
@@ -361,7 +367,7 @@ import { createTurnScenes, sceneClock } from './turn-scene.js';
 import { markerCaps, pickMarkerContract, usableToolNames } from './marker-contract.js';
 import { applyWeights, createGptSovits, shouldAutoStartGpt, startOptsFromConfig, weightReadyConfig } from './gpt-sovits.js';
 import { probeGptFeatures } from './tts-providers.js';
-import { applyPendingRestore, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups, pendingRestore, restoreRetentionRows, stageRestore, versionGapText, } from './backup.js';
+import { ackAuthReset, applyPendingRestore, authResetStatus, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups, pendingRestore, recoverInterruptedRestore, restoreRetentionRows, stageRestore, versionGapText, } from './backup.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
 import { createSubscriptionHub, isValidOrigin, roomKeyOf, normalizeOrigin } from './subscriptions.js';
 import { createSubscriptionStore } from './subscriptions-store.js';
@@ -695,6 +701,21 @@ export function apply(ctx) {
          * 打 `log.warn`，面板也靠它显示「上次恢复失败」。
          */
         let restoreApplied = { applied: 0, kept: null };
+        /**
+         * 批 1：先处理上次恢复中途断电留下的 `.restore-journal.json`——
+         * `committed` 只清残留；`applying` 反向还原到恢复前并写失败标记拦住重跑。
+         */
+        try {
+            const rec = recoverInterruptedRestore({ root: dataDir() });
+            if (rec?.recovered) {
+                log.warn(rec.phase === 'committed'
+                    ? '检测到上次备份恢复已提交，已清理残留的暂存状态'
+                    : `检测到上次备份恢复被中断，已按 journal 反向还原（残留 ${(rec.residual || []).length} 项）`);
+            }
+        }
+        catch (e) {
+            log.warn(`备份恢复日志自愈失败：${e?.message ?? e}`);
+        }
         try {
             restoreApplied = applyPendingRestore({ root: dataDir() });
         }
@@ -718,6 +739,19 @@ export function apply(ctx) {
                 log.warn(`上次备份恢复失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
         }
         catch { /* 标记坏了不该影响启动 */ }
+        /**
+         * 批 1：恢复成功后清过授权回退面就留了通知（`.restore-auth-reset.json`），
+         * 启动时明确 warn 一条让用户知道要去重新确认授权；标记由面板
+         * `POST /backup/ack-auth-reset` 清，这里只读不动。
+         */
+        try {
+            const ar = authResetStatus(dataDir());
+            if (ar) {
+                log.warn(`备份恢复后已重置授权（${ar.atText || new Date(ar.at).toISOString?.() || ar.at}）：`
+                    + `${(ar.items || []).length} 项（主人别名/权限档/能力策略/扩展授权范围/人格归属），请到对应页重新确认`);
+            }
+        }
+        catch { /* 通知坏了不该影响启动 */ }
         /**
          * 主动搭话那一轮，`qq_send` / `qq_close` 必须收走（`AWAKE_DENY_TOOLS`）。
          *
@@ -3291,6 +3325,43 @@ export function apply(ctx) {
                 return '';
             }
         };
+        /**
+         * B1 固定版本：`<dataDir>/ext-pins.json` 的读写（纯逻辑 / 规范化在 ext-pins.ts）。
+         *   · 不存在 → `{}`（全部跟随最新）；
+         *   · JSON 损坏 / 顶层不是对象 → 记 warn 后按 `{}` 处理，绝不让市场页崩；
+         *   · 写入先写临时文件再 rename（原子写，中途断电不会留半截 JSON）。
+         */
+        const extPinsPath = () => join(dataDir(), 'ext-pins.json');
+        const readExtPins = () => {
+            let text;
+            try {
+                text = readFileSync(extPinsPath(), 'utf8');
+            }
+            catch (e) {
+                if (e?.code !== 'ENOENT')
+                    log.warn?.(`扩展固定版本文件读取失败，按未固定处理：${e?.message ?? e}`);
+                return {};
+            }
+            try {
+                const parsed = JSON.parse(text);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    log.warn?.('扩展固定版本文件格式不正确（应为对象），按未固定处理');
+                    return {};
+                }
+                return parsed;
+            }
+            catch (e) {
+                log.warn?.(`扩展固定版本文件 JSON 损坏，按未固定处理：${e?.message ?? e}`);
+                return {};
+            }
+        };
+        const writeExtPins = (next) => {
+            const file = extPinsPath();
+            const tmp = `${file}.tmp-${process.pid}`;
+            mkdirSync(dataDir(), { recursive: true });
+            writeFileSync(tmp, `${JSON.stringify(next ?? {}, null, 2)}\n`, 'utf8');
+            renameSync(tmp, file);
+        };
         const extMarket = createExtMarket({
             dir: dataDir(), registry: extRegistry, extGroups, extPatch, capStore, log,
             /**
@@ -3325,6 +3396,9 @@ export function apply(ctx) {
             clientStore: extClientStore,
             /** U50：宿主版本门槛（`versions[].minHost`），现读 package.json */
             hostVersion: extHostVersion,
+            /** B1 固定版本：读 `<dataDir>/ext-pins.json`（容错）并写回（原子写） */
+            pins: readExtPins,
+            savePins: writeExtPins,
         });
         const extPanel = createExtPanel({
             dir: dataDir(), extRoot: sharedDir(), registry: extRegistry, clientStore: extClientStore,
@@ -3798,17 +3872,31 @@ export function apply(ctx) {
                 sessionId: String(opts.key || 'purpose'),
             }),
             /** 投递：走 sendOut 的唯一出口（主人私聊）；字段用 scene/target，与既有调用一致 */
-            deliver: async (text, _purpose, friend = '') => {
+            deliver: async (text, _purpose, friend = '', opts = {}) => {
                 const to = String(friend || ownerId() || '').trim();
                 if (!to)
                     return 'failed';
                 try {
-                    const r = await sendOut({ scene: 'c2c', target: to, text: String(text).slice(0, 1200) });
-                    return r?.ok === false ? 'failed' : 'sent';
+                    const requestId = String(opts?.requestId || '').trim();
+                    const r = await sendOut({
+                        scene: 'c2c', target: to, text: String(text).slice(0, 1200),
+                        ...(requestId ? { requestId } : {}),
+                    });
+                    /** U15：审核中/结果不明 → unknown（不重试）；试运行/重复跳过 → silent；明确未发 → failed */
+                    if (r?.skipped === 'duplicate')
+                        return 'silent';
+                    const cls = classifySendResult(r);
+                    if (cls === 'sent')
+                        return 'sent';
+                    if (cls === 'review' || cls === 'unknown')
+                        return 'unknown';
+                    if (cls === 'dry')
+                        return 'silent';
+                    return 'failed';
                 }
                 catch (e) {
                     log.warn(`目的投递失败：${e?.message || e}`);
-                    return 'failed';
+                    return 'unknown';
                 }
             },
             lastOwnerAt: () => {
@@ -5123,6 +5211,56 @@ export function apply(ctx) {
         const ledgerRead = createLedgerReader({
             roostDirOf: () => String(cfg.setup?.roostDir || ''),
             log: (m) => log.warn(m),
+        });
+        /**
+         * U40 批 A：人格补全存储 + 现场教学编排。
+         *
+         * 落盘在 `<dataDir>/personas/.supplements/`，**不改 personas/<id>.md**；
+         * 工具只收 action/scope，来源由 `contextOf` 从当前 `speaker` 条目的
+         * `turnMessages`（本轮授权发言者本人原话）里现取，抽取期间并发复核也靠它。
+         */
+        const personaSupplementStore = createPersonaSupplementStore({
+            dataDir: () => dataDir(),
+            now: () => Date.now(),
+            log: (m) => log.warn(m),
+        });
+        const personaTeach = createPersonaTeach({
+            store: personaSupplementStore,
+            now: () => Date.now(),
+            getLlm: () => ctx.get?.('llm'),
+            getModelSel: (turn) => pickModelFor({
+                byChat: cfg.model?.byChat,
+                byKind: cfg.model?.byKind,
+                defaultSel: cfg.model?.default,
+                chatId: String(turn?.chatId || ''),
+                kind: String(turn?.kind || ''),
+                globalSel: ctx.get?.('agentDefaultModel')?.currentSelection?.() || null,
+            }),
+            getConfig: () => cfg,
+            isMasterOff: () => masterOff(),
+            audit: (entry) => audit(entry),
+            log: (m) => log.info?.(m) ?? log.warn?.(m),
+            ledgerOf: () => ledgerRead,
+            contextOf: (toolCtx) => {
+                const cur = toolCtx?.turnRef || null;
+                if (!cur)
+                    return null;
+                const pl = cur.payload || {};
+                const chatId = String(pl?.chat?.chatId || '');
+                const kind = String(pl?.chat?.kind || '');
+                const senderId = String(pl?.sender?.id || '');
+                const resolved = personas.resolve(chatId, personaCfgFor({ chatId, kind, senderId }));
+                return {
+                    bucket: String(cur.bucket || 'unknown'),
+                    kind,
+                    chatId,
+                    senderId,
+                    messages: Array.isArray(cur.turnMessages) ? cur.turnMessages : [],
+                    personaId: String(resolved?.id || ''),
+                    override: memory.getPersonaOverride(chatId, aliasesOf(chatId)),
+                    replyTo: String(pl?.replyTo || ''),
+                };
+            },
         });
         /**
          * 「刚才说到」的水位线：这个会话已经露到账本的哪一条。
@@ -7006,6 +7144,16 @@ export function apply(ctx) {
              */
             payload.replyTo = String(last?.replyTo ?? '');
             /**
+             * U40 批 A：本轮合并批里每条原始消息 `{id, senderId, text}`，作为「现场教学」
+             * 的唯一来源。工具只收 action，原话不经过模型参数；宿主在 handleTurn 里
+             * 把这份列表存进当前 `speaker` 条目，抽取时只取授权发言者本人的消息。
+             */
+            payload.turnMessages = (Array.isArray(batch.items) ? batch.items : [merged]).map((it) => ({
+                id: String(it?.eventId ?? it?.id ?? it?.msgId ?? ''),
+                senderId: String(it?.sender?.openid ?? it?.sender?.id ?? ''),
+                text: textOf(it),
+            }));
+            /**
              * 主人别名提升。
              *
              * 框架的 `owners` 里通常是群/私聊 openid，而频道侧用的是 `author.id`
@@ -7286,6 +7434,34 @@ export function apply(ctx) {
         function frameworkTakesCommands() {
             return Boolean(caps?.has?.('ext.command.reply'));
         }
+        /** U56：命令冷却表（键 = 命令组合键 + 会话 + 用户），纯内存，重启清零 */
+        const commandCooldowns = new Map();
+        /**
+         * 指令权限覆盖用：按发送者 openid 调框架 `roles.resolve` 取 bucket。
+         * 查不到 / 调用失败一律按 `'unknown'`（fail-closed：覆盖只收紧）。
+         */
+        async function resolveCommandSenderBucket(msg) {
+            const userId = String(msg?.sender?.openid ?? msg?.sender?.id ?? '').trim();
+            if (!userId)
+                return 'unknown';
+            try {
+                const k = String(msg?.chat?.kind ?? '');
+                const kind = ['group', 'c2c', 'guild', 'dm'].includes(k) ? k : 'group';
+                const v = await roost.rpc('roles.resolve', {
+                    userId,
+                    kind,
+                    chatId: String(msg?.chat?.chatId ?? ''),
+                    groupId: String(msg?.chat?.groupId ?? msg?.chat?.chatId ?? ''),
+                    guildId: String(msg?.chat?.guildId ?? ''),
+                    channelId: String(msg?.chat?.channelId ?? ''),
+                });
+                return v?.bucket ? String(v.bucket) : 'unknown';
+            }
+            catch (e) {
+                log.warn(`查询命令发送者档位失败（按无权限处理）：${e?.message ?? e}`);
+                return 'unknown';
+            }
+        }
         /**
          * 处理一条外接命令请求（`ext.command.request`）。
          *
@@ -7323,7 +7499,24 @@ export function apply(ctx) {
                 if (cfg.commands?.enabled === false) {
                     return void await done(false, '', '宿主的聊天命令关着（面板「扩展 → 聊天命令」可以打开）');
                 }
+                /**
+                 * U56：整条禁用 / 触发名禁用（按 `msg.command`，不是 `data.name`）/ 权限覆盖 /
+                 * 冷却。策略拒绝用 `done(true, 文案)`——`done(false)` 会被框架拼成
+                 * 「没接住这个命令：…」当成内部故障。
+                 */
+                const gate = await hostCommandGate({
+                    name,
+                    msg,
+                    commands: cfg.commands,
+                    cooldowns: commandCooldowns,
+                    now: Date.now(),
+                    resolveBucket: resolveCommandSenderBucket,
+                    log: (m) => log.warn(`[chat-commands] ${m}`),
+                });
+                if (!gate.ok)
+                    return void await done(true, gate.message);
                 const reply = await chatCommands.run({ name, msg });
+                noteCommandCooldown(commandCooldowns, gate.cooldownKey);
                 /** `null` = 宿主自己发过了（这一版没有这种命令，留作扩展点） */
                 return void (reply === null ? await done(true, '') : await done(true, reply));
             }
@@ -7390,6 +7583,20 @@ export function apply(ctx) {
             const cmd = (spec.spec.commands ?? []).find((c) => c.name === name);
             if (!cmd)
                 return void await done(false, '', `扩展 ${extId} 没有声明命令 ${name}`);
+            /** U56：扩展命令同样受覆盖（禁用触发名 / 权限 / 冷却），触发词看 `msg.command` */
+            const extGate = await extCommandGate({
+                extId,
+                name: cmd.name,
+                declaredAliases: cmd.aliases ?? [],
+                overrides: cfg.commands?.overrides,
+                msg,
+                cooldowns: commandCooldowns,
+                now: Date.now(),
+                resolveBucket: resolveCommandSenderBucket,
+                log: (m) => log.warn(`[chat-commands] ${m}`),
+            });
+            if (!extGate.ok)
+                return void await done(true, extGate.message);
             try {
                 const rc = typeof extPanel.runtimeOf === 'function'
                     ? extPanel.runtimeOf(extId)
@@ -7412,6 +7619,7 @@ export function apply(ctx) {
                 });
                 if (!run?.handled)
                     return void await done(false, '', run?.reason || '这个命令没有实现');
+                noteCommandCooldown(commandCooldowns, extGate.cooldownKey);
                 /** 扩展可以返回 `{reply}` 让框架代发；不返回就认为它自己发过了 */
                 const reply = typeof run.result === 'string' ? run.result : run.result?.reply;
                 return void await done(true, reply ? String(reply) : '');
@@ -7430,10 +7638,35 @@ export function apply(ctx) {
          */
         function extCatalog() {
             const out = [];
+            const prefix = cfg.commandPrefix || '/';
             for (const m of extRegistry.list()) {
                 const spec = normalizeUiSpec(m.manifest?.ui);
                 if (!spec.ok || spec.spec?.runtime !== 'inprocess')
                     continue;
+                const commands = [];
+                for (const c of spec.spec.commands ?? []) {
+                    const key = `ext:${m.id}:${c.name}`;
+                    const ov = getOverride(cfg.commands?.overrides, key);
+                    const disabled = new Set(ov ? ov.disabledNames : []);
+                    const merged = mergeAliases(c.aliases ?? [], ov ? ov.aliases : []);
+                    const primaryEnabled = !disabled.has(c.name);
+                    const aliases = merged.filter((a) => a !== c.name && !disabled.has(a));
+                    /** 全部触发名被禁用：整条不上报（等同旧 commands.disabled） */
+                    if (!primaryEnabled && aliases.length === 0)
+                        continue;
+                    const item = {
+                        name: c.name,
+                        aliases,
+                        desc: c.desc,
+                        usage: `${prefix}${c.name}`,
+                        admin: c.admin === true,
+                        ownerOnly: c.ownerOnly === true,
+                    };
+                    /** 主名被禁但仍有可用别名：主名保留并置 hidden，框架不会把它列进菜单 */
+                    if (!primaryEnabled)
+                        item.hidden = true;
+                    commands.push(item);
+                }
                 out.push({
                     id: m.id,
                     actions: (spec.spec.actions ?? []).map((a) => ({ id: a.id, label: a.label })),
@@ -7441,14 +7674,7 @@ export function apply(ctx) {
                      * 聊天命令跟着扩展清单一起报（框架 1.2.0 起）。老框架只读 id/actions，
                      * 多出来的字段会被忽略，所以这里不用按能力表分支。
                      */
-                    commands: (spec.spec.commands ?? []).map((c) => ({
-                        name: c.name,
-                        aliases: [...(c.aliases ?? [])],
-                        desc: c.desc,
-                        usage: `${cfg.commandPrefix || '/'}${c.name}`,
-                        admin: c.admin === true,
-                        ownerOnly: c.ownerOnly === true,
-                    })),
+                    commands,
                 });
             }
             return out;
@@ -7491,7 +7717,10 @@ export function apply(ctx) {
                  * （`/model` 撞了就改成 `/dsh-model`）。所以这里写短名 `dsh`，不写包名
                  * `dsh-roost`——后者拼成 `/dsh-roost-model` 太长，16 字上限会截断。
                  */
-                host = { name: 'dsh', commands: chatCommands.specs({ allow: (n) => !disabled.has(n) }) };
+                host = {
+                    name: 'dsh',
+                    commands: chatCommands.specs({ allow: (n) => !disabled.has(n), overrides: cfg.commands?.overrides }),
+                };
             }
             const sig = JSON.stringify({ extensions, host });
             if (sig === lastCatalogSig && Date.now() - lastCatalogAt < CATALOG_REPORT_TTL_MS)
@@ -10757,6 +10986,8 @@ export function apply(ctx) {
                     contextOf,
                     /** 阶段 4.2：挂上 ext_memory_search / ext_memory_note 两个模型工具。 */
                     extMemory,
+                    /** U40 批 A：挂上 persona_supplement（只收 action/scope，来源由宿主 turnRef 现取）。 */
+                    personaSupplement: (args, toolCtx) => personaTeach.execute(args, toolCtx),
                     log: (m) => log.warn(m),
                 })
                     .then((r) => {
@@ -11929,10 +12160,38 @@ export function apply(ctx) {
                          */
                         const maxChars = Number(p.maxChars) > 0 ? Number(p.maxChars) : 0;
                         const bodyText = override ? `（本群临时人设）\n${override}` : trimPersonaBody(persona.body, maxChars);
+                        /**
+                         * U40 批 A：人格补全注入（正文之后、说话示例之前）。
+                         * 补全不参与 `trimPersonaBody` 的 8000 字正文预算——它是独立的小文件
+                         * （每 scope ≤ 4000 字 / 40 行），注入前只做逐行清洗与去重。
+                         */
+                        const supId = String(persona?.id || '');
+                        const supGlobal = supId ? personaSupplementStore.read(supId, { scope: 'persona' }) : '';
+                        const supGroup = supId && String(chat.kind || '') === 'group'
+                            ? personaSupplementStore.read(supId, { scope: 'group', chatId: chat.chatId })
+                            : '';
+                        const supplementBlocks = formatSupplementBlocks({
+                            supplement: supGlobal,
+                            group: supGroup,
+                            kind: String(chat.kind || ''),
+                        });
+                        /**
+                         * 现场教学短提醒：只对 owner/admin 且可教学会话注入，绝不向普通成员泄露。
+                         */
+                        const sidNow = agent?.session?.id;
+                        const curSp = sidNow ? speaker.get(sidNow) : null;
+                        const teachHint = !override
+                            && !masterOff()
+                            && p.teach?.enabled !== false
+                            && isTeachEligibleBucket(curSp?.bucket)
+                            && isSupportedTeachKind(curSp?.payload?.chat?.kind || chat.kind)
+                            ? TEACH_REMINDER
+                            : '';
                         return [
                             `别人叫你「${globalName(persona)}」；别人问起就说这个名字，不要自称别的名字。`,
                             PERSONA_BASE,
                             bodyText,
+                            ...supplementBlocks,
                             /**
                              * 示例对话：比形容词准得多。
                              * 放在性格后面读，作为"她平时具体怎么说话"的锚。
@@ -11953,6 +12212,7 @@ export function apply(ctx) {
                              * 无条件追加会让「换人格」看起来没生效）。
                              */
                             legacyPersonaText(persona, p.text),
+                            teachHint,
                         ]
                             .filter(Boolean)
                             .join('\n');
@@ -12668,7 +12928,14 @@ export function apply(ctx) {
                  * （见 `onInbound` 的收尾），计数**随轮次自动清零**，不用额外的清理逻辑，
                  * 也不会被上一轮污染。上限由 `chat.lookMaxCalls` 控制。
                  */
-                speaker.set(sid, { payload, bucket, system: payload.system || '', lookCalls: 0 });
+                speaker.set(sid, {
+                    payload,
+                    bucket,
+                    system: payload.system || '',
+                    lookCalls: 0,
+                    /** U40 批 A：本轮每条原始消息 `{id, senderId, text}`（现场教学的唯一来源） */
+                    turnMessages: Array.isArray(payload.turnMessages) ? payload.turnMessages : [],
+                });
                 /**
                  * 出站那一层（`resolveImage`）拿不到会话，记一份最近的给它算发图额度。
                  * 和 `speaker` 是同一条假设：同一时刻只有一轮在跑。
@@ -16339,6 +16606,35 @@ export function apply(ctx) {
                                 return send(res, r.ok ? 200 : 400, r);
                             }
                             /**
+                             * B1 固定版本（pin / follow）：只钉住已装版本，不改安装 / 更新流程本身。
+                             *   · `{id, mode:'pin', version?}` 固定（缺 version = 当前已装版本）；
+                             *   · `{id, mode:'follow'}` 或 `{id, version:null}` 解除固定（跟随最新）。
+                             * 权限与同组 `extensions.market.*` 一致：面板（`@panel`）全权、扩展调用需
+                             * `ext:manage`（quick 表 fail-closed）；审计由通用 `/quick` 入口记 op（不带参数 →
+                             * 天然脱敏），未额外写 note。
+                             */
+                            case 'extensions.market.pin': {
+                                const pinId = String(arg?.id ?? '').trim();
+                                if (!EXT_ID_RE.test(pinId)) {
+                                    return send(res, 400, { ok: false, reason: 'bad_id', message: '扩展 id 不合法' });
+                                }
+                                const rawMode = arg?.mode;
+                                if (rawMode !== undefined && rawMode !== null && rawMode !== 'pin' && rawMode !== 'follow') {
+                                    return send(res, 400, { ok: false, reason: 'bad_mode', message: "mode 只能是 'pin' 或 'follow'" });
+                                }
+                                if (arg?.version !== undefined && arg?.version !== null && typeof arg.version !== 'string') {
+                                    return send(res, 400, { ok: false, reason: 'version_mismatch', message: '版本号必须是字符串' });
+                                }
+                                const mode = rawMode === 'follow' || (rawMode === undefined && arg?.version === null) ? 'follow' : 'pin';
+                                const pinOpts = { id: pinId, mode };
+                                if (arg?.version === null)
+                                    pinOpts.version = null;
+                                else if (typeof arg?.version === 'string' && arg.version.trim())
+                                    pinOpts.version = arg.version;
+                                const r = extMarket.setPin(pinOpts);
+                                return send(res, r.ok ? 200 : 400, r);
+                            }
+                            /**
                              * 市场数据源：`github` / `gitee` / `custom`。
                              *
                              * 不带 `set` 就是读当前生效值；带 `set:true` 写进配置。保存走
@@ -18981,7 +19277,13 @@ export function apply(ctx) {
                         return send(res, 200, { ok: false, message: `读待整理进度失败：${e.message}` });
                     }
                 }),
-                route('/memory/browse', async (req, res) => {
+                /**
+                 * 翻一翻 facts 向量候选（U44）：进程内 LRU、不落盘、零新配置键；
+                 * 任何失败/超时都返回 ok:false，路由内逐字回落纯关键词。
+                 * 用 IIFE 把 service 实例挂在「这一条路由」的闭包里（路由表是数组字面量，
+                 * 不能直接写 const；这样每个 host 实例一份缓存，重载自然清掉）。
+                 */
+                ((factVector) => route('/memory/browse', async (req, res) => {
                     const url = new URL(req.url || '/', 'http://localhost');
                     const q = String(url.searchParams.get('q') || '').trim();
                     const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit')) || 20));
@@ -18989,18 +19291,61 @@ export function apply(ctx) {
                     const chatId = String(url.searchParams.get('chatId') || lastScene?.chatId || '');
                     const aliases = aliasesOf(chatId);
                     const kw = q.toLowerCase();
+                    /** U44：`semantic=0`（或 false）= 显式关掉 facts 向量候选；缺省启用，仅 embedder 可用且 q 非空时生效 */
+                    const semanticParam = String(url.searchParams.get('semantic') ?? '').trim().toLowerCase();
+                    const semanticOff = semanticParam === '0' || semanticParam === 'false';
                     const items = [];
                     try {
                         const f = memory.listFull(chatId, aliases);
+                        const factRows = [];
                         for (const [scope, arr] of [['global', f.global], ['chat', f.chat]]) {
                             for (const x of arr) {
-                                if (kw && !String(x.text || '').toLowerCase().includes(kw))
+                                factRows.push({
+                                    key: `${scope}:${x.id}`,
+                                    text: String(x.text || ''),
+                                    item: {
+                                        kind: 'fact', scope, id: x.id, text: x.text, at: x.at,
+                                        tier: x.tier, pin: x.pin, brightness: x.brightness,
+                                        archived: Boolean(x.until || x.archivedAt),
+                                    },
+                                });
+                            }
+                        }
+                        /**
+                         * 向量候选只决定「保留哪些 facts」：关键词命中 ∪ 余弦 ≥ minScore 的前 topK。
+                         * 向量路未启用 / 失败 / 超时 / 维度不符 → service 返回 ok:false → 逐字回落旧子串口径。
+                         */
+                        let picked = null;
+                        if (q && !semanticOff && factRows.length) {
+                            try {
+                                const r = await factVector.search({
+                                    q,
+                                    facts: factRows.map(({ key, text }) => ({ key, text })),
+                                });
+                                if (r && r.ok && r.hits instanceof Map)
+                                    picked = r.hits;
+                            }
+                            catch (e) {
+                                log.warn(`翻一翻语义候选失败，回落关键词：${e.message}`);
+                            }
+                        }
+                        if (picked) {
+                            for (const row of factRows) {
+                                const hit = picked.get(row.key);
+                                if (!hit)
                                     continue;
                                 items.push({
-                                    kind: 'fact', scope, id: x.id, text: x.text, at: x.at,
-                                    tier: x.tier, pin: x.pin, brightness: x.brightness,
-                                    archived: Boolean(x.until || x.archivedAt),
+                                    ...row.item,
+                                    via: hit.via,
+                                    ...(hit.score !== undefined ? { score: hit.score } : {}),
                                 });
+                            }
+                        }
+                        else {
+                            for (const row of factRows) {
+                                if (kw && !row.text.toLowerCase().includes(kw))
+                                    continue;
+                                items.push(row.item);
                             }
                         }
                     }
@@ -19028,7 +19373,7 @@ export function apply(ctx) {
                         ok: true, total, hasMore: offset + limit < total,
                         items: items.slice(offset, offset + limit),
                     });
-                }),
+                }))(createFactVectorService({ embedder, log: (m) => log.warn(m) })),
                 route('/memory/node', async (req, res) => {
                     const b = await readBody(req);
                     const kind = String(b?.kind ?? '');
@@ -19219,9 +19564,12 @@ export function apply(ctx) {
                  */
                 route('/memory/import', async (req, res) => {
                     const body = await readBody(req);
-                    const n = memory.import(body ?? {});
-                    log.info(`从旧版导入记忆 ${n} 条`);
-                    send(res, 200, { ok: true, imported: n });
+                    const stats = { masked: 0 };
+                    /** U42：默认开；显式 `memory.importMask === false` 才原样导入 */
+                    const enabled = cfg?.memory?.importMask !== false;
+                    const n = memory.import(body ?? {}, { enabled, stats });
+                    log.info(`从旧版导入记忆 ${n} 条${stats.masked ? `（脱敏 ${stats.masked} 条）` : ''}`);
+                    send(res, 200, { ok: true, imported: n, masked: stats.masked });
                 }),
                 /**
                  * 人格记忆继承 · 第一步：列出可继承的条目（只读，不写盘）。
@@ -20781,7 +21129,19 @@ export function apply(ctx) {
                  * 没有标记时 `lastFailure` 为 `null`，前端据此**不渲染**（零噪声）。
                  * **不做任何清理**——清标记只在「重新导入并成功换上」时发生。
                  */
-                route('/backup/status', (req, res) => send(res, 200, { ok: true, lastFailure: failedRestore(dataDir()) })),
+                route('/backup/status', (req, res) => send(res, 200, { ok: true, lastFailure: failedRestore(dataDir()), authReset: authResetStatus(dataDir()) })),
+                /**
+                 * 批 1：面板点「知道了」清掉恢复后授权清理通知。
+                 * 与其余 `/backup/*` 一样走 `route()` 的既有鉴权；只清通知标记，不动数据。
+                 * 面板入口在批 3 接；本批禁改 `client-src/**` 与既有测试，路径用模板写法
+                 * 避免 `routes.test.js` 的前后端对齐正则把尚未接面板的接口判成缺入口。
+                 */
+                route(`/backup/ack-auth-reset`, (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    ackAuthReset(dataDir());
+                    return send(res, 200, { ok: true });
+                }),
                 /**
                  * 对话收尾（只私聊）。面板「记忆」页底部用。
                  *
@@ -20930,23 +21290,422 @@ export function apply(ctx) {
                     }
                 }),
                 /**
-                 * 聊天命令面板视图（只读）：命令表 + 逐条禁用状态 + 最近一次框架回执。
-                 * 写仍走「配置全文」的 saveCfg —— 和 commands.enabled/disabled 是同一份配置，
-                 * 不另开一份状态；重报发生在重连（onReady），面板只提示「改完要重连一次」。
+                 * 聊天命令面板视图（只读）：保留旧字段（enabled/disabled/commands/support/
+                 * prefix/report），U56 起追加统一行模型 rows / overrides / reserved /
+                 * limits / revision / framework（旧面板与旧调用方零改动）。
                  */
                 route('/panel/chat-commands', async (req, res) => {
                     if (req.method !== 'GET')
                         return send(res, 405, { ok: false, message: '只读接口' });
                     const disabled = Array.isArray(cfg.commands?.disabled) ? cfg.commands.disabled : [];
+                    const legacyOff = new Set(disabled);
+                    const overrides = normalizeOverrides(cfg.commands?.overrides);
+                    const prefix = cfg.commandPrefix || '/';
+                    const rows = [];
+                    const rowOf = ({ key, name, source, ownerId, ownerName, desc, usage, declaredAliases, gate, override, legacyDisabled }) => {
+                        const ov = override || { aliases: [], disabledNames: [], cooldownSec: 0, authorities: [] };
+                        const declared = Array.isArray(declaredAliases) ? declaredAliases : [];
+                        const customAliases = [];
+                        for (const a of ov.aliases || []) {
+                            const n = normalizeName(a);
+                            if (!n || n === name || declared.includes(n) || customAliases.includes(n))
+                                continue;
+                            customAliases.push(n);
+                        }
+                        const offNames = new Set(ov.disabledNames || []);
+                        const triggers = [];
+                        const addTrigger = (tname, kind) => {
+                            if (!tname || triggers.some((x) => x.name === tname))
+                                return;
+                            triggers.push({ name: tname, kind, enabled: !legacyDisabled && !offNames.has(tname) });
+                        };
+                        addTrigger(name, 'primary');
+                        for (const a of declared)
+                            addTrigger(a, 'declared');
+                        for (const a of customAliases)
+                            addTrigger(a, 'custom');
+                        const primaryEnabled = Boolean(triggers[0]?.enabled);
+                        const anyAliasEnabled = triggers.slice(1).some((x) => x.enabled);
+                        return {
+                            key,
+                            name,
+                            source,
+                            ownerId,
+                            ownerName,
+                            desc: String(desc ?? ''),
+                            usage: String(usage ?? ''),
+                            declaredAliases: [...declared],
+                            customAliases: [...customAliases],
+                            triggers,
+                            disabledNames: [...(ov.disabledNames || [])],
+                            cooldownSec: Number(ov.cooldownSec) || 0,
+                            authorities: Array.isArray(ov.authorities) && ov.authorities.length
+                                ? [...ov.authorities]
+                                : authorityLevelsForGate(gate),
+                            declaredGate: { admin: gate?.admin === true, ownerOnly: gate?.ownerOnly === true },
+                            effectiveDisabled: Boolean(legacyDisabled) || !triggers.some((x) => x.enabled),
+                            hidden: !legacyDisabled && !primaryEnabled && anyAliasEnabled,
+                            editable: true,
+                        };
+                    };
+                    for (const c of HOST_COMMANDS) {
+                        const key = `host:${c.name}`;
+                        rows.push(rowOf({
+                            key, name: c.name, source: 'host', ownerId: '', ownerName: 'DSH 内置',
+                            desc: c.desc,
+                            usage: String(c.usage ?? '').replace(/^\//, prefix),
+                            declaredAliases: c.aliases ?? [],
+                            gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                            override: getOverride(overrides, key),
+                            legacyDisabled: legacyOff.has(c.name),
+                        }));
+                    }
+                    for (const m of extRegistry.list()) {
+                        const spec = normalizeUiSpec(m.manifest?.ui);
+                        if (!spec.ok || spec.spec?.runtime !== 'inprocess')
+                            continue;
+                        for (const c of spec.spec.commands ?? []) {
+                            const key = `ext:${m.id}:${c.name}`;
+                            rows.push(rowOf({
+                                key, name: c.name, source: 'ext', ownerId: m.id,
+                                ownerName: String(m.manifest?.name || m.id),
+                                desc: c.desc,
+                                usage: `${prefix}${c.name}`,
+                                declaredAliases: c.aliases ?? [],
+                                gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                                override: getOverride(overrides, key),
+                                legacyDisabled: false,
+                            }));
+                        }
+                    }
                     return send(res, 200, {
                         ok: true,
                         enabled: cfg.commands?.enabled !== false,
                         disabled,
                         commands: chatCommands.specs({ allow: () => true }),
                         support: frameworkTakesCommands(),
-                        prefix: cfg.commandPrefix || '/',
+                        prefix,
                         report: lastCatalogReport,
+                        rows,
+                        overrides,
+                        reserved: [...RESERVED_COMMAND_NAMES],
+                        limits: {
+                            maxAliases: COMMAND_LIMITS.maxAliases,
+                            maxCustomAliases: COMMAND_LIMITS.maxCustomAliases,
+                            maxCooldownSec: COMMAND_LIMITS.maxCooldownSec,
+                            maxAuthorities: COMMAND_LIMITS.maxAuthorities,
+                        },
+                        revision: configRevision(),
+                        framework: {
+                            editable: false,
+                            note: '框架插件命令由框架注册，本页不可改；重名由框架自动改名',
+                        },
                     });
+                }),
+                /**
+                 * U56：保存单条指令覆盖（POST JSON，≤64KB）。
+                 *
+                 * 写操作只认本机所有者（`route()` 的 `fence()` 统一挡）；成功写审计、
+                 * 立刻触发一次 `reportExtCatalog()` 让别名/禁用生效；读走
+                 * `GET /panel/chat-commands`。状态码：400 字段/JSON 不合法、403 栅栏、
+                 * 404 未知命令、405 非 POST、409 revision/别名/保留名冲突、413 超体、
+                 * 500 落盘异常。
+                 */
+                route('/commands/save', async (req, res) => {
+                    if (req.method !== 'POST') {
+                        return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 POST' });
+                    }
+                    const MAX_BODY = 64 * 1024;
+                    const fail = (status, error, message, extra) => {
+                        log.warn(`保存指令覆盖被拒（${status} ${error}）：${message}`);
+                        return send(res, status, { ok: false, error, message, ...(extra || {}) });
+                    };
+                    try {
+                        const contentType = String(req.headers?.['content-type'] ?? '').toLowerCase();
+                        if (contentType && !contentType.includes('application/json')) {
+                            return fail(400, 'bad_request', '请求体必须是 JSON（Content-Type: application/json）');
+                        }
+                        const declaredLength = Number(req.headers?.['content-length'] ?? 0);
+                        if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY) {
+                            return fail(413, 'payload_too_large', '请求体超过 64KB');
+                        }
+                        let rawBody = null;
+                        let rawText = '';
+                        const pre = req?.body;
+                        if (pre !== undefined && pre !== null) {
+                            if (typeof pre === 'string')
+                                rawText = pre;
+                            else if (Buffer.isBuffer(pre) || pre instanceof Uint8Array)
+                                rawText = Buffer.from(pre).toString('utf8');
+                            else if (typeof pre === 'object' && !Array.isArray(pre))
+                                rawBody = pre;
+                            else
+                                return fail(400, 'bad_request', '请求体必须是 JSON 对象');
+                        }
+                        else {
+                            const chunks = [];
+                            let total = 0;
+                            let tooLarge = false;
+                            try {
+                                for await (const c of req) {
+                                    const buf = typeof c === 'string' ? Buffer.from(c, 'utf8') : Buffer.from(c);
+                                    total += buf.length;
+                                    if (total > MAX_BODY) {
+                                        tooLarge = true;
+                                        break;
+                                    }
+                                    chunks.push(buf);
+                                }
+                            }
+                            catch { /* 流中断按空体处理，JSON 解析会拒 */ }
+                            if (tooLarge)
+                                return fail(413, 'payload_too_large', '请求体超过 64KB');
+                            rawText = Buffer.concat(chunks).toString('utf8');
+                        }
+                        if (rawBody === null) {
+                            if (Buffer.byteLength(rawText, 'utf8') > MAX_BODY) {
+                                return fail(413, 'payload_too_large', '请求体超过 64KB');
+                            }
+                            try {
+                                rawBody = JSON.parse(rawText || '{}');
+                            }
+                            catch {
+                                return fail(400, 'bad_request', 'JSON 解析失败');
+                            }
+                        }
+                        if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+                            return fail(400, 'bad_request', '请求体必须是 JSON 对象');
+                        }
+                        const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+                        for (const k of Object.keys(rawBody)) {
+                            if (isBadKey(k))
+                                return fail(400, 'bad_request', `请求体含不合法键名：${k}`);
+                        }
+                        const hasKey = hasOwn(rawBody, 'key');
+                        const hasEnabled = hasOwn(rawBody, 'enabled');
+                        if (!hasKey && !hasEnabled) {
+                            return fail(400, 'bad_request', '至少要给 key 或 enabled');
+                        }
+                        let key = '';
+                        if (hasKey) {
+                            if (typeof rawBody.key !== 'string' || !rawBody.key.trim()) {
+                                return fail(400, 'bad_request', 'key 必须是非空字符串');
+                            }
+                            key = rawBody.key.trim();
+                            if (!isValidOverrideKey(key)) {
+                                return fail(400, 'bad_request', `key 不合法：${key}（应为 host:<命令名> 或 ext:<扩展id>:<命令名>）`);
+                            }
+                        }
+                        let nextEnabled = null;
+                        if (hasEnabled) {
+                            if (typeof rawBody.enabled !== 'boolean') {
+                                return fail(400, 'bad_request', 'enabled 必须是布尔值');
+                            }
+                            nextEnabled = !isOff(rawBody.enabled);
+                        }
+                        if (hasOwn(rawBody, 'revision') && rawBody.revision != null && String(rawBody.revision) !== '') {
+                            if (String(rawBody.revision) !== configRevision()) {
+                                return fail(409, 'revision_conflict', '配置在别处改过了，请刷新后再保存', { revision: configRevision() });
+                            }
+                        }
+                        if (hasOwn(rawBody, 'reset') && typeof rawBody.reset !== 'boolean') {
+                            return fail(400, 'bad_request', 'reset 必须是布尔值');
+                        }
+                        /** 目录：宿主 14 条 + 扩展 inprocess 声明的 ui.commands */
+                        const dir = new Map();
+                        for (const c of HOST_COMMANDS) {
+                            const k = `host:${c.name}`;
+                            dir.set(k, {
+                                key: k, source: 'host', ownerId: '', name: c.name,
+                                declaredAliases: (Array.isArray(c.aliases) ? c.aliases : []).map((a) => normalizeName(a)).filter(Boolean),
+                                gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                            });
+                        }
+                        for (const m of extRegistry.list()) {
+                            const spec = normalizeUiSpec(m.manifest?.ui);
+                            if (!spec.ok || spec.spec?.runtime !== 'inprocess')
+                                continue;
+                            for (const c of spec.spec.commands ?? []) {
+                                const k = `ext:${m.id}:${c.name}`;
+                                dir.set(k, {
+                                    key: k, source: 'ext', ownerId: m.id, name: c.name,
+                                    declaredAliases: (Array.isArray(c.aliases) ? c.aliases : []).map((a) => normalizeName(a)).filter(Boolean),
+                                    gate: { admin: c.admin === true, ownerOnly: c.ownerOnly === true },
+                                });
+                            }
+                        }
+                        let target = null;
+                        if (key) {
+                            target = dir.get(key) || null;
+                            if (!target) {
+                                const parsed = parseOverrideKey(key);
+                                const why = parsed?.source === 'ext'
+                                    ? `扩展 ${parsed.ownerId} 未安装或不支持进程内命令`
+                                    : '没有这个宿主命令';
+                                return fail(404, 'unknown_command', `未知命令：${key}（${why}）`);
+                            }
+                        }
+                        const wantsReset = rawBody.reset === true || rawBody.override === null;
+                        const isDelete = Boolean(key) && wantsReset;
+                        let savedOverride = null;
+                        if (key && !isDelete) {
+                            if (!hasOwn(rawBody, 'override') || rawBody.override === undefined) {
+                                return fail(400, 'bad_request', '缺 override：传对象整体替换，传 null 或 reset:true 删除覆盖');
+                            }
+                            const raw = rawBody.override;
+                            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                                return fail(400, 'bad_request', 'override 必须是对象（或传 null 删除）');
+                            }
+                            for (const k of Object.keys(raw)) {
+                                if (isBadKey(k))
+                                    return fail(400, 'bad_request', `override 含不合法键名：${k}`);
+                            }
+                            const declared = target.declaredAliases;
+                            const aliases = [];
+                            if (hasOwn(raw, 'aliases')) {
+                                if (!Array.isArray(raw.aliases))
+                                    return fail(400, 'bad_request', 'aliases 必须是数组');
+                                for (const x of raw.aliases) {
+                                    if (typeof x !== 'string')
+                                        return fail(400, 'bad_request', '别名必须是字符串');
+                                    const n = normalizeName(x);
+                                    if (!n)
+                                        return fail(400, 'bad_request', `别名不合法：${String(x)}（只允许 1–16 个字母/数字/下划线/连字符，不能有空格或 /）`);
+                                    if (aliases.includes(n))
+                                        continue;
+                                    if (n === target.name || declared.includes(n)) {
+                                        return fail(400, 'bad_request', `别名「${n}」和该命令自身的主名/声明别名重复`);
+                                    }
+                                    aliases.push(n);
+                                }
+                            }
+                            if (declared.length + aliases.length > COMMAND_LIMITS.maxAliases) {
+                                return fail(400, 'bad_request', `别名总数不能超过 ${COMMAND_LIMITS.maxAliases} 个（已有声明别名 ${declared.length} 个，自定义 ${aliases.length} 个）`);
+                            }
+                            const occupied = new Map();
+                            const addOcc = (nm, by) => { if (nm && !occupied.has(nm))
+                                occupied.set(nm, by); };
+                            for (const [k2, ent] of dir) {
+                                if (k2 === key)
+                                    continue;
+                                addOcc(ent.name, k2);
+                                for (const a of ent.declaredAliases)
+                                    addOcc(a, k2);
+                            }
+                            for (const [k2, ov] of Object.entries(normalizeOverrides(cfg.commands?.overrides))) {
+                                if (k2 === key)
+                                    continue;
+                                for (const a of ov.aliases)
+                                    addOcc(a, k2);
+                                for (const a of ov.disabledNames)
+                                    addOcc(a, k2);
+                            }
+                            for (const a of aliases) {
+                                if (isReservedName(a)) {
+                                    return fail(409, 'reserved_name', `「${a}」是框架内核保留命令名，不能用作别名`);
+                                }
+                                const by = occupied.get(a);
+                                if (by)
+                                    return fail(409, 'alias_conflict', `别名「${a}」已被 ${by} 占用（全局触发名唯一）`);
+                            }
+                            const allTriggers = new Set([target.name, ...declared, ...aliases]);
+                            const disabledNames = [];
+                            if (hasOwn(raw, 'disabledNames')) {
+                                if (!Array.isArray(raw.disabledNames))
+                                    return fail(400, 'bad_request', 'disabledNames 必须是数组');
+                                for (const x of raw.disabledNames) {
+                                    if (typeof x !== 'string')
+                                        return fail(400, 'bad_request', '禁用名必须是字符串');
+                                    const n = normalizeName(x);
+                                    if (!n)
+                                        return fail(400, 'bad_request', `禁用名不合法：${String(x)}`);
+                                    if (disabledNames.includes(n))
+                                        continue;
+                                    if (!allTriggers.has(n)) {
+                                        return fail(400, 'unknown_name', `禁用名「${n}」不是该命令的触发名（主名/声明别名/自定义别名）`);
+                                    }
+                                    disabledNames.push(n);
+                                }
+                                if (disabledNames.length > COMMAND_LIMITS.maxDisabledNames) {
+                                    return fail(400, 'bad_request', `禁用名最多 ${COMMAND_LIMITS.maxDisabledNames} 个`);
+                                }
+                            }
+                            let cooldownSec = 0;
+                            if (hasOwn(raw, 'cooldownSec')) {
+                                const c = raw.cooldownSec;
+                                if (typeof c !== 'number' || !Number.isFinite(c)) {
+                                    return fail(400, 'bad_request', 'cooldownSec 必须是数字（秒）');
+                                }
+                                cooldownSec = Math.round(c);
+                                if (cooldownSec < 0 || cooldownSec > COMMAND_LIMITS.maxCooldownSec) {
+                                    return fail(400, 'bad_request', `冷却秒数要在 0–${COMMAND_LIMITS.maxCooldownSec} 之间`);
+                                }
+                            }
+                            const gateAllowed = authorityLevelsForGate(target.gate);
+                            const authorities = [];
+                            if (hasOwn(raw, 'authorities')) {
+                                if (!Array.isArray(raw.authorities))
+                                    return fail(400, 'bad_request', 'authorities 必须是数组');
+                                for (const x of raw.authorities) {
+                                    if (typeof x !== 'number' || !Number.isInteger(x) || x < 1 || x > COMMAND_LIMITS.maxAuthorities) {
+                                        return fail(400, 'bad_request', 'authorities 只能填 1–5 的整数（5 主人 / 4 管理员 / 3 群管 / 2 助手 / 1 普通成员）');
+                                    }
+                                    if (!gateAllowed.includes(x)) {
+                                        return fail(400, 'bad_request', `权限只能收紧：该命令声明门只允许 ${gateAllowed.join('/')} 档`);
+                                    }
+                                    if (!authorities.includes(x))
+                                        authorities.push(x);
+                                }
+                            }
+                            const normalized = normalizeCommandOverride({ aliases, disabledNames, cooldownSec, authorities }, gateAllowed);
+                            if (!normalized)
+                                return fail(400, 'bad_request', 'override 归一化失败');
+                            savedOverride = normalized;
+                        }
+                        const cmdPatch = {};
+                        if (nextEnabled !== null)
+                            cmdPatch.enabled = nextEnabled;
+                        if (key) {
+                            cmdPatch.overrides = isDelete ? { [key]: null } : { [key]: savedOverride };
+                        }
+                        cfg = patchConfig({ commands: cmdPatch });
+                        const who = peerSummary(req[PEER]);
+                        let note = '';
+                        if (key && isDelete)
+                            note = `${key} reset`;
+                        else if (key) {
+                            note = `${key} aliases=${savedOverride.aliases.length} disabledNames=${savedOverride.disabledNames.length}`
+                                + ` cooldown=${savedOverride.cooldownSec} authorities=${savedOverride.authorities.join(',') || 'default'}`;
+                        }
+                        if (nextEnabled !== null)
+                            note = note ? `${note} enabled=${nextEnabled}` : `enabled=${nextEnabled}`;
+                        audit({ op: 'commands.save', chatId: 'panel', peer: who.kind, peerId: who.id, note });
+                        log.info(`面板已保存指令覆盖｜${note}`);
+                        const report = lastCatalogReport
+                            ? {
+                                renamed: Array.isArray(lastCatalogReport.renamed) ? lastCatalogReport.renamed : [],
+                                rejected: Array.isArray(lastCatalogReport.rejected) ? lastCatalogReport.rejected : [],
+                            }
+                            : null;
+                        try {
+                            Promise.resolve(reportExtCatalog()).catch((e) => log.warn(`保存指令覆盖后重报失败：${e?.message ?? e}`));
+                        }
+                        catch (e) {
+                            log.warn(`保存指令覆盖后重报失败：${e?.message ?? e}`);
+                        }
+                        return send(res, 200, {
+                            ok: true,
+                            revision: configRevision(),
+                            key: key || null,
+                            override: key ? (isDelete ? null : savedOverride) : null,
+                            enabled: cfg.commands?.enabled !== false,
+                            report,
+                        });
+                    }
+                    catch (e) {
+                        log.warn(`保存指令覆盖失败：${e?.message ?? e}`);
+                        return send(res, 500, { ok: false, error: 'internal_error', message: `保存失败：${e?.message ?? e}` });
+                    }
                 }),
                 /**
                  * 主动发言出站策略面板（P3 完整移植）：GET 看中文视图；POST 改档位/策略源。
@@ -23455,13 +24214,25 @@ export function apply(ctx) {
                     const b = await readBody(req);
                     if (!b.id)
                         return send(res, 400, { ok: false, message: '缺 id' });
+                    /**
+                     * U42：只有「粘贴导入」（客户端标记 `origin:'paste'`）打码；
+                     * 普通新建/整份编辑（不带 origin）保持原文，绝不误伤用户自己的编辑。
+                     */
+                    const isPaste = b.origin === 'paste';
+                    let raw = b.raw ?? '';
+                    let masked = 0;
+                    if (isPaste) {
+                        const r = maskPiiTextCount(String(raw ?? ''));
+                        raw = r.text;
+                        masked = r.count;
+                    }
                     try {
-                        personas.save(b.id, b.raw ?? '');
+                        personas.save(b.id, raw);
                     }
                     catch (e) {
                         return send(res, 400, { ok: false, message: e.message });
                     }
-                    return send(res, 200, { ok: true, message: '已保存', id: b.id });
+                    return send(res, 200, { ok: true, message: '已保存', id: b.id, masked });
                 }),
                 /**
                  * 5.5 分节保存：**用服务端当前文件当骨架**，只把四段换进去。

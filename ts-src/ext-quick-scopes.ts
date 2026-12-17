@@ -34,6 +34,11 @@ const EXT_MANAGE_OPS = Object.freeze([
   'extensions.market.list', 'extensions.market.progress', 'extensions.market.install',
   'extensions.market.remove', 'extensions.market.updates', 'extensions.market.revoke',
   /**
+   * B1 固定版本（pin / follow）：写 `<dataDir>/ext-pins.json`，决定扩展是否跟随更新——
+   * 跨扩展管理面，与市场安装同归 `ext:manage`。
+   */
+  'extensions.market.pin',
+  /**
    * 全部更新：语义上是「一次装好几个」，比 `install` 覆盖面更大（会改多个扩展目录），
    * 所以和 `install` 同一道闸门，不能因为「只是点一次」就降到只读档。
    */

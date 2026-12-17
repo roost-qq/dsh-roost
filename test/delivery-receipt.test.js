@@ -9,6 +9,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { deliveryReceiptNote } from '../src/qq-tools.js';
+import {
+  classifySendResult, newAttemptId, markInflight, clearInflight, recoverInflight, DEFINITE_CODES,
+} from '../src/delivery-receipt.js';
 
 test('没有失败段时不打扰：返回空串', () => {
   assert.equal(deliveryReceiptNote({ sentTypes: ['text'], failedTypes: [] }), '');
@@ -56,4 +59,77 @@ test('结构：回执不改 journal「确认才记」与 delivery 终态机', ()
   for (const line of receiptLines) {
     assert.doesNotMatch(line, /journalAdd/, '回执不能改日记记账');
   }
+});
+
+/* ---------------- U15 批 A：投递回执纯模块（delivery-receipt.ts） ---------------- */
+
+test('classifySendResult：ok 且未进审核/未跳过 → sent', () => {
+  assert.equal(classifySendResult({ ok: true }), 'sent');
+  assert.equal(classifySendResult({ ok: true, pending: false, id: 'm1' }), 'sent');
+});
+
+test('classifySendResult：pending（审核中）→ review，不算送达', () => {
+  assert.equal(classifySendResult({ ok: true, pending: true }), 'review');
+  assert.equal(classifySendResult({ ok: true, pending: true, requestId: 'rh-1' }), 'review');
+});
+
+test('classifySendResult：dryRun → dry（即使同时带 ok/pending）', () => {
+  assert.equal(classifySendResult({ ok: true, dryRun: true }), 'dry');
+  assert.equal(classifySendResult({ ok: true, dryRun: true, pending: true }), 'dry');
+});
+
+test('classifySendResult：skipped duplicate → definite（ok:true 也要拦）', () => {
+  assert.equal(classifySendResult({ ok: true, skipped: 'duplicate' }), 'definite');
+  assert.equal(classifySendResult({ ok: true, skipped: 'duplicate', message: '内容与上一条重复' }), 'definite');
+});
+
+test('classifySendResult：code:disabled → definite', () => {
+  assert.equal(classifySendResult({ ok: false, code: 'disabled' }), 'definite');
+});
+
+test('classifySendResult：code:quota / rate → definite', () => {
+  assert.equal(classifySendResult({ ok: false, code: 'quota' }), 'definite');
+  assert.equal(classifySendResult({ ok: false, code: 'rate' }), 'definite');
+  assert.equal(classifySendResult({ ok: false, code: 'no-authz' }), 'definite');
+  assert.equal(classifySendResult({ ok: false, code: 'bad-request' }), 'definite');
+  assert.ok(DEFINITE_CODES.has('disabled') && DEFINITE_CODES.has('quota') && DEFINITE_CODES.has('rate'));
+});
+
+test('classifySendResult：ok:false + network → unknown（白名单码配 network 也按不明）', () => {
+  assert.equal(classifySendResult({ ok: false, network: true }), 'unknown');
+  assert.equal(classifySendResult({ ok: false, network: true, code: 'NETWORK' }), 'unknown');
+  assert.equal(classifySendResult({ ok: false, network: true, code: 'quota' }), 'unknown');
+});
+
+test('classifySendResult：null / undefined / 无码失败 → unknown', () => {
+  assert.equal(classifySendResult(null), 'unknown');
+  assert.equal(classifySendResult(undefined), 'unknown');
+  assert.equal(classifySendResult({ ok: false, message: '没有内容可发' }), 'unknown');
+  assert.equal(classifySendResult({ ok: false, code: 'some-new-code' }), 'unknown');
+});
+
+test('newAttemptId：稳定前缀 + 两次随机后缀不同', () => {
+  const at = new Date(2026, 0, 15, 14, 30, 0, 0).getTime();
+  const a = newAttemptId('purpose', 'owner-1234567890abcdef-extra', at);
+  const b = newAttemptId('purpose', 'owner-1234567890abcdef-extra', at);
+  const prefix = `purpose:owner-1234567890:${at.toString(36)}:`;
+  assert.ok(a.startsWith(prefix), `前缀应为 ${prefix}，实际 ${a}`);
+  assert.ok(b.startsWith(prefix));
+  assert.equal(a.slice(prefix.length).length, 4, '随机后缀固定 4 位');
+  assert.notEqual(a, b, '两次生成应不同');
+  assert.equal(newAttemptId('purpose', 't', at, 'ab12'), `purpose:t:${at.toString(36)}:ab12`, '可显式指定后缀');
+});
+
+test('markInflight → clearInflight → recoverInflight 三步 + 空态 recovered:false', () => {
+  const s = { nextAt: 123 };
+  assert.deepEqual(recoverInflight(s, { now: 1 }), { recovered: false, at: 0, id: '' }, '无标记不恢复');
+  markInflight(s, { id: 'purpose:o:1:abcd', at: 1000, scene: 'c2c', target: 'o' });
+  assert.equal(s.inflight.id, 'purpose:o:1:abcd');
+  clearInflight(s);
+  assert.equal('inflight' in s, false, 'clear 后字段删除');
+  markInflight(s, { id: 'purpose:o:2:efgh', at: 2000 });
+  const r = recoverInflight(s, { now: 3000 });
+  assert.deepEqual(r, { recovered: true, at: 2000, id: 'purpose:o:2:efgh' });
+  assert.equal('inflight' in s, false, '恢复时取出并清掉');
+  assert.equal(s.nextAt, 123, '不改别的字段');
 });

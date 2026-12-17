@@ -122,7 +122,7 @@ globalThis.localStorage = {
 }
 
 /* 与 client.js 的 TABS 同序：频道 7 页收成 4 页 + 新增「资料」「自身设置」「设置总览」「聊天」等页签 */
-const TABS = ['overview', 'summary', 'personalize', 'her', 'talk', 'profile', 'mood', 'awake', 'memory', 'people', 'caps', 'express', 'stickers', 'memes', 'ch-post', 'model', 'ext', 'ext-market', 'ext-api', 'groupchat', 'groupadmin', 'ch-home', 'ch-policy', 'ch-api', 'ch-diag', 'connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'review', 'subscriptions', 'db', 'about']
+const TABS = ['overview', 'summary', 'personalize', 'her', 'talk', 'profile', 'mood', 'awake', 'memory', 'people', 'caps', 'express', 'stickers', 'memes', 'ch-post', 'model', 'ext', 'ext-market', 'ext-api', 'commands', 'groupchat', 'groupadmin', 'ch-home', 'ch-policy', 'ch-api', 'ch-diag', 'connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'review', 'subscriptions', 'db', 'about']
 /* 隐藏页：老 localStorage 存着时仍要能正常渲染（chats / account 已提升为正式页） */
 const HIDDEN_TABS = ['context', 'setup']
 
@@ -151,13 +151,13 @@ const NAV = {
    */
   channel: { label: '群与频道', tabs: ['groupchat', 'groupadmin', 'ch-home', 'ch-policy', 'ch-api', 'ch-diag'] },
   power: { label: '能力', tabs: ['caps', 'model'] },
-  mods: { label: '扩展', tabs: ['ext', 'ext-market', 'ext-api'] },
+  mods: { label: '扩展', tabs: ['ext', 'ext-market', 'ext-api', 'commands'] },
   system: { label: '系统', tabs: ['connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'review', 'subscriptions', 'db', 'about'] },
 }
 const TAB_LABEL = {
   overview: '概览', summary: '设置总览', personalize: '个性化', her: '人格', talk: '聊天', mood: '心情', awake: '主动搭话', memory: '记忆', people: '人物',
   caps: '权限', express: '语音', stickers: '图库', memes: '用词', 'ch-post': '发帖', model: '模型', profile: '资料',
-  ext: '已安装', 'ext-market': '市场', 'ext-api': '接口',
+  ext: '已安装', 'ext-market': '市场', 'ext-api': '接口', commands: '指令管理',
   groupchat: '群聊策略', groupadmin: '群管',
   'ch-home': '频道总览', 'ch-policy': '频道策略', 'ch-api': '频道接口', 'ch-diag': '频道排障',
   'bot-self': '自身设置',
@@ -4065,23 +4065,22 @@ test('自驱页：拆成六张语义卡，状态用胶囊，原有操作一条�
   assert.ok(!/borderTop: '1px solid var\(--line-soft\)'/.test(body), '内联分隔线要换成语义 class')
 })
 
-test('设置页：聊天命令卡把开关与逐条勾选接到 commands 配置', () => {
+test('设置页：聊天命令卡改为摘要 + 跳转指令管理页（U56）', () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
   const tree = expand(mod.ConfigTab({
     config: {}, save: () => {}, saveCfg: () => {}, toast: () => {},
     stickers: null, setupSt: null, reload: () => {},
+    setTab: () => {},
   }), rt)
   const txt = textOf(tree)
   assert.ok(txt.includes('群里直接发 /model、/dstatus'), '命令卡要出现在设置页正文')
-  assert.ok(txt.includes('改完要重连一次才重新上报到框架'), '要说明重连才生效，不能让人以为立刻生效')
+  assert.ok(txt.includes('指令管理') && txt.includes('这里只显示摘要'), '摘要卡要指路新页签')
 
   const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
-  const card = src.slice(src.indexOf('function CommandCard'), src.indexOf('function ConfigTab'))
-  assert.ok(card.includes("get('/panel/chat-commands')"), '清单和框架回执要从后端只读接口取')
-  assert.ok(card.includes('saveCfg({ commands: { enabled: next.enabled, disabled: next.disabled } })'),
-    '保存仍写 commands 段，不另造一份状态')
-  assert.ok(card.includes('cmds.map((c) => h(AtRow,'), '每条命令一个左标签右控件行')
+  const card = src.slice(src.indexOf('function CommandCard'), src.indexOf('function CommandsTab'))
+  assert.ok(card.includes("get('/panel/chat-commands')"), '摘要和框架回执要从后端只读接口取')
+  assert.ok(card.includes("setTab && setTab('commands')"), '摘要卡要有跳转指令管理页的入口')
   assert.ok(card.includes('框架改了名') && card.includes('没装上'), '改名/拒绝回执要在面板上可见')
 })
 

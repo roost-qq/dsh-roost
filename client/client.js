@@ -4748,7 +4748,7 @@ window.__ModuleLoader__.load({
                         }
                         if (!text.trim())
                             return toast('剪贴板是空的');
-                        const r = await post('/personas/save', { id, raw: text });
+                        const r = await post('/personas/save', { id, raw: text, origin: 'paste' });
                         if (r.ok === false)
                             return toast(r.message || '没导入成功');
                         setNewId('');
@@ -6159,8 +6159,8 @@ window.__ModuleLoader__.load({
              * 翻一翻：跨「事实 + 日记」的统一搜索列表（对齐 aurabot 记忆页）。
              * 后端 /memory/browse 两边一起读，前端只管展示与行内操作。
              */
-            h(Sec, { title: '翻一翻', defaultOpen: false }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '跨「事实 + 日记」一起搜，搜到就能就地改、归档或作废。日记那半边在开了向量（本地或远程）后也走语义，' +
-                '像「最近睡不好」能带出「经常熬夜」；事实那半边仍是关键词匹配。'), h('div', { style: { display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' } }, h('input', {
+            h(Sec, { title: '翻一翻', defaultOpen: false }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '跨「事实 + 日记」一起搜，搜到就能就地改、归档或作废。开了向量（本地或远程）后两边都走语义，' +
+                '像「最近睡不好」能带出「经常熬夜」；事实的关键词命中始终保留，向量不可用、失败或超时自动回落关键词。'), h('div', { style: { display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' } }, h('input', {
                 className: 'roost-input',
                 style: { flex: '1 1 200px', padding: '4px 10px', fontSize: 12 },
                 placeholder: '搜一条记忆…（回车搜索）',
@@ -6420,7 +6420,9 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn',
                 onClick: async () => {
                     const r = await post('/memory/import', {});
-                    toast(r.ok === false ? (r.message || '没导成') : `导进来 ${r.imported ?? 0} 条`);
+                    const imported = r.imported ?? 0;
+                    const masked = Number(r.masked) || 0;
+                    toast(r.ok === false ? (r.message || '没导成') : (masked > 0 ? `导进来 ${imported} 条（其中 ${masked} 条已脱敏）` : `导进来 ${imported} 条`));
                     reload();
                 },
             }, '导入旧版记忆')))), 
@@ -19450,71 +19452,316 @@ window.__ModuleLoader__.load({
                     }, '用这个')))))));
         }
         /**
-         * 聊天命令（2026-11-28）：commands.enabled / disabled 原来只能在「配置全文」里手改 JSON，
-         * 现在做成开关 + 逐条勾选。清单与框架回执都来自后端只读视图，不另造数据；
-         * 保存仍走 saveCfg（整段替换），改完要重连一次才重新上报框架。
+         * 聊天指令摘要卡（U56）：逐条开关与逐条覆盖迁到独立页签「指令管理」，
+         * 设置页只留摘要 + 跳转入口。旧 `commands.enabled` / `disabled` 配置口径
+         * 与 `saveCfg` 保存路径保持兼容（后端指令页也支持改 enabled）。
          */
-        function CommandCard({ config, saveCfg, toast }) {
+        function CommandCard({ config, saveCfg, toast, setTab }) {
             const [view, setView] = useState(null);
-            const [busy, setBusy] = useState(false);
             const load = useCallback(async () => {
                 const r = await get('/panel/chat-commands').catch(() => null);
                 if (r?.ok === false)
-                    return toast(r.message || '读不到命令状态');
+                    return toast?.(r.message || '读不到命令状态');
                 setView(r);
             }, []);
             useEffect(() => { load(); }, [load]);
-            const cmds = Array.isArray(view?.commands) ? view.commands : [];
             const enabled = view?.enabled !== false;
-            const disabled = new Set(Array.isArray(view?.disabled) ? view.disabled : []);
+            const rows = Array.isArray(view?.rows) ? view.rows : [];
+            const active = rows.filter((x) => !x.effectiveDisabled).length;
             const report = view?.report || null;
-            const save = async (next) => {
-                setBusy(true);
-                try {
-                    const r = await saveCfg({ commands: { enabled: next.enabled, disabled: next.disabled } });
-                    if (r?.ok === false)
-                        return toast(r.message || '没存上');
-                    toast('存好了；改完要重连一次才重新上报到框架');
-                    await load();
-                }
-                finally {
-                    setBusy(false);
-                }
-            };
-            const toggleOne = (name, on) => {
-                const next = new Set(disabled);
-                if (on)
-                    next.delete(name);
-                else
-                    next.add(name);
-                save({ enabled, disabled: [...next] });
-            };
             const fmtAt = (ts) => {
                 const d = new Date(Number(ts) || 0);
                 return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('zh-CN');
             };
             return h(Sec, {
-                n: '02', title: '聊天命令',
+                n: '02', title: '聊天指令',
                 right: h('button', {
-                    type: 'button', className: 'roost-btn', disabled: busy,
-                    onClick: () => save({ enabled: !enabled, disabled: [...disabled] }),
-                }, enabled ? '关掉' : '打开'),
-            }, h('div', { className: 'roost-note', style: { margin: 0 } }, '群里直接发 /model、/dstatus 这些指令。要框架 1.2.0 以上；'
-                + '改完要重连一次才重新上报到框架，中文别名跟着主名一起关。'), h('div', { className: 'roost-at-status' }, h(Pill, { tone: enabled ? 'ok' : '' }, enabled ? '已开' : '关着'), h(Pill, { tone: view?.support ? 'ok' : 'warn' }, view?.support ? '框架支持命令' : '框架较旧，不支持'), h(Pill, null, report?.at ? `上次上报 ${fmtAt(report.at)}` : '还没上报过')), report?.error
+                    type: 'button', className: 'roost-btn',
+                    onClick: () => setTab && setTab('commands'),
+                }, '指令管理 ↗'),
+            }, h('div', { className: 'roost-note', style: { margin: 0 } }, '群里直接发 /model、/dstatus 这些指令。别名、禁用触发名、冷却与权限覆盖统一在「指令管理」页编辑；这里只显示摘要。'), h('div', { className: 'roost-at-status' }, h(Pill, { tone: enabled ? 'ok' : '' }, enabled ? '已开' : '关着'), h(Pill, { tone: view?.support ? 'ok' : 'warn' }, view?.support ? '框架支持命令' : '框架较旧，不支持'), h(Pill, null, view ? `${active} / ${rows.length} 条可用` : '读取中…'), h(Pill, null, report?.at ? `上次上报 ${fmtAt(report.at)}` : '还没上报过')), report?.error
                 ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, `上次上报失败：${report.error}`)
                 : null, Array.isArray(report?.renamed) && report.renamed.length
                 ? h('div', { className: 'roost-note', style: { color: 'var(--warn)' } }, '框架改了名：' + report.renamed.map((x) => `${x.from} → ${x.to}`).join('；'))
                 : null, Array.isArray(report?.rejected) && report.rejected.length
                 ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, '没装上：' + report.rejected.map((x) => `${x.name || x.from}（${x.reason || ''}）`).join('；'))
-                : null, h('div', { className: 'roost-at-rows' }, cmds.map((c) => h(AtRow, {
-                key: c.name,
-                label: `${view?.prefix || '/'}${c.name}`,
-                hint: `${c.desc || ''}${c.aliases?.length ? ' · ' + c.aliases.join('/') : ''}${c.ownerOnly ? ' · 仅主人' : c.admin ? ' · 管理员' : ''}`,
-            }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } }, h('input', {
-                type: 'checkbox', disabled: busy || !enabled,
-                checked: !disabled.has(c.name),
-                onChange: (e) => toggleOne(c.name, e.target.checked),
-            }), '启用')))));
+                : null);
+        }
+        /** 权限 1–5 刻度中文名（0 未知·永不满足，不提供勾选） */
+        const COMMAND_AUTHORITY_LABELS = { 5: '主人', 4: '管理员', 3: '群管', 2: '助手', 1: '普通成员' };
+        const COMMAND_AUTHORITY_ALL = [1, 2, 3, 4, 5];
+        function commandGateLevelsOf(row) {
+            if (row?.declaredGate?.ownerOnly)
+                return [5];
+            if (row?.declaredGate?.admin)
+                return [4, 5];
+            return COMMAND_AUTHORITY_ALL;
+        }
+        function splitCommandAliases(text) {
+            const out = [];
+            for (const part of String(text || '').split(/[,，、\s]+/)) {
+                const v = part.trim().toLowerCase();
+                if (v && !out.includes(v))
+                    out.push(v);
+            }
+            return out;
+        }
+        /**
+         * 指令管理页（U56）：宿主内置指令 + 扩展 ui.commands 的别名 / 禁用触发名 /
+         * 冷却 / 0–5 权限覆盖。读 `GET /panel/chat-commands`，写 `POST /commands/save`。
+         */
+        function CommandsTab({ toast }) {
+            const [view, setView] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [err, setErr] = useState('');
+            const [notice, setNotice] = useState('');
+            const [editing, setEditing] = useState(null);
+            const [aliasesText, setAliasesText] = useState('');
+            const [disabledDraft, setDisabledDraft] = useState([]);
+            const [cooldownText, setCooldownText] = useState('0');
+            const [authDraft, setAuthDraft] = useState([]);
+            const [saving, setSaving] = useState(false);
+            const [draftErr, setDraftErr] = useState('');
+            const loadView = useCallback(async () => {
+                setLoading(true);
+                try {
+                    const r = await get('/panel/chat-commands').catch(() => null);
+                    if (!r || r.ok === false) {
+                        setErr(r?.message || '读不到指令清单（接口没通）');
+                        return;
+                    }
+                    setView(r);
+                    setErr('');
+                }
+                finally {
+                    setLoading(false);
+                }
+            }, []);
+            useEffect(() => { loadView(); }, [loadView]);
+            const rows = Array.isArray(view?.rows) ? view.rows : [];
+            const enabled = view?.enabled !== false;
+            const enabledCount = rows.filter((x) => !x.effectiveDisabled).length;
+            const report = view?.report || null;
+            const fmtAt = (ts) => {
+                const d = new Date(Number(ts) || 0);
+                return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('zh-CN');
+            };
+            const draftTriggers = editing
+                ? [editing.name, ...(editing.declaredAliases || []), ...splitCommandAliases(aliasesText)]
+                    .filter((x, i, arr) => Boolean(x) && arr.indexOf(x) === i)
+                : [];
+            const draftGate = editing ? commandGateLevelsOf(editing) : COMMAND_AUTHORITY_ALL;
+            const initialAuthors = editing
+                ? ((Array.isArray(editing.authorities) && editing.authorities.length ? editing.authorities : draftGate)
+                    .filter((x) => draftGate.includes(x)))
+                : [];
+            const dirty = Boolean(editing) && (splitCommandAliases(aliasesText).join(',') !== (editing.customAliases || []).join(',')
+                || JSON.stringify([...disabledDraft].sort()) !== JSON.stringify([...(editing.disabledNames || [])].sort())
+                || String(Math.round(Number(String(cooldownText).trim() || '0')) || 0) !== String(Number(editing.cooldownSec) || 0)
+                || JSON.stringify([...authDraft].sort()) !== JSON.stringify([...initialAuthors].sort()));
+            const openEditor = (row) => {
+                setEditing(row);
+                setAliasesText((row.customAliases || []).join('，'));
+                setDisabledDraft([...(row.disabledNames || [])]);
+                setCooldownText(String(Number(row.cooldownSec) || 0));
+                const allowed = commandGateLevelsOf(row);
+                const init = Array.isArray(row.authorities) && row.authorities.length ? row.authorities : allowed;
+                setAuthDraft(init.filter((x) => allowed.includes(x)));
+                setDraftErr('');
+                setErr('');
+            };
+            const callSave = async (payload, okText) => {
+                setSaving(true);
+                setDraftErr('');
+                setErr('');
+                setNotice('');
+                try {
+                    const r = await post('/commands/save', { revision: view?.revision || '', ...payload });
+                    if (!r || r.ok === false) {
+                        const msg = r?.message || r?.error || '保存失败';
+                        if (r?.httpStatus === 409) {
+                            const text = msg || '配置在别处改过了，请刷新后再试';
+                            setDraftErr(text);
+                            toast?.(text);
+                            await loadView();
+                            return false;
+                        }
+                        if (r?.httpStatus === 404) {
+                            const text = msg || '这个命令不存在了（扩展可能被卸载）';
+                            setDraftErr(text);
+                            toast?.(text);
+                            setEditing(null);
+                            await loadView();
+                            return false;
+                        }
+                        setDraftErr(msg);
+                        toast?.(msg);
+                        return false;
+                    }
+                    const renamed = Array.isArray(r.report?.renamed) ? r.report.renamed : [];
+                    const rejected = Array.isArray(r.report?.rejected) ? r.report.rejected : [];
+                    const warns = [];
+                    if (renamed.length)
+                        warns.push('框架改了名：' + renamed.map((x) => `${x.from} → ${x.to}`).join('；'));
+                    if (rejected.length)
+                        warns.push('没装上：' + rejected.map((x) => `${x.name || x.from}（${x.reason || ''}）`).join('；'));
+                    setNotice(warns.join('；'));
+                    toast?.(warns.length ? `已保存（${warns.join('；')}）` : (okText || '已保存'));
+                    setEditing(null);
+                    await loadView();
+                    return true;
+                }
+                catch (e) {
+                    const text = '请求失败：' + (e?.message || e);
+                    setDraftErr(text);
+                    toast?.(text);
+                    return false;
+                }
+                finally {
+                    setSaving(false);
+                }
+            };
+            const saveEditor = async () => {
+                if (!editing)
+                    return;
+                const cdRaw = String(cooldownText).trim();
+                const cd = cdRaw === '' ? 0 : Number(cdRaw);
+                if (!Number.isFinite(cd) || cd < 0 || cd > 86400) {
+                    setDraftErr('冷却秒数要在 0–86400 之间');
+                    toast?.('冷却秒数要在 0–86400 之间');
+                    return;
+                }
+                const selected = authDraft.filter((x) => draftGate.includes(x));
+                const allAllowed = draftGate.every((x) => selected.includes(x));
+                const override = {
+                    aliases: splitCommandAliases(aliasesText),
+                    disabledNames: [...new Set(disabledDraft)].filter((x) => draftTriggers.includes(x)),
+                    cooldownSec: Math.round(cd),
+                    authorities: allAllowed ? [] : selected,
+                };
+                await callSave({ key: editing.key, override }, '已保存');
+            };
+            const resetEditor = async () => {
+                if (!editing)
+                    return;
+                await callSave({ key: editing.key, reset: true }, '已恢复默认（删除该条覆盖）');
+            };
+            const toggleGlobal = async (next) => {
+                setSaving(true);
+                setErr('');
+                setNotice('');
+                try {
+                    const r = await post('/commands/save', { enabled: Boolean(next), revision: view?.revision || '' });
+                    if (!r || r.ok === false) {
+                        const msg = r?.message || '保存失败';
+                        setErr(msg);
+                        toast?.(msg);
+                        if (r?.httpStatus === 409)
+                            await loadView();
+                        return;
+                    }
+                    toast?.(next ? '已打开宿主指令' : '已关闭宿主指令');
+                    await loadView();
+                }
+                catch (e) {
+                    const text = '请求失败：' + (e?.message || e);
+                    setErr(text);
+                    toast?.(text);
+                }
+                finally {
+                    setSaving(false);
+                }
+            };
+            const editor = editing
+                ? h(PageModal, {
+                    title: `编辑指令 /${editing.name}`,
+                    width: 'min(680px,100%)',
+                    onClose: () => { if (!saving)
+                        setEditing(null); },
+                }, h('div', { className: 'roost-note' }, `${editing.ownerName || editing.source} · 键 ${editing.key}`), draftErr
+                    ? h('div', { className: 'roost-note', style: { color: 'var(--bad)', marginBottom: 6 } }, draftErr)
+                    : null, h(AtRow, {
+                    label: '自定义别名',
+                    hint: `声明别名已有 ${(editing.declaredAliases || []).length} 个，合计最多 ${view?.limits?.maxAliases || 4} 个；用逗号或空格分隔`,
+                }, h('input', {
+                    className: 'roost-input', value: aliasesText, disabled: saving,
+                    placeholder: '例如：选模型',
+                    onChange: (e) => setAliasesText(e.target.value),
+                })), h(AtRow, {
+                    label: '禁用触发名',
+                    hint: '勾上即禁用该触发词（主名 / 声明别名 / 自定义别名）',
+                }, h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, draftTriggers.length
+                    ? draftTriggers.map((t) => h('label', {
+                        key: t, style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 },
+                    }, h('input', {
+                        type: 'checkbox', checked: disabledDraft.includes(t), disabled: saving,
+                        onChange: (e) => setDisabledDraft(e.target.checked
+                            ? [...new Set([...disabledDraft, t])]
+                            : disabledDraft.filter((x) => x !== t)),
+                    }), t === editing.name ? `${t}（主名）` : t))
+                    : h('span', { className: 'roost-faint' }, '没有可禁用的触发名'))), h(AtRow, {
+                    label: '冷却（秒）',
+                    hint: '0 = 不冷却；按「命令 + 群 + 用户」限制，重启清零；上限 86400',
+                }, h('input', {
+                    className: 'roost-input', type: 'number', min: 0, max: 86400,
+                    value: cooldownText, disabled: saving,
+                    onChange: (e) => setCooldownText(e.target.value),
+                })), h(AtRow, {
+                    label: '允许的权限档',
+                    hint: '只能收紧（声明门以内）；全选或不选都表示跟随命令声明门',
+                }, h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, draftGate.map((lv) => h('label', {
+                    key: lv, style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 },
+                }, h('input', {
+                    type: 'checkbox', checked: authDraft.includes(lv), disabled: saving,
+                    onChange: (e) => setAuthDraft(e.target.checked
+                        ? [...new Set([...authDraft, lv])].sort((a, b) => a - b)
+                        : authDraft.filter((x) => x !== lv)),
+                }), `${lv} ${COMMAND_AUTHORITY_LABELS[lv] || ''}`)))), dirty
+                    ? h('div', { className: 'roost-note', style: { color: 'var(--warn, #b8860b)' } }, '有未保存的改动')
+                    : null, h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12, flexWrap: 'wrap' } }, h('button', {
+                    type: 'button', className: 'roost-btn', disabled: !dirty || saving,
+                    onClick: () => openEditor(editing),
+                }, '还原草稿'), h('button', {
+                    type: 'button', className: 'roost-btn', disabled: saving,
+                    onClick: resetEditor,
+                }, '恢复默认（删除覆盖）'), h('button', {
+                    type: 'button', className: 'roost-btn', disabled: saving,
+                    onClick: () => setEditing(null),
+                }, '取消'), h('button', {
+                    type: 'button', className: 'roost-primary', disabled: saving,
+                    onClick: saveEditor,
+                }, saving ? '保存中…' : '保存')))
+                : null;
+            return h('div', null, editor, h(Sec, {
+                n: '01', title: '指令清单',
+                right: h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h('button', {
+                    type: 'button', className: 'roost-btn', disabled: loading,
+                    onClick: () => loadView(),
+                }, loading ? '读取中…' : '刷新'), h('button', {
+                    type: 'button', className: 'roost-btn', disabled: saving || !view,
+                    onClick: () => toggleGlobal(!enabled),
+                }, enabled ? '关闭宿主指令' : '打开宿主指令')),
+            }, h('div', { className: 'roost-note' }, '宿主内置指令与扩展声明的聊天指令可在此改别名、禁用触发名、冷却与权限覆盖。'
+                + '权限只能收紧（声明门仍由框架先判）；冷却按命令 + 群 + 用户计，重启清零；'
+                + '框架插件命令由框架注册，本页不可改（见下方只读说明）。'), h('div', { className: 'roost-at-status' }, h(Pill, { tone: enabled ? 'ok' : '' }, enabled ? '宿主指令已开' : '宿主指令关着'), h(Pill, { tone: view?.support ? 'ok' : 'warn' }, view?.support ? '框架支持命令' : '框架较旧，不支持'), h(Pill, null, view ? `${enabledCount} / ${rows.length} 条可用` : '读取中…'), h(Pill, null, report?.at ? `上次上报 ${fmtAt(report.at)}` : '还没上报过')), err ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, err) : null, notice ? h('div', { className: 'roost-note', style: { color: 'var(--warn, #b8860b)' } }, notice) : null, report?.error
+                ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, `上次上报失败：${report.error}`)
+                : null, Array.isArray(report?.renamed) && report.renamed.length
+                ? h('div', { className: 'roost-note', style: { color: 'var(--warn, #b8860b)' } }, '框架改了名：' + report.renamed.map((x) => `${x.from} → ${x.to}`).join('；'))
+                : null, Array.isArray(report?.rejected) && report.rejected.length
+                ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, '没装上：' + report.rejected.map((x) => `${x.name || x.from}（${x.reason || ''}）`).join('；'))
+                : null, h('div', { className: 'roost-list', style: { marginTop: 8 } }, loading && !rows.length
+                ? h('div', { className: 'roost-empty' }, '读取中…')
+                : rows.length
+                    ? rows.map((row) => h('div', {
+                        key: row.key, className: 'roost-item', style: { display: 'block', padding: '10px 0' },
+                    }, h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, h('span', { className: 'roost-mono', style: { fontWeight: 600 } }, `${view?.prefix || '/'}${row.name}`), h(Pill, { tone: row.source === 'host' ? '' : 'ok' }, row.source === 'host' ? 'DSH 内置' : `扩展 ${row.ownerName}`), row.effectiveDisabled ? h(Pill, { tone: 'bad' }, '已禁用') : null, row.hidden ? h(Pill, { tone: 'warn' }, '主名隐藏') : null, h('span', { className: 'roost-faint' }, row.declaredGate?.ownerOnly ? '仅主人' : row.declaredGate?.admin ? '管理员以上' : '所有成员'), h('button', {
+                        type: 'button', className: 'roost-btn', style: { marginLeft: 'auto' },
+                        disabled: saving,
+                        onClick: () => openEditor(row),
+                    }, '编辑')), row.desc ? h('div', { className: 'd', style: { marginTop: 4 } }, row.desc) : null, h('div', { className: 'd', style: { marginTop: 4, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } }, h('span', null, `别名：${[...(row.declaredAliases || []), ...(row.customAliases || [])].length
+                        ? [...(row.declaredAliases || []), ...(row.customAliases || [])].join('、')
+                        : '无'}`), row.disabledNames?.length ? h(Pill, { tone: 'warn' }, `禁用 ${row.disabledNames.join('、')}`) : null, Number(row.cooldownSec) > 0 ? h(Pill, null, `冷却 ${row.cooldownSec}s`) : null, h(Pill, null, `权限 ${(row.authorities || []).map((x) => COMMAND_AUTHORITY_LABELS[x] || x).join('/') || '声明门'}`))))
+                    : h('div', { className: 'roost-empty' }, '还没有可管理的指令。'))), h(Sec, { n: '02', title: '框架插件命令（只读）' }, h('div', { className: 'roost-note' }, view?.framework?.note || '框架插件命令由框架注册，本页不可改；重名由框架自动改名'), h('div', { className: 'roost-note', style: { marginTop: 6 } }, '框架内核保留名（不可被别名占用）：' + ((view?.reserved || []).join('、') || '—')), h('div', { className: 'roost-note', style: { marginTop: 6 } }, '脚本动作没有 ui.commands 声明清单，脚本命令由脚本自身在动作层处理，不在本页覆盖范围内。')));
         }
         function ConfigTab({ config, save, saveCfg, toast, stickers, setupSt, reload, currentChatId, setTab, searchJump }) {
             const cfgJson = JSON.stringify(config, null, 2);
@@ -19884,7 +20131,7 @@ window.__ModuleLoader__.load({
                     type: 'button', className: 'roost-btn',
                     onClick: () => setTab && setTab('setup'),
                 }, '去首次设置页改'),
-            }, h('div', { className: 'roost-note', style: { margin: 0 } }, '工作区目录和名字在「首次设置」页里改——那是装机时定一次的事，跟本页的配置全文不是一个使用频率。改完要重启会话才挂上新工作区。')), h(CommandCard, { config, saveCfg, toast }), h(Sec, { n: '03', title: '配置全文',
+            }, h('div', { className: 'roost-note', style: { margin: 0 } }, '工作区目录和名字在「首次设置」页里改——那是装机时定一次的事，跟本页的配置全文不是一个使用频率。改完要重启会话才挂上新工作区。')), h(CommandCard, { config, saveCfg, toast, setTab }), h(Sec, { n: '03', title: '配置全文',
                 right: h('button', {
                     type: 'button', className: 'roost-primary',
                     onClick: () => setJsonOpen(true),
@@ -20431,7 +20678,8 @@ window.__ModuleLoader__.load({
                         fresh = await load();
                     }
                     catch { /* 刷新失败不能吞掉安装结果 */ }
-                    const gap = installGapOf(r, id, fresh);
+                    /** B1：pin / follow 不是安装，不需要算「必填还差几项」（否则会误弹「已装好」并展开设置） */
+                    const gap = op === 'extensions.market.install' ? installGapOf(r, id, fresh) : null;
                     if (reloadExtPages)
                         await reloadExtPages();
                     if (market)
@@ -20485,6 +20733,18 @@ window.__ModuleLoader__.load({
                     id: x.id, name: x.name || x.id, installed: true,
                     versions: mrow.versions, installedVersion,
                 };
+            };
+            /**
+             * B1 固定版本：已装行从同一份 market 行取 pin 字段（不额外发请求）。
+             * 旧后端没有 `pinned` 字段 / 手写目录 / 市场还没拉回来时返回 null（不画徽章与按钮）。
+             */
+            const pinRowForInstalled = (x) => {
+                if (x.foreign)
+                    return null;
+                const mrow = Array.isArray(market?.rows)
+                    ? market.rows.find((r) => r && r.id === x.id)
+                    : null;
+                return mrow && typeof mrow.pinned === 'boolean' ? mrow : null;
             };
             const confirmScopeAct = async () => {
                 const ask = scopeAsk;
@@ -21094,6 +21354,20 @@ window.__ModuleLoader__.load({
                     ? h('div', { style: { color: 'var(--bad)', marginTop: 4 } }, market.message || '索引拉取失败')
                     : null, (market?.rows || []).length
                     ? h('div', { className: 'roost-list', style: { marginTop: 6 } }, market.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.category || '其它'} · ${x.transport}${x.author ? ` · ${x.author}` : ''}`), x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null, x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null, 
+                    /** B1：固定版本徽章（旧后端无 pinned 字段 → 不画） */
+                    x.pinned === true
+                        ? h('span', {
+                            className: 'd',
+                            style: { color: 'var(--accent, #3b82f6)' },
+                            title: `已固定 v${x.pinnedVersion || ''}，不自动跟随更新`,
+                        }, ' · 已固定')
+                        : null, x.pinDrift === true
+                        ? h('span', {
+                            className: 'd',
+                            style: { color: 'var(--warn)' },
+                            title: `已固定 v${x.pinnedVersion || ''}，当前装的是 v${x.installedVersion || ''}`,
+                        }, ' · 固定版本与已装不一致')
+                        : null, 
                     /** 等级徽章：装之前就能看出这个扩展会碰到什么（ext-tier.js 现算，作者虚标不了） */
                     x.tierLabel
                         ? h('span', {
@@ -21176,6 +21450,20 @@ window.__ModuleLoader__.load({
                             disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
                             onClick: () => setRevokeAsk(x.id),
                         }, '停用')
+                        : null, 
+                    /**
+                     * B1 固定版本：市场行的「固定版本 / 跟随最新」。
+                     * 旧后端没有 `pinned` 布尔字段时不画；手写目录没有来源 sha，不能固定。
+                     */
+                    x.installed && !x.foreign && !x.revoked && typeof x.pinned === 'boolean'
+                        ? h('button', {
+                            type: 'button', className: 'roost-btn', style: { marginTop: 6, marginLeft: 6 },
+                            disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
+                            title: x.pinned
+                                ? `当前固定 v${x.pinnedVersion || ''}，点击改为跟随最新`
+                                : `固定当前已装版本${x.installedVersion ? ` v${x.installedVersion}` : ''}，不自动更新`,
+                            onClick: () => marketAct('extensions.market.pin', x.id, x.pinned ? { mode: 'follow' } : { mode: 'pin', ...(x.installedVersion ? { version: x.installedVersion } : {}) }),
+                        }, x.pinned ? '跟随最新' : '固定版本')
                         : null, 
                     /**
                      * U50 批 2：市场行「选择版本」。
@@ -21361,7 +21649,15 @@ window.__ModuleLoader__.load({
                     }, extRetrying[x.id] ? '重试中…' : '重试')))))
                     : null,
                 (data?.rows || []).length
-                    ? h('div', { className: 'roost-list' }, data.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.bytes} 字节 / ${x.chars} 字（单条上限 ${x.cap} 字）`), h('span', { className: 'd' }, x.foreign ? ' · 用户手写' : ' · 市场装'), x.locallyModified ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ` · ${x.label}`) : null, x.sha256Valid ? h('span', { className: 'd' }, ' · 校验和有效') : null, 
+                    ? h('div', { className: 'roost-list' }, data.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.bytes} 字节 / ${x.chars} 字（单条上限 ${x.cap} 字）`), h('span', { className: 'd' }, x.foreign ? ' · 用户手写' : ' · 市场装'), 
+                    /** B1：已装行的固定版本徽章（来自同一份市场行；旧后端 / 手写目录不画） */
+                    ((mr) => (mr && mr.pinned
+                        ? h('span', {
+                            className: 'd',
+                            style: { color: 'var(--accent, #3b82f6)' },
+                            title: `已固定 v${mr.pinnedVersion || ''}，不自动跟随更新`,
+                        }, ` · 已固定${mr.pinnedVersion ? ` v${mr.pinnedVersion}` : ''}${mr.pinDrift ? '（与当前版本不一致）' : ''}`)
+                        : null))(pinRowForInstalled(x)), x.locallyModified ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ` · ${x.label}`) : null, x.sha256Valid ? h('span', { className: 'd' }, ' · 校验和有效') : null, 
                     /** 令牌实际拿到的 scope：清单写的和实际授的可能不一样，必须看得见。 */
                     h('span', { className: 'd' }, x.scopes
                         ? ` · 权限：${x.scopes.length ? scopesText(x.scopes) : '（无）'}`
@@ -21476,7 +21772,18 @@ window.__ModuleLoader__.load({
                             title: `当前已装 v${vf.installedVersion}`,
                             onClick: () => setVersionFor(vf),
                         }, '选择版本')
-                        : null)(versionEntryForInstalled(x))), cfgFor === x.id && cfgData
+                        : null)(versionEntryForInstalled(x)), 
+                    /** B1 固定版本：已装行的「固定版本 / 跟随最新」 */
+                    ((mr) => (mr
+                        ? h('button', {
+                            type: 'button', className: 'roost-btn',
+                            disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
+                            title: mr.pinned
+                                ? `当前固定 v${mr.pinnedVersion || ''}，点击改为跟随最新`
+                                : '固定当前已装版本，不自动更新',
+                            onClick: () => marketAct('extensions.market.pin', x.id, mr.pinned ? { mode: 'follow' } : { mode: 'pin', ...(mr.installedVersion ? { version: mr.installedVersion } : {}) }),
+                        }, mr.pinned ? '跟随最新' : '固定版本')
+                        : null))(pinRowForInstalled(x))), cfgFor === x.id && cfgData
                         ? h('div', {
                             style: {
                                 marginTop: 8, paddingTop: 8,
@@ -25321,6 +25628,8 @@ window.__ModuleLoader__.load({
             ['ext', '已安装'],
             ['ext-market', '市场'],
             ['ext-api', '接口'],
+            /** U56：聊天指令管理（别名 / 禁用触发名 / 冷却 / 权限覆盖），独立页签归「扩展」组 */
+            ['commands', '指令管理'],
             /* 群聊：策略在前、动手管人在后 */
             ['groupchat', '群聊策略'],
             ['groupadmin', '群管'],
@@ -25938,7 +26247,7 @@ window.__ModuleLoader__.load({
             { id: 'channel', label: '群与频道', icon: 'M4 6.5h16M4 12h10M4 17.5h7M17.5 15.5l3 2-3 2',
                 tabs: ['groupchat', 'groupadmin', 'ch-home', 'ch-policy', 'ch-api', 'ch-diag'] },
             { id: 'power', label: '能力', icon: 'M12 3.2 4.8 6v5.6c0 4.4 3 7.7 7.2 9.2 4.2-1.5 7.2-4.8 7.2-9.2V6L12 3.2zM8.8 12l2.2 2.2 4.2-4.4', tabs: ['caps', 'model', 'deps'] },
-            { id: 'mods', label: '扩展', icon: 'M4 9.5 5.5 4h13L20 9.5M4 9.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0M5.5 12.5V20h13v-7.5M10 20v-4.5h4V20', tabs: ['ext', 'ext-market', 'ext-api'] },
+            { id: 'mods', label: '扩展', icon: 'M4 9.5 5.5 4h13L20 9.5M4 9.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0M5.5 12.5V20h13v-7.5M10 20v-4.5h4V20', tabs: ['ext', 'ext-market', 'ext-api', 'commands'] },
             { id: 'system', label: '系统', icon: 'M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1M15 5v4M9 10v4M17 15v4', tabs: ['connect', 'bot-self', 'chats', 'account', 'sim', 'logs', 'update', 'config', 'backup', 'security', 'review', 'subscriptions', 'db', 'about'] },
         ];
         /**
@@ -27512,6 +27821,8 @@ window.__ModuleLoader__.load({
                 quick, toast, extPages, setTab, reloadExtPages,
                 feat: capFeat, reloadCaps: loadCaps, busy,
             }) : null, tab === 'ext-market' ? h(ExtMarketTab, { toast, reloadExtPages }) : null, tab === 'ext-api' ? h(ExtApiTab, { toast }) : null, 
+            /** U56：指令管理页（宿主 + 扩展聊天指令的别名/禁用/冷却/权限覆盖） */
+            tab === 'commands' ? h(CommandsTab, { toast }) : null, 
             /** 6.1：扩展声明的页面。tab key 形如 `ext:<id>`，不在静态 TABS 里 */
             String(tab).startsWith('ext:')
                 ? h(ExtUiPage, {
