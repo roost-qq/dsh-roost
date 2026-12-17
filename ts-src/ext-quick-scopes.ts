@@ -52,6 +52,11 @@ const EXT_MANAGE_OPS = Object.freeze([
    * 管理面；宿主侧另有一道 `config.extensions.devMode` 门，这里是权限面 fail-closed。
    */
   'extensions.dev.reload',
+  /**
+   * B3 源码直装（104 子方案 §4.3）：拉公开 GitHub 仓库 tarball、落位、发令牌、
+   * 写受管块——与市场安装同面同闸，归 `ext:manage`；宿主侧另有 `extensions.devMode` 门。
+   */
+  'extensions.dev.installSource',
 ]);
 
 /** 只读的宿主状态：`state:read` 就够（和 `/v1/state` 同口径）。 */

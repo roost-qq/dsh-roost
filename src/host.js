@@ -107,6 +107,7 @@ import { aliasOfOrigin, resolveOriginAliasSpec } from './ext-origin-alias.js';
 import { isHostExtId, parseHostExtCall } from './ext-host-actions.js';
 import { createExtPatch } from './ext-patch.js';
 import { createExtMarket, marketGuardOpts } from './ext-market.js';
+import { parseGithubSource } from './ext-source.js';
 import { pickModelFor, pickReasoningEffort, pickEffortFor } from './model-pick.js';
 import { createModelAvailability, ModelUnavailable } from './model-availability.js';
 import { createModelCatalog, pingModel } from './model-catalog.js';
@@ -16911,6 +16912,55 @@ export function apply(ctx) {
                                     return send(res, 200, { ok: true, id: reloadId, waiting: true, mode: rt, message: '已触发重载，稍后刷新查看结果' });
                                 }
                                 return send(res, 404, { ok: false, reason: 'not_found', message: '没有这个扩展' });
+                            }
+                            /**
+                             * B3 源码直装（104 子方案 §Q1 / §4.3）：开发者模式专用。
+                             *   · `devMode !== true` → 403 `dev_disabled`（**最先生效、零下载**）；
+                             *   · 参数校验（owner/repo、ref、subdir）失败 → 400 `bad_source`（零下载）；
+                             *   · 调 `extMarket.installFromSource`（复用市场下载/校验/确认/落位/状态机）；
+                             *   · 成功后写审计 `extensions.dev.installSource`，note 只记
+                             *     `owner/repo@ref→id@sha12`（参数正文不进审计）；
+                             *   · 返回与 `extensions.market.install` 同形（`ok,id,version,source:'git',warnings,message`）。
+                             * 权限面 `ext:manage`（quick 表 fail-closed）。
+                             */
+                            case 'extensions.dev.installSource': {
+                                if (cfg?.extensions?.devMode !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: '开发者模式未开启（config.extensions.devMode）',
+                                    });
+                                }
+                                const srcParsed = parseGithubSource({
+                                    repo: arg?.repo,
+                                    ref: arg?.ref,
+                                    ...(arg?.subdir !== undefined && arg?.subdir !== null ? { subdir: arg.subdir } : {}),
+                                });
+                                if (!srcParsed.ok) {
+                                    return send(res, 400, {
+                                        ok: false, reason: 'bad_source',
+                                        message: srcParsed.message, errors: srcParsed.errors,
+                                    });
+                                }
+                                const srcOut = await extMarket.installFromSource({
+                                    repo: srcParsed.repo,
+                                    ref: srcParsed.ref,
+                                    subdir: srcParsed.subdir,
+                                    confirmScopes: arg?.confirmScopes === true,
+                                    ...(arg?.confirmTier !== undefined ? { confirmTier: arg.confirmTier } : {}),
+                                    takeOverSource: arg?.takeOverSource === true,
+                                    enableGate: (id) => extPanel.enableGate(id),
+                                });
+                                if (srcOut.ok) {
+                                    syncSharedDepsDirs();
+                                    const installedSrc = extRegistry.list().find((x) => x.id === srcOut.id)?.source;
+                                    const sha12 = String(installedSrc?.sha256 ?? '').slice(0, 12);
+                                    audit({
+                                        op: 'extensions.dev.installSource',
+                                        note: `${srcParsed.repo}@${srcParsed.ref}→${srcOut.id}@${sha12}`,
+                                    });
+                                    return send(res, 200, srcOut);
+                                }
+                                return send(res, srcOut.reason === 'source_conflict' ? 409 : 400, srcOut);
                             }
                             /**
                              * 设置页「只清扩展记忆」：阶段 4 台账留的 5.2 待办。破坏性操作要显式 confirm，

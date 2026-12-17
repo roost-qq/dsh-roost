@@ -25139,6 +25139,15 @@ window.__ModuleLoader__.load({
        * 读取带回；为真时已装扩展行才显示「重载」按钮（默认关 = 生产不显示）。
        */
       const [devMode, setDevMode] = useState(false)
+      /**
+       * B3：开发者 · 源码安装卡片的状态（仅 devMode=true 时渲染）。
+       * 走 `extensions.dev.installSource`；tier/scope 二次确认复用下面的
+       * `scopeAsk` 弹窗（`kind:'source'`），绝不自动带 confirmScopes 重试。
+       */
+      const [srcRepo, setSrcRepo] = useState('')
+      const [srcRef, setSrcRef] = useState('')
+      const [srcSubdir, setSrcSubdir] = useState('')
+      const [srcBusy, setSrcBusy] = useState(false)
       const loadHist = async () => {
         const r = await get('/config')
         setHist(r.ok === false ? null : (r.config?.extensions?.history || null))
@@ -25317,6 +25326,44 @@ window.__ModuleLoader__.load({
           stopProgress()
           setTimeout(() => setMarketProgress(null), 3000)
           setMarketBusy('')
+        }
+      }
+      /**
+       * B3 源码安装：`repo / ref / subdir` → `extensions.dev.installSource`。
+       * 返回 `needs_scope_confirm` / `needs_tier_confirm` 时复用同一个二次确认
+       * 弹窗（`kind:'source'`，`extra` 带 repo/ref/subdir 供确认后重发）；
+       * 成功 / 失败都 toast，成功后刷新已装清单与市场行。
+       */
+      const sourceInstallAct = async (extra = {}) => {
+        const repo = srcRepo.trim()
+        const ref = srcRef.trim()
+        const subdir = srcSubdir.trim()
+        setSrcBusy(true)
+        try {
+          const base: any = { repo, ref, ...(subdir ? { subdir } : {}) }
+          const r = await EXT_POST('extensions.dev.installSource', { ...base, ...extra })
+          if (r?.reason === 'needs_scope_confirm' || r?.reason === 'needs_tier_confirm') {
+            setTierTyped('')
+            setScopeAsk({
+              op: 'extensions.dev.installSource',
+              id: r.id || `${repo}@${ref}`,
+              extra: { ...base, ...extra },
+              kind: 'source',
+              scopes: r.scopes || [],
+              tier: r.tier || '', tierLabel: r.tierLabel || '', tierColor: r.tierColor || '',
+              confirm: r.confirm || '', risks: r.risks || [], message: r.message || '',
+            })
+            return r
+          }
+          toast(r?.message || (r?.ok ? '已从源码安装' : '源码安装失败'))
+          if (r?.ok) {
+            try { await load() } catch { /* 刷新失败不吞结果 */ }
+            if (reloadExtPages) await reloadExtPages()
+            if (market) await loadMarket(true, marketFilters())
+          }
+          return r
+        } finally {
+          setSrcBusy(false)
         }
       }
       /**
@@ -26199,6 +26246,44 @@ window.__ModuleLoader__.load({
         ...(showInstalled ? [
         h('div', { className: 'roost-diag-h', style: { marginTop: 12 } }, '已装扩展'),
         /**
+         * B3 开发者 · 源码安装（104 子方案 §Q1 / §4.3）：仅 `devMode=true` 显示。
+         * 公开 GitHub 仓库 tarball 直装（未验签、未审核）；tier/scope 二次确认走
+         * 既有 `scopeAsk` 弹窗，绝不跳过确认。
+         */
+        devMode
+          ? h('div', {
+              className: 'roost-item',
+              style: { marginTop: 6 },
+            },
+              h('div', { className: 'roost-diag-h' }, '开发者 · 源码安装'),
+              h('div', { className: 'roost-note' },
+                '从公开 GitHub 仓库 tarball 直装（未验签、未审核的代码，仅开发者模式可见）；仅限公开仓库，commit 解析失败会降级记录。'),
+              h('div', { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                h('input', {
+                  className: 'roost-input', value: srcRepo, spellCheck: false,
+                  placeholder: 'owner/repo', style: { width: 180 },
+                  onChange: (e) => setSrcRepo(e.target.value),
+                }),
+                h('input', {
+                  className: 'roost-input', value: srcRef, spellCheck: false,
+                  placeholder: 'ref（tag / 分支 / commit）', style: { width: 190 },
+                  onChange: (e) => setSrcRef(e.target.value),
+                }),
+                h('input', {
+                  className: 'roost-input', value: srcSubdir, spellCheck: false,
+                  placeholder: 'subdir（可选）', style: { width: 150 },
+                  onChange: (e) => setSrcSubdir(e.target.value),
+                }),
+                h('button', {
+                  type: 'button', className: 'roost-btn',
+                  disabled: srcBusy || !srcRepo.trim() || !srcRef.trim(),
+                  title: '拉取 GitHub tarball 并校验清单 / 二次确认权限后落位',
+                  onClick: () => sourceInstallAct(),
+                }, srcBusy ? '安装中…' : '源码安装'),
+              ),
+            )
+          : null,
+        /**
          * 042 严格模式开关（默认关）。
          *
          * 放这里而不是设置页：它只管「已装扩展能不能启用」，跟这一页的列表
@@ -26526,9 +26611,11 @@ window.__ModuleLoader__.load({
           ? h(ConfirmModal, {
               title: scopeAsk.kind === 'script'
                 ? `脚本权限确认 · ${scopeAsk.id}`
-                : (scopeAsk.tierLabel
-                  ? `扩展权限 · ${scopeAsk.tier} ${scopeAsk.tierLabel}`
-                  : '扩展索要敏感权限'),
+                : (scopeAsk.kind === 'source'
+                  ? `源码安装确认 · ${scopeAsk.id}`
+                  : (scopeAsk.tierLabel
+                    ? `扩展权限 · ${scopeAsk.tier} ${scopeAsk.tierLabel}`
+                    : '扩展索要敏感权限')),
               /** 后端 installNotice() / permNotice() 的人话风险全文优先，英文 scope 只作附录 */
               message: (scopeAsk.message
                 || `扩展「${scopeAsk.id}」索要：\n\n${scopesText(scopeAsk.scopes)}`)
@@ -26552,7 +26639,7 @@ window.__ModuleLoader__.load({
                */
               confirmText: scopeAsk.confirm === 'type-name'
                 ? '我已确认，授权并安装'
-                : (scopeAsk.kind === 'script' ? '我知道了，安装' : '授权并安装'),
+                : (scopeAsk.kind === 'script' ? '我知道了，安装' : (scopeAsk.kind === 'source' ? '确认源码安装' : '授权并安装')),
               danger: true, busy: scopeBusy,
               onClose: () => {
                 if (scopeBusy) return
