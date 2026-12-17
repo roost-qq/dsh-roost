@@ -25148,11 +25148,49 @@ window.__ModuleLoader__.load({
       const [srcRef, setSrcRef] = useState('')
       const [srcSubdir, setSrcSubdir] = useState('')
       const [srcBusy, setSrcBusy] = useState(false)
+      /**
+       * B4 ToolDebug：`config.extensions.toolDebug / toolDebugAllowRun`（同一次 `/config` 带回）。
+       * 卡片仅在 `devMode && toolDebug` 时显示；只读试跑另受 `toolDebugAllowRun` 控制。
+       */
+      const [toolDebug, setToolDebug] = useState(false)
+      const [toolDebugAllowRun, setToolDebugAllowRun] = useState(false)
+      const [tdRows, setTdRows] = useState([])
+      const [tdTotal, setTdTotal] = useState(0)
+      const [tdName, setTdName] = useState('')
+      const [tdSession, setTdSession] = useState('')
+      const [tdOk, setTdOk] = useState('')
+      const [tdBusy, setTdBusy] = useState('')
+      const [tdRunName, setTdRunName] = useState('roost_tools')
+      const [tdRunArgs, setTdRunArgs] = useState('{}')
+      const [tdRunOut, setTdRunOut] = useState(null)
       const loadHist = async () => {
         const r = await get('/config')
         setHist(r.ok === false ? null : (r.config?.extensions?.history || null))
         setDevMode(r.ok === false ? false : r.config?.extensions?.devMode === true)
+        setToolDebug(r.ok === false ? false : r.config?.extensions?.toolDebug === true)
+        setToolDebugAllowRun(r.ok === false ? false : r.config?.extensions?.toolDebugAllowRun === true)
       }
+      /** B4：拉最近 ToolDebug 条目（过滤条件来自输入框，limit 固定 50） */
+      const loadToolTrace = async () => {
+        if (!devMode || !toolDebug) return
+        const arg: any = { limit: 50 }
+        if (String(tdName || '').trim()) arg.name = String(tdName).trim()
+        if (String(tdSession || '').trim()) arg.sessionId = String(tdSession).trim()
+        if (tdOk === 'true') arg.ok = true
+        else if (tdOk === 'false') arg.ok = false
+        setTdBusy((b) => (b === 'clear' || b === 'run' ? b : 'trace'))
+        try {
+          const r = await EXT_POST('extensions.toolDebug.trace', arg)
+          if (r?.ok === false) { toast(r.message || r.reason || '读取失败'); return }
+          setTdRows(Array.isArray(r?.rows) ? r.rows : [])
+          setTdTotal(Number(r?.total) || 0)
+        } finally {
+          setTdBusy((b) => (b === 'trace' ? '' : b))
+        }
+      }
+      useEffect(() => {
+        if (devMode && toolDebug) loadToolTrace()
+      }, [devMode, toolDebug])
       /**
        * 写一项历史出口的配置。
        *
@@ -26358,6 +26396,121 @@ window.__ModuleLoader__.load({
         h('div', { className: 'roost-note' },
           '默认只给「正文 + 发送人 + 时间」，附件只给类型与描述（不含图片字节、不含本地路径）；'
           + '上限被夹时返回里带 clampedTo；from 早于保留期回 retention_expired。'),
+        /**
+         * B4 ToolDebug 卡片（104 子方案 §Q4）：仅 `devMode && toolDebug` 时显示。
+         * 最近条目列表 / 过滤 / 清空（只清内存）；只读白名单试跑另受
+         * `toolDebugAllowRun` 门控，并且走 ConfirmLink 二次确认。
+         */
+        ...(devMode && toolDebug ? [
+          h('div', { className: 'roost-diag-h', style: { marginTop: 12 } }, '工具调试（ToolDebug）'),
+          h('div', { className: 'roost-note' },
+            `最近 ${tdTotal} 条（内存环形 200 条，重启即清）；入参与结果已脱敏，超过 2048 字符截断。`),
+          h('div', {
+            className: 'roost-item',
+            style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 6 },
+          },
+            h('input', {
+              className: 'roost-input', placeholder: '工具名', value: tdName,
+              onChange: (e) => setTdName(e.target.value), style: { width: 140 },
+            }),
+            h('input', {
+              className: 'roost-input', placeholder: '会话 sessionId', value: tdSession,
+              onChange: (e) => setTdSession(e.target.value), style: { width: 160 },
+            }),
+            h('label', {
+              style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 },
+            },
+              h('input', {
+                type: 'checkbox', checked: tdOk === 'false',
+                onChange: (e) => setTdOk(e.target.checked ? 'false' : ''),
+              }), '只看失败'),
+            h('button', {
+              type: 'button', className: 'roost-btn',
+              disabled: tdBusy === 'trace',
+              onClick: () => loadToolTrace(),
+            }, tdBusy === 'trace' ? '刷新中…' : '刷新'),
+            h(ConfirmLink, {
+              label: '清空', confirmLabel: '确认清空', danger: true,
+              disabled: tdBusy === 'clear',
+              onConfirm: async () => {
+                setTdBusy('clear')
+                try {
+                  const r = await EXT_POST('extensions.toolDebug.clear', {})
+                  if (r?.ok === false) { toast(r.message || r.reason || '清空失败'); return }
+                  toast(`已清空 ${r?.cleared ?? 0} 条`)
+                  await loadToolTrace()
+                } finally { setTdBusy('') }
+              },
+            }),
+          ),
+          (tdRows || []).length
+            ? h('div', { className: 'roost-list', style: { marginTop: 6 } },
+                tdRows.map((row, i) => h('div', { key: i, className: 'roost-item' },
+                  h('span', { className: 't' },
+                    `${row.name || '(未命名)'} · ${row.source || 'host'}/${row.phase || 'done'}`),
+                  h('span', { className: 'd' },
+                    ` · ${row.ms !== undefined ? `${row.ms}ms` : 'pre'}`
+                    + ` · ${row.ok === undefined ? '结果未知' : (row.ok ? '成功' : '失败')}`
+                    + `${row.truncated ? ' · 已截断' : ''}`
+                    + `${row.sessionId ? ` · 会话 ${row.sessionId}` : ''}`),
+                  row.error ? h('div', { className: 'd', style: { color: 'var(--bad)' } }, row.error) : null,
+                  h('div', { className: 'd', style: { wordBreak: 'break-all' } },
+                    `入参：${typeof row.args === 'string' ? row.args : JSON.stringify(row.args)}`),
+                  row.resultPreview
+                    ? h('div', { className: 'd', style: { wordBreak: 'break-all' } }, `结果：${row.resultPreview}`)
+                    : null,
+                )))
+            : h('div', { className: 'roost-empty' }, '还没有观测记录。'),
+          toolDebugAllowRun
+            ? h('div', { style: { marginTop: 8 } },
+                h('div', { className: 'roost-diag-h' }, '只读白名单试跑'),
+                h('div', {
+                  className: 'roost-item',
+                  style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' },
+                },
+                  h('input', {
+                    className: 'roost-input', value: tdRunName,
+                    onChange: (e) => setTdRunName(e.target.value),
+                    placeholder: '只读工具名', style: { width: 160 },
+                  }),
+                  h('input', {
+                    className: 'roost-input', value: tdRunArgs,
+                    onChange: (e) => setTdRunArgs(e.target.value),
+                    placeholder: '{"参数":…}', style: { flex: 1, minWidth: 160 },
+                  }),
+                  h(ConfirmLink, {
+                    label: '试跑', confirmLabel: '确认试跑（只读白名单）',
+                    disabled: tdBusy === 'run',
+                    onConfirm: async () => {
+                      let parsed = {}
+                      try {
+                        const t = String(tdRunArgs || '').trim()
+                        parsed = t ? JSON.parse(t) : {}
+                      } catch { toast('参数不是合法 JSON'); return }
+                      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                        toast('参数必须是 JSON 对象'); return
+                      }
+                      setTdBusy('run')
+                      try {
+                        const r = await EXT_POST('extensions.toolDebug.run', {
+                          name: String(tdRunName || '').trim(), args: parsed, confirm: true,
+                        })
+                        setTdRunOut(r)
+                        if (r?.ok === false) { toast(r.message || r.reason || '试跑失败'); return }
+                        toast(`试跑完成（${r.ms ?? 0}ms）`)
+                        await loadToolTrace()
+                      } finally { setTdBusy('') }
+                    },
+                  }),
+                ),
+                tdRunOut
+                  ? h('div', { className: 'roost-note', style: { wordBreak: 'break-all' } },
+                      `试跑结果：${tdRunOut.resultPreview ?? tdRunOut.message ?? ''}`)
+                  : null,
+              )
+            : h('div', { className: 'roost-faint', style: { marginTop: 6 } },
+                '只读试跑未开启（config.extensions.toolDebugAllowRun）'),
+        ] : []),
         /**
          * 有目录、但清单不合格的扩展：`list()` 会静默跳过，面板就只剩一句
          * 「还没有东西」，用户根本不知道自己的扩展怎么了。把原因直接摆出来。

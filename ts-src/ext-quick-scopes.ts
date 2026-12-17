@@ -57,6 +57,14 @@ const EXT_MANAGE_OPS = Object.freeze([
    * 写受管块——与市场安装同面同闸，归 `ext:manage`；宿主侧另有 `extensions.devMode` 门。
    */
   'extensions.dev.installSource',
+  /**
+   * B4 ToolDebug（104 子方案 §4.3 / §Q4）：trace 看别家工具入参与结果、clear 清内存、
+   * run 试跑白名单只读工具——跨扩展信息面 / 管理面，统一归 `ext:manage`（L3）；
+   * 宿主侧另有 `devMode && toolDebug`（run 另加 `toolDebugAllowRun`）门控。
+   */
+  'extensions.toolDebug.trace',
+  'extensions.toolDebug.clear',
+  'extensions.toolDebug.run',
 ]);
 
 /** 只读的宿主状态：`state:read` 就够（和 `/v1/state` 同口径）。 */
