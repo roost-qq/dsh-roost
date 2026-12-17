@@ -46,6 +46,7 @@ import { createSetup } from './setup.js';
 import { checkUrlSync } from './ssrf.js';
 import { shouldRegisterQqTools } from './qq-tools.js';
 import { createMemory, W_EXPLICIT } from './memory.js';
+import { maskPiiTextCount } from './pii-mask.js';
 import { buildMindModel, renderMindModel } from './mind-model.js';
 import { historyOf, listSuperseded } from './memory-history.js';
 import { createMindModelStore } from './mind-model-store.js';
@@ -19319,9 +19320,12 @@ export function apply(ctx) {
                  */
                 route('/memory/import', async (req, res) => {
                     const body = await readBody(req);
-                    const n = memory.import(body ?? {});
-                    log.info(`从旧版导入记忆 ${n} 条`);
-                    send(res, 200, { ok: true, imported: n });
+                    const stats = { masked: 0 };
+                    /** U42：默认开；显式 `memory.importMask === false` 才原样导入 */
+                    const enabled = cfg?.memory?.importMask !== false;
+                    const n = memory.import(body ?? {}, { enabled, stats });
+                    log.info(`从旧版导入记忆 ${n} 条${stats.masked ? `（脱敏 ${stats.masked} 条）` : ''}`);
+                    send(res, 200, { ok: true, imported: n, masked: stats.masked });
                 }),
                 /**
                  * 人格记忆继承 · 第一步：列出可继承的条目（只读，不写盘）。
@@ -23555,13 +23559,25 @@ export function apply(ctx) {
                     const b = await readBody(req);
                     if (!b.id)
                         return send(res, 400, { ok: false, message: '缺 id' });
+                    /**
+                     * U42：只有「粘贴导入」（客户端标记 `origin:'paste'`）打码；
+                     * 普通新建/整份编辑（不带 origin）保持原文，绝不误伤用户自己的编辑。
+                     */
+                    const isPaste = b.origin === 'paste';
+                    let raw = b.raw ?? '';
+                    let masked = 0;
+                    if (isPaste) {
+                        const r = maskPiiTextCount(String(raw ?? ''));
+                        raw = r.text;
+                        masked = r.count;
+                    }
                     try {
-                        personas.save(b.id, b.raw ?? '');
+                        personas.save(b.id, raw);
                     }
                     catch (e) {
                         return send(res, 400, { ok: false, message: e.message });
                     }
-                    return send(res, 200, { ok: true, message: '已保存', id: b.id });
+                    return send(res, 200, { ok: true, message: '已保存', id: b.id, masked });
                 }),
                 /**
                  * 5.5 分节保存：**用服务端当前文件当骨架**，只把四段换进去。

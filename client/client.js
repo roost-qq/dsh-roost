@@ -4748,7 +4748,7 @@ window.__ModuleLoader__.load({
                         }
                         if (!text.trim())
                             return toast('剪贴板是空的');
-                        const r = await post('/personas/save', { id, raw: text });
+                        const r = await post('/personas/save', { id, raw: text, origin: 'paste' });
                         if (r.ok === false)
                             return toast(r.message || '没导入成功');
                         setNewId('');
@@ -6420,7 +6420,9 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn',
                 onClick: async () => {
                     const r = await post('/memory/import', {});
-                    toast(r.ok === false ? (r.message || '没导成') : `导进来 ${r.imported ?? 0} 条`);
+                    const imported = r.imported ?? 0;
+                    const masked = Number(r.masked) || 0;
+                    toast(r.ok === false ? (r.message || '没导成') : (masked > 0 ? `导进来 ${imported} 条（其中 ${masked} 条已脱敏）` : `导进来 ${imported} 条`));
                     reload();
                 },
             }, '导入旧版记忆')))), 

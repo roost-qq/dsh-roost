@@ -42,6 +42,7 @@ import { dataDir } from './config.js';
 
 import { writeJsonAtomic } from './atomic.js';
 import { normalizeTags, matchTags } from './tags.js';
+import { maskPiiTextCount } from './pii-mask.js';
 
 /** 一条最多 200 字，每层最多 40 条（比原来的 20 条放宽，跨群后量会涨） */
 const FACT_MAX = 200;
@@ -2543,24 +2544,51 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
 
     /**
      * 从旧版本（记忆还放在 ai-chat 时）导入。
-     * 幂等：重复导入不会产生重复条目（addInto 会去重）。
+     * 幂等：重复导入不会产生重复条目（已存在的正文直接跳过，字节也不动）。
+     *
+     * U42：`opts.enabled !== false` 时对每条正文（global / chats）先过
+     * `maskPiiText` 打码，再进 `addInto`。`chats` 的键（chatId）不清洗也不打码。
+     * 返回值仍是导入条数（兼容既有调用）；脱敏计数经 `opts.stats.masked` 回传，
+     * 只统计「确实新增且正文被改过」的条目。
      */
-    import({ global: g = [], chats = {} }: any = {}) {
+    import({ global: g = [], chats = {} }: any = {}, opts: any = {}) {
+      const enabled = opts?.enabled !== false;
+      const stats = opts?.stats && typeof opts.stats === 'object' ? opts.stats : null;
+      if (stats) stats.masked = 0;
       const m = load();
       let n = 0;
-      for (const f of Array.isArray(g) ? g : []) {
+      const maskOf = (f) => {
+        if (!enabled || typeof f !== 'string') return { f, hit: false };
+        const r = maskPiiTextCount(f);
+        return { f: r.text, hit: r.count > 0 };
+      };
+      for (const raw of Array.isArray(g) ? g : []) {
+        const { f, hit } = maskOf(raw);
+        const key = clean(f);
+        /** 重复导入：正文已存在即跳过（不重走 addInto 的重提加权分支，保证字节不变） */
+        if (key && m.global.includes(key)) continue;
         const before = m.global.length;
         m.global = addInto(m.global, m.meta.global, f);
-        if (m.global.length > before) n += 1;
+        if (m.global.length > before) {
+          n += 1;
+          if (hit && stats) stats.masked += 1;
+        }
       }
       for (const [cid, list] of Object.entries<any>(chats ?? {})) {
         if (!cid || !Array.isArray(list)) continue;
-        const cur = Array.isArray(m.chats[cid]) ? m.chats[cid] : [];
+        let cur = Array.isArray(m.chats[cid]) ? m.chats[cid] : [];
         const mm = (m.meta.chats[cid] = m.meta.chats[cid] || {});
-        for (const f of list) {
+        for (const raw of list) {
+          const { f, hit } = maskOf(raw);
+          const key = clean(f);
+          if (key && cur.includes(key)) continue;
           const before = cur.length;
           const next = addInto(cur, mm, f);
-          if (next.length > before) n += 1;
+          if (next.length > before) {
+            n += 1;
+            if (hit && stats) stats.masked += 1;
+          }
+          cur = next;
           m.chats[cid] = next;
         }
       }

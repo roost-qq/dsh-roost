@@ -641,6 +641,12 @@ export const DEFAULTS = {
     },
     enabled: true,
     /**
+     * 导入/迁移前自动对 5 类 PII 打码（U42，默认开）。
+     * 旧版记忆导入与粘贴人格导入生效；显式 `false` 才关闭。
+     * 只影响此后发生的导入，旧数据不回溯。
+     */
+    importMask: true,
+    /**
      * 这些会话**不记也不读**（纯净模式）。
      *
      * 为什么需要：全局 `enabled` 一关全关，可真实场景往往是"就这个群别带记忆"——
@@ -2434,6 +2440,18 @@ export function normalizeChatImpression(memory) {
   memory.chatImpressionChars = Number.isFinite(n) ? Math.min(1000, Math.max(20, n)) : 120;
 }
 
+/**
+ * 导入脱敏开关的读盘/写盘归一化（U42）。
+ *
+ * 默认开；`undefined`（老配置没写过）按开处理，只有显式 `false`
+ * （含字符串 `'false'`）才关。`pruneTo` 只裁键不裁值，手改字符串值
+ * 在这里统一成布尔，读盘与存盘同一口径。
+ */
+export function normalizeMemoryImportMask(memory) {
+  if (!memory || typeof memory !== 'object' || Array.isArray(memory)) return;
+  memory.importMask = memory.importMask === undefined ? true : isOn(memory.importMask);
+}
+
 /** 群响应模式只有这三档；未知值一律回 chat，避免手改配置把群聊弄哑。 */
 const GROUP_RESPONSE_MODES = new Set(['chat', 'observe', 'off']);
 /**
@@ -2764,6 +2782,8 @@ export function loadConfig() {
   cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
   /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
   normalizeChatImpression(cfg.memory);
+  /** U42：导入脱敏开关的读盘/写盘兜底（默认开；仅显式 false 关） */
+  normalizeMemoryImportMask(cfg.memory);
   /** 032：脚本总开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
   normalizeScriptsCfg(cfg.scripts);
   /** 051：发送前审核的读盘兜底（默认开；非法 mode / 越界数值 / 缺 scopes 键都归一化） */
@@ -3029,6 +3049,8 @@ export function saveConfig(next) {
   cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
   /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
   normalizeChatImpression(cfg.memory);
+  /** U42：存盘也归一化导入脱敏开关（与 loadConfig 出口同一口径） */
+  normalizeMemoryImportMask(cfg.memory);
   /** 032：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */
   normalizeScriptsCfg(cfg.scripts);
   /** 051：存盘也归一化（与 loadConfig 出口同一口径） */
