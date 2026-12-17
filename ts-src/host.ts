@@ -133,6 +133,7 @@ import { createAccount } from './account.js';
 import { createRewriter } from './rewrite.js';
 import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
 import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
+import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
@@ -23683,6 +23684,168 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         } catch (e) {
           return send(res, 400, { ok: false, message: e.message });
         }
+      }),
+
+      /**
+       * U40 批 B：人格「现场教学」补全的面板只读 / 单条删除 / 撤销。
+       *
+       * 只复用批 A 的 `persona-supplement` 存储（`apply` 的 remove 语义与 `undo`），
+       * 不复制行规则、不改 `personas/<id>.md`；群键 sha256 由 store 内部处理。
+       * 成功/失败都写审计，且审计只含动作/范围/人格 id/成败，**不含规则正文**。
+       */
+      route('/personas/supplement', (req, res) => {
+        const who = peerSummary(req[PEER]);
+        const u = new URL(req.url || '/', 'http://x');
+        const id = String(u.searchParams.get('id') || '').trim();
+        const chatId = String(u.searchParams.get('chatId') || '').trim();
+        const auditBase = { op: 'persona.supplement.get', chatId: chatId || 'panel', peer: who.kind, peerId: who.id };
+        if (!id) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '缺 id' });
+        }
+        if (!isSafePersonaId(id)) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '非法的 id' });
+        }
+        const p = personas.read(id);
+        if (!p) {
+          audit({ ...auditBase, note: 'fail 404' });
+          return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+        }
+        const all = personaSupplementStore.readAll(id, chatId);
+        const lines = {
+          persona: cleanSupplementLines(all.supplement),
+          group: chatId ? cleanSupplementLines(all.group) : [],
+        };
+        audit({ ...auditBase, note: `ok persona=${id} group=${chatId ? '1' : '0'}` });
+        return send(res, 200, {
+          ok: true,
+          id,
+          supplement: all.supplement,
+          group: chatId ? all.group : '',
+          lines,
+        });
+      }),
+
+      route('/personas/supplement/remove', async (req, res) => {
+        const who = peerSummary(req[PEER]);
+        const b = await readBody(req);
+        const id = String(b?.id ?? '').trim();
+        const scope = String(b?.scope || 'persona');
+        const chatId = String(b?.chatId ?? '').trim();
+        const line = String(b?.line ?? '');
+        const auditBase = { op: 'persona.supplement.remove', chatId: chatId || 'panel', peer: who.kind, peerId: who.id };
+        if (!id) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '缺 id' });
+        }
+        if (!isSafePersonaId(id)) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '非法的 id' });
+        }
+        if (scope !== 'persona' && scope !== 'group') {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '非法的 scope' });
+        }
+        if (scope === 'group' && !chatId) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '群补全缺少 chatId' });
+        }
+        if (!line.trim()) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '缺 line' });
+        }
+        if (!personas.read(id)) {
+          audit({ ...auditBase, note: 'fail 404' });
+          return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+        }
+        let r;
+        try {
+          r = personaSupplementStore.apply({
+            personaId: id,
+            scope,
+            chatId: scope === 'group' ? chatId : '',
+            action: 'remove',
+            previous: line,
+            actor: String(who.id || who.kind || 'panel'),
+          });
+        } catch (e: any) {
+          audit({ ...auditBase, note: `fail 500 scope=${scope} persona=${id}` });
+          return send(res, 500, { ok: false, message: `删除失败：${e?.message ?? e}` });
+        }
+        if (!r?.ok) {
+          const notFound = r?.reason === 'not_unique';
+          audit({ ...auditBase, note: `fail ${notFound ? 404 : 400} scope=${scope} persona=${id}` });
+          return send(res, notFound ? 404 : 400, { ok: false, message: r?.message || '没找到这条规则' });
+        }
+        const all = personaSupplementStore.readAll(id, chatId);
+        audit({ ...auditBase, note: `ok scope=${scope} persona=${id} removed=1` });
+        return send(res, 200, {
+          ok: true,
+          id,
+          scope,
+          removed: true,
+          supplement: all.supplement,
+          group: chatId ? all.group : '',
+          message: r.message,
+        });
+      }),
+
+      route('/personas/supplement/undo', async (req, res) => {
+        const who = peerSummary(req[PEER]);
+        const b = await readBody(req);
+        const id = String(b?.id ?? '').trim();
+        const scope = String(b?.scope || 'persona');
+        const chatId = String(b?.chatId ?? '').trim();
+        const auditBase = { op: 'persona.supplement.undo', chatId: chatId || 'panel', peer: who.kind, peerId: who.id };
+        if (!id) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '缺 id' });
+        }
+        if (!isSafePersonaId(id)) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '非法的 id' });
+        }
+        if (scope !== 'persona' && scope !== 'group') {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '非法的 scope' });
+        }
+        if (scope === 'group' && !chatId) {
+          audit({ ...auditBase, note: 'fail 400' });
+          return send(res, 400, { ok: false, message: '群补全缺少 chatId' });
+        }
+        if (!personas.read(id)) {
+          audit({ ...auditBase, note: 'fail 404' });
+          return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+        }
+        let r;
+        try {
+          r = personaSupplementStore.undo({
+            personaId: id,
+            scope,
+            chatId: scope === 'group' ? chatId : '',
+          });
+        } catch (e: any) {
+          audit({ ...auditBase, note: `fail 500 scope=${scope} persona=${id}` });
+          return send(res, 500, { ok: false, message: `撤销失败：${e?.message ?? e}` });
+        }
+        if (!r?.ok) {
+          const noRecord = !['bad_scope', 'invalid_id'].includes(String(r?.reason || ''));
+          audit({ ...auditBase, note: `fail ${noRecord ? 404 : 400} scope=${scope} persona=${id}` });
+          return send(res, noRecord ? 404 : 400, { ok: false, message: r?.message || '没有可撤销的记录' });
+        }
+        const all = personaSupplementStore.readAll(id, chatId);
+        audit({ ...auditBase, note: `ok scope=${scope} persona=${id} restored=1` });
+        return send(res, 200, {
+          ok: true,
+          id,
+          scope,
+          restored: true,
+          text: r.before,
+          supplement: all.supplement,
+          group: chatId ? all.group : '',
+          message: r.message,
+        });
       }),
 
       route('/personas/remove', async (req, res) => {

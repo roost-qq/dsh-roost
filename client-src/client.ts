@@ -4911,6 +4911,61 @@ window.__ModuleLoader__.load({
       /** 正在编辑的那份在仓库里是什么状态（决定要不要提示「你改过」） */
       const editRepo: any = editId ? repoById.get(editId) || null : null
 
+      /**
+       * U40 批 B：已教规则（人格补全）只读小节。
+       *
+       * 只展示 / 单条删除 / 撤销最近一次，**不提供自由编辑入口**；
+       * 没有 editId 不请求，打开编辑弹窗时拉一次。
+       */
+      const [sup, setSup] = useState({ persona: [], group: [], supplement: '', groupText: '', loading: false })
+      const [supBusy, setSupBusy] = useState(false)
+      const loadSupplement = useCallback(async (id) => {
+        if (!id) {
+          setSup({ persona: [], group: [], supplement: '', groupText: '', loading: false })
+          return
+        }
+        setSup((s) => ({ ...s, loading: true }))
+        try {
+          const r = await get('/personas/supplement?id=' + encodeURIComponent(id))
+          if (r?.ok === false) {
+            setSup({ persona: [], group: [], supplement: '', groupText: '', loading: false })
+            toast?.(r.message || '读不到已教规则')
+            return
+          }
+          setSup({
+            persona: Array.isArray(r?.lines?.persona) ? r.lines.persona : [],
+            group: Array.isArray(r?.lines?.group) ? r.lines.group : [],
+            supplement: String(r?.supplement || ''),
+            groupText: String(r?.group || ''),
+            loading: false,
+          })
+        } catch (e) {
+          setSup({ persona: [], group: [], supplement: '', groupText: '', loading: false })
+          toast?.(e?.message || '读不到已教规则')
+        }
+      }, [])
+      useEffect(() => { loadSupplement(editId) }, [editId, loadSupplement])
+      const removeSupplementLine = async (line) => {
+        if (!editId) return
+        setSupBusy(true)
+        try {
+          const r = await post('/personas/supplement/remove', { id: editId, scope: 'persona', line })
+          if (r?.ok === false) { toast?.(r.message || '没删掉'); return }
+          toast?.('已删掉这条规则')
+          await loadSupplement(editId)
+        } finally { setSupBusy(false) }
+      }
+      const undoSupplement = async () => {
+        if (!editId) return
+        setSupBusy(true)
+        try {
+          const r = await post('/personas/supplement/undo', { id: editId, scope: 'persona' })
+          if (r?.ok === false) { toast?.(r.message || '没有可撤销的记录'); return }
+          toast?.(r.message || '已撤销上一次修改')
+          await loadSupplement(editId)
+        } finally { setSupBusy(false) }
+      }
+
       /** 打开一个人格的正文。列表里没有 raw，得单独读一次 */
       const openPersona = async (id) => {
         const r = await get('/personas/read?id=' + encodeURIComponent(id))
@@ -5886,6 +5941,36 @@ window.__ModuleLoader__.load({
                 editMode === 'sections'
                   ? h(SectionEditor, { id: editId, toast, onSaved: onSectionsSaved })
                   : null,
+                /**
+                 * U40 批 B：已教规则（补全）只读小节。
+                 * 只读列表 + 单条「删掉」+「撤销最近一次」；不做自由文本编辑。
+                 */
+                h('div', { style: { marginTop: 14, borderTop: '1px solid var(--line-soft)', paddingTop: 10 } },
+                  h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } }, '已教规则（补全）'),
+                  h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } },
+                    '通过对话「现场教学」写入的长期约定（不改人格正文）。只能查看、单条删掉或撤销最近一次。'),
+                  sup.loading
+                    ? h('div', { className: 'roost-note' }, '读取中…')
+                    : sup.persona.length === 0
+                      ? h('div', { className: 'roost-note' }, '还没有教过规则')
+                      : h('div', null,
+                          ...sup.persona.map((line, i) =>
+                            h('div', {
+                              key: 'sup-' + i + '-' + line,
+                              style: { display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0', borderTop: '1px solid var(--line-soft)' },
+                            },
+                              h('span', { style: { flex: 1, fontSize: 12.5 } }, line),
+                              h('button', {
+                                type: 'button', className: 'roost-btn', disabled: supBusy,
+                                onClick: () => removeSupplementLine(line),
+                              }, '删掉'),
+                            ))),
+                  h('div', { style: { marginTop: 8 } },
+                    h('button', {
+                      type: 'button', className: 'roost-btn', disabled: supBusy,
+                      onClick: undoSupplement,
+                    }, '撤销最近一次')),
+                ),
               ),
             ),
           )
