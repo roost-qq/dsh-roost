@@ -900,6 +900,12 @@ export const DEFAULTS = {
      */
     backup: {
         schedule: { enabled: false, hour: 4, keep: 7 },
+        /**
+         * U12 批 2：快照式完整备份（`backups/snapshots/`）的保留策略。
+         * `keep` 保留最近几份；`maxBytes` 是快照总字节上限（0 = 不限）。
+         * 两个键都必须在 DEFAULTS 里，否则 `saveConfig` 的 `pruneTo` 会把它们裁掉。
+         */
+        snapshots: { keep: 10, maxBytes: 0 },
         remote: {
             kind: '',
             gitee: { owner: '', repo: '', token: '', branch: 'master' },
@@ -1033,6 +1039,17 @@ export const DEFAULTS = {
     /** 用户扩展总闸（F）：一期 HTTP/独立进程，默认关；目录 extensions/ 不受升级覆盖 */
     extensions: {
         enabled: false,
+        /**
+         * 开发者模式总闸（B2 · 104 子方案 §4.2）：源码直装 / 显式热重载 / ToolDebug
+         * 共同前提，**默认关**。生产环境不显示任何重载按钮、`extensions.dev.reload`
+         * 直接拒 `dev_disabled`；`scripts.enabled` / `perScript.disabled` 停用门
+         * 在开发模式下照样最先生效。
+         */
+        devMode: false,
+        /** ToolDebug 被动观测（B4 消费；须 `devMode=true` 才生效，默认关） */
+        toolDebug: false,
+        /** ToolDebug 只读白名单试跑（B4 消费；须 `devMode` 且 `toolDebug`，默认关） */
+        toolDebugAllowRun: false,
         /**
          * 市场数据源：`github` / `gitee` / `custom`。
          *
@@ -2712,6 +2729,49 @@ export function normalizeScriptsCfg(scripts) {
     }
     return box;
 }
+/**
+ * U12 批 2：快照保留策略的读盘/写盘归一化（`pruneTo` 只裁键不裁值）。
+ * `keep` 必须是 ≥1 的整数（默认 10）；`maxBytes` 必须是 ≥0 的整数（0 = 不限）。
+ */
+export function normalizeBackupSnapshots(backup) {
+    const box = backup && typeof backup === 'object' && !Array.isArray(backup) ? backup : {};
+    const raw = box.snapshots && typeof box.snapshots === 'object' && !Array.isArray(box.snapshots)
+        ? box.snapshots
+        : {};
+    const keepN = Number(raw.keep);
+    const maxN = Number(raw.maxBytes);
+    raw.keep = Number.isFinite(keepN) ? Math.min(1000, Math.max(1, Math.round(keepN))) : 10;
+    raw.maxBytes = Number.isFinite(maxN) ? Math.max(0, Math.round(maxN)) : 0;
+    box.snapshots = raw;
+    return box;
+}
+/**
+ * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
+ *
+ * `pruneTo` 只裁键不裁值：手写 `"devMode": "false"` 时字符串不等于 `false`，
+ * 门禁按 `!== true` 判还能挡住，但 `"true"` 字符串会被当成关（面板开了却没生效）。
+ * 这里统一折成布尔：`'true'` / `'false'`（去空白、忽略大小写）收敛，认不出的
+ * 值一律回落默认 `false`（fail-closed：开发模式不能靠手滑的值打开）。
+ */
+export function normalizeExtensionsCfg(extensions) {
+    const box = extensions && typeof extensions === 'object' && !Array.isArray(extensions) ? extensions : {};
+    const bool = (v) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return false;
+        const s = v.trim().toLowerCase();
+        if (s === 'true')
+            return true;
+        if (s === 'false')
+            return false;
+        return false;
+    };
+    box.devMode = bool(box.devMode);
+    box.toolDebug = bool(box.toolDebug);
+    box.toolDebugAllowRun = bool(box.toolDebugAllowRun);
+    return box;
+}
 export function loadConfig() {
     /**
      * 读配置要重试。
@@ -2819,10 +2879,14 @@ export function loadConfig() {
     normalizeMemoryImportMask(cfg.memory);
     /** 032：脚本总开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
     normalizeScriptsCfg(cfg.scripts);
+    /** B2：扩展开发开关（devMode / toolDebug / toolDebugAllowRun）读盘兜底，默认全关 */
+    normalizeExtensionsCfg(cfg.extensions);
     /** 051：发送前审核的读盘兜底（默认开；非法 mode / 越界数值 / 缺 scopes 键都归一化） */
     normalizeReview(cfg.review);
     /** U40 批 A：人格现场教学开关的读盘兜底（`"false"` 字符串也要判成关） */
     normalizePersonaTeach(cfg.persona);
+    /** U12 批 2：快照保留策略（keep/maxBytes）读盘兜底 */
+    normalizeBackupSnapshots(cfg.backup);
     return cfg;
 }
 /**
@@ -3092,6 +3156,8 @@ export function saveConfig(next) {
     normalizeMemoryImportMask(cfg.memory);
     /** 032：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */
     normalizeScriptsCfg(cfg.scripts);
+    /** B2：存盘也归一化扩展开发开关（与 loadConfig 同一口径） */
+    normalizeExtensionsCfg(cfg.extensions);
     /** 051：存盘也归一化（与 loadConfig 出口同一口径） */
     normalizeReview(cfg.review);
     normalizeChatGroup(cfg.group);
@@ -3102,6 +3168,8 @@ export function saveConfig(next) {
     normalizeAffinity(cfg.affinity);
     /** U40 批 A：存盘也归一化 persona.teach（与 loadConfig 出口同一口径） */
     normalizePersonaTeach(cfg.persona);
+    /** U12 批 2：存盘也归一化快照保留策略（与 loadConfig 出口同一口径） */
+    normalizeBackupSnapshots(cfg.backup);
     writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
     /**
      * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。

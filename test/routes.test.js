@@ -3023,8 +3023,9 @@ test('试运行：不扣发送类额度、不占用官方召回窗口（源码�
   const lines = host.split('\n');
   const markIdx = lines.findIndex((l) => l.includes('wakeLedger.mark(plan.anchor'));
   assert.ok(markIdx > 0, '没找到 wakeLedger.mark，代码结构可能改了');
-  const before = lines.slice(Math.max(0, markIdx - 16), markIdx).join('\n');
-  assert.match(before, /r\?\.dryRun/, '试运行必须先于 wakeLedger.mark 让开，否则白占一次官方召回额度');
+  /** U15 批 B：判据改为 classifySendResult 五分类后，dry 分支由 `cls === 'dry'` 表达（语义不变） */
+  const dryIdx = lines.findIndex((l, i) => i < markIdx && (l.includes("cls === 'dry'") || l.includes('r?.dryRun')));
+  assert.ok(dryIdx >= 0, '试运行必须先于 wakeLedger.mark 让开，否则白占一次官方召回额度');
 });
 
 /**

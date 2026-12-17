@@ -209,7 +209,7 @@ function centralHeader(e) {
  * 没有 node:sqlite（Node 22.0~22.4 的老版本）时返回 null，由调用方决定
  * 是报错还是照旧复制 —— 这里选择报错，因为半份备份比没有备份更危险。
  */
-function sqliteSnapshot(file) {
+export function sqliteSnapshot(file) {
   const { DatabaseSync } = process.getBuiltinModule?.('node:sqlite') || {};
   if (!DatabaseSync) throw new Error(`当前 Node 没有 node:sqlite，无法给 ${basename(file)} 做一致性快照`);
   const out = join(tmpdir(), `dsh-roost-snap-${randomUUID()}.sqlite`);

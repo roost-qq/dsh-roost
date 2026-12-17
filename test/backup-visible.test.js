@@ -129,7 +129,11 @@ test('T8 /backup/status：无标记 lastFailure:null，有标记原样返回；�
   t.after(clean.done);
   const r1 = await clean.status();
   assert.equal(r1.statusCode, 200);
-  assert.deepEqual(r1.body, { ok: true, lastFailure: null, authReset: null }, '干净时要给 null');
+  assert.deepEqual(
+    r1.body,
+    { ok: true, lastFailure: null, authReset: null, rollbackPending: null, snapshotJob: null, schemaHealth: null },
+    '干净时要给 null（116 批 2 追加 rollbackPending/snapshotJob；119 追加 schemaHealth）',
+  );
   assert.ok(
     !clean.logs.some((x) => x.text.includes('上次备份恢复失败')),
     `没有标记就不许有这条日志（零噪声），实际：${JSON.stringify(clean.logs)}`,

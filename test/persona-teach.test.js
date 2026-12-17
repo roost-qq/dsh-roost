@@ -763,7 +763,10 @@ test('宿主切片：本轮 batch 来源保存进 speaker；registerMemoryTools 
   assert.match(host, /text: textOf\(it\),/);
   assert.match(host, /speaker\.set\(sid, \{[\s\S]{0,400}turnMessages: Array\.isArray\(\(payload as any\)\.turnMessages\)/);
   assert.match(host, /personaSupplement: \(args, toolCtx\) => personaTeach\.execute\(args, toolCtx\),/);
-  assert.equal(host.includes("'/personas/supplement"), false, '批 A 不新增 /v1 路由（批 B 面板另批）');
+  assert.match(host, /route\('\/personas\/supplement',/);
+  assert.match(host, /route\('\/personas\/supplement\/remove',/);
+  assert.match(host, /route\('\/personas\/supplement\/undo',/);
+  assert.equal(host.includes("'/v1/personas/supplement"), false, '批 B 只在面板 /personas/* 增路由，不碰 /v1');
 });
 
 test('配置：DEFAULTS.persona.teach 存在且 prune 保键；normalizePersonaTeach 归一字符串；读写两处调用', () => {
@@ -778,15 +781,19 @@ test('配置：DEFAULTS.persona.teach 存在且 prune 保键；normalizePersonaT
   assert.ok((cfgSrc.match(/normalizePersonaTeach\(cfg\.persona\)/g) || []).length >= 2, 'loadConfig 与 saveConfig 都要归一化');
 });
 
-test('切片：产物/工具已接线；客户端批 A 不出现 persona_supplement（面板另批）', () => {
+test('切片：产物/工具已接线；客户端批 B 只读小节出现且无自由编辑入口（不再调 persona_supplement 工具）', () => {
   const toolsJs = readFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
   assert.match(toolsJs, /name: 'persona_supplement'/);
   const hostJs = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
   assert.match(hostJs, /personaSupplement: \(args, toolCtx\) => personaTeach\.execute\(args, toolCtx\)/);
   assert.match(hostJs, /formatSupplementBlocks/);
   const clientSrc = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
-  assert.equal(clientSrc.includes('persona_supplement'), false);
-  assert.equal(clientSrc.includes('/personas/supplement'), false);
+  assert.equal(clientSrc.includes('persona_supplement'), false, '面板不暴露模型工具名');
+  assert.match(clientSrc, /已教规则（补全）/);
+  assert.ok(clientSrc.includes("get('/personas/supplement?id='"), '批 B：进入编辑拉补全');
+  assert.ok(clientSrc.includes("post('/personas/supplement/remove'"));
+  assert.ok(clientSrc.includes("post('/personas/supplement/undo'"));
   const clientJs = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
   assert.equal(clientJs.includes('persona_supplement'), false);
+  assert.match(clientJs, /已教规则（补全）/);
 });

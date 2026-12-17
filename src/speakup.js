@@ -13,10 +13,12 @@
  * 我们自己加一条：**每日上限**。官方主动消息有配额（20 条/分、每群 1000 条/天），
  * 而且这是私聊，多了比不说更烦。
  */
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { codeRanges, parseDurationMs, parseOutboundActions } from './outbound-actions.js';
 import { isOff } from './toggle.js';
+import { writeJsonAtomic } from './atomic.js';
+import { classifySendResult, newAttemptId, markInflight, clearInflight, recoverInflight, } from './delivery-receipt.js';
 const MINUTE = 60_000;
 /** 主动搭话分段：最多 5 段、单段间隔上限 60s（防刷屏 / 防长挂） */
 const MAX_SEGMENTS = 5;
@@ -276,11 +278,26 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
     catch { }
     function save() {
         try {
-            mkdirSync(dirname(file()), { recursive: true });
-            writeFileSync(file(), JSON.stringify(state), 'utf8');
+            writeJsonAtomic(file(), state, { indent: null });
         }
         catch (e) {
             log(`主动搭话状态存不下来：${e.message}`);
+        }
+    }
+    /**
+     * U15 批 B：读入后处理残留的在途标记（at-most-once）。
+     * 盘上有 `inflight` = 上次进程在「平台已受理 → 本地落盘」之间崩了，
+     * 按「可能已发」结案：清标记、把 `nextAt` 至少推到 `inflight.at + minInterval`，
+     * 本轮不重发（宁可漏一条，不接受重复发一条）。
+     */
+    {
+        const rec = recoverInflight(state, { now: Date.now() });
+        if (rec.recovered) {
+            const cfg = cfgNow();
+            const minMs = Math.max(1, Number(cfg.minIntervalMinutes ?? DEFAULTS.minIntervalMinutes) || DEFAULTS.minIntervalMinutes) * MINUTE;
+            state.nextAt = Math.max(Number(state.nextAt) || 0, (rec.at || Date.now()) + minMs);
+            save();
+            log('上次主动搭话结果不明，顺延');
         }
     }
     /** 收到主人的消息时调一下，用来算冷场 */
@@ -391,6 +408,24 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
              * 今天 3 次主动额度）。后续段失败只记日志，不回滚也不中断剩余段。
              */
             let r = null;
+            /**
+             * U15 批 B：写前在途标记（WAL 语义）。
+             * 切段完成、首段 `send` 之前先同步原子落盘：崩在「平台已受理 → 本地记账」
+             * 之间时，重启读回 `inflight` 按「可能已发」顺延，不重发。
+             */
+            let attempt = null;
+            if (segments.length) {
+                const at = Date.now();
+                const target = String(opts.target || cfg.chatId);
+                attempt = {
+                    id: newAttemptId('speakup', target, at),
+                    at,
+                    scene: opts.scene === 'group' ? 'group' : 'c2c',
+                    target,
+                };
+                markInflight(state, attempt);
+                save();
+            }
             for (let i = 0; i < segments.length; i += 1) {
                 const seg = segments[i];
                 if (i > 0 && seg.waitMs > 0)
@@ -402,6 +437,8 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
                     text: seg.text, ...(i === 0 ? { silenceMs } : {}),
                     /** 群主动的硬前置由通道层真算好再传，channel.send 的默认值是 true */
                     ...(opts.scene === 'group' ? { hasGroupAuthz: Boolean(opts.hasGroupAuthz) } : {}),
+                    /** 幂等键：首段 = attemptId，多段按 `${id}:${seg}` 约定 */
+                    ...(attempt ? { requestId: i === 0 ? attempt.id : `${attempt.id}:${i}` } : {}),
                 });
                 if (i === 0)
                     r = one;
@@ -417,6 +454,7 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
             }
             /** 极端：切段后全被判空（如只有分隔符）→ 按「没内容」处理，别记成发过 */
             if (!r) {
+                clearInflight(state);
                 state.nextAt = scheduleNext(cfg);
                 save();
                 return { ok: false, skipped: true, why: '去掉标记后没内容' };
@@ -429,34 +467,44 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
             if (r?.ok && !text && silenceMs > 0) {
                 state.silenceUntil = Date.now() + silenceMs;
                 state.nextAt = state.silenceUntil + scheduleNext(cfg, 0);
+                clearInflight(state);
                 save();
                 log(`她自己要求安静 ${Math.round(silenceMs / MINUTE)} 分钟（没说话）`);
                 return { ok: true, silent: true, silenceMs };
             }
-            if (!r?.ok) {
-                /**
-                 * 发失败也要排下一次。否则失败会变成每分钟重试，直到把配额打满。
-                 *
-                 * 但「多久之后」要看失败原因——一律用随机间隔会让两种相反的情况
-                 * 都处理错：
-                 *   `quota` 今天这个会话的主动额度用完了，等一分钟也没用，
-                 *           按随机间隔（3–8 小时）重试就是一天空撞好几次，直接推到明天；
-                 *   `rate`  这一分钟发得太密，等一分钟就好，
-                 *           按随机间隔处理等于白白少说一次话。
-                 * 其余（离线/超窗/接口报错）按正常随机间隔，下次再说。
-                 *
-                 * 注意 quota 不是「她说得太多」——是**这个会话**今天的总额度被用掉了，
-                 * 面板手动发、别的插件 `ctx.push` 都记同一本账，所以跟 maxPerDay 无关。
-                 */
-                const now = Date.now();
+            const cls = classifySendResult(r);
+            const now = Date.now();
+            /**
+             * `definite`（明确未发：quota/rate/disabled/去重跳过等）：不记账，
+             * 按 code 重排下一次并清在途。
+             *
+             * 但「多久之后」要看失败原因——一律用随机间隔会让两种相反的情况
+             * 都处理错：
+             *   `quota` 今天这个会话的主动额度用完了，等一分钟也没用，
+             *           按随机间隔（3–8 小时）重试就是一天空撞好几次，直接推到明天；
+             *   `rate`  这一分钟发得太密，等一分钟就好，
+             *           按随机间隔处理等于白白少说一次话。
+             * 其余（disabled/去重/接口明确拒绝）按正常随机间隔，下次再说。
+             *
+             * 注意 quota 不是「她说得太多」——是**这个会话**今天的总额度被用掉了，
+             * 面板手动发、别的插件 `ctx.push` 都记同一本账，所以跟 maxPerDay 无关。
+             */
+            if (cls === 'definite') {
                 state.nextAt =
                     r?.code === 'quota' ? scheduleNextDay(cfg, now)
                         : r?.code === 'rate' ? now + MINUTE
                             : scheduleNext(cfg, now);
+                clearInflight(state);
                 save();
                 log(`主动搭话没发出去（${r?.code || 'unknown'}）：${r?.message || '未知原因'}`);
                 return { ok: false, code: r?.code, message: r?.message || '发失败' };
             }
+            /**
+             * `review`（审核中）/ `unknown`（结果不明）：按 at-most-once **视为已用**
+             * ——不重试、后续段也不再补发，记账同成功（今日额度 +1、排下一次），
+             * 但对外返回 `ok:false + unclear`，面板不把它当成「已送达」。
+             */
+            const unclear = cls === 'review' || cls === 'unknown';
             /**
              * 「连着几条没被回」的账。
              *
@@ -504,7 +552,17 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
                 state.nextAt = Math.max(state.nextAt, state.silenceUntil);
                 log(`顺带要求安静 ${Math.round(silenceMs / MINUTE)} 分钟`);
             }
+            clearInflight(state);
             save();
+            if (unclear) {
+                log(`主动搭话结果不明（${cls}），按已用处理、不重发：${r?.message || '未知原因'}`);
+                return {
+                    ok: false, unclear: true,
+                    ...(cls === 'review' ? { pending: true } : {}),
+                    code: r?.code,
+                    message: r?.message || '结果不明，按已用处理',
+                };
+            }
             log(`主动找主人说话了（${reason}）：${text.slice(0, 40)}`);
             /**
              * `dryRun` 要**透传出去**：扩展主动（`ext-proactive.drain`）靠它决定
@@ -515,10 +573,21 @@ export function createSpeakUp({ dataDir, cfgOf, ownerOf, generate, send, log = (
         }
         catch (e) {
             log(`主动搭话失败：${e?.message ?? e}`);
+            /**
+             * 发送阶段抛错 = 结果不明（可能已受理）：按已用处理、清在途、不重试。
+             * 还没落过在途（生成阶段就抛）则照旧只顺延，不占额度。
+             */
+            const wasInflight = Boolean(state.inflight);
+            clearInflight(state);
+            if (wasInflight) {
+                state.todayCount = (state.day === new Date().toDateString() ? state.todayCount : 0) + 1;
+                state.day = new Date().toDateString();
+                state.lastBotAt = Date.now();
+            }
             // 失败了也排下一次，不然会每分钟重试一次
             state.nextAt = scheduleNext(cfg);
             save();
-            return { ok: false, message: e?.message ?? String(e) };
+            return { ok: false, message: e?.message ?? String(e), ...(wasInflight ? { unclear: true } : {}) };
         }
     }
     /** 每分钟跑一次 */

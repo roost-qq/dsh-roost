@@ -45,6 +45,11 @@ const EXT_MANAGE_OPS = Object.freeze([
     'extensions.clients.list', 'extensions.clients.create', 'extensions.clients.revoke',
     /** 074：重试扩展预热（会触发装载，跨扩展管理面）——与市场/客户端同归 ext:manage */
     'extensions.retry',
+    /**
+     * B2 显式热重载（104 子方案 §4.3）：清缓存 / 换 worker / 重踢预热，属跨扩展
+     * 管理面；宿主侧另有一道 `config.extensions.devMode` 门，这里是权限面 fail-closed。
+     */
+    'extensions.dev.reload',
 ]);
 /** 只读的宿主状态：`state:read` 就够（和 `/v1/state` 同口径）。 */
 const STATE_READ_OPS = Object.freeze([

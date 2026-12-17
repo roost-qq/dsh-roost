@@ -24,6 +24,8 @@ import { writeFileAtomic } from './atomic.js';
 
 export const RESTORE_JOURNAL_FILE = '.restore-journal.json';
 export const AUTH_RESET_FILE = '.restore-auth-reset.json';
+export const ROLLBACK_PENDING_FILE = '.rollback-pending.json';
+export const ROLLBACK_JOURNAL_FILE = '.rollback-journal.json';
 
 /** 路径安全：只允许 `a/b/c.json` 这种相对 POSIX 路径（与 backup.ts 原实现逐字一致）。 */
 export function safeRel(rel: any): boolean {
@@ -330,3 +332,11 @@ export const clearRestoreJournal = (root: string) => removeMarker(root, RESTORE_
 export const readAuthReset = (root: string) => readMarker(root, AUTH_RESET_FILE);
 export const writeAuthReset = (root: string, data: any) => writeMarker(root, AUTH_RESET_FILE, data);
 export const clearAuthReset = (root: string) => removeMarker(root, AUTH_RESET_FILE);
+
+/** 批 2：历史回滚预约标记（`.rollback-pending.json`）与回滚三阶段 journal（`.rollback-journal.json`）。 */
+export const readRollbackPending = (root: string) => readMarker(root, ROLLBACK_PENDING_FILE);
+export const writeRollbackPending = (root: string, data: any) => writeMarker(root, ROLLBACK_PENDING_FILE, data);
+export const clearRollbackPending = (root: string) => removeMarker(root, ROLLBACK_PENDING_FILE);
+export const readRollbackJournal = (root: string) => readMarker(root, ROLLBACK_JOURNAL_FILE);
+export const writeRollbackJournal = (root: string, data: any) => writeMarker(root, ROLLBACK_JOURNAL_FILE, data);
+export const clearRollbackJournal = (root: string) => removeMarker(root, ROLLBACK_JOURNAL_FILE);

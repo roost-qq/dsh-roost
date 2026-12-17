@@ -124,6 +124,7 @@ import { createAccount } from './account.js';
 import { createRewriter } from './rewrite.js';
 import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
 import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
+import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
@@ -348,7 +349,7 @@ import { createPurposePolicy, createSharedBudget } from './outbound-purpose-poli
 import { buildFollowUpCandidates } from './followup-candidate.js';
 import { normalizeUiSpec, readUiData, UI_KINDS, UI_GROUPS } from './ext-ui.js';
 import { createUiActionQueue } from './ext-ui-actions.js';
-import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm, forgetInProcess, prefetchInProcessContext, scriptContextStats, setWorkerCrashHandler } from './ext-inprocess.js';
+import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm, forgetInProcess, reloadInProcess, prefetchInProcessContext, scriptContextStats, setWorkerCrashHandler } from './ext-inprocess.js';
 import { createScriptSupervisor } from './ext-script-supervise.js';
 import { createExtHealth, retryDecision } from './ext-health.js';
 import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_SOURCE_FILE, hasPerm, resolveScriptRuntime, scriptRootOf, scriptsEnabled } from './ext-script-perms.js';
@@ -368,7 +369,10 @@ import { markerCaps, pickMarkerContract, usableToolNames } from './marker-contra
 import { applyWeights, createGptSovits, shouldAutoStartGpt, startOptsFromConfig, weightReadyConfig } from './gpt-sovits.js';
 import { probeGptFeatures } from './tts-providers.js';
 import { ackAuthReset, applyPendingRestore, authResetStatus, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups, pendingRestore, recoverInterruptedRestore, restoreRetentionRows, stageRestore, versionGapText, } from './backup.js';
+import { readRollbackJournal } from './backup-boundary.js';
+import { applyPendingRollback, cancelRollback, createSnapshot, getSnapshotJob, listSnapshots, pendingRollback, recoverInterruptedRollback, scheduleRollback, } from './snapshot.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
+import { checkStorageSchemas } from './sqlite-health.js';
 import { createSubscriptionHub, isValidOrigin, roomKeyOf, normalizeOrigin } from './subscriptions.js';
 import { createSubscriptionStore } from './subscriptions-store.js';
 import { boardView, targetsView } from './subscriptions-view.js';
@@ -702,12 +706,34 @@ export function apply(ctx) {
          */
         let restoreApplied = { applied: 0, kept: null };
         /**
+         * U13：本次启动若真的走过恢复/回滚路径，就做一次只读 SQLite 结构自检并把结果
+         * 缓存在这里供 `/backup/status.schemaHealth` 读取；正常启动保持 `null`（不额外开库）。
+         */
+        let schemaHealth = null;
+        /**
+         * 批 2：历史回滚中断自愈（`.rollback-journal.json`）。必须在 zip 恢复与
+         * `loadConfig()` 之前：按 journal 反向还原到回滚前（committed 只清残留）。
+         */
+        try {
+            const rrec = recoverInterruptedRollback({ root: dataDir() });
+            if (rrec?.recovered) {
+                log.warn(rrec.phase === 'committed'
+                    ? '检测到上次历史回滚已提交，已清理残留的回滚状态'
+                    : `检测到上次历史回滚被中断，已按 journal 反向还原（残留 ${(rrec.residual || []).length} 项）`);
+            }
+        }
+        catch (e) {
+            log.warn(`历史回滚日志自愈失败：${e?.message ?? e}`);
+        }
+        /**
          * 批 1：先处理上次恢复中途断电留下的 `.restore-journal.json`——
          * `committed` 只清残留；`applying` 反向还原到恢复前并写失败标记拦住重跑。
          */
+        let restoreRecovered = false;
         try {
             const rec = recoverInterruptedRestore({ root: dataDir() });
             if (rec?.recovered) {
+                restoreRecovered = true;
                 log.warn(rec.phase === 'committed'
                     ? '检测到上次备份恢复已提交，已清理残留的暂存状态'
                     : `检测到上次备份恢复被中断，已按 journal 反向还原（残留 ${(rec.residual || []).length} 项）`);
@@ -726,6 +752,25 @@ export function apply(ctx) {
             log.info(`已从备份换上 ${restoreApplied.applied} 个文件，旧文件在 ${restoreApplied.kept || '（没有旧文件）'}`);
         }
         /**
+         * 批 2：待生效的历史回滚（`.rollback-pending.json`）在 zip 恢复之后应用；
+         * 若还有未决回滚 journal 则跳过（先由上面的自愈处理）。失败只 warn 不拖垮启动。
+         */
+        try {
+            const rb = pendingRollback(dataDir());
+            if (rb && !readRollbackJournal(dataDir())) {
+                const rbr = applyPendingRollback({ root: dataDir(), now: Date.now() });
+                if (rbr?.applied) {
+                    log.info(`已回滚到快照 ${rbr.snapshotId}（回滚前数据已归档为 ${rbr.archiveId}）`);
+                }
+                else if (rbr?.error) {
+                    log.warn(`历史回滚未执行：${rbr.error}`);
+                }
+            }
+        }
+        catch (e) {
+            log.warn(`历史回滚失败：${e?.message ?? e}`);
+        }
+        /**
          * 018 的失败标记：上次恢复失败过就明确说出来——回滚是静默的，用户只看得到
          * 文件变回去（而且残留态被标记拦住的那次启动**根本不抛错**，日志里连一行都没有）。
          *
@@ -735,8 +780,14 @@ export function apply(ctx) {
          */
         try {
             const f = failedRestore(dataDir());
-            if (f)
-                log.warn(`上次备份恢复失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
+            if (f) {
+                if (f.kind === 'rollback') {
+                    log.warn(`上次历史回滚失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
+                }
+                else {
+                    log.warn(`上次备份恢复失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
+                }
+            }
         }
         catch { /* 标记坏了不该影响启动 */ }
         /**
@@ -752,6 +803,28 @@ export function apply(ctx) {
             }
         }
         catch { /* 通知坏了不该影响启动 */ }
+        /**
+         * U13（103 §Q5）：**只在本次启动真的走过恢复/回滚路径时**做一次只读结构自检
+         * （`recoverInterruptedRestore` 有恢复动作 或 `applyPendingRestore` 换上了文件）；
+         * 正常启动不额外打开 SQLite，避免与 WAL 争用。只读断言、只告警，不建表/不 ALTER；
+         * 任何异常都不拖垮启动。结果留在内存供 `/backup/status.schemaHealth` 读取。
+         */
+        if (restoreRecovered || Number(restoreApplied?.applied) > 0) {
+            try {
+                schemaHealth = checkStorageSchemas(dataDir());
+                if (schemaHealth && schemaHealth.ok === false) {
+                    const bad = (schemaHealth.dbs || []).filter((d) => d && d.ok === false);
+                    const desc = bad.map((d) => {
+                        const why = d.needsManual ? '需人工处理' : (d.autoFixable ? '可由现有打开流程自动补列' : '结构异常');
+                        return `${d.file}：${d.message || '结构异常'}（${why}）`;
+                    }).join('；');
+                    log.warn(`恢复后数据库结构自检异常：${desc}`);
+                }
+            }
+            catch (e) {
+                log.warn(`数据库结构自检失败：${e?.message ?? e}`);
+            }
+        }
         /**
          * 主动搭话那一轮，`qq_send` / `qq_close` 必须收走（`AWAKE_DENY_TOOLS`）。
          *
@@ -2744,7 +2817,7 @@ export function apply(ctx) {
                                  * 成功判据以 `sendOut` 的返回为准——以前是「模型吐了字就算成功」，
                                  * 于是面板记「已触发」而用户一条都没收到。
                                  */
-                                const sent = await sendOut({ scene: 'c2c', target, text: said });
+                                const sent = await sendOut({ scene: 'c2c', target, text: said, requestId: `rem:${r.id}:${r.at}` });
                                 /**
                                  * 报错也可能是「其实发出去了、只是回执没拿到」，按结果不明处理：
                                  * 不回滚、不重试。宁可少追一次，也不能冒双发。
@@ -2921,16 +2994,49 @@ export function apply(ctx) {
                 if (!v?.speak || !text || /<<\s*skip\s*>>/i.test(raw)) {
                     return { ok: false, skipped: true, message: '她自己决定不说' };
                 }
-                const r = await sendOut({ scene: 'c2c', target, text, isWakeup: true });
-                if (!r?.ok) {
+                /**
+                 * U15 批 B：写前在途标记。`sendOut` 之前落盘 `pending`，崩在「平台已受理 →
+                 * 本地 mark」之间时，重启读回 pending 会转成 `rows` 一行（按已用窗口结案），
+                 * 不重发；`requestId` 与 pending 同一窗口，框架侧幂等账本可识别同一条。
+                 */
+                wakeLedger.markPending({ anchor: plan.anchor, cycle: plan.cycle });
+                const r = await sendOut({
+                    scene: 'c2c', target, text, isWakeup: true,
+                    requestId: `wk:${plan.anchor}:${plan.cycle}`,
+                });
+                const cls = classifySendResult(r);
+                if (cls === 'dry') {
                     /**
-                     * 没发出去：**回滚 compose 的记账 + 退避**。
+                     * 试运行不占**官方窗口额度**（2026-11-18 复查）。
+                     *
+                     * `channel.send` 在试运行下返回 `ok:true`（故意的，好让上面的记忆 / 日记
+                     * 记账照走）。但 `wakeLedger` 记的不是「她说过什么」，而是「这个 30 天
+                     * 窗口的官方召回名额已经用掉了」——消息没发出去却占掉名额，关掉试运行
+                     * 后要等下个窗口，面板还会显示「近期已召回」。所以这里单独让开。
+                     *
+                     * `awake.compose()` 的记账**不回滚**：试运行的语义就是记忆照写，
+                     * 只有「官方额度」这种一次性资源不该被试运行消耗。
+                     *
+                     * `log` 是 `{debug,info,warn,error}` 对象，不是函数：直接 `log('…')` 会抛
+                     * TypeError，把下面这个 `return` 整段跳过（试运行明明没发，却拿不到「没占额度」的结论）。
+                     */
+                    wakeLedger.clearPending();
+                    log.info('试运行：互动召回没真发，不占窗口额度');
+                    return {
+                        ok: true, dryRun: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
+                        message: `试运行：本来会发（${plan.label}），没真发、没占额度`,
+                    };
+                }
+                if (cls === 'definite') {
+                    /**
+                     * 明确没发出去：清 pending、回滚 compose 的记账 + 退避。
                      *
                      * 不回滚的后果比白烧一轮模型重得多：`compose` 已经写了 `settled:false`
                      * 与 `lastWakeKind`，下一轮 `settleNoReply()` 会把这句没发出去的话算成
                      * 「说了没人理」，连续两次就降这类主动的权重——断线一夜回来她就不爱
                      * 开口了，而原因根本不在她身上。
                      */
+                    wakeLedger.clearPending();
                     try {
                         awake.undoCompose();
                     }
@@ -2940,28 +3046,23 @@ export function apply(ctx) {
                 }
                 wakeNextAt = 0;
                 /**
-                 * 试运行不占**官方窗口额度**（2026-11-18 复查）。
-                 *
-                 * `channel.send` 在试运行下返回 `ok:true`（故意的，好让上面的记忆 / 日记
-                 * 记账照走）。但 `wakeLedger` 记的不是「她说过什么」，而是「这个 30 天
-                 * 窗口的官方召回名额已经用掉了」——消息没发出去却占掉名额，关掉试运行
-                 * 后要等下个窗口，面板还会显示「近期已召回」。所以这里单独让开。
-                 *
-                 * `awake.compose()` 的记账**不回滚**：试运行的语义就是记忆照写，
-                 * 只有「官方额度」这种一次性资源不该被试运行消耗。
+                 * `sent` / `review`（审核中）/ `unknown`（结果不明）：都按已用窗口结案
+                 * （D4：宁可少说一次，也不在同一窗口内重复开口）。`mark` 会清掉 pending。
                  */
-                if (r?.dryRun) {
-                    /**
-                     * `log` 是 `{debug,info,warn,error}` 对象，不是函数：直接 `log('…')` 会抛
-                     * TypeError，把下面这个 `return` 整段跳过（试运行明明没发，却拿不到「没占额度」的结论）。
-                     */
-                    log.info('试运行：互动召回没真发，不占窗口额度');
+                wakeLedger.mark(plan.anchor, plan.cycle, { target: String(target).slice(0, 12) });
+                if (cls === 'review') {
                     return {
-                        ok: true, dryRun: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
-                        message: `试运行：本来会发（${plan.label}），没真发、没占额度`,
+                        ok: true, pending: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
+                        message: `互动召回已提交审核（${plan.label}）`,
                     };
                 }
-                wakeLedger.mark(plan.anchor, plan.cycle, { target: String(target).slice(0, 12) });
+                if (cls === 'unknown') {
+                    log.warn(`互动召回结果不明（${r?.message || '未知原因'}），本窗口按已用处理`);
+                    return {
+                        ok: false, unclear: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
+                        message: r?.message || '结果不明，本窗口按已用处理',
+                    };
+                }
                 return { ok: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label, message: `互动召回已发出（${plan.label}）` };
             }
             finally {
@@ -16690,6 +16791,111 @@ export function apply(ctx) {
                                 return send(res, out.status, out.body);
                             }
                             /**
+                             * B2 显式热重载（104 子方案 §Q3 / §4.3）：开发者模式专用。
+                             *   · `devMode !== true` → 403 `dev_disabled`（零动作）；
+                             *   · 已装扩展：`ui.runtime==='inprocess'` → 清缓存 + 重踢预热；
+                             *     MCP 形态 → 同步受管块后如实返回 `needDshReconnect`（不假装热重载）；
+                             *   · 已装脚本：worker 形态走入口指纹换新（先起新后停旧），inprocess 清缓存重踢；
+                             *   · 坏 id → 400 `bad_id`；未知 id → 404 `not_found`。
+                             * 权限面 `ext:manage`（quick 表 fail-closed）；审计由通用 `/quick` 入口记 op。
+                             */
+                            case 'extensions.dev.reload': {
+                                if (cfg?.extensions?.devMode !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: '开发者模式未开启（config.extensions.devMode）',
+                                    });
+                                }
+                                const reloadId = String(arg?.id ?? '').trim();
+                                if (!EXT_ID_RE.test(reloadId)) {
+                                    return send(res, 400, { ok: false, reason: 'bad_id', message: '扩展 id 不合法' });
+                                }
+                                const reloadExt = extRegistry.list().find((x) => x.id === reloadId);
+                                if (reloadExt) {
+                                    const spec = normalizeUiSpec(reloadExt.manifest?.ui);
+                                    const runtime = spec?.ok && spec.spec?.runtime === 'inprocess' ? 'inprocess' : 'mcp';
+                                    if (runtime === 'inprocess') {
+                                        warmFailedAt.delete(reloadId);
+                                        extHealth.clear(reloadId);
+                                        try {
+                                            await reloadInProcess(reloadId);
+                                        }
+                                        catch (e) {
+                                            log.debug(`扩展 ${reloadId} 清缓存失败：${e?.message ?? e}`);
+                                        }
+                                        try {
+                                            scheduleExtWarm(reloadExt);
+                                        }
+                                        catch (e) {
+                                            log.debug(`扩展 ${reloadId} 重载预热失败：${e?.message ?? e}`);
+                                        }
+                                        return send(res, 200, { ok: true, id: reloadId, waiting: true, mode: 'inprocess', message: '已触发重载，稍后刷新查看结果' });
+                                    }
+                                    try {
+                                        extMarket?.syncBlock?.();
+                                    }
+                                    catch (e) {
+                                        log.debug(`扩展受管块同步失败：${e?.message ?? e}`);
+                                    }
+                                    return send(res, 200, {
+                                        ok: true, id: reloadId, waiting: false, mode: 'mcp', needDshReconnect: true,
+                                        message: 'MCP 扩展由 DSH 拉起，请重连该扩展或重启 DSH',
+                                    });
+                                }
+                                const reloadScript = scriptAt(reloadId);
+                                if (reloadScript) {
+                                    if (!scriptsEnabled(cfg)) {
+                                        return send(res, 409, {
+                                            ok: false, id: reloadId, reason: 'disabled',
+                                            message: '脚本功能已停用（config.scripts.enabled = false）',
+                                        });
+                                    }
+                                    if (cfg?.scripts?.perScript?.[reloadId]?.disabled === true) {
+                                        return send(res, 409, {
+                                            ok: false, id: reloadId, reason: 'disabled',
+                                            message: '脚本已停用（面板可重试）',
+                                        });
+                                    }
+                                    const rt = scriptRuntimeOf(reloadScript) === 'worker' ? 'worker' : 'inprocess';
+                                    warmFailedAt.delete(reloadId);
+                                    extHealth.clear(reloadId);
+                                    if (rt !== 'worker') {
+                                        try {
+                                            await reloadInProcess(reloadId);
+                                        }
+                                        catch (e) {
+                                            log.debug(`脚本 ${reloadId} 清缓存失败：${e?.message ?? e}`);
+                                        }
+                                    }
+                                    /**
+                                     * 脚本预热不走 `scheduleScriptWarm` 的 fire-and-forget（那里不写健康表）：
+                                     * 这里按同一口径记录 `warmFailedAt` / `extHealth`，让坏入口在面板可见；
+                                     * worker 形态不清缓存 → `ensureWorkerActions` 指纹换新，新起失败旧 worker 仍可用。
+                                     */
+                                    if (!warming.has(reloadId)) {
+                                        warming.add(reloadId);
+                                        warmScript(reloadScript)
+                                            .then((r) => {
+                                            if (r?.ok) {
+                                                warmFailedAt.delete(reloadId);
+                                                extHealth.recordOk(reloadId);
+                                            }
+                                            else {
+                                                warmFailedAt.set(reloadId, Date.now());
+                                                extHealth.recordFail(reloadId, r?.reason || '预热失败');
+                                            }
+                                        })
+                                            .catch((e) => {
+                                            warmFailedAt.set(reloadId, Date.now());
+                                            extHealth.recordFail(reloadId, e?.message ?? String(e));
+                                        })
+                                            .finally(() => warming.delete(reloadId));
+                                    }
+                                    return send(res, 200, { ok: true, id: reloadId, waiting: true, mode: rt, message: '已触发重载，稍后刷新查看结果' });
+                                }
+                                return send(res, 404, { ok: false, reason: 'not_found', message: '没有这个扩展' });
+                            }
+                            /**
                              * 设置页「只清扩展记忆」：阶段 4 台账留的 5.2 待办。破坏性操作要显式 confirm，
                              * 且只删 ext-memory/ 下的单文件，不碰 memory.json / 三个宿主清空动作。
                              */
@@ -21129,7 +21335,14 @@ export function apply(ctx) {
                  * 没有标记时 `lastFailure` 为 `null`，前端据此**不渲染**（零噪声）。
                  * **不做任何清理**——清标记只在「重新导入并成功换上」时发生。
                  */
-                route('/backup/status', (req, res) => send(res, 200, { ok: true, lastFailure: failedRestore(dataDir()), authReset: authResetStatus(dataDir()) })),
+                route('/backup/status', (req, res) => send(res, 200, {
+                    ok: true,
+                    lastFailure: failedRestore(dataDir()),
+                    authReset: authResetStatus(dataDir()),
+                    rollbackPending: pendingRollback(dataDir()),
+                    snapshotJob: getSnapshotJob(),
+                    schemaHealth,
+                })),
                 /**
                  * 批 1：面板点「知道了」清掉恢复后授权清理通知。
                  * 与其余 `/backup/*` 一样走 `route()` 的既有鉴权；只清通知标记，不动数据。
@@ -21141,6 +21354,67 @@ export function apply(ctx) {
                         return send(res, 405, { ok: false, message: '只支持 POST' });
                     ackAuthReset(dataDir());
                     return send(res, 200, { ok: true });
+                }),
+                /**
+                 * 批 2：立即创建一份完整快照（`backups/snapshots/<id>/`）。
+                 * 单飞：`snapshotJob` 运行中返回 `{ok:false,message}`；成功返回 id/files/bytes。
+                 * 路径用模板字面量，面板入口留批 3（同 ack-auth-reset 的约定）。
+                 */
+                route(`/backup/snapshot`, async (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    try {
+                        const snapCfg = cfg?.backup?.snapshots || {};
+                        const r = await createSnapshot({
+                            root: dataDir(),
+                            kind: 'manual',
+                            version: ownVersion(),
+                            botId: currentBotId() || '',
+                            keep: snapCfg.keep,
+                            maxBytes: snapCfg.maxBytes,
+                        });
+                        return send(res, 200, { ok: true, id: r.id, files: r.files, bytes: r.bytes });
+                    }
+                    catch (e) {
+                        if (e?.code === 'SNAPSHOT_BUSY') {
+                            return send(res, 200, { ok: false, message: e.message || '上一个备份还在进行' });
+                        }
+                        return send(res, 500, { ok: false, message: `快照创建失败：${e?.message ?? e}` });
+                    }
+                }),
+                /** 批 2：历史快照列表（按 createdAt 倒序；只读 snapshot.json，不逐个算哈希）。 */
+                route(`/backup/snapshots`, (req, res) => {
+                    if (req.method !== 'GET')
+                        return send(res, 405, { ok: false, message: '只支持 GET' });
+                    return send(res, 200, { ok: true, snapshots: listSnapshots(dataDir()) });
+                }),
+                /**
+                 * 批 2：预约历史回滚（重启后生效）或取消预约。
+                 * `{snapshotId}` → `{ok:true,pending}`；`{cancel:true}` → 清 pending；
+                 * 已有 pending 且不同 id / 存在 `.restore-pending.json` 等冲突一律拒绝。
+                 */
+                route(`/backup/rollback`, async (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    const body = await readBody(req).catch(() => ({}));
+                    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                        return send(res, 400, { ok: false, message: '请求体必须是 JSON 对象' });
+                    }
+                    if (body.cancel === true) {
+                        const hadPending = cancelRollback(dataDir());
+                        return send(res, 200, { ok: true, cancelled: true, pending: null, hadPending });
+                    }
+                    const snapshotId = typeof body.snapshotId === 'string' ? body.snapshotId.trim() : '';
+                    if (!snapshotId)
+                        return send(res, 400, { ok: false, message: '缺 snapshotId' });
+                    try {
+                        const pending = scheduleRollback(dataDir(), snapshotId);
+                        return send(res, 200, { ok: true, pending });
+                    }
+                    catch (e) {
+                        const code = e?.code === 'ROLLBACK_CONFLICT' ? 409 : 400;
+                        return send(res, code, { ok: false, message: e?.message ?? String(e) });
+                    }
                 }),
                 /**
                  * 对话收尾（只私聊）。面板「记忆」页底部用。
@@ -24262,6 +24536,167 @@ export function apply(ctx) {
                     catch (e) {
                         return send(res, 400, { ok: false, message: e.message });
                     }
+                }),
+                /**
+                 * U40 批 B：人格「现场教学」补全的面板只读 / 单条删除 / 撤销。
+                 *
+                 * 只复用批 A 的 `persona-supplement` 存储（`apply` 的 remove 语义与 `undo`），
+                 * 不复制行规则、不改 `personas/<id>.md`；群键 sha256 由 store 内部处理。
+                 * 成功/失败都写审计，且审计只含动作/范围/人格 id/成败，**不含规则正文**。
+                 */
+                route('/personas/supplement', (req, res) => {
+                    const who = peerSummary(req[PEER]);
+                    const u = new URL(req.url || '/', 'http://x');
+                    const id = String(u.searchParams.get('id') || '').trim();
+                    const chatId = String(u.searchParams.get('chatId') || '').trim();
+                    const auditBase = { op: 'persona.supplement.get', chatId: chatId || 'panel', peer: who.kind, peerId: who.id };
+                    if (!id) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    }
+                    if (!isSafePersonaId(id)) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    }
+                    const p = personas.read(id);
+                    if (!p) {
+                        audit({ ...auditBase, note: 'fail 404' });
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    }
+                    const all = personaSupplementStore.readAll(id, chatId);
+                    const lines = {
+                        persona: cleanSupplementLines(all.supplement),
+                        group: chatId ? cleanSupplementLines(all.group) : [],
+                    };
+                    audit({ ...auditBase, note: `ok persona=${id} group=${chatId ? '1' : '0'}` });
+                    return send(res, 200, {
+                        ok: true,
+                        id,
+                        supplement: all.supplement,
+                        group: chatId ? all.group : '',
+                        lines,
+                    });
+                }),
+                route('/personas/supplement/remove', async (req, res) => {
+                    const who = peerSummary(req[PEER]);
+                    const b = await readBody(req);
+                    const id = String(b?.id ?? '').trim();
+                    const scope = String(b?.scope || 'persona');
+                    const chatId = String(b?.chatId ?? '').trim();
+                    const line = String(b?.line ?? '');
+                    const auditBase = { op: 'persona.supplement.remove', chatId: chatId || 'panel', peer: who.kind, peerId: who.id };
+                    if (!id) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    }
+                    if (!isSafePersonaId(id)) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    }
+                    if (scope !== 'persona' && scope !== 'group') {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 scope' });
+                    }
+                    if (scope === 'group' && !chatId) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '群补全缺少 chatId' });
+                    }
+                    if (!line.trim()) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 line' });
+                    }
+                    if (!personas.read(id)) {
+                        audit({ ...auditBase, note: 'fail 404' });
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    }
+                    let r;
+                    try {
+                        r = personaSupplementStore.apply({
+                            personaId: id,
+                            scope,
+                            chatId: scope === 'group' ? chatId : '',
+                            action: 'remove',
+                            previous: line,
+                            actor: String(who.id || who.kind || 'panel'),
+                        });
+                    }
+                    catch (e) {
+                        audit({ ...auditBase, note: `fail 500 scope=${scope} persona=${id}` });
+                        return send(res, 500, { ok: false, message: `删除失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        const notFound = r?.reason === 'not_unique';
+                        audit({ ...auditBase, note: `fail ${notFound ? 404 : 400} scope=${scope} persona=${id}` });
+                        return send(res, notFound ? 404 : 400, { ok: false, message: r?.message || '没找到这条规则' });
+                    }
+                    const all = personaSupplementStore.readAll(id, chatId);
+                    audit({ ...auditBase, note: `ok scope=${scope} persona=${id} removed=1` });
+                    return send(res, 200, {
+                        ok: true,
+                        id,
+                        scope,
+                        removed: true,
+                        supplement: all.supplement,
+                        group: chatId ? all.group : '',
+                        message: r.message,
+                    });
+                }),
+                route('/personas/supplement/undo', async (req, res) => {
+                    const who = peerSummary(req[PEER]);
+                    const b = await readBody(req);
+                    const id = String(b?.id ?? '').trim();
+                    const scope = String(b?.scope || 'persona');
+                    const chatId = String(b?.chatId ?? '').trim();
+                    const auditBase = { op: 'persona.supplement.undo', chatId: chatId || 'panel', peer: who.kind, peerId: who.id };
+                    if (!id) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    }
+                    if (!isSafePersonaId(id)) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    }
+                    if (scope !== 'persona' && scope !== 'group') {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 scope' });
+                    }
+                    if (scope === 'group' && !chatId) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '群补全缺少 chatId' });
+                    }
+                    if (!personas.read(id)) {
+                        audit({ ...auditBase, note: 'fail 404' });
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    }
+                    let r;
+                    try {
+                        r = personaSupplementStore.undo({
+                            personaId: id,
+                            scope,
+                            chatId: scope === 'group' ? chatId : '',
+                        });
+                    }
+                    catch (e) {
+                        audit({ ...auditBase, note: `fail 500 scope=${scope} persona=${id}` });
+                        return send(res, 500, { ok: false, message: `撤销失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        const noRecord = !['bad_scope', 'invalid_id'].includes(String(r?.reason || ''));
+                        audit({ ...auditBase, note: `fail ${noRecord ? 404 : 400} scope=${scope} persona=${id}` });
+                        return send(res, noRecord ? 404 : 400, { ok: false, message: r?.message || '没有可撤销的记录' });
+                    }
+                    const all = personaSupplementStore.readAll(id, chatId);
+                    audit({ ...auditBase, note: `ok scope=${scope} persona=${id} restored=1` });
+                    return send(res, 200, {
+                        ok: true,
+                        id,
+                        scope,
+                        restored: true,
+                        text: r.before,
+                        supplement: all.supplement,
+                        group: chatId ? all.group : '',
+                        message: r.message,
+                    });
                 }),
                 route('/personas/remove', async (req, res) => {
                     const b = await readBody(req);

@@ -29,9 +29,9 @@
  * false，升级前后行为一模一样。
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync, existsSync } from 'node:fs';
 import { beijingParts } from './offpeak.js';
+import { writeJsonAtomic } from './atomic.js';
 
 export const WAKEUP_DEFAULTS = Object.freeze({
   enabled: false,
@@ -114,12 +114,30 @@ export function wakeupPlan({
  */
 export function createWakeupLedger({ file, log = () => {} }: any = {}) {
   let rows = [];
+  /**
+   * U15 批 B：发送前在途标记（单条）。`runWakeup` 在 `sendOut` 之前写它并落盘；
+   * 读入时若还在 → 上次崩在「平台已受理 → mark 落盘」之间，按已用结案
+   * （转成 `rows` 一行，等价 `mark(anchor, cycle)`）并清掉，不重发。
+   */
+  let pending: any = null;
+  let needSave = false;
   try {
     if (existsSync(file)) {
       const raw = JSON.parse(readFileSync(file, 'utf8'));
       rows = Array.isArray(raw?.rows)
         ? raw.rows.filter((x) => x && Number(x.anchor) > 0 && Number(x.cycle) >= 0)
         : [];
+      const p = raw?.pending;
+      if (p && typeof p === 'object' && Number(p.anchor) > 0 && Number(p.cycle) >= 0 && Number(p.cycle) <= 3) {
+        const a = Number(p.anchor), c = Number(p.cycle);
+        if (!rows.some((x) => Number(x.anchor) === a && Number(x.cycle) === c)) {
+          rows.push({ anchor: a, cycle: c, at: Number(p.at) || Date.now() });
+          rows = rows.slice(-32);
+        }
+        pending = null;
+        needSave = true;
+        log(`互动召回发现残留 pending（窗口 ${c}），按已用结案`);
+      }
     }
   } catch (e) {
     log(`互动召回账本读不出来，按空账继续：${e.message}`);
@@ -127,25 +145,48 @@ export function createWakeupLedger({ file, log = () => {} }: any = {}) {
   }
   const save = () => {
     try {
-      mkdirSync(dirname(file), { recursive: true });
-      const tmp = `${file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ rows }, null, 2), 'utf8');
-      renameSync(tmp, file);
+      const data: any = { rows };
+      if (pending) data.pending = pending;
+      writeJsonAtomic(file, data, { indent: 2 });
     } catch (e) {
       log(`互动召回账本写盘失败：${e.message}`);
     }
   };
+  if (needSave) save();
   return {
     used: () => rows.slice(),
+    pending: () => (pending ? { ...pending } : null),
+    /**
+     * 发送前落盘在途标记：`{ anchor, cycle, at }`。崩在发送窗口时由读入端
+     * 转成 `rows` 一行结案（at-most-once）。
+     */
+    markPending({ anchor, cycle, at }: any = {}) {
+      const a = Number(anchor), c = Number(cycle);
+      if (!a || c < 0 || c > 3) return false;
+      pending = { anchor: a, cycle: c, at: Number(at) || Date.now() };
+      save();
+      return true;
+    },
+    clearPending() {
+      if (!pending) return false;
+      pending = null;
+      save();
+      return true;
+    },
     mark(anchor, cycle, extra: any = {}) {
       const a = Number(anchor), c = Number(cycle);
       if (!a || c < 0 || c > 3) return false;
-      if (rows.some((x) => Number(x.anchor) === a && Number(x.cycle) === c)) return false;
+      const hadPending = pending !== null;
+      pending = null;
+      if (rows.some((x) => Number(x.anchor) === a && Number(x.cycle) === c)) {
+        if (hadPending) save();
+        return false;
+      }
       rows.push({ anchor: a, cycle: c, at: Date.now(), ...extra });
       rows = rows.slice(-32);
       save();
       return true;
     },
-    clear() { rows = []; save(); },
+    clear() { rows = []; pending = null; save(); },
   };
 }
