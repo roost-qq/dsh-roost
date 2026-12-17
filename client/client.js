@@ -5336,7 +5336,8 @@ window.__ModuleLoader__.load({
                 h('div', { style: { marginTop: 14, borderTop: '1px solid var(--line-soft)', paddingTop: 10 } }, h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } }, '参考图（最多 8 张，单张 ≤5MB，PNG/JPG/WebP）'), h('label', { className: 'roost-btn', style: { cursor: 'pointer', marginLeft: 'auto' } }, refsBusy ? '处理中…' : '上传', h('input', {
                     type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, style: { display: 'none' },
                     onChange: (e) => { uploadRefs(e.target.files); e.target.value = ''; },
-                }))), h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } }, '上传的图用于「按需查看人设参考图」：只在工具被调用时按需加载，不会每轮塞进上下文。'), refsLoading
+                }))), h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } }, '上传的图用于「按需查看人设参考图」：只在工具被调用时按需加载，不会每轮塞进上下文。'), h('div', { className: 'roost-note', style: { marginTop: 0, marginBottom: 6 } }, '模型要调 persona_view_reference_images 读图：市场安装的人格默认 tools 为空（tools: []），'
+                    + '请在人格头 tools 里加上它，或保持 tools: null 才可调。'), refsLoading
                     ? h('div', { className: 'roost-note' }, '读取中…')
                     : refs.length === 0
                         ? h('div', { className: 'roost-note' }, '还没有上传参考图')

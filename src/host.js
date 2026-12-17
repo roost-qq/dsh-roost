@@ -138,7 +138,7 @@ import { createStickers } from './stickers.js';
 import { createGallery, GALLERY_HINT } from './gallery.js';
 import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
-import { registerMemoryTools, setToolRecorder } from './tools.js';
+import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT } from './tools.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
@@ -2213,6 +2213,11 @@ export function apply(ctx) {
          * 一句说「不要写路径，只写序号」，模型选哪个全看运气。
          */
         let galleryToolsOn = false;
+        /**
+         * U41 批 B：人格参考图工具挂上没有。决定是否注入静态短提示
+         * （还要叠加「当前人格至少 1 张 reference 图」才给，见 `roost-persona-refs`）。
+         */
+        let personaRefsToolOn = false;
         /** 缓存图同步：把 images/ 里像表情包的图搬成 `未分类/`。不做内容识别（见 sticker-sync.js 头注释） */
         const stickerSync = createStickerSync({ dataDir: dataDir(), stickers, log: (m) => log.warn(m) });
         /**
@@ -11109,6 +11114,35 @@ export function apply(ctx) {
                 log.warn?.(`扩展 usage section 未挂载：${e?.message ?? e}`);
             }
             /**
+             * 当前这一轮的模型能不能**直接收图**。
+             *
+             * 只认 `llm.resolveModelInfo()`——适配层判断「这个模型收不收图」用的是
+             * 同一份能力表（`dsh-llm-deepseek/src/images.ts`：`inputModalities`
+             * 必须含 `image`，否则抛 `UNSUPPORTED_CONTENT`）。**不去问
+             * `modelCatalog.canSee()`**：那是给「另起一次视觉调用」用的，答错了只是
+             * 白跑一趟；这里答错的后果不对称——
+             *
+             *   把「不能」判成「能」→ 图进了历史，之后**每一轮**请求都被拒，
+             *   整个会话废掉；把「能」判成「不能」→ 最多是走视觉模型代看，慢一点。
+             *
+             * 所以查不到、抛错、字段缺失，一律 false。
+             */
+            const galleryModelSeesImage = async () => {
+                try {
+                    const curModel = agent?.model?.current?.();
+                    const provider = String(curModel?.provider ?? '');
+                    const model = String(curModel?.model ?? '');
+                    if (!model)
+                        return false;
+                    const info = await ctx?.get?.('llm')?.resolveModelInfo?.(provider, model);
+                    const mods = info?.inputModalities;
+                    return Array.isArray(mods) && mods.includes('image');
+                }
+                catch {
+                    return false;
+                }
+            };
+            /**
              * 记忆工具（第 2 批 M2）：给她两把"拉"的手。
              *
              * 挂在这里而不是插件的 ctx：`agent.ctx.tools` 是每轮都在用的那个
@@ -11126,6 +11160,19 @@ export function apply(ctx) {
              */
             if ((!memoryOff(chat?.chatId) && cfg.memory?.tools !== false) || cfg.chat?.tools !== false) {
                 const sidFor = () => agent?.session?.id;
+                /**
+                 * U41 批 B：人格参考图工具（`persona_view_reference_images`）的宿主适配器。
+                 * 当前会话人格解析、模型视觉能力、附件登记、压缩都复用既有链路；
+                 * 工具层只管权限/配额/参数与输出形状。
+                 */
+                const refsPersonaId = () => {
+                    const sid = sidFor() || '';
+                    const cur = sid ? speaker.get(sid) : null;
+                    const chatId = cur?.payload?.chat?.chatId || chat.chatId || '';
+                    const senderId = String(cur?.payload?.sender?.id ?? '');
+                    const p = personas.resolve(chatId, personaCfgFor({ chatId, senderId }));
+                    return String(p?.id || '');
+                };
                 registerMemoryTools({
                     agent,
                     journal,
@@ -11169,12 +11216,32 @@ export function apply(ctx) {
                     extMemory,
                     /** U40 批 A：挂上 persona_supplement（只收 action/scope，来源由宿主 turnRef 现取）。 */
                     personaSupplement: (args, toolCtx) => personaTeach.execute(args, toolCtx),
+                    /** U41 批 B：挂上 persona_view_reference_images（按需读取当前人格参考图）。 */
+                    personaRefs: {
+                        readRefs: (limit) => personaRefs.readRefsForTool(refsPersonaId(), limit),
+                        personaIdOf: () => refsPersonaId(),
+                        modelSeesImage: () => galleryModelSeesImage(),
+                        shrinkImage: async (buf, mime) => {
+                            const r = await shrinkImage({ buf, mime, maxBytes: 1024 * 1024 });
+                            return r ? { buf: r.buf, mediaType: r.mediaType || mime } : null;
+                        },
+                        admitPromptContent: async (items) => {
+                            const att = ctx?.get?.('attachments');
+                            if (!att || typeof att.admitPromptContent !== 'function')
+                                return [];
+                            return await att.admitPromptContent(items);
+                        },
+                        turnKeyOf: () => qqTurn.get(sidFor() || '')?.id || '',
+                        log: (m) => (typeof log.info === 'function' ? log.info(m) : log.warn(m)),
+                    },
                     log: (m) => log.warn(m),
                 })
                     .then((r) => {
                     toolState.ok = r.ok;
                     toolState.names = r.names;
                     toolState.reason = r.reason || '';
+                    if (r.ok && r.names.includes('persona_view_reference_images'))
+                        personaRefsToolOn = true;
                     if (r.ok)
                         log.info(`记忆工具已挂上：${r.names.join('、')}（${r.mode}）`);
                     else
@@ -12115,35 +12182,6 @@ export function apply(ctx) {
                     log.warn(`表情工具挂载异常：${e?.message ?? String(e)}`);
                 });
                 /**
-                 * 当前这一轮的模型能不能**直接收图**。
-                 *
-                 * 只认 `llm.resolveModelInfo()`——适配层判断「这个模型收不收图」用的是
-                 * 同一份能力表（`dsh-llm-deepseek/src/images.ts`：`inputModalities`
-                 * 必须含 `image`，否则抛 `UNSUPPORTED_CONTENT`）。**不去问
-                 * `modelCatalog.canSee()`**：那是给「另起一次视觉调用」用的，答错了只是
-                 * 白跑一趟；这里答错的后果不对称——
-                 *
-                 *   把「不能」判成「能」→ 图进了历史，之后**每一轮**请求都被拒，
-                 *   整个会话废掉；把「能」判成「不能」→ 最多是走视觉模型代看，慢一点。
-                 *
-                 * 所以查不到、抛错、字段缺失，一律 false。
-                 */
-                const galleryModelSeesImage = async () => {
-                    try {
-                        const curModel = agent?.model?.current?.();
-                        const provider = String(curModel?.provider ?? '');
-                        const model = String(curModel?.model ?? '');
-                        if (!model)
-                            return false;
-                        const info = await ctx?.get?.('llm')?.resolveModelInfo?.(provider, model);
-                        const mods = info?.inputModalities;
-                        return Array.isArray(mods) && mods.includes('image');
-                    }
-                    catch {
-                        return false;
-                    }
-                };
-                /**
                  * 看一张图。**两条路**，先看能不能直接把图交上去。
                  *
                  * 为什么不一律走「视觉模型代看」：那条路要多花一次调用，而且模型拿到的是
@@ -12658,6 +12696,33 @@ export function apply(ctx) {
             }
             catch (e) {
                 log.warn('挂表情包清单失败：', e.message);
+            }
+            /**
+             * U41 批 B：人格参考图静态短提示（≤120 字）。
+             * 只在「工具已挂载 + 当前人格至少 1 张 reference 图」时给；无图不注入，
+             * 不含图片/路径/数量，不改 `roost-persona` 正文。
+             */
+            try {
+                offs.push(agent.ctx.systemPrompt.context({
+                    name: 'roost-persona-refs',
+                    /** 与 roost-stickers 同属 901「能力清单」，不新增 order（docs 已登记 901） */
+                    order: 901,
+                    text: () => {
+                        if (!personaRefsToolOn)
+                            return '';
+                        try {
+                            const p = personas.resolve(chat.chatId, personaCfgFor(chat));
+                            const has = personaRefs.list(p?.id).some((x) => x.reference !== false);
+                            return has ? PERSONA_REFS_HINT : '';
+                        }
+                        catch {
+                            return '';
+                        }
+                    },
+                }));
+            }
+            catch (e) {
+                log.warn('挂人格参考图提示失败：', e.message);
             }
             /**
              * **场景**：告诉 AI「你现在在哪个群 / 这是私聊 / 刚说话的是谁」。
