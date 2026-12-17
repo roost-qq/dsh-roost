@@ -138,7 +138,8 @@ import { createStickers } from './stickers.js';
 import { createGallery, GALLERY_HINT } from './gallery.js';
 import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
-import { registerMemoryTools } from './tools.js';
+import { registerMemoryTools, setToolRecorder } from './tools.js';
+import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
 import { registerGalleryTools } from './gallery-tools.js';
@@ -1781,6 +1782,19 @@ export function apply(ctx) {
          * 症状完全误导：看起来像前端渲染问题，实际是后端激活到一半挂了。
          * 所以这里不但要 catch，还要把失败原因记下来，让面板能显示。
          */
+        /**
+         * B4 ToolDebug（104 子方案 §Q4）：进程内环形 200 条被动观测；默认关。
+         * 门 = `config.extensions.devMode && config.extensions.toolDebug`（动态读 cfg，
+         * 面板开关改完即时生效）；关闭时 recorder / guard 都一次布尔短路。
+         */
+        const toolDebug = createToolDebug({
+            isEnabled: () => cfg?.extensions?.devMode === true && cfg?.extensions?.toolDebug === true,
+        });
+        /** 注入工具注册唯一必经点（`tools.ts` 的 `shapeTool → wrapExecute`） */
+        try {
+            setToolRecorder(toolDebug);
+        }
+        catch { /* 注入失败不影响激活 */ }
         let toolGuardOff = null;
         /** 阶段 5 诊断日志在下面 ~1140 行赋值；guard 回调是轮内才执行的，这里先占位避免 TDZ。 */
         let extRejections = null;
@@ -1897,6 +1911,32 @@ export function apply(ctx) {
                     const name = String(exec?.name || '');
                     if (!name)
                         return undefined;
+                    /**
+                     * B4 ToolDebug：外部 MCP / 非宿主工具只能在这里截获调用前（拿不到结果）。
+                     * 关闭时 `enabled()` 一次布尔短路；只记 Roost 自己建的会话（非我们的会话不记）。
+                     */
+                    if (toolDebug.enabled()) {
+                        try {
+                            const tdSid = String(exec?.agent?.session?.id || '');
+                            if (tdSid) {
+                                const tdMine = (sessions.list?.() || []).find((x) => x?.sessionId === tdSid);
+                                const tdSp = speaker.get(tdSid);
+                                if (tdMine || tdSp) {
+                                    toolDebug.record({
+                                        name,
+                                        source: 'mcp',
+                                        phase: 'pre',
+                                        callId: String(exec?.callId || ''),
+                                        sessionId: tdSid,
+                                        chatId: String(tdMine?.chatId || tdSp?.payload?.chat?.chatId || ''),
+                                        bucket: String(tdSp?.bucket || tdMine?.preset || ''),
+                                        args: exec?.args ?? exec?.input ?? {},
+                                    });
+                                }
+                            }
+                        }
+                        catch { /* 观测失败不能影响 guard */ }
+                    }
                     /**
                      * 5.11：危险命令一次性确认。必须放在配额早退之前——quota 默认 `{}`，
                      * 旧顺序让这道安全门在默认部署里永远跑不到（配置页开关也跟着失效）。
@@ -16038,8 +16078,8 @@ export function apply(ctx) {
                         && op !== 'gist.impression.list'
                         /* G10：来源统计纯读，不记审计噪音 */
                         && op !== 'stats.sources'
-                        /* G4：时间轴纯读，不记审计噪音 */
-                        && op !== 'memory.timeline')
+                        /* G4：时间轴纯读，不记审计噪音；B4：ToolDebug trace 纯读且条目已脱敏，不把参数正文落审计 */
+                        && op !== 'extensions.toolDebug.trace' && op !== 'memory.timeline')
                         audit({ op, chatId, peer: who.kind, peerId: who.id });
                     try {
                         switch (op) {
@@ -16961,6 +17001,119 @@ export function apply(ctx) {
                                     return send(res, 200, srcOut);
                                 }
                                 return send(res, srcOut.reason === 'source_conflict' ? 409 : 400, srcOut);
+                            }
+                            /**
+                             * B4 ToolDebug（104 子方案 §Q4 / §4.3）：被动观测查询 / 清空 / 只读白名单试跑。
+                             * 三 op 全部受 `devMode && toolDebug` 门控（缺一 → 403 dev_disabled）；
+                             * `run` 另需 `toolDebugAllowRun === true`。权限面 `ext:manage`（quick 表 fail-closed）；
+                             * `trace` 纯读不进审计（见上方豁免），`clear` / `run` 由通用入口记 op（不含参数）。
+                             */
+                            case 'extensions.toolDebug.trace': {
+                                if (cfg?.extensions?.devMode !== true || cfg?.extensions?.toolDebug !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: 'ToolDebug 未开启（需要 config.extensions.devMode 与 toolDebug）',
+                                    });
+                                }
+                                const tdFilter = {};
+                                if (arg?.name !== undefined && arg?.name !== null && String(arg.name).trim() !== '') {
+                                    tdFilter.name = String(arg.name).trim();
+                                }
+                                if (arg?.sessionId !== undefined && arg?.sessionId !== null && String(arg.sessionId).trim() !== '') {
+                                    tdFilter.sessionId = String(arg.sessionId).trim();
+                                }
+                                if (typeof arg?.ok === 'boolean')
+                                    tdFilter.ok = arg.ok;
+                                const total = toolDebug.count(tdFilter);
+                                const limRaw = Number(arg?.limit);
+                                const lim = Number.isFinite(limRaw) && limRaw > 0 ? Math.min(Math.floor(limRaw), 200) : 50;
+                                const rows = toolDebug.query({ ...tdFilter, limit: lim });
+                                return send(res, 200, { ok: true, enabled: true, total, rows });
+                            }
+                            case 'extensions.toolDebug.clear': {
+                                if (cfg?.extensions?.devMode !== true || cfg?.extensions?.toolDebug !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: 'ToolDebug 未开启（需要 config.extensions.devMode 与 toolDebug）',
+                                    });
+                                }
+                                const cleared = toolDebug.clear();
+                                return send(res, 200, { ok: true, cleared });
+                            }
+                            case 'extensions.toolDebug.run': {
+                                if (cfg?.extensions?.devMode !== true || cfg?.extensions?.toolDebug !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: 'ToolDebug 未开启（需要 config.extensions.devMode 与 toolDebug）',
+                                    });
+                                }
+                                if (cfg?.extensions?.toolDebugAllowRun !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: '只读试跑未开启（需要 config.extensions.toolDebugAllowRun）',
+                                    });
+                                }
+                                const runName = String(arg?.name ?? '').trim();
+                                const runDef = toolDebug.getDef(runName);
+                                const checked = validateRunRequest({
+                                    name: runName,
+                                    args: arg?.args,
+                                    confirm: arg?.confirm,
+                                    params: runDef?.parameters,
+                                });
+                                if (!checked.ok) {
+                                    const status = checked.reason === 'not_readonly' ? 403 : 400;
+                                    return send(res, status, { ok: false, reason: checked.reason, message: checked.message });
+                                }
+                                if (!runDef) {
+                                    return send(res, 500, {
+                                        ok: false, reason: 'exec_failed',
+                                        message: `工具 ${checked.name} 尚未注册，无法试跑`,
+                                    });
+                                }
+                                const runT0 = Date.now();
+                                try {
+                                    const result = await runDef.execute(checked.args);
+                                    const ms = Math.max(0, Date.now() - runT0);
+                                    const ok = !(result && typeof result === 'object' && result.ok === false);
+                                    const entry = toolDebug.record({
+                                        name: checked.name,
+                                        source: 'panel',
+                                        phase: 'done',
+                                        args: checked.args,
+                                        ms,
+                                        ok,
+                                        error: ok ? '' : String(result?.message ?? result?.error ?? ''),
+                                        result,
+                                    });
+                                    return send(res, 200, {
+                                        ok,
+                                        enabled: true,
+                                        resultPreview: entry?.resultPreview ?? '',
+                                        truncated: entry?.truncated === true,
+                                        ms,
+                                        entry,
+                                    });
+                                }
+                                catch (e) {
+                                    const ms = Math.max(0, Date.now() - runT0);
+                                    const entry = toolDebug.record({
+                                        name: checked.name,
+                                        source: 'panel',
+                                        phase: 'done',
+                                        args: checked.args,
+                                        ms,
+                                        ok: false,
+                                        error: String(e?.message ?? e),
+                                        result: '',
+                                    });
+                                    return send(res, 500, {
+                                        ok: false, reason: 'exec_failed',
+                                        message: String(e?.message ?? e),
+                                        ms,
+                                        entry,
+                                    });
+                                }
                             }
                             /**
                              * 设置页「只清扩展记忆」：阶段 4 台账留的 5.2 待办。破坏性操作要显式 confirm，
