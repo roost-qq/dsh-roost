@@ -8039,30 +8039,63 @@ window.__ModuleLoader__.load({
             const [detailBusy, setDetailBusy] = useState(false);
             /** 阶段6：人物档案编辑闭环。切人/切会话都要清空，免得 A 的表单串到 B */
             const [editForm, setEditForm] = useState(null);
+            /** U45 B1：编辑初值快照——saveEdit 只提交与初值有差异的字段（diff patch） */
+            const [editBase, setEditBase] = useState(null);
             const [editBusy, setEditBusy] = useState(false);
             const [editTagInput, setEditTagInput] = useState('');
-            const startEdit = (p) => {
+            /** U45 B1：关于此人的记忆分页（首屏来自 detail.memories，加载更多按 offset 追加） */
+            const [memPage, setMemPage] = useState(null);
+            const [memBusy, setMemBusy] = useState(false);
+            const startEdit = async (p) => {
+                /**
+                 * U45 B1：表单数据源必须是**详情** `detail.person`（含 style/persona/addresses
+                 * 等完整字段），不能读人物墙列表行；详情还没就绪时先拉一次再开表单。
+                 */
+                let person = detail?.person || null;
+                if (!person) {
+                    const want = p?.key || p?.name || picked?.key || picked?.name;
+                    if (!want)
+                        return;
+                    try {
+                        const r = await get('/person?key=' + encodeURIComponent(want)
+                            + '&chatId=' + encodeURIComponent(mem?.chatId || ''));
+                        if (r?.ok !== false && r?.person) {
+                            setDetail(r);
+                            setMemPage(r.memories || { list: [], total: 0, hasMore: false, offset: 0, limit: 20 });
+                            person = r.person;
+                        }
+                    }
+                    catch {
+                        person = null;
+                    }
+                }
+                if (!person) {
+                    toast('详情还没读到，稍后再试', 'err');
+                    return;
+                }
                 /**
                  * 称呼是**按场景**存的（`addresses[chatId]`，`'*'` 是通用），
                  * 所以编辑时需要"当前在改哪个场景"。默认取他已经设过的第一个场景，
                  * 没有就取第一个群——避免让用户手填 chatId。
                  */
-                const addrMap = p?.addresses && typeof p.addresses === 'object' ? p.addresses : {};
+                const addrMap = person?.addresses && typeof person.addresses === 'object' ? person.addresses : {};
                 const scopes = Object.keys(addrMap).filter((s) => s && s !== '*');
                 const first = scopes[0] || (chatProfiles[0]?.chatId || '');
-                setEditForm({
-                    name: p?.name || '',
+                const initial = {
+                    name: person?.name || '',
                     /** 通用称呼：新表优先，老 `alias` 兜底（老数据就存在那儿） */
-                    address: addrMap['*'] || p?.alias || '',
+                    address: addrMap['*'] || person?.alias || '',
                     addressScope: first,
                     addressLocal: first ? (addrMap[first] || '') : '',
-                    impression: p?.impression || '',
-                    style: p?.style || '',
-                    persona: p?.persona || '',
-                    tips: p?.tips || '',
-                    dislikes: p?.dislikes || '',
-                    tags: [...(p?.tags || [])],
-                });
+                    impression: person?.impression || '',
+                    style: person?.style || '',
+                    persona: person?.persona || '',
+                    tips: person?.tips || '',
+                    dislikes: person?.dislikes || '',
+                    tags: [...(person?.tags || [])],
+                };
+                setEditBase(initial);
+                setEditForm({ ...initial, tags: [...initial.tags] });
                 setEditTagInput('');
             };
             const saveEdit = async () => {
@@ -8073,16 +8106,47 @@ window.__ModuleLoader__.load({
                     const key = picked.key || picked.name;
                     /** 称呼单独走 `persona.address`（按场景的键值），不混进档案 patch */
                     const { address, addressScope, addressLocal, ...patch } = editForm;
-                    const r = await quick('persona.edit', { key, patch });
+                    const base = editBase || {};
+                    const form = patch;
+                    /** U45 B1：diff patch——未改字段绝不进 patch（避免空值把服务端字段清掉） */
+                    const diff = {};
+                    for (const f of ['name', 'impression', 'style', 'persona', 'tips', 'dislikes']) {
+                        if (String(form[f] ?? '') !== String(base[f] ?? ''))
+                            diff[f] = form[f];
+                    }
+                    const tagsNow = Array.isArray(form.tags) ? form.tags : [];
+                    const tagsBase = Array.isArray(base.tags) ? base.tags : [];
+                    if (JSON.stringify(tagsNow) !== JSON.stringify(tagsBase))
+                        diff.tags = tagsNow;
+                    const nextAddr = String(address || '').trim();
+                    const baseAddr = String(base.address || '').trim();
+                    const addrChanged = nextAddr !== baseAddr;
+                    const localScope = String(addressScope || '');
+                    const baseLocal = localScope && localScope === String(base.addressScope || '')
+                        ? String(base.addressLocal || '')
+                        : String(detail?.person?.addresses?.[localScope] || '');
+                    const nextLocal = String(addressLocal || '').trim();
+                    const localChanged = Boolean(localScope) && nextLocal !== baseLocal.trim();
+                    let r = { ok: true, message: '' };
+                    let touched = false;
+                    if (Object.keys(diff).length) {
+                        r = await quick('persona.edit', { key, patch: diff });
+                        touched = true;
+                    }
                     if (r?.ok !== false) {
-                        await quick('persona.address', { key, scope: '*', value: String(address || '').trim() });
-                        if (addressScope) {
-                            await quick('persona.address', { key, scope: addressScope, value: String(addressLocal || '').trim() });
+                        if (addrChanged) {
+                            await quick('persona.address', { key, scope: '*', value: nextAddr });
+                            touched = true;
+                        }
+                        if (localChanged) {
+                            await quick('persona.address', { key, scope: localScope, value: nextLocal });
+                            touched = true;
                         }
                     }
-                    toast(r?.message || (r?.ok ? '已保存' : '没存上'), r?.ok === false ? 'err' : 'ok');
+                    toast(r?.message || (r?.ok === false ? '没存上' : (touched ? '已保存' : '没有改动')), r?.ok === false ? 'err' : 'ok');
                     if (r?.ok !== false) {
                         setEditForm(null);
+                        setEditBase(null);
                         await openPerson(picked); // 重读详情，刷新四栏
                         if (reload)
                             reload();
@@ -8225,19 +8289,30 @@ window.__ModuleLoader__.load({
                 setPicked(p);
                 setDetail(null);
                 setEditForm(null); // 切人必清表单，免得 A 群草稿串到 B 群
+                setEditBase(null);
                 setNotesDraft(null); // 备注草稿同理
+                setMemPage(null);
+                setMemBusy(false);
                 setDetailBusy(true);
                 try {
                     const r = await get('/person?key=' + encodeURIComponent(p.key || p.name)
                         + '&chatId=' + encodeURIComponent(mem?.chatId || ''));
                     if (seq !== personSeqRef.current)
                         return;
-                    setDetail(r?.ok === false ? { err: r.message || '读不到详情' } : r);
+                    if (r?.ok === false) {
+                        setDetail({ err: r.message || '读不到详情' });
+                        setMemPage(null);
+                    }
+                    else {
+                        setDetail(r);
+                        setMemPage(r?.memories || { list: [], total: 0, hasMore: false, offset: 0, limit: 20 });
+                    }
                 }
                 catch (e) {
                     if (seq !== personSeqRef.current)
                         return;
                     setDetail({ err: e.message });
+                    setMemPage(null);
                 }
                 finally {
                     /**
@@ -8248,6 +8323,50 @@ window.__ModuleLoader__.load({
                         setDetailBusy(false);
                 }
             };
+            /** U45 B1：详情「记忆」栏按 offset 追加下一页（只读，不重复不丢） */
+            const loadMoreMemories = async () => {
+                if (!picked || memBusy)
+                    return;
+                const cur = memPage || detail?.memories;
+                if (!cur)
+                    return;
+                const offset = (Number(cur.offset) || 0) + (cur.list || []).length;
+                const limit = Number(cur.limit) || 20;
+                const key = picked.key || picked.name;
+                const seq = personSeqRef.current;
+                setMemBusy(true);
+                try {
+                    const r = await get('/person?key=' + encodeURIComponent(key)
+                        + '&chatId=' + encodeURIComponent(mem?.chatId || '')
+                        + '&memLimit=' + limit + '&memOffset=' + offset);
+                    if (seq !== personSeqRef.current)
+                        return;
+                    if (r?.ok === false) {
+                        toast(r.message || '加载失败', 'err');
+                        return;
+                    }
+                    const next = r?.memories || {};
+                    setMemPage({
+                        ...cur,
+                        list: [...(cur.list || []), ...(next.list || [])],
+                        total: Number(next.total) >= 0 ? Number(next.total) : cur.total,
+                        hasMore: next.hasMore === true,
+                        offset: Number(cur.offset) || 0,
+                        limit,
+                        ...(next.truncated || cur.truncated ? { truncated: true } : {}),
+                    });
+                }
+                catch (e) {
+                    if (seq === personSeqRef.current)
+                        toast('加载失败：' + e.message, 'err');
+                }
+                finally {
+                    if (seq === personSeqRef.current)
+                        setMemBusy(false);
+                }
+            };
+            const memBlock = memPage || detail?.memories || null;
+            const memList = Array.isArray(memBlock?.list) ? memBlock.list : [];
             if (!mem)
                 return h('div', null, h('div', { className: 'roost-empty' }, '读取人物数据…'), h('div', { className: 'roost-note' }, '一直停在这儿的话，去「排障」页看看 /memory 有没有报错。'), h('button', {
                     type: 'button', className: 'roost-btn',
@@ -8441,10 +8560,24 @@ window.__ModuleLoader__.load({
                                 ? detail.edges.map((e, i) => h('div', { key: i, className: 'roost-note' }, `· ${e.src} —${e.rel}→ ${e.dst}${e.chatId ? '（' + e.chatId + '）' : ''}`))
                                 : h('div', { className: 'roost-empty' }, '图谱里没有这个人参与的现在成立的关系')), h('div', null, h('div', { className: 'roost-diag-h' }, '经历（本会话说过的）'), (detail.said || []).length
                                 ? detail.said.map((s, i) => h('div', { key: i, className: 'roost-note' }, '· ' + (s.at ? shortTime(s.at) : '') + ' ' + s.text))
-                                : h('div', { className: 'roost-empty' }, '当前会话里没归到这个人名下的发言（跨会话聚合等数据模型支持了再补）')), h('div', null, h('div', { className: 'roost-diag-h' }, '记忆（提到这个人的日记）'), (detail.mentions || []).length
-                                ? detail.mentions.map((m, i) => h('div', { key: i, className: 'roost-note' }, '· ' + (m.at ? shortTime(m.at) : '') + ` [${m.level || ''}] ` + m.text
-                                    + (m.why ? `（${m.why}）` : '')))
-                                : h('div', { className: 'roost-empty' }, '没有提到这个人的日记'))))), h(Sec, {
+                                : h('div', { className: 'roost-empty' }, '当前会话里没归到这个人名下的发言（跨会话聚合等数据模型支持了再补）')), h('div', null, h('div', { className: 'roost-diag-h' }, '记忆（关于这个人）'), 
+                            /**
+                             * U45 B1：「关于此人的记忆」分页块（`detail.memories`）。
+                             * 首屏来自详情；hasMore 时出「加载更多」按 offset 追加。
+                             * 不改 01–06 节号，也不新增 HTTP 路由。
+                             */
+                            h('div', { className: 'roost-note', style: { marginTop: 0 } }, `共 ${Number(memBlock?.total) || 0} 条`
+                                + (memBlock?.truncated ? '（日记只扫到最近 5000 条，可能不全）' : '')), memList.length
+                                ? memList.map((m, i) => h('div', { key: i, className: 'roost-note' }, '· ' + (m.at ? shortTime(m.at) : '') + (m.kind === 'fact' ? ' [事实] ' : ' ') + m.text))
+                                : h('div', { className: 'roost-empty' }, '还没有关于这个人的记忆'), memBlock?.hasMore
+                                ? h('button', {
+                                    type: 'button', className: 'roost-btn', style: { marginTop: 6 },
+                                    disabled: memBusy, onClick: loadMoreMemories,
+                                }, memBusy ? '加载中…' : '加载更多')
+                                : null, (detail.mentions || []).length
+                                ? h('div', { style: { marginTop: 8 } }, h('div', { className: 'roost-note', style: { margin: '0 0 2px', fontSize: 12 } }, '提到这个人的日记'), detail.mentions.map((m, i) => h('div', { key: i, className: 'roost-note' }, '· ' + (m.at ? shortTime(m.at) : '') + ` [${m.level || ''}] ` + m.text
+                                    + (m.why ? `（${m.why}）` : ''))))
+                                : null)))), h(Sec, {
                 n: '03', title: `熟人小档案（${profiles.length}）`,
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: () => reload && reload() }, '刷新'),
             }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '每天凌晨从聊天里攒一小段印象和相处建议，跨群共用；同一天里不改提示词。开关关着也能在这儿查看和清空已有的。'), profiles.length

@@ -5094,3 +5094,15 @@ test('频道覆写 027 T13：旧值 minRelevance:30 显示 30（不是 3000）�
     { guild: { overrides: { 'guild:G1': { minRelevance: 0.3 } } } },
   ], '保存仍按 Math.round(v)/100，旧值改一下也写成 0.3 而不是 30')
 })
+
+test('U45 B1：人物详情记忆栏分页（共 N 条 + 加载更多），节号仍 01–06', () => {
+  const rt = makeReact()
+  const mod = loadClient(rt.React)
+  const tree = expand(mod.PeopleTab(tabProps()), rt)
+  assert.deepEqual(numsOf(tree), ['01', '02', '03', '04', '05', '06'], '分页控件不得新增节号')
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  assert.ok(src.includes('共 ${Number(memBlock?.total) || 0} 条'))
+  assert.ok(src.includes('加载更多'))
+  assert.ok(src.includes('memOffset='))
+  assert.ok(!src.includes('/person/notes'))
+})

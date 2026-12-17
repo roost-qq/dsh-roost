@@ -190,6 +190,7 @@ import { observeFieldsOf } from './roost-observe.js';
 import { shrinkImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
+import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
 
 /**
  * 频道 qq 方法表缓存（模块级；dsh-roost 单实例）。
@@ -18420,7 +18421,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            * D7 人物档案（只读展示）：开关关着也列出来，用户才清得掉旧数据。
            * 只给印象/相处建议与名字，不把内部 openid 键铺到面板上。
            */
-          profiles: profiles.recent(20).map((r) => ({
+          profiles: profiles.recent(0).map((r) => ({
             /** 4.1：key（openid 或归户名）随行返回，人物墙点详情要用 */
             key: r.key || '',
             name: r.name || r.key,
@@ -18433,6 +18434,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             /** 权威在 persons（profiles 的标记只是老数据镜像），两处任一说忘了就是忘了 */
             noMemory: Boolean(r.noMemory) || persons.remembers(r.key || '') === false,
             at: r.at,
+            /** U45 B1：列表行补齐与 /person 的 person 同名同义的字段（编辑表单/搜索备注要用） */
+            notes: r.notes || '',
+            style: r.style || '',
+            persona: r.persona || '',
+            addresses: r.addresses && typeof r.addresses === 'object' ? r.addresses : {},
+            nicknames: r.nicknames && typeof r.nicknames === 'object' ? r.nicknames : {},
+            openid: r.openid || (r.key !== (r.name || r.key) ? r.key : '') || '',
           })),
           profilesEnabled: cfg.profiles?.enabled === true,
           /** 阶段6：群印象档案（按 chatId 的气氛/常聊什么/印象），默认不注入 */
@@ -18802,12 +18810,49 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const key = String(u.searchParams.get('key') || '').trim();
         const chatId = String(u.searchParams.get('chatId') || '').trim() || lastScene?.chatId || '';
         if (!key) return send(res, 200, { ok: false, message: '缺 key（人物的 openid 或名字）' });
+        const { limit: memLimit, offset: memOffset } = normalizeMemPaging(
+          u.searchParams.get('memLimit'),
+          u.searchParams.get('memOffset'),
+        );
         try {
           /** 档案：profiles 按openid 归户，key 可能是 openid 也可能是兜底名字 */
           const all = profiles.recent(0) || [];
           const row = all.find((r) => r.key === key || r.openid === key || r.name === key) || null;
           const name = row?.name || key;
           const nameEq = (e) => e.src === name || e.dst === name;
+
+          /**
+           * U45 B1：关于此人的记忆分页（纯读，不 touch）。
+           * 日记 sender 命中 key/openid/name 及 persons.aliases/names；
+           * facts 取当前会话层 + 全局层里 meta.about 精确等于 key 的条。
+           */
+          let memories = { list: [], total: 0, hasMore: false, offset: memOffset, limit: memLimit };
+          try {
+            const identities = new Set<string>();
+            const addIdentity = (v) => { const s = String(v ?? '').trim(); if (s) identities.add(s); };
+            addIdentity(key);
+            addIdentity(row?.openid);
+            addIdentity(row?.name);
+            try { for (const n of persons.namesOf(key) || []) addIdentity(n); } catch { /* 身份表读不到不影响其它栏 */ }
+            try {
+              if (row?.openid && row.openid !== key) {
+                for (const n of persons.namesOf(row.openid) || []) addIdentity(n);
+              }
+            } catch { /* 同上 */ }
+            let journalRows = [];
+            try { journalRows = journal.listChat('', 0) || []; } catch { journalRows = []; }
+            let factsFull = { global: [], chat: [] };
+            try { factsFull = memory.listFull(chatId, aliasesOf(chatId)) || factsFull; } catch { /* 缺事实只缺这一来源 */ }
+            memories = listPersonMemories({
+              key,
+              identities: [...identities],
+              chatId,
+              journalRows,
+              facts: factsFull,
+              limit: memLimit,
+              offset: memOffset,
+            });
+          } catch { /* 分页块挂了不拖垮详情其它栏 */ }
 
           /** 记忆栏：提到这个名字的日记（预演口径 touch:false，点开详情不算「被想起」） */
           let mentions = [];
@@ -18857,6 +18902,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               persona: row?.persona || '',
               tips: row?.tips || '',
               dislikes: row?.dislikes || '',
+              /** U45 B1：029 的主人手写备注（与 /memory profiles 的 notes 同源同义） */
+              notes: row?.notes || '',
               tags: Array.isArray(row?.tags) ? row.tags : [],
               /** 权威在 persons（profiles 的标记只是老数据镜像） */
               noMemory: Boolean(row?.noMemory) || persons.remembers(key) === false,
@@ -18870,6 +18917,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             ended: graph.endedEdges({ chatId, limit: 50, aliases: aliasesOf(chatId) }).filter(nameEq),
             mentions,
             said,
+            /** U45 B1：「关于此人的记忆」分页块（命名 memories，避免与 029 的 notes 备注撞名） */
+            memories,
           });
         } catch (e) {
           return send(res, 200, { ok: false, message: `人物详情读取失败：${e.message}` });

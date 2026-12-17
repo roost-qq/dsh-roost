@@ -346,3 +346,12 @@ test('T7c：人物详情里有备注框（4 行、失焦保存、走 persona.edi
   assert.ok(src.includes('rows: 4'), '备注框 4 行');
   assert.ok(!src.includes('/person/notes'), '不许偷偷新增 HTTP 路由');
 });
+
+test('U45 B1：人物编辑改读详情 + diff patch；记忆栏分页不新增 HTTP 路由', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  assert.ok(src.includes('let person = detail?.person || null'), 'startEdit 读详情');
+  assert.ok(src.includes('patch: diff'), '只提交差异字段');
+  assert.ok(src.includes('共 ${Number(memBlock?.total) || 0} 条'), '记忆栏显示共 N 条');
+  assert.ok(src.includes('加载更多'), 'hasMore 时出加载更多');
+  assert.ok(!src.includes('/person/notes'), '分页不新增 /person/notes 路由');
+});
