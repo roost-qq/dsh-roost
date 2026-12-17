@@ -171,6 +171,8 @@ export const OP_SCOPE = Object.freeze({
   /** 阶段7：群印象档案读写，改的是独立档案文件，归 prompt:write */
   'chatprofile.save': 'prompt:write',
   'chatprofile.clear': 'prompt:write',
+  /** U46 批 A：交还自动生成（只解锁），与 save/clear 同组 */
+  'chatprofile.unlock': 'prompt:write',
   'groups.list': 'groups:read',
 });
 

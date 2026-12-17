@@ -5730,8 +5730,8 @@ export function apply(ctx) {
     isGroupChatId: (cid) => turnScenes.get(String(cid || ''))?.kind === 'group',
     /** 落盘交给 `chatProfiles.save()`（内部已按 80/120/80 截断并吞写盘异常） */
     onChatProfile: ({ chatId, profile }) => {
-      if (cfg.memory?.chatImpression === false) return;
-      chatProfiles.save(chatId, profile);
+      if (cfg.memory?.chatImpression === false) return { ok: false, skipped: [], message: '开关已关' };
+      return chatProfiles.save(chatId, profile, { source: 'auto' });
     },
     /** 巩固时补算日记向量（之前漏了这一步，语义检索的向量路一直是空的） */
     embed: embedder,
@@ -17145,7 +17145,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               if (!chatId) return send(res, 400, { ok: false, message: '缺群 chatId' });
               const r = chatProfiles.save(chatId, {
                 vibe: arg?.vibe, topics: arg?.topics, impression: arg?.impression,
-              });
+              }, { source: 'manual' });
               return send(res, 200, r);
             }
 
@@ -17155,6 +17155,15 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               if (!chatId) return send(res, 400, { ok: false, message: '缺群 chatId' });
               const ok = chatProfiles.clear(chatId);
               return send(res, 200, { ok, message: ok ? '这个群的印象清了' : '没找到这个群' });
+            }
+
+            /** U46 批 A：交还自动生成（只解锁、保留文本；缺省全部三栏） */
+            case 'chatprofile.unlock': {
+              const chatId = String(arg?.chatId ?? '').trim();
+              if (!chatId) return send(res, 400, { ok: false, message: '缺群 chatId' });
+              const fields = Array.isArray(arg?.fields) ? arg.fields : undefined;
+              const r = chatProfiles.unlock(chatId, fields);
+              return send(res, 200, r);
             }
 
             /** E4：撤销某人的雷区（保留印象/相处）——写错了要能单独撤掉 */
@@ -18450,6 +18459,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             vibe: r.vibe || '',
             topics: r.topics || '',
             impression: r.impression || '',
+            /** U46 批 A：人工锁定的字段（缺省 []；面板徽章/交还自动用） */
+            ownerFields: Array.isArray(r.ownerFields) ? r.ownerFields : [],
             at: Number(r.at) || 0,
           })),
           authz: memory.authz(chatId),

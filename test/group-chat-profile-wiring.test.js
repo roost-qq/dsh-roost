@@ -88,3 +88,40 @@ test('scopeOfOp 认得两个新 op（fail-closed）', async () => {
     assert.equal(s.scope, 'prompt:write');
   }
 });
+
+test('quick(chatprofile.unlock)：解锁保留文本、返回 ownerFields、快照透出', async () => {
+  const b = await boot();
+  try {
+    let r = await b.quick('chatprofile.save', { chatId: 'g1', vibe: '热闹', topics: '聊球', impression: '友善' });
+    assert.equal(r.ok, true, `保存失败：${r.message}`);
+    assert.deepEqual(r.ownerFields, ['vibe', 'topics', 'impression']);
+    r = await b.call('/roost/api/memory?chatId=', null, 'GET');
+    assert.deepEqual(r.chatProfiles[0].ownerFields, ['vibe', 'topics', 'impression']);
+
+    r = await b.quick('chatprofile.unlock', { chatId: 'g1', fields: ['vibe'] });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.ownerFields, ['topics', 'impression']);
+    let row = b.chatProfiles()[0];
+    assert.equal(row.vibe, '热闹', '解锁保留文本');
+    assert.deepEqual(row.ownerFields, ['topics', 'impression']);
+
+    r = await b.quick('chatprofile.unlock', { chatId: 'g1' });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.ownerFields, []);
+    row = b.chatProfiles()[0];
+    assert.equal(row.vibe, '热闹');
+    assert.equal(row.topics, '聊球');
+    assert.equal(row.impression, '友善');
+    assert.ok(!('ownerFields' in row) || row.ownerFields.length === 0);
+
+    r = await b.call('/roost/api/memory?chatId=', null, 'GET');
+    assert.deepEqual(r.chatProfiles[0].ownerFields, [], '快照缺省为 []');
+  } finally { b.done(); }
+});
+
+test('scopeOfOp 认得 chatprofile.unlock（fail-closed）', async () => {
+  const { scopeOfOp } = await import('../src/ext-quick-scopes.js');
+  const s = scopeOfOp('chatprofile.unlock');
+  assert.equal(s.ok, true, 'chatprofile.unlock 没登记 scope');
+  assert.equal(s.scope, 'prompt:write');
+});

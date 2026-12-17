@@ -9125,6 +9125,7 @@ window.__ModuleLoader__.load({
       const [chatEditId, setChatEditId] = useState('')
       const [chatEditForm, setChatEditForm] = useState(null)
       const [chatEditBusy, setChatEditBusy] = useState(false)
+      const [chatUnlockBusy, setChatUnlockBusy] = useState('')
       /**
        * 按人遗忘（三档）+ 待确认别名。
        *
@@ -10023,52 +10024,73 @@ window.__ModuleLoader__.load({
         /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
         h(Sec, { title: `群印象（${chatProfiles.length}）` },
           h('div', { className: 'roost-note', style: { marginTop: 0 } },
-            '她对每个群的印象：气氛、常聊什么、整体印象。默认不进提示词，只是面板里可查可改的资料。'),
+            '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。'),
           chatProfiles.length
             ? h('div', { style: { display: 'grid', gap: 8 } },
-                chatProfiles.map((c) => h('div', { key: c.chatId, className: 'roost-item' },
-                  h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-                    h('b', null, c.name || c.chatId),
-                    h('div', { className: 'roost-note', style: { margin: 0 } },
-                      (c.vibe ? `气氛：${c.vibe}` : '（还没写下气氛）')
-                      + (c.topics ? ` · 常聊：${c.topics}` : '')
-                      + (c.impression ? ` · 印象：${c.impression}` : '')),
-                    chatEditId === c.chatId
-                      ? h('div', null,
-                          ...[['vibe', '气氛'], ['topics', '常聊什么'], ['impression', '印象']].map(([k, label]) => h('label', {
-                            key: k, style: { display: 'block', marginTop: 4, fontSize: 12 },
-                          }, label,
-                            h('input', {
-                              className: 'roost-input', value: chatEditForm?.[k] || '',
-                              style: { display: 'block', width: '100%', marginTop: 2 },
-                              onChange: (e) => setChatEditForm({ ...chatEditForm, [k]: e.target.value }),
-                            }))),
-                          h('button', {
-                            type: 'button', className: 'roost-btn roost-primary', disabled: chatEditBusy, style: { marginTop: 6 },
-                            onClick: () => saveChatProfile(c.chatId),
-                          }, chatEditBusy ? '保存中…' : '保存'),
-                          h('button', {
-                            type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
-                            onClick: () => { setChatEditId(''); setChatEditForm(null) },
-                          }, '取消'),
-                          h(ConfirmLink, {
-                            label: '清空这个群的印象', confirmLabel: '确认清空',
-                            onConfirm: async () => {
-                              const r = await quick('chatprofile.clear', { chatId: c.chatId })
-                              toast(r?.message || '清了'); setChatEditId(''); setChatEditForm(null); reload && reload()
-                            },
-                          }),
-                        )
+                chatProfiles.map((c) => {
+                  const locked: string[] = Array.isArray(c.ownerFields) ? c.ownerFields : []
+                  return h('div', { key: c.chatId, className: 'roost-item' },
+                    h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
+                      h('b', null, c.name || c.chatId),
+                      h('div', { className: 'roost-note', style: { margin: 0 } },
+                        ...[['vibe', '气氛'], ['topics', '常聊'], ['impression', '印象']].map(([k, label]) =>
+                          h('span', { key: k, style: { marginRight: 8 } },
+                            `${label}：${c[k] || '（还没写）'}`,
+                            h('span', { style: { marginLeft: 4, fontSize: 11, opacity: 0.75 } },
+                              locked.includes(k) ? '［手改锁定］' : '［自动］')))),
+                      chatEditId === c.chatId
+                        ? h('div', null,
+                            h('div', { className: 'roost-note', style: { margin: '4px 0 0' } },
+                              '手改后锁定，清空该栏交还自动。'),
+                            ...[['vibe', '气氛'], ['topics', '常聊什么'], ['impression', '印象']].map(([k, label]) => h('label', {
+                              key: k, style: { display: 'block', marginTop: 4, fontSize: 12 },
+                            }, label + (locked.includes(k) ? '（手改锁定）' : '（自动）'),
+                              h('input', {
+                                className: 'roost-input', value: chatEditForm?.[k] || '',
+                                style: { display: 'block', width: '100%', marginTop: 2 },
+                                onChange: (e) => setChatEditForm({ ...chatEditForm, [k]: e.target.value }),
+                              }))),
+                            h('button', {
+                              type: 'button', className: 'roost-btn roost-primary', disabled: chatEditBusy, style: { marginTop: 6 },
+                              onClick: () => saveChatProfile(c.chatId),
+                            }, chatEditBusy ? '保存中…' : '保存'),
+                            h('button', {
+                              type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
+                              onClick: () => { setChatEditId(''); setChatEditForm(null) },
+                            }, '取消'),
+                            h(ConfirmLink, {
+                              label: '清空这个群的印象', confirmLabel: '确认清空',
+                              onConfirm: async () => {
+                                const r = await quick('chatprofile.clear', { chatId: c.chatId })
+                                toast(r?.message || '清了'); setChatEditId(''); setChatEditForm(null); reload && reload()
+                              },
+                            }),
+                          )
+                        : null,
+                    ),
+                    h('button', {
+                      type: 'button', className: 'roost-btn',
+                      onClick: () => {
+                        if (chatEditId === c.chatId) { setChatEditId(''); setChatEditForm(null) }
+                        else { setChatEditId(c.chatId); setChatEditForm({ vibe: c.vibe || '', topics: c.topics || '', impression: c.impression || '' }) }
+                      },
+                    }, chatEditId === c.chatId ? '收起' : '编辑'),
+                    locked.length
+                      ? h('button', {
+                          type: 'button', className: 'roost-btn', disabled: chatUnlockBusy === c.chatId,
+                          style: { marginLeft: 6 },
+                          onClick: async () => {
+                            setChatUnlockBusy(c.chatId)
+                            try {
+                              const r = await quick('chatprofile.unlock', { chatId: c.chatId })
+                              toast(r?.message || '已交还自动生成', r?.ok === false ? 'err' : 'ok')
+                              if (r?.ok !== false) reload && reload()
+                            } finally { setChatUnlockBusy('') }
+                          },
+                        }, chatUnlockBusy === c.chatId ? '处理中…' : '交还自动生成')
                       : null,
-                  ),
-                  h('button', {
-                    type: 'button', className: 'roost-btn',
-                    onClick: () => {
-                      if (chatEditId === c.chatId) { setChatEditId(''); setChatEditForm(null) }
-                      else { setChatEditId(c.chatId); setChatEditForm({ vibe: c.vibe || '', topics: c.topics || '', impression: c.impression || '' }) }
-                    },
-                  }, chatEditId === c.chatId ? '收起' : '编辑'),
-                )))
+                  )
+                }))
             : h('div', { className: 'roost-empty' }, '还没写下群印象。'),
         ),
 
