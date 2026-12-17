@@ -10718,13 +10718,57 @@ window.__ModuleLoader__.load({
        * 跟着 `mem` 变：本页的 `reload()` 刷的是 `/memory`，重新导入并成功换上之后
        * `mem` 会换成新对象，这里顺带重新读一次 `/backup/status`（标记由宿主的
        * 成功路径清掉，面板不负责清）。读不到就当没有——备份页本身还要能用。
+       *
+       * 同一份 `/backup/status` 里还带着恢复后的授权重置通知（authReset）、
+       * 预约中的历史回滚（rollbackPending）、快照任务（snapshotJob）与数据库
+       * 结构自检结果（schemaHealth）；缺字段的旧宿主一律当没有。
        */
       const [lastFailure, setLastFailure] = useState(null)
+      const [authReset, setAuthReset] = useState(null)
+      const [rollbackPending, setRollbackPending] = useState(null)
+      const [snapshotJob, setSnapshotJob] = useState(null)
+      const [schemaHealth, setSchemaHealth] = useState(null)
+      /** null = 还没读到（显示读取中）；[] = 确实没有快照 */
+      const [snapshots, setSnapshots] = useState(null)
+      const [snapBusy, setSnapBusy] = useState(false)
+      const [rollbackBusy, setRollbackBusy] = useState(false)
+      const [ackBusy, setAckBusy] = useState(false)
+
+      const applyStatus = (r) => {
+        if (!r || r.ok === false) return
+        setLastFailure(r.lastFailure || null)
+        setAuthReset(r.authReset || null)
+        setRollbackPending(r.rollbackPending || null)
+        setSnapshotJob(r.snapshotJob || null)
+        setSchemaHealth(r.schemaHealth || null)
+      }
+      const refreshStatus = async () => {
+        try { applyStatus(await get('/backup/status')) } catch { /* 读不到就保持旧值 */ }
+      }
+      const refreshSnapshots = async () => {
+        try {
+          const r = await get(`/backup/snapshots`)
+          if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
+          else setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
+        } catch {
+          setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
+        }
+      }
       useEffect(() => {
         let gone = false
         get('/backup/status').then((r) => {
-          if (!gone && r && r.ok !== false) setLastFailure(r.lastFailure || null)
-        })
+          if (gone || !r || r.ok === false) return
+          setLastFailure(r.lastFailure || null)
+          setAuthReset(r.authReset || null)
+          setRollbackPending(r.rollbackPending || null)
+          setSnapshotJob(r.snapshotJob || null)
+          setSchemaHealth(r.schemaHealth || null)
+        }).catch(() => { /* 读不到就当没有 */ })
+        get(`/backup/snapshots`).then((r) => {
+          if (gone) return
+          if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
+          else setSnapshots([])
+        }).catch(() => { if (!gone) setSnapshots([]) })
         return () => { gone = true }
       }, [mem])
 
@@ -10762,6 +10806,74 @@ window.__ModuleLoader__.load({
           stageBackup('/backup/import', { method: 'POST', body: f })
         }
         input.click()
+      }
+
+      /** 批 116：立即创建一份完整目录快照（失败原文照给，别用一句「失败了」盖掉） */
+      const createFullSnapshot = async () => {
+        if (snapBusy || busy) return
+        setSnapBusy(true)
+        try {
+          const r = await post(`/backup/snapshot`, {})
+          if (r?.ok === false) { toast('快照没做成：' + (r.message || '未知原因')); return }
+          toast(`已生成完整快照（${r?.files ?? 0} 个文件）`)
+          await Promise.all([refreshSnapshots(), refreshStatus()])
+          if (reload) reload()
+        } catch (e) {
+          toast('快照失败：' + e.message)
+        } finally {
+          setSnapBusy(false)
+        }
+      }
+
+      /** 批 116：预约历史回滚（重启生效）；二次确认讲清自动备份与快照不可变 */
+      const askRollbackTo = (s) => {
+        const ok = window.confirm(`回滚到「${s?.label || s?.kind || s?.id || ''}」？\n\n`
+          + '回滚前会先自动备份当前数据为一份新快照；原快照不会删除/修改。\n'
+          + '确认后只预约，下次启动 DSH 后才生效；生效前可以点「取消回滚」反悔。')
+        if (!ok) return
+        rollbackToSnapshot(s.id)
+      }
+      const rollbackToSnapshot = async (snapshotId) => {
+        if (!snapshotId || rollbackBusy) return
+        setRollbackBusy(true)
+        try {
+          const r = await post(`/backup/rollback`, { snapshotId })
+          if (r?.ok === false) { toast('预约回滚失败：' + (r.message || '未知原因')); return }
+          toast('已预约回滚，重启 DSH 后生效')
+          await refreshStatus()
+          if (reload) reload()
+        } catch (e) {
+          toast('预约回滚失败：' + e.message)
+        } finally {
+          setRollbackBusy(false)
+        }
+      }
+      const cancelRollbackPending = async () => {
+        if (rollbackBusy) return
+        setRollbackBusy(true)
+        try {
+          const r = await post(`/backup/rollback`, { cancel: true })
+          if (r?.ok === false) { toast('取消失败：' + (r.message || '未知原因')); return }
+          toast('已取消回滚预约')
+          await refreshStatus()
+        } catch (e) {
+          toast('取消失败：' + e.message)
+        } finally {
+          setRollbackBusy(false)
+        }
+      }
+      const ackAuthResetNotice = async () => {
+        if (ackBusy) return
+        setAckBusy(true)
+        try {
+          const r = await post(`/backup/ack-auth-reset`, {})
+          if (r?.ok === false) { toast('没清掉：' + (r.message || '未知原因')); return }
+          await refreshStatus()
+        } catch (e) {
+          toast('没清掉：' + e.message)
+        } finally {
+          setAckBusy(false)
+        }
       }
 
       /** 4.3/4.4：定时与云备份。推送结果就地展示（reason 分类给不同指引） */
@@ -10821,6 +10933,26 @@ window.__ModuleLoader__.load({
                     ? `有 ${lastFailure.residual.length} 项未能回滚，暂存已保留，请人工处理。`
                     : '已回滚到恢复前状态，可重新选择备份文件再试。')
                 + '（重新导入成功后这条提示会自动消失。）')
+            : null,
+          authReset
+            ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
+                `恢复后已重置授权（${authReset.at ? shortTime(authReset.at) : '未知时间'}）：`
+                + '主人别名（ownerAliases）、权限档（permissions）、能力策略（capabilities）、'
+                + '扩展授权范围（api-clients）、人格归属（persona-ownership）。请到对应页重新确认。',
+                h('button', {
+                  type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
+                  disabled: busy || ackBusy, onClick: ackAuthResetNotice,
+                }, '知道了'))
+            : null,
+          schemaHealth && schemaHealth.ok === false
+            ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
+                '恢复后的数据库结构需要检查：'
+                + (Array.isArray(schemaHealth.dbs)
+                  ? schemaHealth.dbs.filter((d) => d && d.ok === false)
+                      .map((d) => `${d.file || '数据库'}：${d.message || '结构异常'}`).join('；')
+                  : '')
+                + '。现有打开流程会自动补列；缺表/损坏请从备份或历史快照恢复，或联系维护者；'
+                + '不会自动重建空库以免掩盖数据丢失。')
             : null,
           h('div', { className: 'roost-note', style: { marginBottom: 8 } },
             '打包配置、记忆、日记、图谱、人格等；SQLite 用一致性快照，运行中导出也安全。'
@@ -10893,15 +11025,19 @@ window.__ModuleLoader__.load({
 
         h(Sec, { n: '04', title: '不会带过去的' },
           h('div', { className: 'roost-note', style: { marginBottom: 8 } },
-            '照打包规则实列。下面这些随时能重建、或者本来就不该复制出去：'),
+            '照打包与快照规则实列。下面这些随时能重建、或者本来就不该复制出去：'),
           h('div', { style: { display: 'grid', gap: 4 } }, [
-            ['backups/', '备份自身（例外：pre-retention-*.json 行级原文会带走）'],
-            ['.restore/ 与恢复标记', '整包恢复的暂存，换电脑不需要'],
+            ['backups/ · backups/snapshots/', '备份自身与历史快照（例外：pre-retention-*.json 行级原文会带走）'],
+            ['.restore/ 与恢复/回滚标记', '.restore-*、.rollback-* 暂存与状态标记，换电脑与快照都不需要'],
             ['logs/ · tmp/ · voice-cache/ · archive-cache/', '日志与缓存'],
             ['secrets/', '扩展长期令牌明文，故意排除'],
-            ['.market-tmp/ · node_modules/', '安装暂存与依赖'],
-            ['.tmp · SQLite WAL/SHM · 单文件 >2GB', '临时文件与超大文件'],
+            ['onnx-runtime/ · onnx-models/ · .market-tmp/ · node_modules/', '可重装的运行时/模型、安装暂存与依赖'],
+            ['.tmp · SQLite WAL/SHM · 符号链接 · 单文件 >2GB', '临时文件、超大文件与链接'],
           ].map(([k, v], i) => h('div', { key: i, className: 'roost-note' }, '· ' + k + '：' + v))),
+          h('div', { className: 'roost-note', style: { marginTop: 8 } },
+            '快照与整包都只覆盖当前数据目录：per-bot 模式下共享的 extensions/、deps/、onnx-*、tts-* '
+            + '与别的机器人不带走（可重装或重建）；快照里的 SQLite（journal.sqlite / graph.sqlite）'
+            + '用 VACUUM INTO 做一致性副本，不直接复制运行中的库；恢复/回滚时旧的 -wal / -shm 会一起挪走。'),
           h('div', { className: 'roost-note', style: { marginTop: 8 } },
             '整包上限 4GB、解包总量上限 512MB（防 zip 炸弹）。往云端推是加密后的（第 05 节）。'),
         ),
@@ -11003,6 +11139,58 @@ window.__ModuleLoader__.load({
                       : '')
                   : `失败：${pushResult.message}`)
             : null,
+        ),
+
+        /** 批 116：历史快照与回滚（预约 + 重启生效；回滚前自动备份当前） */
+        h(Sec, {
+          n: '06', title: '历史回滚',
+          right: h('button', {
+            type: 'button', className: 'roost-btn',
+            onClick: () => { refreshSnapshots(); refreshStatus() },
+          }, '刷新'),
+        },
+          h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+            '把当前数据目录做成完整目录快照（SQLite 用 VACUUM INTO 一致副本，跳过日志/缓存/secrets 等）。'
+            + '回滚前会先自动备份当前数据为一份新快照；原快照不会删除/修改。预约后下次启动生效。'),
+          rollbackPending
+            ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
+                `有一份历史回滚等着下次启动生效（回滚到快照 ${rollbackPending.snapshotId || ''}）。`
+                + '重启前可以取消。',
+                h('button', {
+                  type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
+                  disabled: busy || rollbackBusy, onClick: cancelRollbackPending,
+                }, '取消回滚'))
+            : null,
+          snapshotJob
+            ? h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+                `快照进行中：${snapshotJob.done ?? 0}/${snapshotJob.total ?? 0} 个文件（${snapshotJob.kind || 'manual'}）。`)
+            : null,
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 } },
+            h('button', {
+              type: 'button', className: 'roost-primary',
+              disabled: busy || snapBusy || !!pending || !!rollbackPending || !!snapshotJob,
+              onClick: createFullSnapshot,
+            }, snapBusy ? '备份中…' : '立即完整备份'),
+            h('span', { className: 'roost-note', style: { margin: 0 } },
+              '完整目录快照存在本机 backups/snapshots/，不打包、不推送。')),
+          snapshots === null
+            ? h('div', { className: 'roost-empty' }, '读取历史快照…')
+            : snapshots.length
+              ? h('div', { style: { display: 'grid', gap: 4 } },
+                  snapshots.map((s) => h('div', {
+                    key: s.id, className: 'roost-note',
+                    style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: 0 },
+                  },
+                    `· ${s.label || s.kind || s.id}（${s.kind || ''}） · ${shortTime(s.createdAt)} · ${s.files ?? 0} 个文件`
+                    + ` · ${((Number(s.bytes) || 0) / 1024).toFixed(1)} KB · 版本 ${s.version || '未知'} · id ${s.id}`,
+                    s.note ? `（${s.note}）` : null,
+                    h('button', {
+                      type: 'button', className: 'roost-btn danger',
+                      disabled: busy || !!pending || !!rollbackPending || rollbackBusy || !!snapshotJob,
+                      onClick: () => askRollbackTo(s),
+                    }, '回滚到此快照'))))
+              : h('div', { className: 'roost-empty' },
+                  '还没有历史快照。点「立即完整备份」创建一份，以后可以回滚到它。'),
         ),
       )
     }

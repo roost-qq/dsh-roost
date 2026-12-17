@@ -2568,11 +2568,11 @@ test('4.1：人物页六节 01–06，人物墙 + 详情四栏 + 原三节 + 遗
   assert.ok(src.includes('h(StarMap, {'), '记忆页要挂记忆星图')
 })
 
-test('2.3/4.3：备份页五节 01–05，导出 / 待生效 / 清单 / 不带过去的 / 定时与云备份', () => {
+test('2.3/4.3：备份页六节 01–06，导出 / 待生效 / 清单 / 不带过去的 / 定时与云备份 / 历史回滚', () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
   const tree = expand(mod.BackupTab(tabProps()), rt)
-  assert.deepEqual(numsOf(tree), ['01', '02', '03', '04', '05'], '备份页编号应 01–05 连续')
+  assert.deepEqual(numsOf(tree), ['01', '02', '03', '04', '05', '06'], '备份页编号应 01–06 连续')
   const txt = textOf(tree)
   const options = dropdownOptionText(tree)
   for (const must of [
