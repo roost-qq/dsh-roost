@@ -2790,7 +2790,7 @@ export function apply(ctx) {
                * 成功判据以 `sendOut` 的返回为准——以前是「模型吐了字就算成功」，
                * 于是面板记「已触发」而用户一条都没收到。
                */
-              const sent = await sendOut({ scene: 'c2c', target, text: said });
+              const sent = await sendOut({ scene: 'c2c', target, text: said, requestId: `rem:${r.id}:${r.at}` });
               /**
                * 报错也可能是「其实发出去了、只是回执没拿到」，按结果不明处理：
                * 不回滚、不重试。宁可少追一次，也不能冒双发。
@@ -2945,44 +2945,72 @@ export function apply(ctx) {
       if (!v?.speak || !text || /<<\s*skip\s*>>/i.test(raw)) {
         return { ok: false, skipped: true, message: '她自己决定不说' };
       }
-      const r = await sendOut({ scene: 'c2c', target, text, isWakeup: true });
-      if (!r?.ok) {
-        /**
-         * 没发出去：**回滚 compose 的记账 + 退避**。
-         *
-         * 不回滚的后果比白烧一轮模型重得多：`compose` 已经写了 `settled:false`
-         * 与 `lastWakeKind`，下一轮 `settleNoReply()` 会把这句没发出去的话算成
-         * 「说了没人理」，连续两次就降这类主动的权重——断线一夜回来她就不爱
-         * 开口了，而原因根本不在她身上。
-         */
-        try { awake.undoCompose(); } catch { /* 老盘没有这个字段也不该影响返回 */ }
-        wakeNextAt = Date.now() + 30 * 60_000;
-        return { ok: false, message: r?.message || '没发出去', code: r?.code };
-      }
-      wakeNextAt = 0;
       /**
-       * 试运行不占**官方窗口额度**（2026-11-18 复查）。
-       *
-       * `channel.send` 在试运行下返回 `ok:true`（故意的，好让上面的记忆 / 日记
-       * 记账照走）。但 `wakeLedger` 记的不是「她说过什么」，而是「这个 30 天
-       * 窗口的官方召回名额已经用掉了」——消息没发出去却占掉名额，关掉试运行
-       * 后要等下个窗口，面板还会显示「近期已召回」。所以这里单独让开。
-       *
-       * `awake.compose()` 的记账**不回滚**：试运行的语义就是记忆照写，
-       * 只有「官方额度」这种一次性资源不该被试运行消耗。
+       * U15 批 B：写前在途标记。`sendOut` 之前落盘 `pending`，崩在「平台已受理 →
+       * 本地 mark」之间时，重启读回 pending 会转成 `rows` 一行（按已用窗口结案），
+       * 不重发；`requestId` 与 pending 同一窗口，框架侧幂等账本可识别同一条。
        */
-      if (r?.dryRun) {
+      wakeLedger.markPending({ anchor: plan.anchor, cycle: plan.cycle });
+      const r = await sendOut({
+        scene: 'c2c', target, text, isWakeup: true,
+        requestId: `wk:${plan.anchor}:${plan.cycle}`,
+      });
+      const cls = classifySendResult(r);
+      if (cls === 'dry') {
         /**
+         * 试运行不占**官方窗口额度**（2026-11-18 复查）。
+         *
+         * `channel.send` 在试运行下返回 `ok:true`（故意的，好让上面的记忆 / 日记
+         * 记账照走）。但 `wakeLedger` 记的不是「她说过什么」，而是「这个 30 天
+         * 窗口的官方召回名额已经用掉了」——消息没发出去却占掉名额，关掉试运行
+         * 后要等下个窗口，面板还会显示「近期已召回」。所以这里单独让开。
+         *
+         * `awake.compose()` 的记账**不回滚**：试运行的语义就是记忆照写，
+         * 只有「官方额度」这种一次性资源不该被试运行消耗。
+         *
          * `log` 是 `{debug,info,warn,error}` 对象，不是函数：直接 `log('…')` 会抛
          * TypeError，把下面这个 `return` 整段跳过（试运行明明没发，却拿不到「没占额度」的结论）。
          */
+        wakeLedger.clearPending();
         log.info('试运行：互动召回没真发，不占窗口额度');
         return {
           ok: true, dryRun: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
           message: `试运行：本来会发（${plan.label}），没真发、没占额度`,
         };
       }
+      if (cls === 'definite') {
+        /**
+         * 明确没发出去：清 pending、回滚 compose 的记账 + 退避。
+         *
+         * 不回滚的后果比白烧一轮模型重得多：`compose` 已经写了 `settled:false`
+         * 与 `lastWakeKind`，下一轮 `settleNoReply()` 会把这句没发出去的话算成
+         * 「说了没人理」，连续两次就降这类主动的权重——断线一夜回来她就不爱
+         * 开口了，而原因根本不在她身上。
+         */
+        wakeLedger.clearPending();
+        try { awake.undoCompose(); } catch { /* 老盘没有这个字段也不该影响返回 */ }
+        wakeNextAt = Date.now() + 30 * 60_000;
+        return { ok: false, message: r?.message || '没发出去', code: r?.code };
+      }
+      wakeNextAt = 0;
+      /**
+       * `sent` / `review`（审核中）/ `unknown`（结果不明）：都按已用窗口结案
+       * （D4：宁可少说一次，也不在同一窗口内重复开口）。`mark` 会清掉 pending。
+       */
       wakeLedger.mark(plan.anchor, plan.cycle, { target: String(target).slice(0, 12) });
+      if (cls === 'review') {
+        return {
+          ok: true, pending: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
+          message: `互动召回已提交审核（${plan.label}）`,
+        };
+      }
+      if (cls === 'unknown') {
+        log.warn(`互动召回结果不明（${r?.message || '未知原因'}），本窗口按已用处理`);
+        return {
+          ok: false, unclear: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label,
+          message: r?.message || '结果不明，本窗口按已用处理',
+        };
+      }
       return { ok: true, anchor: plan.anchor, cycle: plan.cycle, window: plan.label, message: `互动召回已发出（${plan.label}）` };
     } finally {
       wakeRunning = false;

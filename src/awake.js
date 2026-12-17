@@ -18,11 +18,13 @@
  *   miss      想你 —— 久了没聊 + 社交意愿高，其次
  *   casual    随性 —— 最容易做作，权重最低，且**每天最多一次**
  */
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { NEUTRAL } from './mood.js';
 // 跨天排期和私聊共用一份实现，两边的「额度用完推到明天」不能算出两个时间
 import { scheduleNextDay, silenceMsOf } from './speakup.js';
+import { writeJsonAtomic } from './atomic.js';
+import { classifySendResult, newAttemptId, clearInflight, recoverInflight, } from './delivery-receipt.js';
 /**
  * 群白名单的 `enabled` 也走统一口径：`config.json` 里的 `awake.groups` 是
  * 可手改的数组，写成 `"false"` 时 `=== false` 判不出来 —— 群主动是最容易被踢
@@ -632,8 +634,7 @@ export function createAwake({ dataDir, cfgOf, channelOf, contextOf, generate, au
     catch { }
     function save() {
         try {
-            mkdirSync(dirname(file()), { recursive: true });
-            writeFileSync(file(), JSON.stringify(state), 'utf8');
+            writeJsonAtomic(file(), state, { indent: null });
         }
         catch (e) {
             log(`觉醒状态存不下来：${e.message}`);
@@ -653,6 +654,40 @@ export function createAwake({ dataDir, cfgOf, channelOf, contextOf, generate, au
             closeCoolMinutes: root.closing?.coolMinutes ?? DEFAULTS.closeCoolMinutes,
         };
     };
+    /**
+     * U15 批 B：读入后把各群残留的在途标记归一（at-most-once）。
+     * 盘上有 `groups[chatId].inflight` = 上次进程在「已调 send → 结果未落盘」
+     * 之间崩了，按可能已发结案：该群按 `inflight.at` 当日 count+1、`lastBotAt=at`、
+     * `nextAskAt` 退避一个基础间隔，清标记，本轮不重发。
+     */
+    {
+        const c = cfg();
+        const nowTs = now();
+        let any = false;
+        if (!state.groups || typeof state.groups !== 'object')
+            state.groups = {};
+        const backoffMs = Math.max(0, Number(c.skipBackoffMinutes ?? DEFAULTS.skipBackoffMinutes) || DEFAULTS.skipBackoffMinutes) * MINUTE;
+        for (const chatId of Object.keys(state.groups)) {
+            const g = state.groups[chatId];
+            if (!g || typeof g !== 'object')
+                continue;
+            const rec = recoverInflight(g, { now: nowTs });
+            if (!rec.recovered)
+                continue;
+            const at = rec.at || nowTs;
+            const today = dayKey(at);
+            const prevCount = g.day === today ? Number(g.count || 0) : 0;
+            g.day = today;
+            g.count = prevCount + 1;
+            g.lastBotAt = at;
+            g.nextAskAt = nowTs + backoffMs;
+            state.groups[chatId] = g;
+            any = true;
+            log(`群 ${chatId} 上次主动结果不明，按已用处理并退避`);
+        }
+        if (any)
+            save();
+    }
     /**
      * 有人说话时调一下。
      *
@@ -918,6 +953,16 @@ export function createAwake({ dataDir, cfgOf, channelOf, contextOf, generate, au
                 results.push({ ...cand, ok: false, why: v.why, kind: v.kind });
                 continue;
             }
+            /**
+             * U15 批 B：写前在途标记。调 `send` 之前同步落盘，崩在「平台已受理 →
+             * 本地记账」之间时，重启读回 `inflight` 按已用结案（at-most-once）。
+             */
+            const at = now();
+            const attempt = { id: newAttemptId('awake', cand.chatId, at), at };
+            const gPre = state.groups[cand.chatId] || {};
+            gPre.inflight = attempt;
+            state.groups[cand.chatId] = gPre;
+            save();
             const r = await channelOf().send({
                 scene: 'group',
                 target: cand.chatId,
@@ -925,15 +970,25 @@ export function createAwake({ dataDir, cfgOf, channelOf, contextOf, generate, au
                 hasGroupAuthz: true,
                 // 「说完这句，让我静静」——群主动也认这个标记
                 silenceMs: v.silenceMs || 0,
+                /** 幂等键：与在途标记同一个 attemptId */
+                requestId: attempt.id,
             });
+            const cls = classifySendResult(r);
             /**
              * 试运行不算「在这个群说了一次」（2026-11-18 复查）。`count` 是每群每天的
              * 主动额度，话没真发出去却占掉它，预览几次这个群今天就不能再主动了。
              * 与 `speakup` 的 `todayCount`、`quota` 的 `voice`/`file` 同一个道理。
+             *
+             * U15 批 B 按 `classifySendResult` 五分类处置：
+             *   sent          → 计数 + 清在途 + 清封禁/退避
+             *   dry           → 清在途、不计数
+             *   review/unknown→ 视为已用（计数 + 退避），清在途、不重发
+             *   definite      → quota 写 blockedUntil；其余不计数、清在途
              */
-            if (r?.ok && !r?.dryRun) {
+            if (cls === 'sent') {
                 const today = dayKey(now());
                 const g = state.groups[cand.chatId] || {};
+                clearInflight(g);
                 state.groups[cand.chatId] = {
                     ...g,
                     day: today,
@@ -947,8 +1002,29 @@ export function createAwake({ dataDir, cfgOf, channelOf, contextOf, generate, au
                 save();
                 log(`在群 ${cand.name} 主动说了话（${v.kind}）：${v.text.slice(0, 40)}`);
             }
-            else if (r?.dryRun) {
+            else if (cls === 'dry') {
+                const g = state.groups[cand.chatId] || {};
+                clearInflight(g);
+                state.groups[cand.chatId] = g;
+                save();
                 log(`试运行：本来要在群 ${cand.name} 说一句（${v.kind}），没真发`);
+            }
+            else if (cls === 'review' || cls === 'unknown') {
+                const today = dayKey(now());
+                const g = state.groups[cand.chatId] || {};
+                clearInflight(g);
+                const streak = Math.min(Number(g.skipStreak || 0) + 1, 20);
+                const backoffMs = Math.max(0, Number(c.skipBackoffMinutes ?? DEFAULTS.skipBackoffMinutes) || DEFAULTS.skipBackoffMinutes) * MINUTE;
+                state.groups[cand.chatId] = {
+                    ...g,
+                    day: today,
+                    count: g.day === today ? Number(g.count || 0) + 1 : 1,
+                    lastBotAt: now(),
+                    skipStreak: streak,
+                    nextAskAt: now() + backoffMs,
+                };
+                save();
+                log(`群 ${cand.name} 主动结果不明（${cls}），按已用处理并退避`);
             }
             else if (r?.code === 'quota') {
                 /**
@@ -959,12 +1035,20 @@ export function createAwake({ dataDir, cfgOf, channelOf, contextOf, generate, au
                  * 真撞上了下一轮自然就好了。
                  */
                 const g = state.groups[cand.chatId] || {};
+                clearInflight(g);
                 state.groups[cand.chatId] = {
                     ...g,
                     blockedUntil: scheduleNextDay({ awakeFrom: c.awakeFrom }, now()),
                 };
                 save();
                 log(`群 ${cand.name} 主动额度用完，今天不再试`);
+            }
+            else {
+                /** 其余明确未发（rate/disabled/no-authz/bad-request/去重跳过）：不计数，清在途 */
+                const g = state.groups[cand.chatId] || {};
+                clearInflight(g);
+                state.groups[cand.chatId] = g;
+                save();
             }
             results.push({
                 ...cand,
