@@ -131,8 +131,8 @@ test('T8 /backup/status：无标记 lastFailure:null，有标记原样返回；�
   assert.equal(r1.statusCode, 200);
   assert.deepEqual(
     r1.body,
-    { ok: true, lastFailure: null, authReset: null, rollbackPending: null, snapshotJob: null },
-    '干净时要给 null（116 批 2 追加 rollbackPending/snapshotJob）',
+    { ok: true, lastFailure: null, authReset: null, rollbackPending: null, snapshotJob: null, schemaHealth: null },
+    '干净时要给 null（116 批 2 追加 rollbackPending/snapshotJob；119 追加 schemaHealth）',
   );
   assert.ok(
     !clean.logs.some((x) => x.text.includes('上次备份恢复失败')),
