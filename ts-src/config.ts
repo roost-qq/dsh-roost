@@ -702,6 +702,15 @@ export const DEFAULTS = {
     chatImpression: true,
     chatImpressionChars: 120,
     /**
+     * 群印象注入（U46 批 B，**默认关**）。
+     *
+     * 只管「当前群的印象」是否进稳定段：开启后 `memoryStatic` 在人物档案段后
+     * 加一小段当前群印象（正文受 `chatImpressionChars` 约束，走 `fitBudget`）。
+     * 与生成开关 `chatImpression` 解耦：关闭注入不影响继续积累档案。
+     * 默认关：新能力不该默认改变说话方式；关着时 prompt 与升级前逐字节一致。
+     */
+    chatImpressionInject: false,
+    /**
      * 做梦（默认关）：巩固跑完之后，趁夜里没人说话把今天过一遍，
      * 留下几句「以后还用得上」的话。
      *
@@ -2468,6 +2477,8 @@ export function normalizeAffinity(a) {
 export function normalizeChatImpression(memory) {
   if (!memory || typeof memory !== 'object' || Array.isArray(memory)) return;
   memory.chatImpression = memory.chatImpression === undefined ? true : isOn(memory.chatImpression);
+  /** U46 批 B：注入开关默认关，字符串/数字按同一 isOn 口径归一 */
+  memory.chatImpressionInject = memory.chatImpressionInject === undefined ? false : isOn(memory.chatImpressionInject);
   const n = Math.round(Number(memory.chatImpressionChars));
   /** 20 字以下写不出"气氛"，1000 字以上塞进面板会撑破；超界一律回落 120 */
   memory.chatImpressionChars = Number.isFinite(n) ? Math.min(1000, Math.max(20, n)) : 120;

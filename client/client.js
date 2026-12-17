@@ -5336,7 +5336,8 @@ window.__ModuleLoader__.load({
                 h('div', { style: { marginTop: 14, borderTop: '1px solid var(--line-soft)', paddingTop: 10 } }, h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } }, '参考图（最多 8 张，单张 ≤5MB，PNG/JPG/WebP）'), h('label', { className: 'roost-btn', style: { cursor: 'pointer', marginLeft: 'auto' } }, refsBusy ? '处理中…' : '上传', h('input', {
                     type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, style: { display: 'none' },
                     onChange: (e) => { uploadRefs(e.target.files); e.target.value = ''; },
-                }))), h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } }, '上传的图用于「按需查看人设参考图」：只在工具被调用时按需加载，不会每轮塞进上下文。'), refsLoading
+                }))), h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } }, '上传的图用于「按需查看人设参考图」：只在工具被调用时按需加载，不会每轮塞进上下文。'), h('div', { className: 'roost-note', style: { marginTop: 0, marginBottom: 6 } }, '模型要调 persona_view_reference_images 读图：市场安装的人格默认 tools 为空（tools: []），'
+                    + '请在人格头 tools 里加上它，或保持 tools: null 才可调。'), refsLoading
                     ? h('div', { className: 'roost-note' }, '读取中…')
                     : refs.length === 0
                         ? h('div', { className: 'roost-note' }, '还没有上传参考图')
@@ -8181,6 +8182,8 @@ window.__ModuleLoader__.load({
             /** U45 B1：关于此人的记忆分页（首屏来自 detail.memories，加载更多按 offset 追加） */
             const [memPage, setMemPage] = useState(null);
             const [memBusy, setMemBusy] = useState(false);
+            /** U45 B2：按记忆重写档案（模型字段覆盖；busy 防重复点击） */
+            const [rebuildBusy, setRebuildBusy] = useState(false);
             const startEdit = async (p) => {
                 /**
                  * U45 B1：表单数据源必须是**详情** `detail.person`（含 style/persona/addresses
@@ -8502,6 +8505,39 @@ window.__ModuleLoader__.load({
             };
             const memBlock = memPage || detail?.memories || null;
             const memList = Array.isArray(memBlock?.list) ? memBlock.list : [];
+            /**
+             * U45 B2：按记忆重写档案。只覆盖模型字段（印象/性格/说话方式/怎么相处/雷区），
+             * 不动备注、标签、称呼、地址；确认后 `POST /person/rebuild`（owner-only）。
+             */
+            const rebuildProfile = async () => {
+                if (!picked || rebuildBusy)
+                    return;
+                const person = detail?.person;
+                if (!person || person.noMemory)
+                    return;
+                const key = picked.key || picked.name;
+                const ask = '按记忆重写档案？\n\n只会改模型字段：印象、性格、说话方式、怎么相处、雷区。\n备注、标签、称呼和地址都不会动。';
+                if (!globalThis.confirm(ask))
+                    return;
+                setRebuildBusy(true);
+                try {
+                    const r = await post('/person/rebuild', { key, chatId: mem?.chatId || '' });
+                    if (r?.ok === false) {
+                        toast(r?.message || '重建失败', 'err');
+                        return;
+                    }
+                    toast(r?.message || '按记忆重写好了', 'ok');
+                    await openPerson(picked);
+                    if (reload)
+                        reload();
+                }
+                catch (e) {
+                    toast('重建失败：' + (e?.message || e), 'err');
+                }
+                finally {
+                    setRebuildBusy(false);
+                }
+            };
             if (!mem)
                 return h('div', null, h('div', { className: 'roost-empty' }, '读取人物数据…'), h('div', { className: 'roost-note' }, '一直停在这儿的话，去「排障」页看看 /memory 有没有报错。'), h('button', {
                     type: 'button', className: 'roost-btn',
@@ -8575,7 +8611,12 @@ window.__ModuleLoader__.load({
                             : h('div', null, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '档案可以在这里改（印象/称呼/相处/雷区/标签/备注）；关系与日记的逐条操作仍在「记忆」页。'), h('div', { style: { display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))' } }, h('div', null, h('div', { className: 'roost-diag-h' }, '档案', h('button', {
                                 type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
                                 onClick: () => (editForm ? setEditForm(null) : startEdit(detail.person)),
-                            }, editForm ? '收起' : '编辑')), editForm
+                            }, editForm ? '收起' : '编辑'), detail.person && !detail.person.noMemory
+                                ? h('button', {
+                                    type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
+                                    disabled: rebuildBusy, onClick: rebuildProfile,
+                                }, rebuildBusy ? '重写中…' : '按记忆重写档案')
+                                : null), editForm
                                 ? h('div', null, 
                                 /**
                                  * 称呼（T4）：两栏分开——「通用」写 `addresses['*']`，
@@ -8881,7 +8922,7 @@ window.__ModuleLoader__.load({
                 }))
                 : null), 
             /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
-            h(Sec, { title: `群印象（${chatProfiles.length}）` }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。'), chatProfiles.length
+            h(Sec, { title: `群印象（${chatProfiles.length}）` }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。'), chatProfiles.length
                 ? h('div', { style: { display: 'grid', gap: 8 } }, chatProfiles.map((c) => {
                     const locked = Array.isArray(c.ownerFields) ? c.ownerFields : [];
                     return h('div', { key: c.chatId, className: 'roost-item' }, h('div', { style: { flex: '1 1 auto', minWidth: 0 } }, h('b', null, c.name || c.chatId), h('div', { className: 'roost-note', style: { margin: 0 } }, ...[['vibe', '气氛'], ['topics', '常聊'], ['impression', '印象']].map(([k, label]) => h('span', { key: k, style: { marginRight: 8 } }, `${label}：${c[k] || '（还没写）'}`, h('span', { style: { marginLeft: 4, fontSize: 11, opacity: 0.75 } }, locked.includes(k) ? '［手改锁定］' : '［自动］')))), chatEditId === c.chatId

@@ -540,6 +540,66 @@ isForgotten = null, log = () => { }, } = {}) {
             return true;
         },
         /**
+         * U45 B2：按人重建档案（覆盖语义，**不走 `accumulate`**——多次重建不拼尾巴）。
+         *
+         * - 只接受模型字段 `impression/tips/dislikes/style/persona`；`ownerFields`
+         *   锁定的字段、空串/非字符串、未给的字段都不覆盖旧值；
+         * - `notes/tags/addresses/nicknames/name/noMemory/hits` 永不触碰；
+         * - 只有真的改了字段才更新 `at`、清 `renderCache` 并写盘（无变化不改字节）；
+         * - 不新建档案；行已被删或已遗忘返回 `dropped: true` 给 host 丢弃竞态结果。
+         * @returns {{ok:boolean, message:string, dropped?:boolean, rebuilt?:string[], skipped?:string[]}}
+         */
+        rebuild(key, patch = {}) {
+            const k = keyOf(key);
+            if (!k)
+                return { ok: false, message: '缺人物 key' };
+            const row = load().find((r) => keyOf(r.key) === k);
+            if (!row)
+                return { ok: false, message: '还没有这个人的档案' };
+            if (row.noMemory || forgotten(row.key)) {
+                return { ok: false, dropped: true, message: '期间有遗忘操作，稍后重试' };
+            }
+            const fields = ['impression', 'tips', 'dislikes', 'style', 'persona'];
+            const maxOf = {
+                impression: IMPRESSION_MAX,
+                tips: TIPS_MAX,
+                dislikes: DISLIKES_MAX,
+                style: STYLE_MAX,
+                persona: PERSONA_MAX,
+            };
+            const manual = new Set(Array.isArray(row.ownerFields) ? row.ownerFields : []);
+            const skipped = fields.filter((f) => manual.has(f));
+            if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+                return { ok: false, message: '没有可写入的内容', rebuilt: [], skipped };
+            }
+            let anyGiven = false;
+            const rebuilt = [];
+            for (const f of fields) {
+                if (!Object.prototype.hasOwnProperty.call(patch, f))
+                    continue;
+                if (typeof patch[f] !== 'string')
+                    continue;
+                const v = clipChars(patch[f].trim(), maxOf[f]);
+                if (!v)
+                    continue;
+                anyGiven = true;
+                if (manual.has(f))
+                    continue;
+                if (String(row[f] ?? '') === v)
+                    continue;
+                row[f] = v;
+                rebuilt.push(f);
+            }
+            if (!anyGiven)
+                return { ok: false, message: '没有可写入的内容', rebuilt: [], skipped };
+            if (!rebuilt.length)
+                return { ok: true, message: '没有变化', rebuilt: [], skipped };
+            row.at = now();
+            renderCache = null;
+            save();
+            return { ok: true, message: '按记忆重写好了', rebuilt, skipped };
+        },
+        /**
          * E4：撤销某个人的"雷区"（dislikes），保留印象/相处。
          * 为什么要单独可撤：雷区是模型提炼的主观判断，写错了会一直注入
          * "别踩：…"、还会被下一轮提炼喂回 prompt 自我强化（aurabot 用 tombstone 防这个）。

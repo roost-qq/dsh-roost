@@ -138,7 +138,7 @@ import { createStickers } from './stickers.js';
 import { createGallery, GALLERY_HINT } from './gallery.js';
 import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
-import { registerMemoryTools, setToolRecorder } from './tools.js';
+import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT } from './tools.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
@@ -181,6 +181,8 @@ import { shrinkImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
 import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
+/** U45 B2：按人「按记忆重写档案」纯逻辑（取材 / 单人口径 prompt / 覆盖计划） */
+import { collectSources, buildRebuildPrompt, planRebuild, parseRebuildJson, MIN_SOURCES } from './profile-rebuild.js';
 /**
  * 频道 qq 方法表缓存（模块级；dsh-roost 单实例）。
  *
@@ -2213,6 +2215,11 @@ export function apply(ctx) {
          * 一句说「不要写路径，只写序号」，模型选哪个全看运气。
          */
         let galleryToolsOn = false;
+        /**
+         * U41 批 B：人格参考图工具挂上没有。决定是否注入静态短提示
+         * （还要叠加「当前人格至少 1 张 reference 图」才给，见 `roost-persona-refs`）。
+         */
+        let personaRefsToolOn = false;
         /** 缓存图同步：把 images/ 里像表情包的图搬成 `未分类/`。不做内容识别（见 sticker-sync.js 头注释） */
         const stickerSync = createStickerSync({ dataDir: dataDir(), stickers, log: (m) => log.warn(m) });
         /**
@@ -8873,6 +8880,28 @@ export function apply(ctx) {
                 }
             }
             /**
+             * U46 批 B：群印象段（默认关）。
+             *
+             * 开关关着先短路、连 `injectText()` 都不调：默认用户 prompt 与升级前逐字节
+             * 一致，也不读 `chat-profiles.json`。开着时只认当前群（`kind === 'group'` +
+             * chatId/别名命中），私聊/频道/无档案返回空串不占预算；文案逐字段压单行并
+             * 截到 `chatImpressionChars`，随 `fitBudget` 与 `profilesSec` 一起受总预算约束。
+             */
+            let chatSec = '';
+            if (cfg.memory?.chatImpressionInject === true) {
+                try {
+                    chatSec = chatProfiles.injectText({
+                        chatId,
+                        aliases: aliasesOf(chatId),
+                        kind: chat?.kind,
+                        max: Number(cfg.memory?.chatImpressionChars) || 120,
+                    });
+                }
+                catch (e) {
+                    log.debug(`取群印象失败：${e.message}`);
+                }
+            }
+            /**
              * 称呼段（T3）：**不能并进 `profilesSec`**。
              *
              * 档案段按日历日冻结（保 prompt cache），称呼却跟着当前会话走——
@@ -9009,8 +9038,8 @@ export function apply(ctx) {
              * facts 是硬事实，自述是软状态。
              */
             const sections = deep
-                ? [rules, directiveSec, followSec, factsGlobal, factsChat, staleSec, selfSec, profilesSec, addressSec, digestSec, topSec, graphSec]
-                : [rules, followSec, factsGlobal, factsChat, profilesSec, addressSec];
+                ? [rules, directiveSec, followSec, factsGlobal, factsChat, staleSec, selfSec, profilesSec, chatSec, addressSec, digestSec, topSec, graphSec]
+                : [rules, followSec, factsGlobal, factsChat, profilesSec, chatSec, addressSec];
             const body = fitBudget(sections, deep ? recallBudgets().deep : recallBudgets().res);
             // 一句都没有（新装的、什么都没聊过）就别占地方
             return body.replace(rules, '').trim() ? body : '';
@@ -11087,6 +11116,35 @@ export function apply(ctx) {
                 log.warn?.(`扩展 usage section 未挂载：${e?.message ?? e}`);
             }
             /**
+             * 当前这一轮的模型能不能**直接收图**。
+             *
+             * 只认 `llm.resolveModelInfo()`——适配层判断「这个模型收不收图」用的是
+             * 同一份能力表（`dsh-llm-deepseek/src/images.ts`：`inputModalities`
+             * 必须含 `image`，否则抛 `UNSUPPORTED_CONTENT`）。**不去问
+             * `modelCatalog.canSee()`**：那是给「另起一次视觉调用」用的，答错了只是
+             * 白跑一趟；这里答错的后果不对称——
+             *
+             *   把「不能」判成「能」→ 图进了历史，之后**每一轮**请求都被拒，
+             *   整个会话废掉；把「能」判成「不能」→ 最多是走视觉模型代看，慢一点。
+             *
+             * 所以查不到、抛错、字段缺失，一律 false。
+             */
+            const galleryModelSeesImage = async () => {
+                try {
+                    const curModel = agent?.model?.current?.();
+                    const provider = String(curModel?.provider ?? '');
+                    const model = String(curModel?.model ?? '');
+                    if (!model)
+                        return false;
+                    const info = await ctx?.get?.('llm')?.resolveModelInfo?.(provider, model);
+                    const mods = info?.inputModalities;
+                    return Array.isArray(mods) && mods.includes('image');
+                }
+                catch {
+                    return false;
+                }
+            };
+            /**
              * 记忆工具（第 2 批 M2）：给她两把"拉"的手。
              *
              * 挂在这里而不是插件的 ctx：`agent.ctx.tools` 是每轮都在用的那个
@@ -11104,6 +11162,19 @@ export function apply(ctx) {
              */
             if ((!memoryOff(chat?.chatId) && cfg.memory?.tools !== false) || cfg.chat?.tools !== false) {
                 const sidFor = () => agent?.session?.id;
+                /**
+                 * U41 批 B：人格参考图工具（`persona_view_reference_images`）的宿主适配器。
+                 * 当前会话人格解析、模型视觉能力、附件登记、压缩都复用既有链路；
+                 * 工具层只管权限/配额/参数与输出形状。
+                 */
+                const refsPersonaId = () => {
+                    const sid = sidFor() || '';
+                    const cur = sid ? speaker.get(sid) : null;
+                    const chatId = cur?.payload?.chat?.chatId || chat.chatId || '';
+                    const senderId = String(cur?.payload?.sender?.id ?? '');
+                    const p = personas.resolve(chatId, personaCfgFor({ chatId, senderId }));
+                    return String(p?.id || '');
+                };
                 registerMemoryTools({
                     agent,
                     journal,
@@ -11147,12 +11218,32 @@ export function apply(ctx) {
                     extMemory,
                     /** U40 批 A：挂上 persona_supplement（只收 action/scope，来源由宿主 turnRef 现取）。 */
                     personaSupplement: (args, toolCtx) => personaTeach.execute(args, toolCtx),
+                    /** U41 批 B：挂上 persona_view_reference_images（按需读取当前人格参考图）。 */
+                    personaRefs: {
+                        readRefs: (limit) => personaRefs.readRefsForTool(refsPersonaId(), limit),
+                        personaIdOf: () => refsPersonaId(),
+                        modelSeesImage: () => galleryModelSeesImage(),
+                        shrinkImage: async (buf, mime) => {
+                            const r = await shrinkImage({ buf, mime, maxBytes: 1024 * 1024 });
+                            return r ? { buf: r.buf, mediaType: r.mediaType || mime } : null;
+                        },
+                        admitPromptContent: async (items) => {
+                            const att = ctx?.get?.('attachments');
+                            if (!att || typeof att.admitPromptContent !== 'function')
+                                return [];
+                            return await att.admitPromptContent(items);
+                        },
+                        turnKeyOf: () => qqTurn.get(sidFor() || '')?.id || '',
+                        log: (m) => (typeof log.info === 'function' ? log.info(m) : log.warn(m)),
+                    },
                     log: (m) => log.warn(m),
                 })
                     .then((r) => {
                     toolState.ok = r.ok;
                     toolState.names = r.names;
                     toolState.reason = r.reason || '';
+                    if (r.ok && r.names.includes('persona_view_reference_images'))
+                        personaRefsToolOn = true;
                     if (r.ok)
                         log.info(`记忆工具已挂上：${r.names.join('、')}（${r.mode}）`);
                     else
@@ -12093,35 +12184,6 @@ export function apply(ctx) {
                     log.warn(`表情工具挂载异常：${e?.message ?? String(e)}`);
                 });
                 /**
-                 * 当前这一轮的模型能不能**直接收图**。
-                 *
-                 * 只认 `llm.resolveModelInfo()`——适配层判断「这个模型收不收图」用的是
-                 * 同一份能力表（`dsh-llm-deepseek/src/images.ts`：`inputModalities`
-                 * 必须含 `image`，否则抛 `UNSUPPORTED_CONTENT`）。**不去问
-                 * `modelCatalog.canSee()`**：那是给「另起一次视觉调用」用的，答错了只是
-                 * 白跑一趟；这里答错的后果不对称——
-                 *
-                 *   把「不能」判成「能」→ 图进了历史，之后**每一轮**请求都被拒，
-                 *   整个会话废掉；把「能」判成「不能」→ 最多是走视觉模型代看，慢一点。
-                 *
-                 * 所以查不到、抛错、字段缺失，一律 false。
-                 */
-                const galleryModelSeesImage = async () => {
-                    try {
-                        const curModel = agent?.model?.current?.();
-                        const provider = String(curModel?.provider ?? '');
-                        const model = String(curModel?.model ?? '');
-                        if (!model)
-                            return false;
-                        const info = await ctx?.get?.('llm')?.resolveModelInfo?.(provider, model);
-                        const mods = info?.inputModalities;
-                        return Array.isArray(mods) && mods.includes('image');
-                    }
-                    catch {
-                        return false;
-                    }
-                };
-                /**
                  * 看一张图。**两条路**，先看能不能直接把图交上去。
                  *
                  * 为什么不一律走「视觉模型代看」：那条路要多花一次调用，而且模型拿到的是
@@ -12636,6 +12698,33 @@ export function apply(ctx) {
             }
             catch (e) {
                 log.warn('挂表情包清单失败：', e.message);
+            }
+            /**
+             * U41 批 B：人格参考图静态短提示（≤120 字）。
+             * 只在「工具已挂载 + 当前人格至少 1 张 reference 图」时给；无图不注入，
+             * 不含图片/路径/数量，不改 `roost-persona` 正文。
+             */
+            try {
+                offs.push(agent.ctx.systemPrompt.context({
+                    name: 'roost-persona-refs',
+                    /** 与 roost-stickers 同属 901「能力清单」，不新增 order（docs 已登记 901） */
+                    order: 901,
+                    text: () => {
+                        if (!personaRefsToolOn)
+                            return '';
+                        try {
+                            const p = personas.resolve(chat.chatId, personaCfgFor(chat));
+                            const has = personaRefs.list(p?.id).some((x) => x.reference !== false);
+                            return has ? PERSONA_REFS_HINT : '';
+                        }
+                        catch {
+                            return '';
+                        }
+                    },
+                }));
+            }
+            catch (e) {
+                log.warn('挂人格参考图提示失败：', e.message);
             }
             /**
              * **场景**：告诉 AI「你现在在哪个群 / 这是私聊 / 刚说话的是谁」。
@@ -15723,6 +15812,14 @@ export function apply(ctx) {
                     id: pick('id'),
                 };
             };
+            /**
+             * U45 B2：按人重建的在途/冷却状态表（**进程内**，重启清零、不落盘）。
+             * 冷却默认 30s（按规范化 key）；全局同时只放一个重建，避免多人物同时打模型。
+             * 不加配置键（任务书口径：常量即可）。
+             */
+            const REBUILD_COOLDOWN_MS = 30_000;
+            const rebuildCooldown = new Map();
+            const rebuildInFlight = new Set();
             const offs = [
                 /** 扩展作者引导那四条（在上面注册，见 authorOffs 的注释） */
                 ...authorOffs,
@@ -19636,6 +19733,229 @@ export function apply(ctx) {
                     }
                     catch (e) {
                         return send(res, 200, { ok: false, message: `人物详情读取失败：${e.message}` });
+                    }
+                }),
+                /**
+                 * U45 B2：按人「按记忆重写档案」。
+                 *
+                 * 走 `route()` 自动过 fence（非 owner 403、旧宿主令牌栅栏）；
+                 * **不新增 `/quick` op**（不进 ext-quick-scopes，扩展无法触发模型花费）。
+                 * 闸门顺序：缺 key 400 → 开关/总开关 409 → 档案不存在 404 → 冷却 429
+                 * → 全局单飞 409 → 素材 <3 明确拒绝（不调模型）。
+                 * 模型走 `backgroundGenerate`（usage 归 `source:'background'`），
+                 * await 后重取行复核 forgetVersion/noMemory，遗忘竞态丢弃返回 409。
+                 */
+                route('/person/rebuild', async (req, res) => {
+                    const body = await readBody(req);
+                    const keyRaw = String(body?.key ?? '').trim();
+                    const normKey = (x) => String(x ?? '').trim().toLowerCase().replace(/^@+/, '');
+                    if (!keyRaw)
+                        return send(res, 400, { ok: false, message: '缺人物 key' });
+                    if (masterOff() || cfg.profiles?.enabled !== true) {
+                        return send(res, 409, { ok: false, message: '先打开人物小档案' });
+                    }
+                    const allProfiles = profiles.recent(0) || [];
+                    const wantKey = normKey(keyRaw);
+                    const row = allProfiles.find((r) => normKey(r.key) === wantKey || normKey(r.openid) === wantKey || normKey(r.name) === wantKey) || null;
+                    if (!row)
+                        return send(res, 404, { ok: false, message: '还没有这个人的档案' });
+                    const rowKey = String(row.key || keyRaw).trim();
+                    /** 已遗忘者不为他重建（含老数据只有 profiles.noMemory 镜像的情况） */
+                    let personNoMemory = Boolean(row.noMemory);
+                    try {
+                        if (persons.remembers(keyRaw) === false || persons.remembers(rowKey) === false)
+                            personNoMemory = true;
+                    }
+                    catch { }
+                    if (personNoMemory)
+                        return send(res, 409, { ok: false, message: '这个人已被设为不再记住，先撤回再重建' });
+                    const coolKey = normKey(rowKey) || wantKey;
+                    const nowMs = Date.now();
+                    if (Number(rebuildCooldown.get(coolKey) || 0) > nowMs) {
+                        return send(res, 429, { ok: false, message: '稍后再试（冷却中）' });
+                    }
+                    if (rebuildInFlight.size > 0) {
+                        return send(res, 409, { ok: false, message: '已有重建在进行' });
+                    }
+                    /** 取材：同 B1 口径（跨会话日记 sender + about 精确命中的 facts；speaker 不参与） */
+                    const namesSet = new Set();
+                    const addName = (v) => { const s = String(v ?? '').trim(); if (s)
+                        namesSet.add(s); };
+                    addName(keyRaw);
+                    addName(rowKey);
+                    addName(row.openid);
+                    addName(row.name);
+                    try {
+                        for (const n of persons.namesOf(keyRaw) || [])
+                            addName(n);
+                    }
+                    catch { }
+                    try {
+                        for (const n of persons.namesOf(rowKey) || [])
+                            addName(n);
+                    }
+                    catch { }
+                    try {
+                        if (row.openid)
+                            for (const n of persons.namesOf(row.openid) || [])
+                                addName(n);
+                    }
+                    catch { }
+                    let journalRows = [];
+                    try {
+                        journalRows = journal.listChat('', 0) || [];
+                    }
+                    catch { }
+                    const factRows = [];
+                    const seenFacts = new Set();
+                    const addFactRow = (f, scope) => {
+                        if (!f || typeof f !== 'object')
+                            return;
+                        const id = `${scope}:${String(f.id || f.text || '')}`;
+                        if (seenFacts.has(id))
+                            return;
+                        seenFacts.add(id);
+                        factRows.push(f);
+                    };
+                    try {
+                        const factChats = new Set(['']);
+                        const askedChat = String(body?.chatId ?? '').trim();
+                        if (askedChat)
+                            factChats.add(askedChat);
+                        try {
+                            for (const k of memory.scanKeys?.() || []) {
+                                const cid = String(k?.chatId || '');
+                                if (cid)
+                                    factChats.add(cid);
+                            }
+                        }
+                        catch { }
+                        for (const cid of factChats) {
+                            try {
+                                const lf = memory.listFull(cid, cid ? aliasesOf(cid) : []);
+                                for (const f of lf?.global || [])
+                                    addFactRow(f, 'global');
+                                for (const f of lf?.chat || [])
+                                    addFactRow(f, `chat:${cid}`);
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                    const sources = collectSources({
+                        key: keyRaw,
+                        names: [...namesSet],
+                        chats: null,
+                        facts: factRows,
+                        journalRows,
+                    });
+                    if (sources.items.length < MIN_SOURCES) {
+                        return send(res, 200, { ok: false, message: '关于 TA 的材料还太少（至少 3 条）' });
+                    }
+                    rebuildInFlight.add(coolKey);
+                    rebuildCooldown.set(coolKey, Date.now() + REBUILD_COOLDOWN_MS);
+                    const versionKeys = [...new Set([keyRaw, rowKey, String(row.openid || '')].filter(Boolean))];
+                    const versionsOf = () => versionKeys.map((k) => {
+                        try {
+                            return persons.forgetVersionOf(k);
+                        }
+                        catch {
+                            return 0;
+                        }
+                    });
+                    const noMemoryOf = (r) => {
+                        if (!r)
+                            return true;
+                        let hit = Boolean(r.noMemory);
+                        try {
+                            if (persons.remembers(keyRaw) === false || persons.remembers(rowKey) === false)
+                                hit = true;
+                        }
+                        catch { }
+                        return hit;
+                    };
+                    const versionsBefore = versionsOf();
+                    const noMemoryBefore = noMemoryOf(row);
+                    const who = peerSummary(req[PEER]);
+                    try {
+                        let raw;
+                        try {
+                            const owners = Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [];
+                            const isOwner = owners.some((x) => normKey(x) === normKey(rowKey) || normKey(x) === wantKey);
+                            const prompt = buildRebuildPrompt({
+                                name: row.name || rowKey,
+                                isOwner,
+                                profile: { ...row },
+                                items: sources.items,
+                            });
+                            raw = await backgroundGenerate(prompt, { source: 'roost-profile-rebuild' });
+                        }
+                        catch (e) {
+                            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
+                            return send(res, 200, { ok: false, message: `重建失败：${e?.message || e}` });
+                        }
+                        /** await 后重取行：期间有遗忘（forgetVersion 变 / noMemory 变 / 行被删）就丢弃结果 */
+                        const afterRow = (profiles.recent(0) || []).find((r) => normKey(r.key) === normKey(rowKey)) || null;
+                        const versionsAfter = versionsOf();
+                        const race = !afterRow
+                            || noMemoryOf(afterRow) !== noMemoryBefore
+                            || noMemoryOf(afterRow) === true
+                            || versionsAfter.some((v, i) => v !== versionsBefore[i]);
+                        if (race) {
+                            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
+                            return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+                        }
+                        const parsed = parseRebuildJson(raw);
+                        if (!parsed) {
+                            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
+                            return send(res, 200, { ok: false, message: '模型这次没给出可用的档案，稍后再试' });
+                        }
+                        const freshRow = afterRow;
+                        const plan = planRebuild({
+                            key: rowKey,
+                            row: freshRow,
+                            parsed,
+                            ownerFields: Array.isArray(freshRow.ownerFields) ? freshRow.ownerFields : [],
+                        });
+                        if (!plan.ok) {
+                            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0 skipped=${plan.skipped.join(',') || '-'}` });
+                            return send(res, 200, {
+                                ok: false,
+                                message: plan.skipped.length
+                                    ? `这些字段是你手填锁定的，不能覆盖：${plan.skipped.join('、')}`
+                                    : '模型这次没给出可用的档案，稍后再试',
+                                skipped: plan.skipped,
+                            });
+                        }
+                        const w = profiles.rebuild(rowKey, plan.patch);
+                        if (!w?.ok) {
+                            if (w?.dropped) {
+                                audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
+                                return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+                            }
+                            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'ok=0' });
+                            return send(res, 200, { ok: false, message: w?.message || '没有写进去' });
+                        }
+                        const rebuilt = Array.isArray(w.rebuilt) ? w.rebuilt : Object.keys(plan.patch);
+                        const skipped = Array.isArray(w.skipped) && w.skipped.length ? w.skipped : plan.skipped;
+                        /** 审计只落操作名/人数/字段名，不落正文、备注、素材 */
+                        audit({
+                            op: 'persona.rebuild',
+                            chatId: 'panel',
+                            peer: who.kind,
+                            peerId: who.id,
+                            note: `sources=${sources.items.length} rebuilt=${rebuilt.join(',') || '-'} skipped=${skipped.join(',') || '-'}`,
+                        });
+                        return send(res, 200, {
+                            ok: true,
+                            message: '按记忆重写好了',
+                            rebuilt,
+                            skipped,
+                            sources: sources.items.length,
+                        });
+                    }
+                    finally {
+                        rebuildInFlight.delete(coolKey);
                     }
                 }),
                 /**

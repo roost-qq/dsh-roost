@@ -485,6 +485,14 @@ export function shapeTool(def, defineTool) {
     return { ...safe, parameters: toJsonSchema(def.parameters) };
 }
 /**
+ * U41 批 B：有参考图且工具挂上时的静态短提示（≤120 字）。
+ *
+ * 只在「工具已挂载 + 当前人格至少 1 张 reference 图」时注入；不含任何图片、
+ * 路径、数量，随人格换图保持文本稳定（不吃 prompt 缓存）。
+ */
+export const PERSONA_REFS_HINT = '仅在需要核对自身外貌 / 对方发图问画里是不是你时调用 persona_view_reference_images；'
+    + '普通闲聊、表情包不要调用；严禁调文件/搜索工具去找人设图。';
+/**
  * 拼工具定义。抽成纯函数是为了能单测——权限判断写错的表现是
  * "群友也能写记忆"，那是最不能靠人工试出来的那种错。
  *
@@ -494,7 +502,7 @@ export function shapeTool(def, defineTool) {
  * @param {() => {bucket:string, chatId:string, aliases?:string[]}} o.callerOf  当前这一轮是谁在说
  * @param {() => object} o.cfgOf
  */
-export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null }) {
+export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null }) {
     /** 当前调用者的档位、所属会话、以及这个会话的别名键 */
     const caller = () => {
         const s = callerOf?.() || {};
@@ -1003,6 +1011,156 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
         }
         : null;
     /**
+     * U41 批 B：按需读取人格参考图（只读工具，参数仅 `limit`）。
+     *
+     * 三条硬边界：
+     *   · 只给 owner/admin（对齐 gallery_show 的「看图花钱」口径）；
+     *   · 每轮最多 1 次（空态也计次），避免模型反复试探把上下文塞满；
+     *   · 当前模型不能收图时直接拒绝且**不带 blocks**——图一旦以不支持形状
+     *     写进历史，之后每轮请求都会被拒、整个会话报废（见 host.ts 注释）。
+     *
+     * 人格由宿主适配器按当前会话解析（工具不接 personaId / path / url）；
+     * 拿不到 `personaRefs` 注入时（老测试夹具）不挂，既有工具清单不变。
+     */
+    const MAX_VIEW_REFS = 5;
+    const VIEW_REFS_PER_TURN = 1;
+    const viewState = new Map();
+    const takeView = () => {
+        let key = '';
+        try {
+            key = String(personaRefs?.turnKeyOf?.() || '');
+        }
+        catch {
+            key = '';
+        }
+        if (!key)
+            key = `min:${Math.floor(Date.now() / 60_000)}`;
+        const n = (viewState.get(key) || 0) + 1;
+        if (viewState.size > 200)
+            viewState.clear();
+        viewState.set(key, n);
+        return n <= VIEW_REFS_PER_TURN;
+    };
+    const clampViewLimit = (raw) => {
+        if (raw === undefined || raw === null || raw === '')
+            return 3;
+        const n = Number(raw);
+        if (!Number.isFinite(n))
+            return 3;
+        return Math.min(MAX_VIEW_REFS, Math.max(1, Math.trunc(n)));
+    };
+    const canViewRefs = () => {
+        try {
+            const b = String(callerOf?.()?.bucket ?? '');
+            return b === 'owner' || b === 'admin';
+        }
+        catch {
+            return false;
+        }
+    };
+    const refs = personaRefs
+        ? {
+            name: 'persona_view_reference_images',
+            description: '按需读取当前人格卡配置的人设参考图（立绘/三视图等）。'
+                + '仅在对方发图问「画里是不是你」或需要确认自身外貌细节时调用；'
+                + '普通聊天、普通表情包禁止调用，以免浪费上下文。',
+            parameters: {
+                limit: {
+                    type: 'integer',
+                    minimum: 1,
+                    maximum: MAX_VIEW_REFS,
+                    description: '要看几张参考图，1–5，默认 3',
+                },
+            },
+            output: {
+                schema: { type: 'object', additionalProperties: true },
+                render: (_a, v) => {
+                    const text = String(v?.text ?? (v?.ok === false ? (v?.message ?? '读取人设参考图失败') : ''));
+                    const blocks = Array.isArray(v?.blocks) ? v.blocks : [];
+                    return [{ type: 'text', text }, ...blocks];
+                },
+            },
+            async execute(args = {}) {
+                if (!canViewRefs()) {
+                    return { ok: false, message: '读取参考图只对主人和管理员开放' };
+                }
+                if (!takeView()) {
+                    return { ok: false, message: '这一轮已经调用过参考图工具了，先按已有内容回答，别再重复调用。' };
+                }
+                const limit = clampViewLimit(args?.limit);
+                let sees = false;
+                try {
+                    sees = Boolean(await personaRefs.modelSeesImage?.());
+                }
+                catch {
+                    sees = false;
+                }
+                if (!sees) {
+                    return { ok: false, message: '当前模型不支持图片输入，看不了人设参考图' };
+                }
+                let list = [];
+                try {
+                    list = await personaRefs.readRefs?.(limit);
+                }
+                catch {
+                    return { ok: false, text: '读取人设参考图失败，请稍后再试' };
+                }
+                if (!Array.isArray(list) || list.length === 0) {
+                    return { ok: true, count: 0, text: '当前人格未配置可用的人设参考图。' };
+                }
+                const blocks = [];
+                const labels = [];
+                for (const it of list) {
+                    if (blocks.length >= MAX_VIEW_REFS)
+                        break;
+                    let buf = Buffer.isBuffer(it?.buffer) ? it.buffer : null;
+                    let mime = String(it?.mime || '').trim();
+                    if (!buf || !buf.length || !/^image\/(png|jpeg|webp)$/i.test(mime))
+                        continue;
+                    try {
+                        /** 原图 >1MB 先压（base64 会膨胀到 ~1.4MB）；压不下就跳过该张 */
+                        if (buf.length > 1024 * 1024) {
+                            const shrunk = await personaRefs.shrinkImage?.(buf, mime);
+                            const sb = shrunk?.buf;
+                            if (!Buffer.isBuffer(sb) || !sb.length)
+                                continue;
+                            buf = sb;
+                            mime = String(shrunk?.mediaType || shrunk?.mime || mime).trim();
+                            if (!/^image\/(png|jpeg|webp)$/i.test(mime))
+                                continue;
+                        }
+                        const admitted = await personaRefs.admitPromptContent?.([
+                            { type: 'image', data: buf.toString('base64'), mediaType: mime },
+                        ]);
+                        const block = Array.isArray(admitted) ? admitted[0] : null;
+                        if (!block || !block.attachment)
+                            continue;
+                        blocks.push(block);
+                        labels.push(`persona-ref-${blocks.length}`);
+                    }
+                    catch {
+                        /** 单张登记失败只跳过该张，不打断整次调用 */
+                    }
+                }
+                if (!blocks.length) {
+                    return { ok: false, count: 0, text: '读取人设参考图失败，请稍后再试' };
+                }
+                try {
+                    const pid = String(personaRefs.personaIdOf?.() || '');
+                    personaRefs.log?.(`人格参考图：${pid} 返回 ${blocks.length} 张`);
+                }
+                catch { }
+                return {
+                    ok: true,
+                    count: blocks.length,
+                    labels,
+                    text: `附上当前人格的 ${blocks.length} 张人设参考图，用于核对自身外貌。`,
+                    blocks,
+                };
+            },
+        }
+        : null;
+    /**
      * 按功能开关挑要挂哪几个。
      *
      * 记忆工具和翻记录是**两个开关**：记忆关着时她照样该知道「群里刚才聊了什么」，
@@ -1016,6 +1174,8 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
         defs.push(look);
     if (supplement && cfg.persona?.teach?.enabled !== false)
         defs.push(supplement);
+    if (refs)
+        defs.push(refs);
     /**
      * 阶段 4.2：扩展记忆的两个模型工具由 `ext-memory.js` 提供定义，这里只负责
      * 挂上去，不重复实现 ACL / 截断。`extMemory` 没注入时（老测试夹具）两个工具
@@ -1032,8 +1192,8 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
  * @returns {Promise<{ok:boolean, names:string[], reason?:string, off?:Function}>}
  *   失败**不抛错**——工具是增强，装不上不能让整轮对话挂掉；但必须把原因带出去。
  */
-export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, log = () => { }, }) {
-    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement });
+export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, log = () => { }, }) {
+    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement, personaRefs });
     const registry = agent?.ctx?.tools;
     if (!registry?.register) {
         /**
