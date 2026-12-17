@@ -277,12 +277,14 @@ export function evaluatePurposeTick({ now = Date.now(), config = DEFAULT_PURPOSE
     return { action: 'run', reason: 'due', nextFireAt: now };
 }
 /** 投递出去就先占今日次数（不管最后她有没有发消息，模型回合已经花钱了）。 */
-export function markPurposeDelivered(state, { now = Date.now(), planned = null } = {}) {
+export function markPurposeDelivered(state, { now = Date.now(), planned = null, attemptId = '' } = {}) {
     ensurePurposeDay(state, now);
     state.countToday += 1;
     state.lastAttemptAt = now;
     state.attempts = (Number(state.attempts) || 0) + 1;
     state.lastOutcome = 'pending';
+    /** U15：幂等键随写前标记一起落盘，投递时原样作为 requestId 透传 */
+    state.lastAttemptId = String(attemptId ?? '').slice(0, 80);
     if (planned?.text)
         state.lastPurpose = clip(planned.text, 120);
     return state;

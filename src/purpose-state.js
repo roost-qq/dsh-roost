@@ -138,6 +138,8 @@ export function normalizeState(raw = {}) {
         lastAttemptAt: int(r.lastAttemptAt),
         lastSentAt: int(r.lastSentAt),
         lastOutcome: str(r.lastOutcome, 24),
+        /** U15：上一轮的幂等键（写前标记同一次落盘，供投递/重启后补写日记用） */
+        lastAttemptId: str(r.lastAttemptId, 80),
         lastPurpose: str(r.lastPurpose, 120),
         lastText: str(r.lastText, 200),
         nextFireAt: int(r.nextFireAt),
@@ -175,6 +177,7 @@ export function normalizeState(raw = {}) {
                 {
                     day: str(v?.day, 10), countToday: int(v?.countToday), lastRunAt: int(v?.lastRunAt),
                     nextFireAt: int(v?.nextFireAt), attempts: int(v?.attempts), lastOutcome: str(v?.lastOutcome, 24),
+                    lastAttemptId: str(v?.lastAttemptId, 80),
                     lastPurpose: str(v?.lastPurpose, 120), lastText: str(v?.lastText, 200),
                     drives: normalizeDrives(v?.drives), drivesAt: int(v?.drivesAt),
                     goals: Array.isArray(v?.goals) ? v.goals.slice(-50).map(normalizeGoal) : [],

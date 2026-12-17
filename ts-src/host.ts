@@ -332,6 +332,7 @@ import { createPairing } from './roost-pair.js';
 import { createSetupWizard } from './setup-wizard.js';
 import { createWsDeps } from './ws-deps.js';
 import { createDeliveryTrack } from './delivery.js';
+import { classifySendResult } from './delivery-receipt.js';
 import { createQrRegistration, createManualRegistration, createRegistrationRegistry } from './registration.js';
 import { createLease, candidates } from './lease.js';
 import { fitBudget } from './budget.js';
@@ -3819,15 +3820,25 @@ export function apply(ctx) {
       sessionId: String(opts.key || 'purpose'),
     }),
     /** 投递：走 sendOut 的唯一出口（主人私聊）；字段用 scene/target，与既有调用一致 */
-    deliver: async (text, _purpose, friend = '') => {
+    deliver: async (text, _purpose, friend = '', opts: any = {}) => {
       const to = String(friend || ownerId() || '').trim();
       if (!to) return 'failed';
       try {
-        const r = await sendOut({ scene: 'c2c', target: to, text: String(text).slice(0, 1200) });
-        return r?.ok === false ? 'failed' : 'sent';
+        const requestId = String(opts?.requestId || '').trim();
+        const r = await sendOut({
+          scene: 'c2c', target: to, text: String(text).slice(0, 1200),
+          ...(requestId ? { requestId } : {}),
+        });
+        /** U15：审核中/结果不明 → unknown（不重试）；试运行/重复跳过 → silent；明确未发 → failed */
+        if (r?.skipped === 'duplicate') return 'silent';
+        const cls = classifySendResult(r);
+        if (cls === 'sent') return 'sent';
+        if (cls === 'review' || cls === 'unknown') return 'unknown';
+        if (cls === 'dry') return 'silent';
+        return 'failed';
       } catch (e) {
         log.warn(`目的投递失败：${e?.message || e}`);
-        return 'failed';
+        return 'unknown';
       }
     },
     lastOwnerAt: () => {

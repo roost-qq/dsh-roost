@@ -13,6 +13,7 @@ import { selectPurpose } from './purpose-select.js';
 import { buildPurposePrompt } from './purpose-prompt.js';
 import { applyPurposeOutcome, parsePurposeMemo, isDuplicateText, } from './purpose-settle.js';
 import { ensurePurposeDay, ensurePurposeSchedule, planNextFire, evaluatePurposeTick, markPurposeDelivered, markPurposeSkip, localDateKey, } from './purpose-schedule.js';
+import { newAttemptId } from './delivery-receipt.js';
 /**
  * @param {object} o
  * @param {()=>object} o.cfgOf 读目的配置（DEFAULT_PURPOSE_CONFIG 形状）
@@ -128,6 +129,26 @@ export function createPurposeRunner({ cfgOf = () => ({}), stateStore, collect = 
         const s = readState(friend);
         ensurePurposeDay(s, t);
         ensurePurposeSchedule(s, { now: t, config: c });
+        /**
+         * 写前标记恢复（U15，at-most-once）：盘上残留 `pending` = 上一轮已经决定要说、
+         * 可能已经发出去了，只是没来得及结算（进程崩/重启）。按「可能已发」结案：
+         * 记 `interrupted`，按正常间隔重排（不是 retryMs），**不重跑模型、不重发**。
+         * `countToday` 保留（已消耗的额度不回退）。
+         */
+        if (s.lastOutcome === 'pending') {
+            const normalNext = planNextFire({
+                now: t, config: c, lastRunAt: t, countToday: s.countToday,
+                replyHours: s.replyHours, replyWeekday: s.replyWeekday,
+            });
+            const nextFireAt = Math.max(Number(s.nextFireAt) || 0, normalNext);
+            writeState(friend, (cur) => {
+                cur.lastOutcome = 'interrupted';
+                cur.nextFireAt = nextFireAt;
+                return cur;
+            });
+            info('上一轮投递结果不明（中断），按可能已发顺延，不重发');
+            return { outcome: 'interrupted' };
+        }
         /** 会话忙：不插队、不占次数（与追问让位同一口径）。放最前面——省得白算一遍素材和驱力。 */
         if (busy()) {
             info('主人在说话，这一轮让位');
@@ -175,12 +196,13 @@ export function createPurposeRunner({ cfgOf = () => ({}), stateStore, collect = 
             history: s.history || [], stats: ctx.stats, drives: ctx.drives,
         });
         /** 投递即占今日次数（模型回合已经花钱了）；随后按真结局结算。 */
+        const attemptId = newAttemptId('purpose', friend || 'owner', t);
         writeState(friend, (cur) => {
             cur.drives = ctx.drives;
             cur.drivesAt = t;
             cur.goals = ctx.goals;
             cur.observations = ctx.observations;
-            return markPurposeDelivered(cur, { now: t, planned: picked.purpose });
+            return markPurposeDelivered(cur, { now: t, planned: picked.purpose, attemptId });
         });
         let raw = '';
         let genError = null;
@@ -205,8 +227,16 @@ export function createPurposeRunner({ cfgOf = () => ({}), stateStore, collect = 
             }
             else {
                 try {
-                    const where = await deliver(text, picked.purpose, friend);
-                    outcome = where === 'sent' ? 'sent' : where === 'silent' ? 'silent' : 'delivery-failed';
+                    const where = await deliver(text, picked.purpose, friend, { requestId: attemptId });
+                    /**
+                     * U15 结果映射：审核中（review）/结果不明（unknown）不算送达也不算失败，
+                     * 记 `unknown` 不重试；试运行（dry）/重复跳过（duplicate）算 `silent`；
+                     * 明确未发（failed/definite）才是 `delivery-failed`。
+                     */
+                    outcome = where === 'sent' ? 'sent'
+                        : where === 'silent' || where === 'dry' || where === 'duplicate' ? 'silent'
+                            : where === 'unknown' || where === 'review' || where === 'pending' ? 'unknown'
+                                : 'delivery-failed';
                     /**
                      * 跟进真的发出去了才回写 tries。不回写的话这条事实永远到期、永远被
                      * 选择层硬胜出，且每次生成都烧一次额度（发版复查发现）。
@@ -226,7 +256,7 @@ export function createPurposeRunner({ cfgOf = () => ({}), stateStore, collect = 
                 }
                 catch (e) {
                     warn(`投递出错：${e?.message || e}`);
-                    outcome = 'delivery-failed';
+                    outcome = 'unknown';
                 }
             }
         }
