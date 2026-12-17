@@ -10147,7 +10147,7 @@ window.__ModuleLoader__.load({
         /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
         h(Sec, { title: `群印象（${chatProfiles.length}）` },
           h('div', { className: 'roost-note', style: { marginTop: 0 } },
-            '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。'),
+            '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。'),
           chatProfiles.length
             ? h('div', { style: { display: 'grid', gap: 8 } },
                 chatProfiles.map((c) => {

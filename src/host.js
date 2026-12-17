@@ -8873,6 +8873,28 @@ export function apply(ctx) {
                 }
             }
             /**
+             * U46 批 B：群印象段（默认关）。
+             *
+             * 开关关着先短路、连 `injectText()` 都不调：默认用户 prompt 与升级前逐字节
+             * 一致，也不读 `chat-profiles.json`。开着时只认当前群（`kind === 'group'` +
+             * chatId/别名命中），私聊/频道/无档案返回空串不占预算；文案逐字段压单行并
+             * 截到 `chatImpressionChars`，随 `fitBudget` 与 `profilesSec` 一起受总预算约束。
+             */
+            let chatSec = '';
+            if (cfg.memory?.chatImpressionInject === true) {
+                try {
+                    chatSec = chatProfiles.injectText({
+                        chatId,
+                        aliases: aliasesOf(chatId),
+                        kind: chat?.kind,
+                        max: Number(cfg.memory?.chatImpressionChars) || 120,
+                    });
+                }
+                catch (e) {
+                    log.debug(`取群印象失败：${e.message}`);
+                }
+            }
+            /**
              * 称呼段（T3）：**不能并进 `profilesSec`**。
              *
              * 档案段按日历日冻结（保 prompt cache），称呼却跟着当前会话走——
@@ -9009,8 +9031,8 @@ export function apply(ctx) {
              * facts 是硬事实，自述是软状态。
              */
             const sections = deep
-                ? [rules, directiveSec, followSec, factsGlobal, factsChat, staleSec, selfSec, profilesSec, addressSec, digestSec, topSec, graphSec]
-                : [rules, followSec, factsGlobal, factsChat, profilesSec, addressSec];
+                ? [rules, directiveSec, followSec, factsGlobal, factsChat, staleSec, selfSec, profilesSec, chatSec, addressSec, digestSec, topSec, graphSec]
+                : [rules, followSec, factsGlobal, factsChat, profilesSec, chatSec, addressSec];
             const body = fitBudget(sections, deep ? recallBudgets().deep : recallBudgets().res);
             // 一句都没有（新装的、什么都没聊过）就别占地方
             return body.replace(rules, '').trim() ? body : '';
