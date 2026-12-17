@@ -43,6 +43,32 @@ export function normalizeMemPaging(rawLimit, rawOffset) {
         offset: Math.max(0, off),
     };
 }
+/**
+ * U45 B2 抽出：身份集合统一归一（复用 normalizeAbout，别另写一套匹配规则）。
+ * key / openid / 显示名 / persons.aliases/names 全走这一份口径。
+ */
+export function identitySetOf(values = []) {
+    const out = new Set();
+    const list = Array.isArray(values) ? values : [values];
+    for (const v of list) {
+        const n = normalizeAbout(v);
+        if (n)
+            out.add(n);
+    }
+    return out;
+}
+/**
+ * U45 B2 抽出：日记行是否命中这些人。
+ * 与 B1 同口径：跳过作废行（invalidAt/invalid_at > 0），sender 归一后命中集合。
+ */
+export function journalSenderHit(row, ids) {
+    if (!row || !(ids instanceof Set) || !ids.size)
+        return false;
+    if (Number(row?.invalidAt ?? row?.invalid_at ?? 0) > 0)
+        return false;
+    const sender = normalizeAbout(row?.sender);
+    return Boolean(sender) && ids.has(sender);
+}
 function factItem(f, scope) {
     return {
         id: String(f?.id || ''),
@@ -81,23 +107,15 @@ function journalItem(r) {
 export function listPersonMemories({ key, identities = [], facts = null, journalRows = [], limit = MEMORIES_DEFAULT_LIMIT, offset = 0, journalCap = MEMORIES_JOURNAL_SCAN_CAP, } = {}) {
     const { limit: lim, offset: off } = normalizeMemPaging(limit, offset);
     const keyNorm = normalizeAbout(key);
-    /** sender 命中集合：调用方给的身份 + key 本身，统一归一 */
-    const ids = new Set();
-    for (const v of [key, ...(Array.isArray(identities) ? identities : [])]) {
-        const n = normalizeAbout(v);
-        if (n)
-            ids.add(n);
-    }
+    /** sender 命中集合：调用方给的身份 + key 本身，统一归一（与 B2 共用 identitySetOf） */
+    const ids = identitySetOf([key, ...(Array.isArray(identities) ? identities : [])]);
     const rows = Array.isArray(journalRows) ? journalRows : [];
     const cap = Math.max(1, Math.trunc(Number(journalCap)) || MEMORIES_JOURNAL_SCAN_CAP);
     const truncated = rows.length > cap;
     const scanned = truncated ? rows.slice(0, cap) : rows;
     const merged = [];
     for (const r of scanned) {
-        if (Number(r?.invalidAt ?? r?.invalid_at ?? 0) > 0)
-            continue;
-        const sender = normalizeAbout(r?.sender);
-        if (!sender || !ids.has(sender))
+        if (!journalSenderHit(r, ids))
             continue;
         merged.push(journalItem(r));
     }

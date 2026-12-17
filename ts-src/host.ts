@@ -194,6 +194,8 @@ import { shrinkImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
 import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
+/** U45 B2：按人「按记忆重写档案」纯逻辑（取材 / 单人口径 prompt / 覆盖计划） */
+import { collectSources, buildRebuildPrompt, planRebuild, parseRebuildJson, MIN_SOURCES } from './profile-rebuild.js';
 
 /**
  * 频道 qq 方法表缓存（模块级；dsh-roost 单实例）。
@@ -15443,6 +15445,15 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       };
     };
 
+    /**
+     * U45 B2：按人重建的在途/冷却状态表（**进程内**，重启清零、不落盘）。
+     * 冷却默认 30s（按规范化 key）；全局同时只放一个重建，避免多人物同时打模型。
+     * 不加配置键（任务书口径：常量即可）。
+     */
+    const REBUILD_COOLDOWN_MS = 30_000;
+    const rebuildCooldown = new Map<string, number>();
+    const rebuildInFlight = new Set<string>();
+
     const offs = [
       /** 扩展作者引导那四条（在上面注册，见 authorOffs 的注释） */
       ...authorOffs,
@@ -19235,6 +19246,191 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           });
         } catch (e) {
           return send(res, 200, { ok: false, message: `人物详情读取失败：${e.message}` });
+        }
+      }),
+
+      /**
+       * U45 B2：按人「按记忆重写档案」。
+       *
+       * 走 `route()` 自动过 fence（非 owner 403、旧宿主令牌栅栏）；
+       * **不新增 `/quick` op**（不进 ext-quick-scopes，扩展无法触发模型花费）。
+       * 闸门顺序：缺 key 400 → 开关/总开关 409 → 档案不存在 404 → 冷却 429
+       * → 全局单飞 409 → 素材 <3 明确拒绝（不调模型）。
+       * 模型走 `backgroundGenerate`（usage 归 `source:'background'`），
+       * await 后重取行复核 forgetVersion/noMemory，遗忘竞态丢弃返回 409。
+       */
+      route('/person/rebuild', async (req, res) => {
+        const body = await readBody(req);
+        const keyRaw = String(body?.key ?? '').trim();
+        const normKey = (x) => String(x ?? '').trim().toLowerCase().replace(/^@+/, '');
+        if (!keyRaw) return send(res, 400, { ok: false, message: '缺人物 key' });
+        if (masterOff() || cfg.profiles?.enabled !== true) {
+          return send(res, 409, { ok: false, message: '先打开人物小档案' });
+        }
+        const allProfiles = profiles.recent(0) || [];
+        const wantKey = normKey(keyRaw);
+        const row = allProfiles.find((r) => normKey(r.key) === wantKey || normKey(r.openid) === wantKey || normKey(r.name) === wantKey) || null;
+        if (!row) return send(res, 404, { ok: false, message: '还没有这个人的档案' });
+        const rowKey = String(row.key || keyRaw).trim();
+        /** 已遗忘者不为他重建（含老数据只有 profiles.noMemory 镜像的情况） */
+        let personNoMemory = Boolean(row.noMemory);
+        try {
+          if (persons.remembers(keyRaw) === false || persons.remembers(rowKey) === false) personNoMemory = true;
+        } catch {}
+        if (personNoMemory) return send(res, 409, { ok: false, message: '这个人已被设为不再记住，先撤回再重建' });
+
+        const coolKey = normKey(rowKey) || wantKey;
+        const nowMs = Date.now();
+        if (Number(rebuildCooldown.get(coolKey) || 0) > nowMs) {
+          return send(res, 429, { ok: false, message: '稍后再试（冷却中）' });
+        }
+        if (rebuildInFlight.size > 0) {
+          return send(res, 409, { ok: false, message: '已有重建在进行' });
+        }
+
+        /** 取材：同 B1 口径（跨会话日记 sender + about 精确命中的 facts；speaker 不参与） */
+        const namesSet = new Set<string>();
+        const addName = (v) => { const s = String(v ?? '').trim(); if (s) namesSet.add(s); };
+        addName(keyRaw); addName(rowKey); addName(row.openid); addName(row.name);
+        try { for (const n of persons.namesOf(keyRaw) || []) addName(n); } catch {}
+        try { for (const n of persons.namesOf(rowKey) || []) addName(n); } catch {}
+        try { if (row.openid) for (const n of persons.namesOf(row.openid) || []) addName(n); } catch {}
+        let journalRows = [];
+        try { journalRows = journal.listChat('', 0) || []; } catch {}
+        const factRows = [];
+        const seenFacts = new Set<string>();
+        const addFactRow = (f, scope) => {
+          if (!f || typeof f !== 'object') return;
+          const id = `${scope}:${String(f.id || f.text || '')}`;
+          if (seenFacts.has(id)) return;
+          seenFacts.add(id);
+          factRows.push(f);
+        };
+        try {
+          const factChats = new Set<string>(['']);
+          const askedChat = String(body?.chatId ?? '').trim();
+          if (askedChat) factChats.add(askedChat);
+          try {
+            for (const k of memory.scanKeys?.() || []) {
+              const cid = String(k?.chatId || '');
+              if (cid) factChats.add(cid);
+            }
+          } catch {}
+          for (const cid of factChats) {
+            try {
+              const lf = memory.listFull(cid, cid ? aliasesOf(cid) : []);
+              for (const f of lf?.global || []) addFactRow(f, 'global');
+              for (const f of lf?.chat || []) addFactRow(f, `chat:${cid}`);
+            } catch {}
+          }
+        } catch {}
+        const sources = collectSources({
+          key: keyRaw,
+          names: [...namesSet],
+          chats: null,
+          facts: factRows,
+          journalRows,
+        });
+        if (sources.items.length < MIN_SOURCES) {
+          return send(res, 200, { ok: false, message: '关于 TA 的材料还太少（至少 3 条）' });
+        }
+
+        rebuildInFlight.add(coolKey);
+        rebuildCooldown.set(coolKey, Date.now() + REBUILD_COOLDOWN_MS);
+        const versionKeys = [...new Set([keyRaw, rowKey, String(row.openid || '')].filter(Boolean))];
+        const versionsOf = () => versionKeys.map((k) => {
+          try { return persons.forgetVersionOf(k); } catch { return 0; }
+        });
+        const noMemoryOf = (r) => {
+          if (!r) return true;
+          let hit = Boolean(r.noMemory);
+          try {
+            if (persons.remembers(keyRaw) === false || persons.remembers(rowKey) === false) hit = true;
+          } catch {}
+          return hit;
+        };
+        const versionsBefore = versionsOf();
+        const noMemoryBefore = noMemoryOf(row);
+        const who = peerSummary(req[PEER]);
+        try {
+          let raw: any;
+          try {
+            const owners = Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [];
+            const isOwner = owners.some((x) => normKey(x) === normKey(rowKey) || normKey(x) === wantKey);
+            const prompt = buildRebuildPrompt({
+              name: row.name || rowKey,
+              isOwner,
+              profile: { ...row },
+              items: sources.items,
+            });
+            raw = await backgroundGenerate(prompt, { source: 'roost-profile-rebuild' });
+          } catch (e: any) {
+            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
+            return send(res, 200, { ok: false, message: `重建失败：${e?.message || e}` });
+          }
+
+          /** await 后重取行：期间有遗忘（forgetVersion 变 / noMemory 变 / 行被删）就丢弃结果 */
+          const afterRow = (profiles.recent(0) || []).find((r) => normKey(r.key) === normKey(rowKey)) || null;
+          const versionsAfter = versionsOf();
+          const race = !afterRow
+            || noMemoryOf(afterRow) !== noMemoryBefore
+            || noMemoryOf(afterRow) === true
+            || versionsAfter.some((v, i) => v !== versionsBefore[i]);
+          if (race) {
+            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
+            return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+          }
+
+          const parsed = parseRebuildJson(raw);
+          if (!parsed) {
+            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
+            return send(res, 200, { ok: false, message: '模型这次没给出可用的档案，稍后再试' });
+          }
+          const freshRow = afterRow;
+          const plan = planRebuild({
+            key: rowKey,
+            row: freshRow,
+            parsed,
+            ownerFields: Array.isArray(freshRow.ownerFields) ? freshRow.ownerFields : [],
+          });
+          if (!plan.ok) {
+            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0 skipped=${plan.skipped.join(',') || '-'}` });
+            return send(res, 200, {
+              ok: false,
+              message: plan.skipped.length
+                ? `这些字段是你手填锁定的，不能覆盖：${plan.skipped.join('、')}`
+                : '模型这次没给出可用的档案，稍后再试',
+              skipped: plan.skipped,
+            });
+          }
+          const w = profiles.rebuild(rowKey, plan.patch);
+          if (!w?.ok) {
+            if (w?.dropped) {
+              audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
+              return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+            }
+            audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'ok=0' });
+            return send(res, 200, { ok: false, message: w?.message || '没有写进去' });
+          }
+          const rebuilt = Array.isArray(w.rebuilt) ? w.rebuilt : Object.keys(plan.patch);
+          const skipped = Array.isArray(w.skipped) && w.skipped.length ? w.skipped : plan.skipped;
+          /** 审计只落操作名/人数/字段名，不落正文、备注、素材 */
+          audit({
+            op: 'persona.rebuild',
+            chatId: 'panel',
+            peer: who.kind,
+            peerId: who.id,
+            note: `sources=${sources.items.length} rebuilt=${rebuilt.join(',') || '-'} skipped=${skipped.join(',') || '-'}`,
+          });
+          return send(res, 200, {
+            ok: true,
+            message: '按记忆重写好了',
+            rebuilt,
+            skipped,
+            sources: sources.items.length,
+          });
+        } finally {
+          rebuildInFlight.delete(coolKey);
         }
       }),
 

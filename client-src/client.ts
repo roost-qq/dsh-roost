@@ -9367,6 +9367,8 @@ window.__ModuleLoader__.load({
       /** U45 B1：关于此人的记忆分页（首屏来自 detail.memories，加载更多按 offset 追加） */
       const [memPage, setMemPage] = useState(null)
       const [memBusy, setMemBusy] = useState(false)
+      /** U45 B2：按记忆重写档案（模型字段覆盖；busy 防重复点击） */
+      const [rebuildBusy, setRebuildBusy] = useState(false)
       const startEdit = async (p) => {
         /**
          * U45 B1：表单数据源必须是**详情** `detail.person`（含 style/persona/addresses
@@ -9624,6 +9626,28 @@ window.__ModuleLoader__.load({
       }
       const memBlock = memPage || detail?.memories || null
       const memList = Array.isArray(memBlock?.list) ? memBlock.list : []
+      /**
+       * U45 B2：按记忆重写档案。只覆盖模型字段（印象/性格/说话方式/怎么相处/雷区），
+       * 不动备注、标签、称呼、地址；确认后 `POST /person/rebuild`（owner-only）。
+       */
+      const rebuildProfile = async () => {
+        if (!picked || rebuildBusy) return
+        const person = detail?.person
+        if (!person || person.noMemory) return
+        const key = picked.key || picked.name
+        const ask = '按记忆重写档案？\n\n只会改模型字段：印象、性格、说话方式、怎么相处、雷区。\n备注、标签、称呼和地址都不会动。'
+        if (!globalThis.confirm(ask)) return
+        setRebuildBusy(true)
+        try {
+          const r = await post('/person/rebuild', { key, chatId: mem?.chatId || '' })
+          if (r?.ok === false) { toast(r?.message || '重建失败', 'err'); return }
+          toast(r?.message || '按记忆重写好了', 'ok')
+          await openPerson(picked)
+          if (reload) reload()
+        } catch (e) {
+          toast('重建失败：' + (e?.message || e), 'err')
+        } finally { setRebuildBusy(false) }
+      }
 
       if (!mem) return h('div', null,
         h('div', { className: 'roost-empty' }, '读取人物数据…'),
@@ -9732,6 +9756,12 @@ window.__ModuleLoader__.load({
                               type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
                               onClick: () => (editForm ? setEditForm(null) : startEdit(detail.person)),
                             }, editForm ? '收起' : '编辑'),
+                            detail.person && !detail.person.noMemory
+                              ? h('button', {
+                                  type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
+                                  disabled: rebuildBusy, onClick: rebuildProfile,
+                                }, rebuildBusy ? '重写中…' : '按记忆重写档案')
+                              : null,
                           ),
                           editForm
                             ? h('div', null,
