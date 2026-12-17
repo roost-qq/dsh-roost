@@ -20433,7 +20433,8 @@ window.__ModuleLoader__.load({
                         fresh = await load();
                     }
                     catch { /* 刷新失败不能吞掉安装结果 */ }
-                    const gap = installGapOf(r, id, fresh);
+                    /** B1：pin / follow 不是安装，不需要算「必填还差几项」（否则会误弹「已装好」并展开设置） */
+                    const gap = op === 'extensions.market.install' ? installGapOf(r, id, fresh) : null;
                     if (reloadExtPages)
                         await reloadExtPages();
                     if (market)
@@ -20487,6 +20488,18 @@ window.__ModuleLoader__.load({
                     id: x.id, name: x.name || x.id, installed: true,
                     versions: mrow.versions, installedVersion,
                 };
+            };
+            /**
+             * B1 固定版本：已装行从同一份 market 行取 pin 字段（不额外发请求）。
+             * 旧后端没有 `pinned` 字段 / 手写目录 / 市场还没拉回来时返回 null（不画徽章与按钮）。
+             */
+            const pinRowForInstalled = (x) => {
+                if (x.foreign)
+                    return null;
+                const mrow = Array.isArray(market?.rows)
+                    ? market.rows.find((r) => r && r.id === x.id)
+                    : null;
+                return mrow && typeof mrow.pinned === 'boolean' ? mrow : null;
             };
             const confirmScopeAct = async () => {
                 const ask = scopeAsk;
@@ -21096,6 +21109,20 @@ window.__ModuleLoader__.load({
                     ? h('div', { style: { color: 'var(--bad)', marginTop: 4 } }, market.message || '索引拉取失败')
                     : null, (market?.rows || []).length
                     ? h('div', { className: 'roost-list', style: { marginTop: 6 } }, market.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.category || '其它'} · ${x.transport}${x.author ? ` · ${x.author}` : ''}`), x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null, x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null, 
+                    /** B1：固定版本徽章（旧后端无 pinned 字段 → 不画） */
+                    x.pinned === true
+                        ? h('span', {
+                            className: 'd',
+                            style: { color: 'var(--accent, #3b82f6)' },
+                            title: `已固定 v${x.pinnedVersion || ''}，不自动跟随更新`,
+                        }, ' · 已固定')
+                        : null, x.pinDrift === true
+                        ? h('span', {
+                            className: 'd',
+                            style: { color: 'var(--warn)' },
+                            title: `已固定 v${x.pinnedVersion || ''}，当前装的是 v${x.installedVersion || ''}`,
+                        }, ' · 固定版本与已装不一致')
+                        : null, 
                     /** 等级徽章：装之前就能看出这个扩展会碰到什么（ext-tier.js 现算，作者虚标不了） */
                     x.tierLabel
                         ? h('span', {
@@ -21178,6 +21205,20 @@ window.__ModuleLoader__.load({
                             disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
                             onClick: () => setRevokeAsk(x.id),
                         }, '停用')
+                        : null, 
+                    /**
+                     * B1 固定版本：市场行的「固定版本 / 跟随最新」。
+                     * 旧后端没有 `pinned` 布尔字段时不画；手写目录没有来源 sha，不能固定。
+                     */
+                    x.installed && !x.foreign && !x.revoked && typeof x.pinned === 'boolean'
+                        ? h('button', {
+                            type: 'button', className: 'roost-btn', style: { marginTop: 6, marginLeft: 6 },
+                            disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
+                            title: x.pinned
+                                ? `当前固定 v${x.pinnedVersion || ''}，点击改为跟随最新`
+                                : `固定当前已装版本${x.installedVersion ? ` v${x.installedVersion}` : ''}，不自动更新`,
+                            onClick: () => marketAct('extensions.market.pin', x.id, x.pinned ? { mode: 'follow' } : { mode: 'pin', ...(x.installedVersion ? { version: x.installedVersion } : {}) }),
+                        }, x.pinned ? '跟随最新' : '固定版本')
                         : null, 
                     /**
                      * U50 批 2：市场行「选择版本」。
@@ -21363,7 +21404,15 @@ window.__ModuleLoader__.load({
                     }, extRetrying[x.id] ? '重试中…' : '重试')))))
                     : null,
                 (data?.rows || []).length
-                    ? h('div', { className: 'roost-list' }, data.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.bytes} 字节 / ${x.chars} 字（单条上限 ${x.cap} 字）`), h('span', { className: 'd' }, x.foreign ? ' · 用户手写' : ' · 市场装'), x.locallyModified ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ` · ${x.label}`) : null, x.sha256Valid ? h('span', { className: 'd' }, ' · 校验和有效') : null, 
+                    ? h('div', { className: 'roost-list' }, data.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.bytes} 字节 / ${x.chars} 字（单条上限 ${x.cap} 字）`), h('span', { className: 'd' }, x.foreign ? ' · 用户手写' : ' · 市场装'), 
+                    /** B1：已装行的固定版本徽章（来自同一份市场行；旧后端 / 手写目录不画） */
+                    ((mr) => (mr && mr.pinned
+                        ? h('span', {
+                            className: 'd',
+                            style: { color: 'var(--accent, #3b82f6)' },
+                            title: `已固定 v${mr.pinnedVersion || ''}，不自动跟随更新`,
+                        }, ` · 已固定${mr.pinnedVersion ? ` v${mr.pinnedVersion}` : ''}${mr.pinDrift ? '（与当前版本不一致）' : ''}`)
+                        : null))(pinRowForInstalled(x)), x.locallyModified ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ` · ${x.label}`) : null, x.sha256Valid ? h('span', { className: 'd' }, ' · 校验和有效') : null, 
                     /** 令牌实际拿到的 scope：清单写的和实际授的可能不一样，必须看得见。 */
                     h('span', { className: 'd' }, x.scopes
                         ? ` · 权限：${x.scopes.length ? scopesText(x.scopes) : '（无）'}`
@@ -21478,7 +21527,18 @@ window.__ModuleLoader__.load({
                             title: `当前已装 v${vf.installedVersion}`,
                             onClick: () => setVersionFor(vf),
                         }, '选择版本')
-                        : null)(versionEntryForInstalled(x))), cfgFor === x.id && cfgData
+                        : null)(versionEntryForInstalled(x)), 
+                    /** B1 固定版本：已装行的「固定版本 / 跟随最新」 */
+                    ((mr) => (mr
+                        ? h('button', {
+                            type: 'button', className: 'roost-btn',
+                            disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
+                            title: mr.pinned
+                                ? `当前固定 v${mr.pinnedVersion || ''}，点击改为跟随最新`
+                                : '固定当前已装版本，不自动更新',
+                            onClick: () => marketAct('extensions.market.pin', x.id, mr.pinned ? { mode: 'follow' } : { mode: 'pin', ...(mr.installedVersion ? { version: mr.installedVersion } : {}) }),
+                        }, mr.pinned ? '跟随最新' : '固定版本')
+                        : null))(pinRowForInstalled(x))), cfgFor === x.id && cfgData
                         ? h('div', {
                             style: {
                                 marginTop: 8, paddingTop: 8,

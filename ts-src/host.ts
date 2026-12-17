@@ -89,7 +89,7 @@ import { createGroupChatProfiles } from './group-chat-profile.js';
 import { createImpressionStore, buildImpressionPrompt, cleanImpression, crystallizeCandidates, IMPRESSION_MIN_HITS, DEFAULT_IMPRESSION_DAYS } from './gist-impression.js';
 import { sourceStats, sceneStats } from './source-stats.js';
 import { offpeakState, shouldDeferHeavy } from './offpeak.js';
-import { createClientStore, createExtSecrets, createExtRegistry, extEnabledOf, MANIFEST_FILE, SOURCE_FILE } from './ext-registry.js';
+import { createClientStore, createExtSecrets, createExtRegistry, extEnabledOf, EXT_ID_RE, MANIFEST_FILE, SOURCE_FILE } from './ext-registry.js';
 import { checkRequires, uninstallBlockers } from './ext-requires.js';
 import { guardQuickCall, PANEL_MARK } from './ext-quick-guard.js';
 import { injectShim } from './ext-page-shim.js';
@@ -3286,6 +3286,40 @@ export function apply(ctx) {
       return ''
     }
   }
+  /**
+   * B1 固定版本：`<dataDir>/ext-pins.json` 的读写（纯逻辑 / 规范化在 ext-pins.ts）。
+   *   · 不存在 → `{}`（全部跟随最新）；
+   *   · JSON 损坏 / 顶层不是对象 → 记 warn 后按 `{}` 处理，绝不让市场页崩；
+   *   · 写入先写临时文件再 rename（原子写，中途断电不会留半截 JSON）。
+   */
+  const extPinsPath = () => join(dataDir(), 'ext-pins.json')
+  const readExtPins = () => {
+    let text: string
+    try {
+      text = readFileSync(extPinsPath(), 'utf8')
+    } catch (e: any) {
+      if (e?.code !== 'ENOENT') log.warn?.(`扩展固定版本文件读取失败，按未固定处理：${e?.message ?? e}`)
+      return {}
+    }
+    try {
+      const parsed = JSON.parse(text)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        log.warn?.('扩展固定版本文件格式不正确（应为对象），按未固定处理')
+        return {}
+      }
+      return parsed
+    } catch (e: any) {
+      log.warn?.(`扩展固定版本文件 JSON 损坏，按未固定处理：${e?.message ?? e}`)
+      return {}
+    }
+  }
+  const writeExtPins = (next: any) => {
+    const file = extPinsPath()
+    const tmp = `${file}.tmp-${process.pid}`
+    mkdirSync(dataDir(), { recursive: true })
+    writeFileSync(tmp, `${JSON.stringify(next ?? {}, null, 2)}\n`, 'utf8')
+    renameSync(tmp, file)
+  }
   const extMarket = createExtMarket({
     dir: dataDir(), registry: extRegistry, extGroups, extPatch, capStore, log,
     /**
@@ -3320,6 +3354,9 @@ export function apply(ctx) {
     clientStore: extClientStore,
     /** U50：宿主版本门槛（`versions[].minHost`），现读 package.json */
     hostVersion: extHostVersion,
+    /** B1 固定版本：读 `<dataDir>/ext-pins.json`（容错）并写回（原子写） */
+    pins: readExtPins,
+    savePins: writeExtPins,
   });
   const extPanel = createExtPanel({
     dir: dataDir(), extRoot: sharedDir(), registry: extRegistry, clientStore: extClientStore,
@@ -16059,6 +16096,33 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             }
             case 'extensions.market.revoke': {
               const r = extMarket.revoke(arg?.id, { reason: arg?.reason });
+              return send(res, r.ok ? 200 : 400, r);
+            }
+            /**
+             * B1 固定版本（pin / follow）：只钉住已装版本，不改安装 / 更新流程本身。
+             *   · `{id, mode:'pin', version?}` 固定（缺 version = 当前已装版本）；
+             *   · `{id, mode:'follow'}` 或 `{id, version:null}` 解除固定（跟随最新）。
+             * 权限与同组 `extensions.market.*` 一致：面板（`@panel`）全权、扩展调用需
+             * `ext:manage`（quick 表 fail-closed）；审计由通用 `/quick` 入口记 op（不带参数 →
+             * 天然脱敏），未额外写 note。
+             */
+            case 'extensions.market.pin': {
+              const pinId = String(arg?.id ?? '').trim();
+              if (!EXT_ID_RE.test(pinId)) {
+                return send(res, 400, { ok: false, reason: 'bad_id', message: '扩展 id 不合法' });
+              }
+              const rawMode = arg?.mode;
+              if (rawMode !== undefined && rawMode !== null && rawMode !== 'pin' && rawMode !== 'follow') {
+                return send(res, 400, { ok: false, reason: 'bad_mode', message: "mode 只能是 'pin' 或 'follow'" });
+              }
+              if (arg?.version !== undefined && arg?.version !== null && typeof arg.version !== 'string') {
+                return send(res, 400, { ok: false, reason: 'version_mismatch', message: '版本号必须是字符串' });
+              }
+              const mode = rawMode === 'follow' || (rawMode === undefined && arg?.version === null) ? 'follow' : 'pin';
+              const pinOpts: any = { id: pinId, mode };
+              if (arg?.version === null) pinOpts.version = null;
+              else if (typeof arg?.version === 'string' && arg.version.trim()) pinOpts.version = arg.version;
+              const r = extMarket.setPin(pinOpts);
               return send(res, r.ok ? 200 : 400, r);
             }
             /**

@@ -29,6 +29,7 @@ import { deriveTier, riskLines, installNotice } from './ext-tier.js';
 import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_MAX_BYTES, SCRIPT_SOURCE_FILE, describePerms, normalizePerms, permNotice, resolveScriptRuntime, scriptRootOf, scriptsEnabled, sha256Of, } from './ext-script-perms.js';
 import { EXT_REPO, giteeRepoOf } from './repo.js';
 import { versionChoices, resolveVersionEntry } from './ext-versions.js';
+import { normalizePins, decideUpdate, pinnedRow, validPinVersion } from './ext-pins.js';
 /** 读一份 JSON：读不到返回 null（清单损坏时按「没有 scope 声明」处理，不崩）。 */
 function readJson(file) {
     try {
@@ -685,6 +686,17 @@ trustCfg = null,
  */
 hostVersion = () => '', 
 /**
+ * 固定版本（B1）：`<dataDir>/ext-pins.json` 的**读取器** `() => raw`。
+ * 不传 = 无 pin（全部跟随最新）。文件 IO / JSON 损坏容错由调用方（host）负责，
+ * 市场这边只做 `normalizePins` 再消费。
+ */
+pins = null, 
+/**
+ * 固定版本落盘器：`(normalizedPins) => void`。不传 = 不允许改 pin
+ * （`setPin` 返 `pin_unavailable`），既有测试 / 内嵌调用零影响。
+ */
+savePins = null, 
+/**
  * 客户端记录存储（`ext-registry.js` 的 `createClientStore`）：安装状态机
  * 「先禁用 → 校验清单 → 通过才启用」要改 `ext:<id>` 的 `enabled`。
  * 不传 = 不做状态机（旧行为，既有测试零影响）。
@@ -821,6 +833,31 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         if (typeof mv === 'string' && mv.trim())
             return mv.trim();
         return '';
+    };
+    /**
+     * 现行固定版本表（B1）：每次现读 + `normalizePins`（坏项静默丢弃）。
+     * 读取器抛错按「没有 pin」处理并记 warn —— pin 文件坏不该把市场整页打崩。
+     */
+    const readPins = () => {
+        if (!pins)
+            return {};
+        try {
+            const raw = typeof pins === 'function' ? pins() : pins;
+            return normalizePins(raw);
+        }
+        catch (e) {
+            log.warn?.(`[ext-market] 固定版本读取失败，按未固定处理：${e?.message ?? e}`);
+            return {};
+        }
+    };
+    /** 来源类型（§4.5）：手写目录 / 市场装 / git 源码装（B3 才产生 git） */
+    const sourceKindOf = (mine) => {
+        if (!mine || mine.foreign)
+            return 'manual';
+        const src = mine.source && typeof mine.source === 'object' ? mine.source : null;
+        if (!src)
+            return 'manual';
+        return src.kind === 'git' ? 'git' : 'market';
     };
     const downloadPkg = download
         ?? ((entry, dest, opts) => defaultDownload(entry, dest, { ...opts, guard: guardNow() }));
@@ -1136,6 +1173,8 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
     async function list({ refresh = false, q = '', category = '', tag = '' } = {}) {
         const idx = await index({ refresh });
         const local = localById();
+        /** B1：固定版本表（无 pin 文件 = 空对象 = 全部 follow） */
+        const pinsMap = readPins();
         /**
          * 已装实例被索引标成 `revoked` 时**自动**加 forceDeny（幂等）。
          * 只在 list 里打标记不动手，等于「面板说撤回了、工具还能调」——
@@ -1168,6 +1207,7 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 ...(c.revoked ? { revoked: true } : {}),
                 compatible: c.compatible !== false,
             }));
+            const updateAvailable = Boolean(mine && declaredHash && installedHash && !installedMatchesDeclared(installedHash, e));
             return {
                 id: e.id,
                 name: e.name ?? e.id,
@@ -1187,9 +1227,22 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 verified: e.verified ? String(e.verified) : '',
                 installed: Boolean(mine),
                 foreign: Boolean(mine?.foreign),
-                updateAvailable: Boolean(mine && declaredHash && installedHash && !installedMatchesDeclared(installedHash, e)),
+                updateAvailable,
                 revoked: isRevoked(idx, e),
                 label: isRevoked(idx, e) ? '已撤回，拒绝安装' : '',
+                /**
+                 * B1 固定版本 + 来源字段（§4.5，只增不改旧字段）：
+                 * `pinned / pinnedVersion / pinDrift / canUpdate / sourceKind`。
+                 * 无 pin 时 `pinned=false`、`canUpdate === updateAvailable`，旧行为不变。
+                 */
+                ...pinnedRow({
+                    id: e.id,
+                    pin: pinsMap[e.id] || null,
+                    installedVersion,
+                    updateAvailable,
+                    sourceKind: sourceKindOf(mine),
+                    foreign: Boolean(mine?.foreign),
+                }),
                 /** 市场卡片徽章 + 风险明细（主人 2026-11-14 要求「按权限等级明确告知风险」） */
                 tier: tier.id, tierLabel: tier.label, tierColor: tier.color,
                 tierSummary: tier.summary, risks: riskLines(tier),
@@ -2116,15 +2169,25 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             idx = await index({ refresh: true });
         }
         catch (e) {
-            return { ok: false, reason: 'index_failed', rows: [], message: `索引拉取失败：${e?.message ?? e}` };
+            return { ok: false, reason: 'index_failed', rows: [], pinned: [], message: `索引拉取失败：${e?.message ?? e}` };
         }
         const local = localById();
+        const pinsMap = readPins();
         const rows = [];
+        /** B1：被 pin 钉住（或与 pin 漂移）且有更新的行，不进 `rows`，单独列出供面板提示 */
+        const pinned = [];
+        /** 本次发现被撤回的已装 id（revoked 压过 pin，updateAll 不能把它们当「跳过」） */
+        const revoked = [];
         for (const e of pickExtensions(idx)) {
             const mine = local.get(e.id);
             if (!mine)
                 continue;
+            /**
+             * 撤回优先于 pin：被索引标成 revoked 的实例照旧联动 `revoke()`（写 forceDeny）
+             * 并跳过；**绝不因为固定了版本就留下被撤回的扩展在运行**。
+             */
             if (isRevoked(idx, e)) {
+                revoked.push(e.id);
                 try {
                     revoke(e.id, { reason: '索引标记 revoked' });
                 }
@@ -2133,11 +2196,29 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             }
             const cur = mine.source?.sha256 ?? '';
             const declared = entryHash(e);
-            if (declared && cur && !installedMatchesDeclared(cur, e)) {
-                rows.push({ id: e.id, name: e.name ?? e.id, sha256: declared, installed: cur });
+            if (!(declared && cur && !installedMatchesDeclared(cur, e)))
+                continue;
+            const pin = pinsMap[e.id] || null;
+            const state = decideUpdate({
+                pin,
+                installedVersion: installedVersionOf(mine),
+                latestVersion: String(e.version ?? ''),
+                indexRevoked: false,
+                hostOk: true,
+            });
+            if (state === 'pinned-hold' || state === 'pinned-drift') {
+                pinned.push({
+                    id: e.id,
+                    pinnedVersion: String(pin?.version ?? ''),
+                    latestVersion: String(e.version ?? ''),
+                    latestSha: declared,
+                    ...(state === 'pinned-drift' ? { drift: true } : {}),
+                });
+                continue;
             }
+            rows.push({ id: e.id, name: e.name ?? e.id, sha256: declared, installed: cur });
         }
-        return { ok: true, rows };
+        return { ok: true, rows, pinned, revoked };
     }
     /**
      * 全部更新：把「已装且有更新」的扩展**顺序**更新一遍。
@@ -2160,11 +2241,62 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         if (scan.ok !== true) {
             return { ok: false, reason: scan.reason, message: scan.message, results: [] };
         }
-        const targets = want.size ? scan.rows.filter((r) => want.has(r.id)) : scan.rows;
-        if (!targets.length) {
+        const pinsMap = readPins();
+        const local = localById();
+        /**
+         * B1：被固定的扩展一律跳过，但要在 `results` 里说明（`skipped:'pin'`）——
+         * 面板只把 `results` 原样显示给用户，静默消失会让人以为「点了没反应」。
+         * 显式传了 `ids` 的 pin 行也要给一条 `pinned-hold` / `pinned-drift` 说明。
+         */
+        const skipped = [];
+        const seenSkip = new Set();
+        const addSkipped = (id, pin, drift) => {
+            if (seenSkip.has(id))
+                return;
+            seenSkip.add(id);
+            const pv = String(pin?.version ?? '');
+            const mine = local.get(id);
+            skipped.push({
+                id,
+                name: mine?.manifest?.name || id,
+                ok: true,
+                skipped: 'pin',
+                reason: drift ? 'pinned-drift' : 'pinned-hold',
+                message: drift
+                    ? `已固定版本 ${pv}，与当前已装版本不一致，不自动更新`
+                    : `已固定版本 ${pv}，跳过更新`,
+            });
+        };
+        for (const p of scan.pinned || []) {
+            if (!want.size || want.has(p.id))
+                addSkipped(p.id, pinsMap[p.id] || { version: p.pinnedVersion }, p.drift === true);
+        }
+        if (want.size) {
+            const revokedSet = new Set(scan.revoked || []);
+            for (const id of want) {
+                if (skipped.some((x) => x.id === id))
+                    continue;
+                if (scan.rows.some((r) => r.id === id))
+                    continue;
+                /** 被撤回的扩展不进「跳过固定版本」名单：revoked 压过 pin，它根本不该被更新 */
+                if (revokedSet.has(id))
+                    continue;
+                const pin = pinsMap[id];
+                if (!pin)
+                    continue;
+                const mine = local.get(id);
+                const inst = mine ? installedVersionOf(mine) : '';
+                const drift = Boolean(inst && inst !== pin.version);
+                addSkipped(id, pin, drift);
+            }
+        }
+        const targets = want.size
+            ? scan.rows.filter((r) => want.has(r.id))
+            : scan.rows;
+        if (!targets.length && !skipped.length) {
             return { ok: true, results: [], message: want.size ? '选中的扩展没有可更新版本' : '没有需要更新的扩展' };
         }
-        const results = [];
+        const updated = [];
         for (const row of targets) {
             let one;
             try {
@@ -2173,7 +2305,7 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             catch (e) {
                 one = { ok: false, reason: 'install_failed', message: `安装失败：${e?.message ?? e}` };
             }
-            results.push({
+            updated.push({
                 id: row.id,
                 name: row.name || row.id,
                 ok: one?.ok === true,
@@ -2185,13 +2317,18 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 message: one?.ok === true ? String(one?.message || '已更新') : String(one?.message || '更新失败'),
             });
         }
-        const failed = results.filter((r) => !r.ok);
+        const results = [...skipped, ...updated];
+        const failed = updated.filter((r) => !r.ok);
+        const skipNote = skipped.length ? `；跳过 ${skipped.length} 个已固定版本` : '';
         return {
             ok: failed.length === 0,
             results,
+            ...(skipped.length ? { skipped: skipped.length } : {}),
             message: failed.length
-                ? `更新 ${results.length - failed.length} 个，${failed.length} 个没成功`
-                : `已更新 ${results.length} 个扩展`,
+                ? `更新 ${updated.length - failed.length} 个，${failed.length} 个没成功${skipNote}`
+                : (updated.length
+                    ? `已更新 ${updated.length} 个扩展${skipNote}`
+                    : `跳过 ${skipped.length} 个已固定版本（不自动更新）`),
         };
     }
     /**
@@ -2225,6 +2362,92 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
     /** 索引缓存的旁路清理，测试与面板「强制刷新」用。 */
     function clearCache() { cache = null; }
     /**
+     * B1 固定版本（pin / follow）。
+     *
+     * 入参两种写法都认（op 契约 + 内部调用）：
+     *   · `{ id, mode: 'pin', version? }`：固定；`version` 缺省 = 当前已装版本；
+     *   · `{ id, mode: 'follow' }` 或 `{ id, version: null }`：解除固定，回到跟随最新。
+     *
+     * 判据（子方案 §3 Q2）：
+     *   · 只允许固定**当前已装且 `.source.json` 有 sha256** 的版本（手写目录 / 无 sha → 拒）；
+     *   · 版本号非法或与已装版本不一致 → `version_mismatch`（不支持凭空把 pin 指到没装的版本）；
+     *   · pin 写 `<dataDir>/ext-pins.json`（由注入的 `savePins` 落盘），不改 `.source.json`；
+     *   · 解除固定不卸载扩展；后续 `detectUpdates()` 按最新版重新提示。
+     *
+     * 失败 reason：`bad_id` / `bad_mode` / `not_installed` / `version_mismatch` /
+     * `pin_unavailable`（宿主未注入落盘器）/ `pin_write_failed`（写盘异常）。
+     */
+    function setPin({ id, version = undefined, mode = undefined } = {}) {
+        const key = String(id ?? '').trim();
+        if (!EXT_ID_RE.test(key))
+            return { ok: false, reason: 'bad_id', message: '扩展 id 不合法' };
+        const wantMode = mode === undefined || mode === null
+            ? (version === null ? 'follow' : 'pin')
+            : String(mode);
+        if (wantMode !== 'pin' && wantMode !== 'follow') {
+            return { ok: false, reason: 'bad_mode', message: "mode 只能是 'pin' 或 'follow'" };
+        }
+        const current = readPins();
+        /** `version: null` 与 `mode:'follow'` 等价：解除固定 */
+        if (wantMode === 'follow' || version === null) {
+            if (!current[key])
+                return { ok: true, id: key, pin: null, message: `「${key}」当前未固定，保持跟随最新` };
+            if (typeof savePins !== 'function') {
+                return { ok: false, reason: 'pin_unavailable', message: '宿主未提供固定版本存储，本次不能修改固定状态' };
+            }
+            const next = { ...current };
+            delete next[key];
+            try {
+                savePins(next);
+            }
+            catch (e) {
+                return { ok: false, reason: 'pin_write_failed', message: `固定版本写盘失败：${e?.message ?? e}` };
+            }
+            return { ok: true, id: key, pin: null, message: `「${key}」已改为跟随最新` };
+        }
+        const mine = typeof registry.list === 'function'
+            ? registry.list().find((x) => x.id === key)
+            : null;
+        if (!mine)
+            return { ok: false, reason: 'not_installed', message: `没有已安装的扩展「${key}」，不能固定版本` };
+        if (mine.foreign) {
+            return { ok: false, reason: 'not_installed', message: `「${key}」是用户手写的扩展，没有安装来源哈希，不能固定版本` };
+        }
+        const sha256 = String(mine.source?.sha256 ?? '').trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(sha256)) {
+            return { ok: false, reason: 'not_installed', message: `「${key}」缺少已装版本的 sha256（来源记录缺失），不能固定版本` };
+        }
+        const installedVersion = installedVersionOf(mine);
+        const wanted = version === undefined || version === null ? installedVersion : validPinVersion(version);
+        if (!wanted || !installedVersion || wanted !== installedVersion) {
+            return {
+                ok: false, reason: 'version_mismatch',
+                message: !wanted
+                    ? `版本号非法：${String(version)}`
+                    : `只能固定当前已装版本：已装 ${installedVersion || '(未知)'}，请求 ${wanted}`,
+            };
+        }
+        if (typeof savePins !== 'function') {
+            return { ok: false, reason: 'pin_unavailable', message: '宿主未提供固定版本存储，本次不能修改固定状态' };
+        }
+        const pinnedAt = now();
+        const entry = { version: installedVersion, sha256, pinnedAt };
+        if (current[key]?.note)
+            entry.note = current[key].note;
+        const next = { ...current, [key]: entry };
+        try {
+            savePins(next);
+        }
+        catch (e) {
+            return { ok: false, reason: 'pin_write_failed', message: `固定版本写盘失败：${e?.message ?? e}` };
+        }
+        return {
+            ok: true, id: key,
+            pin: { version: entry.version, sha256: entry.sha256, pinnedAt },
+            message: `已固定「${key}」版本 ${entry.version}`,
+        };
+    }
+    /**
      * 有安装 / 卸载正在跑？
      *
      * 换源、改 SSRF 白名单这类**全局**操作要拿它避让：安装流程会分好几次读
@@ -2252,6 +2475,12 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         index, list, install, progress,
         sourceInfo,
         remove, detectUpdates, revoke, syncBlock, clearCache, updateAll,
+        /**
+         * B1 固定版本：`pins` 是 getter（现读盘 + 规范化，无 pin = `{}`）；
+         * `setPin` 只改 `<dataDir>/ext-pins.json`，不碰安装目录与 `.source.json`。
+         */
+        get pins() { return readPins(); },
+        setPin,
         /**
          * 脚本（任务 032）。`scriptDirOf` 给宿主加载时定位 `<dataDir>/scripts/<id>/`，
          * `scriptsEnabled` 给宿主判「要不要预热 / 加载已装脚本」—— 两处必须同源，
