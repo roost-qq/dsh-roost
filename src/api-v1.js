@@ -91,8 +91,22 @@ export const V1_SCOPES = [
     //
     // 6.x 起它**可以发给扩展**（面板装扩展时勾选）：`llm.vision` 也用它——
     // 都是「让模型跑一次，消耗你的额度」。边界由端点自己收窄：
-    // agent.* 只开不带工具的干净会话，llm.vision 只把一批图换一段文字。
+    // agent.* 只开不带工具的干净会话，llm.vision 只把一批图换一段文字，
+    // llm.text 只做单轮纯文本生成。
     'agent:write',
+    /**
+     * 调她当前的心情（`POST /v1/mood/nudge`，D5）。
+     *
+     * 为什么不复用 `state:write`：那条的语义是「写扩展**自己那一格**数据目录」
+     * （`extension-data/<id>/`），碰不到宿主状态；心情是**全局宿主状态**，会
+     * 影响她之后所有会话的语气——两者的影响面与安装时的告知面完全不同。
+     *
+     * 也不复用 `agent:write`：那条是「让模型跑一次、消耗额度」，与改心情无关。
+     *
+     * 危险面靠端点自己收窄：只改 `valence`、单次 delta 夹 ±0.5、最终夹在 -1..1，
+     * 请求体其余键一律不透传给 `mood.set`。
+     */
+    'mood:write',
 ];
 /** 这些数字导出给 `ext-docs.js` 生成文档：改常量文档就跟着变，`--check` 会抓到没重跑。 */
 export const WINDOW_MS = 60_000;
@@ -155,6 +169,14 @@ export const V1_ROUTES = {
     'POST /v1/roost.read': { scope: 'state:read', hook: 'roost.read' },
     'GET /v1/state': { scope: 'state:read', hook: 'state' },
     'GET /v1/mood': { scope: 'state:read', hook: 'mood' },
+    /**
+     * 心情写入口（D5，v2 唱完 `mood.nudge(8)` 的对位）：`{ delta, reason? }`。
+     *
+     * scope 用专用的 `mood:write`（见 `V1_SCOPES` 里那段）：不复用 `state:write`
+     * 也不复用 `agent:write`。只改 `valence`，delta 单次夹 ±0.5、最终夹 -1..1；
+     * 零 delta / 非数字直接 400，不调 `mood.set`（否则留下「什么都没变」的历史）。
+     */
+    'POST /v1/mood/nudge': { scope: 'mood:write', hook: 'mood.nudge' },
     'GET /v1/context': { scope: 'context:read', hook: 'context' },
     'GET /v1/memory': { scope: 'memory:read', hook: 'memory.read' },
     'POST /v1/memory': { scope: 'memory:write', hook: 'memory.write' },
@@ -348,6 +370,15 @@ export const V1_ROUTES = {
      * 新开一个 scope 只会让已装的扩展多一次敏感授权确认，收益为零。
      */
     'POST /v1/llm.vision': { scope: 'agent:write', hook: 'llm.vision' },
+    /**
+     * 纯文本单轮生成（D6，v2 失败提示「让模型说一句口语」的对位）。
+     *
+     * scope 复用 `agent:write`：与 `llm.vision` 同一条理由——都是「让模型跑一次、
+     * 消耗你的额度」，新开 scope 只会让已装扩展多一次敏感授权确认，收益为零。
+     * 边界由端点自己收窄：不挂工具、不走附件服务、单轮、prompt ≤2000 字、
+     * 输出预算夹 16..400。
+     */
+    'POST /v1/llm.text': { scope: 'agent:write', hook: 'llm.text' },
     'GET /v1/agent.list': { scope: 'agent:write', hook: 'agent' },
 };
 /**
@@ -362,8 +393,8 @@ export const V1_ROUTES = {
  * 并同步 `test/api-v1.test.js` 的 501 清单快照 —— 漏一处测试会红。
  */
 export const V1_IMPLEMENTED_HOOKS = Object.freeze([
-    'agent', 'memory.ext.add', 'llm.vision',
-    'message', 'send', 'say', 'state', 'mood', 'context',
+    'agent', 'memory.ext.add', 'llm.vision', 'llm.text',
+    'message', 'send', 'say', 'state', 'mood', 'mood.nudge', 'context',
     'memory.read', 'memory.write', 'proactive', 'proactive.submit', 'proactive.status', 'session.ensure',
     'session.configure',
     'prompt.context',

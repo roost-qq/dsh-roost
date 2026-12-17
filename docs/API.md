@@ -125,6 +125,7 @@
 - `group:write`（**敏感**：面板发放要二次确认）
 - `core:write`（**敏感**：面板发放要二次确认）
 - `agent:write`（**敏感**：面板发放要二次确认）
+- `mood:write`（**敏感**：面板发放要二次确认）
 
 最小授权默认 `memory:write` + `state:read`；敏感 scope 需要单独勾选确认。
 
@@ -152,6 +153,7 @@
 | POST | `/v1/group/mute` | `group:write` | ✅ 可用 | 禁言：`{ groupId, targets:[openid], seconds, confirm:true }`；`seconds:0` 是解除 |
 | POST | `/v1/history` | `history:read（scopeRequired:false 时 memory:read 也可）` | ✅ 可用 | 只读历史消息（账本原文）：`{ op: recent / chats / search / around, chatId?, limit?, cursor?, from?, to?, q?, uid?, messageId?, include?, before?, after? }`。要 `history:read`（`config.extensions.history.scopeRequired=false` 时 `memory:read` 也行）；跨会话默认关、别人的私聊永不开放；附件只给类型与描述（不含 base64、不含本地路径）。失败一律非 200 并带 `reason`：`history_disabled` / `scope_denied` / `cross_chat_denied` / `no_chat` / `not_found` / `retention_expired` / `query_failed` |
 | GET | `/v1/journal` | `memory:read` | ✅ 可用 | 她的日记：`?chatId=&q=&limit=&digests=1`；有 `q` 走全文检索，否则给最近的。正文按 500 字截断 |
+| POST | `/v1/llm.text` | `agent:write` | ✅ 可用 | 纯文本单轮生成：`{ prompt, system?, maxTokens?, temperature?, sel? }` → `{ text, model, ms }`。不挂工具、不走附件服务、单轮；`prompt` ≤2000 字、`system` ≤1000 字、`maxTokens` 夹 16..400（默认 120）、`temperature` 夹 0..1（默认 0.7）；scope 复用 `agent:write`（同样是让模型跑一次、消耗额度） |
 | POST | `/v1/llm.vision` | `agent:write` | ✅ 可用 | 把 1–4 张 base64 图 + 一段提示词交给当前模型，换回一段文字（图要先经附件服务登记，所以只能在宿主做） |
 | GET | `/v1/memory` | `memory:read` | ✅ 可用 | 读当前会话的记忆（列表形态）；scope:global 会带上全局那层 |
 | POST | `/v1/memory` | `memory:write` | ✅ 可用 | 往**当前会话**的记忆里写一条；**不能写 global**（会影响所有会话），要记自己的东西用 /v1/memory/ext.add |
@@ -160,6 +162,7 @@
 | POST | `/v1/memory/facts/edit` | `memory:write` | ✅ 可用 | 改一条事实：`{ id, chatId, text?, pin?, tier?, archived? }`；**只能改会话那一层**（全局记忆只读，`memory:write` 是默认 scope，放开就等于谁都能污染所有会话）；**没有硬删**，`archived: true` 是归档（可恢复），理由见模块注释 |
 | POST | `/v1/message` | `message:write` | ✅ 可用 | 把一条消息送进 QQ（复用现有入站链路，不另写一条） |
 | GET | `/v1/mood` | `state:read` | ✅ 可用 | 读当前心情：`{ valence, energy, sociability, reason, reasonAt, updatedAt, emotions }`。`emotions` 是**自定义情绪项的值对象**（`{ 键名: 0..1 }`），没配置时为空对象；键名清单在 `config.mood.emotions`（面板「心情」页可加） |
+| POST | `/v1/mood/nudge` | `mood:write` | ✅ 可用 | 调一下她的心情：`{ delta, reason? }`。只改 `valence`（取当前值 + `delta` 再夹 -1..1），`delta` 必须是非零有限数字，单次幅度夹在 ±0.5 以内；`reason` 可选（≤60 字）。scope 用专用的 `mood:write`——心情是全局宿主状态，会影响她之后所有对话的语气，和写扩展自己数据目录的 `state:write` 不是一回事。响应 `{ ok, applied, valence, energy, sociability, reason, reasonAt, updatedAt }`；宿主未注入写入能力时回 501 `not_configured` |
 | GET | `/v1/personas` | `prompt:write` | ✅ 可用 | 列出人格库里有哪些人格、当前用哪个；`?chatId=` 看该会话实际生效的那个，`?senderId=`（**发送者 openid**）看**这个人**实际生效的那个。响应带 `byChat` 与 `bySender` 两层覆盖（不返回正文） |
 | POST | `/v1/personas/create` | `prompt:write` | ✅ 可用 | 新建一份人格（`id` + 可选 `raw` / `label` / `selfName` / `tags`）；已存在回 409，要覆盖传 `overwrite: true` |
 | GET | `/v1/personas/read` | `prompt:write` | ✅ 可用 | 读一份人格的正文（`?id=`），写回时原样传 `raw` |

@@ -32,7 +32,8 @@ export type V1Scope =
   | 'ext:manage'
   | 'group:write'
   | 'core:write'
-  | 'agent:write';
+  | 'agent:write'
+  | 'mood:write';
 
 /** 需要单独确认的敏感 scope。 */
 export type SensitiveScope =
@@ -46,6 +47,7 @@ export type SensitiveScope =
   | 'group:write'
   | 'core:write'
   | 'rule:write'
+  | 'mood:write'
   | 'state:write'
   | 'groups:read'
   | 'model:write'

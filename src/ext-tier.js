@@ -59,6 +59,8 @@ export const SCOPE_INFO = Object.freeze({
     'say:write': { level: 2, text: '让机器人主动开口说话' },
     'prompt:write': { level: 2, text: '修改人格设定与模型选择' },
     'rule:write': { level: 2, text: '给你的对话加长期规则（之后每一轮她都会照着做）' },
+    /** 改心情（D5）：全局宿主状态，影响她之后所有对话的语气，与 prompt:write / rule:write 同级 */
+    'mood:write': { level: 2, text: '改她当前的心情（会影响她之后所有对话的语气）' },
     'config:write': { level: 2, text: '修改程序的运行配置（记忆条数、主动发言频率、语音、配额等）' },
     'group:write': { level: 2, text: '在群里禁言或把成员移出群（不可撤销）' },
     'agent:write': { level: 2, text: '开独立 AI 会话、调用模型，消耗你的额度' },

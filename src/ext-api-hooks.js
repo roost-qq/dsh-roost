@@ -82,6 +82,14 @@ const str = (v, max = MAX_TEXT) => String(v ?? '').slice(0, max);
 const sceneOf = (body) => (body?.scene === 'group' ? 'group' : 'c2c');
 /** 目标优先 `target`，退回 `chatId`（两个名字都收，减少扩展写错的概率）。 */
 const targetOf = (body, query) => String(body?.target ?? body?.chatId ?? query?.target ?? query?.chatId ?? '').trim();
+/**
+ * `POST /v1/mood/nudge` 单次 `delta` 的幅度上限（D5）。
+ *
+ * 一次调用最多推动 valence 0.5（再夹到 -1..1）：扩展可以「唱完歌让她开心一点」，
+ * 但不能一次调用把心情钉死在 +1 或 -1——那会让之后所有会话的语气被一次请求绑架。
+ * 导出来供测试与文档引用，改上限只改这一处。
+ */
+export const MOOD_NUDGE_MAX = 0.5;
 /** 卡片的字段校验见 `tuwen.js`，这里只负责把它用在 `/v1/send` 上。 */
 /**
  * @param {object} deps 全部是**函数**，在调用时才求值 ——
@@ -110,7 +118,13 @@ embedderOf = null,
  * 规则是「怎么做」。合成一个 store 会让「这段到底算资料还是约束」变得含糊，
  * 而模型对这两种东西的反应完全相反（资料照抄，约束照做）。
  */
-rulesOf = null, moodOf = () => ({}), moodTextOf = () => '', memoryOf = null, journalOf = null, aliasesOf = () => [], channelOf = null, speakUpOf = null, 
+rulesOf = null, moodOf = () => ({}), moodTextOf = () => '', 
+/**
+ * 心情写入口（`POST /v1/mood/nudge`，D5）：宿主的 `mood.set(patch)`（绝对值接口，
+ * 自带落盘 / 历史 / updatedAt）。为 null（老宿主 / 单测未注入）时端点回 501
+ * `not_configured`，不静默成功——否则扩展会以为心情改了。
+ */
+moodSetOf = null, memoryOf = null, journalOf = null, aliasesOf = () => [], channelOf = null, speakUpOf = null, 
 /**
  * 出站动作层（`createActionRunner` 的产物）。
  *
@@ -463,6 +477,42 @@ lastChatOf = () => '', log = () => { }, } = {}) {
         /** 只读：心情。 */
         async mood() {
             return { status: 200, body: { ok: true, ...(moodOf() ?? {}) } };
+        },
+        /**
+         * 写：调一下当前心情（`POST /v1/mood/nudge`，D5）。
+         *
+         * 只改 `valence`：取当前值 + 夹后的 `delta`（±0.5），再夹到 -1..1，作为
+         * **绝对值**交给注入的 `moodSetOf`（宿主 `mood.set`，自带落盘 / 历史）。
+         * 请求体里的 `energy` / `sociability` / 自定义情绪键一律不透传——否则等于
+         * 给扩展开了一条绕过 `mood:write` 语义的任意心情写入口。
+         *
+         * 零 delta / 非数字直接 400 且不调 `mood.set`：避免留下「什么都没变」的历史。
+         * 未注入 `moodSetOf` 回 501 `not_configured`，不假装成功。
+         */
+        async 'mood.nudge'({ body }) {
+            if (typeof moodSetOf !== 'function') {
+                return bad('宿主未注入心情写入', 501, 'not_configured');
+            }
+            const delta = body?.delta;
+            if (typeof delta !== 'number' || !Number.isFinite(delta) || delta === 0) {
+                return bad('delta 必须是非零有限数字');
+            }
+            const step = Math.max(-MOOD_NUDGE_MAX, Math.min(MOOD_NUDGE_MAX, delta));
+            const cur = moodOf() ?? {};
+            const base = typeof cur?.valence === 'number' && Number.isFinite(cur.valence) ? cur.valence : 0;
+            const next = Math.max(-1, Math.min(1, base + step));
+            const reason = body?.reason == null ? '' : String(body.reason).trim().slice(0, 60);
+            const patch = { valence: next };
+            if (reason)
+                patch.reason = reason;
+            let out;
+            try {
+                out = await moodSetOf(patch);
+            }
+            catch (e) {
+                return bad(`写心情失败：${e?.message ?? e}`, 500, 'internal');
+            }
+            return { status: 200, body: { ok: true, applied: true, ...(out ?? {}) } };
         },
         /** 只读：会话上下文摘要（最近 N 条，正文截断）。 */
         async context({ body, query }) {
