@@ -369,6 +369,8 @@ import { markerCaps, pickMarkerContract, usableToolNames } from './marker-contra
 import { applyWeights, createGptSovits, shouldAutoStartGpt, startOptsFromConfig, weightReadyConfig } from './gpt-sovits.js';
 import { probeGptFeatures } from './tts-providers.js';
 import { ackAuthReset, applyPendingRestore, authResetStatus, cancelRestore, createBackup, failedRestore, isFullBackupName, listBackups, pendingRestore, recoverInterruptedRestore, restoreRetentionRows, stageRestore, versionGapText, } from './backup.js';
+import { readRollbackJournal } from './backup-boundary.js';
+import { applyPendingRollback, cancelRollback, createSnapshot, getSnapshotJob, listSnapshots, pendingRollback, recoverInterruptedRollback, scheduleRollback, } from './snapshot.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
 import { createSubscriptionHub, isValidOrigin, roomKeyOf, normalizeOrigin } from './subscriptions.js';
 import { createSubscriptionStore } from './subscriptions-store.js';
@@ -703,6 +705,21 @@ export function apply(ctx) {
          */
         let restoreApplied = { applied: 0, kept: null };
         /**
+         * 批 2：历史回滚中断自愈（`.rollback-journal.json`）。必须在 zip 恢复与
+         * `loadConfig()` 之前：按 journal 反向还原到回滚前（committed 只清残留）。
+         */
+        try {
+            const rrec = recoverInterruptedRollback({ root: dataDir() });
+            if (rrec?.recovered) {
+                log.warn(rrec.phase === 'committed'
+                    ? '检测到上次历史回滚已提交，已清理残留的回滚状态'
+                    : `检测到上次历史回滚被中断，已按 journal 反向还原（残留 ${(rrec.residual || []).length} 项）`);
+            }
+        }
+        catch (e) {
+            log.warn(`历史回滚日志自愈失败：${e?.message ?? e}`);
+        }
+        /**
          * 批 1：先处理上次恢复中途断电留下的 `.restore-journal.json`——
          * `committed` 只清残留；`applying` 反向还原到恢复前并写失败标记拦住重跑。
          */
@@ -727,6 +744,25 @@ export function apply(ctx) {
             log.info(`已从备份换上 ${restoreApplied.applied} 个文件，旧文件在 ${restoreApplied.kept || '（没有旧文件）'}`);
         }
         /**
+         * 批 2：待生效的历史回滚（`.rollback-pending.json`）在 zip 恢复之后应用；
+         * 若还有未决回滚 journal 则跳过（先由上面的自愈处理）。失败只 warn 不拖垮启动。
+         */
+        try {
+            const rb = pendingRollback(dataDir());
+            if (rb && !readRollbackJournal(dataDir())) {
+                const rbr = applyPendingRollback({ root: dataDir(), now: Date.now() });
+                if (rbr?.applied) {
+                    log.info(`已回滚到快照 ${rbr.snapshotId}（回滚前数据已归档为 ${rbr.archiveId}）`);
+                }
+                else if (rbr?.error) {
+                    log.warn(`历史回滚未执行：${rbr.error}`);
+                }
+            }
+        }
+        catch (e) {
+            log.warn(`历史回滚失败：${e?.message ?? e}`);
+        }
+        /**
          * 018 的失败标记：上次恢复失败过就明确说出来——回滚是静默的，用户只看得到
          * 文件变回去（而且残留态被标记拦住的那次启动**根本不抛错**，日志里连一行都没有）。
          *
@@ -736,8 +772,14 @@ export function apply(ctx) {
          */
         try {
             const f = failedRestore(dataDir());
-            if (f)
-                log.warn(`上次备份恢复失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
+            if (f) {
+                if (f.kind === 'rollback') {
+                    log.warn(`上次历史回滚失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
+                }
+                else {
+                    log.warn(`上次备份恢复失败（${f.atText || f.at}）：${f.error ?? '未知原因'}；残留 ${(f.residual || []).length} 项`);
+                }
+            }
         }
         catch { /* 标记坏了不该影响启动 */ }
         /**
@@ -21130,7 +21172,13 @@ export function apply(ctx) {
                  * 没有标记时 `lastFailure` 为 `null`，前端据此**不渲染**（零噪声）。
                  * **不做任何清理**——清标记只在「重新导入并成功换上」时发生。
                  */
-                route('/backup/status', (req, res) => send(res, 200, { ok: true, lastFailure: failedRestore(dataDir()), authReset: authResetStatus(dataDir()) })),
+                route('/backup/status', (req, res) => send(res, 200, {
+                    ok: true,
+                    lastFailure: failedRestore(dataDir()),
+                    authReset: authResetStatus(dataDir()),
+                    rollbackPending: pendingRollback(dataDir()),
+                    snapshotJob: getSnapshotJob(),
+                })),
                 /**
                  * 批 1：面板点「知道了」清掉恢复后授权清理通知。
                  * 与其余 `/backup/*` 一样走 `route()` 的既有鉴权；只清通知标记，不动数据。
@@ -21142,6 +21190,67 @@ export function apply(ctx) {
                         return send(res, 405, { ok: false, message: '只支持 POST' });
                     ackAuthReset(dataDir());
                     return send(res, 200, { ok: true });
+                }),
+                /**
+                 * 批 2：立即创建一份完整快照（`backups/snapshots/<id>/`）。
+                 * 单飞：`snapshotJob` 运行中返回 `{ok:false,message}`；成功返回 id/files/bytes。
+                 * 路径用模板字面量，面板入口留批 3（同 ack-auth-reset 的约定）。
+                 */
+                route(`/backup/snapshot`, async (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    try {
+                        const snapCfg = cfg?.backup?.snapshots || {};
+                        const r = await createSnapshot({
+                            root: dataDir(),
+                            kind: 'manual',
+                            version: ownVersion(),
+                            botId: currentBotId() || '',
+                            keep: snapCfg.keep,
+                            maxBytes: snapCfg.maxBytes,
+                        });
+                        return send(res, 200, { ok: true, id: r.id, files: r.files, bytes: r.bytes });
+                    }
+                    catch (e) {
+                        if (e?.code === 'SNAPSHOT_BUSY') {
+                            return send(res, 200, { ok: false, message: e.message || '上一个备份还在进行' });
+                        }
+                        return send(res, 500, { ok: false, message: `快照创建失败：${e?.message ?? e}` });
+                    }
+                }),
+                /** 批 2：历史快照列表（按 createdAt 倒序；只读 snapshot.json，不逐个算哈希）。 */
+                route(`/backup/snapshots`, (req, res) => {
+                    if (req.method !== 'GET')
+                        return send(res, 405, { ok: false, message: '只支持 GET' });
+                    return send(res, 200, { ok: true, snapshots: listSnapshots(dataDir()) });
+                }),
+                /**
+                 * 批 2：预约历史回滚（重启后生效）或取消预约。
+                 * `{snapshotId}` → `{ok:true,pending}`；`{cancel:true}` → 清 pending；
+                 * 已有 pending 且不同 id / 存在 `.restore-pending.json` 等冲突一律拒绝。
+                 */
+                route(`/backup/rollback`, async (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    const body = await readBody(req).catch(() => ({}));
+                    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                        return send(res, 400, { ok: false, message: '请求体必须是 JSON 对象' });
+                    }
+                    if (body.cancel === true) {
+                        const hadPending = cancelRollback(dataDir());
+                        return send(res, 200, { ok: true, cancelled: true, pending: null, hadPending });
+                    }
+                    const snapshotId = typeof body.snapshotId === 'string' ? body.snapshotId.trim() : '';
+                    if (!snapshotId)
+                        return send(res, 400, { ok: false, message: '缺 snapshotId' });
+                    try {
+                        const pending = scheduleRollback(dataDir(), snapshotId);
+                        return send(res, 200, { ok: true, pending });
+                    }
+                    catch (e) {
+                        const code = e?.code === 'ROLLBACK_CONFLICT' ? 409 : 400;
+                        return send(res, code, { ok: false, message: e?.message ?? String(e) });
+                    }
                 }),
                 /**
                  * 对话收尾（只私聊）。面板「记忆」页底部用。
