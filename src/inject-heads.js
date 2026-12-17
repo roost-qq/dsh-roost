@@ -59,6 +59,10 @@ export const INJECT_LINE = [
     '扩展',
     // 梗库（memes.js）：全局词条，命中才注入
     '梗',
+    // 人格现场教学（U40 批 A：persona-supplement / persona-teach）
+    '人格补全',
+    '本群人格补全',
+    '现场教学',
     // 自驱 / 回执
     '本能',
     '写一篇留着的东西',

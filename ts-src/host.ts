@@ -130,6 +130,8 @@ import { createClosing, shouldNotePending } from './closing.js';
 import { createAccount } from './account.js';
 import { createRewriter } from './rewrite.js';
 import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
+import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
+import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
 import { createPersonaRepo, scanPersona } from './persona-repo.js';
@@ -304,7 +306,7 @@ export const SELF_CONFIG_METHODS = new Map([
     desc: '删面板（不可逆，需要 manage scope）', args: ['<panel_id>'],
   }],
 ]);
-import { createMerger } from './roost-merge.js';
+import { createMerger, textOf } from './roost-merge.js';
 import { createTurnControl } from './turn-control.js';
 import { parseInterruptibleTag } from './interrupt-policy.js';
 import { createInboundDedupe } from './inbound-dedupe.js';
@@ -5062,6 +5064,56 @@ export function apply(ctx) {
   });
 
   /**
+   * U40 批 A：人格补全存储 + 现场教学编排。
+   *
+   * 落盘在 `<dataDir>/personas/.supplements/`，**不改 personas/<id>.md**；
+   * 工具只收 action/scope，来源由 `contextOf` 从当前 `speaker` 条目的
+   * `turnMessages`（本轮授权发言者本人原话）里现取，抽取期间并发复核也靠它。
+   */
+  const personaSupplementStore = createPersonaSupplementStore({
+    dataDir: () => dataDir(),
+    now: () => Date.now(),
+    log: (m) => log.warn(m),
+  });
+  const personaTeach = createPersonaTeach({
+    store: personaSupplementStore,
+    now: () => Date.now(),
+    getLlm: () => ctx.get?.('llm'),
+    getModelSel: (turn) => pickModelFor({
+      byChat: cfg.model?.byChat,
+      byKind: cfg.model?.byKind,
+      defaultSel: cfg.model?.default,
+      chatId: String(turn?.chatId || ''),
+      kind: String(turn?.kind || ''),
+      globalSel: ctx.get?.('agentDefaultModel')?.currentSelection?.() || null,
+    }),
+    getConfig: () => cfg,
+    isMasterOff: () => masterOff(),
+    audit: (entry) => audit(entry),
+    log: (m) => log.info?.(m) ?? log.warn?.(m),
+    ledgerOf: () => ledgerRead,
+    contextOf: (toolCtx) => {
+      const cur = toolCtx?.turnRef || null;
+      if (!cur) return null;
+      const pl = cur.payload || {};
+      const chatId = String(pl?.chat?.chatId || '');
+      const kind = String(pl?.chat?.kind || '');
+      const senderId = String(pl?.sender?.id || '');
+      const resolved = personas.resolve(chatId, personaCfgFor({ chatId, kind, senderId }));
+      return {
+        bucket: String(cur.bucket || 'unknown'),
+        kind,
+        chatId,
+        senderId,
+        messages: Array.isArray(cur.turnMessages) ? cur.turnMessages : [],
+        personaId: String(resolved?.id || ''),
+        override: memory.getPersonaOverride(chatId, aliasesOf(chatId)),
+        replyTo: String(pl?.replyTo || ''),
+      };
+    },
+  });
+
+  /**
    * 「刚才说到」的水位线：这个会话已经露到账本的哪一条。
    *
    * 缺口判据（账本有、日记 `eventIds` 没有）有个不动点问题：**补进去的那几条
@@ -6895,6 +6947,16 @@ export function apply(ctx) {
      * 只加在宿主侧的 payload 对象上，不改用户原文。
      */
     (payload as any).replyTo = String(last?.replyTo ?? '');
+    /**
+     * U40 批 A：本轮合并批里每条原始消息 `{id, senderId, text}`，作为「现场教学」
+     * 的唯一来源。工具只收 action，原话不经过模型参数；宿主在 handleTurn 里
+     * 把这份列表存进当前 `speaker` 条目，抽取时只取授权发言者本人的消息。
+     */
+    (payload as any).turnMessages = (Array.isArray(batch.items) ? batch.items : [merged]).map((it) => ({
+      id: String(it?.eventId ?? it?.id ?? it?.msgId ?? ''),
+      senderId: String(it?.sender?.openid ?? it?.sender?.id ?? ''),
+      text: textOf(it),
+    }));
     /**
      * 主人别名提升。
      *
@@ -10528,6 +10590,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         contextOf,
         /** 阶段 4.2：挂上 ext_memory_search / ext_memory_note 两个模型工具。 */
         extMemory,
+        /** U40 批 A：挂上 persona_supplement（只收 action/scope，来源由宿主 turnRef 现取）。 */
+        personaSupplement: (args, toolCtx) => personaTeach.execute(args, toolCtx),
         log: (m) => log.warn(m),
       })
         .then((r) => {
@@ -11667,11 +11731,39 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
              */
             const maxChars = Number(p.maxChars) > 0 ? Number(p.maxChars) : 0;
             const bodyText = override ? `（本群临时人设）\n${override}` : trimPersonaBody(persona.body, maxChars);
+            /**
+             * U40 批 A：人格补全注入（正文之后、说话示例之前）。
+             * 补全不参与 `trimPersonaBody` 的 8000 字正文预算——它是独立的小文件
+             * （每 scope ≤ 4000 字 / 40 行），注入前只做逐行清洗与去重。
+             */
+            const supId = String(persona?.id || '');
+            const supGlobal = supId ? personaSupplementStore.read(supId, { scope: 'persona' }) : '';
+            const supGroup = supId && String(chat.kind || '') === 'group'
+              ? personaSupplementStore.read(supId, { scope: 'group', chatId: chat.chatId })
+              : '';
+            const supplementBlocks = formatSupplementBlocks({
+              supplement: supGlobal,
+              group: supGroup,
+              kind: String(chat.kind || ''),
+            });
+            /**
+             * 现场教学短提醒：只对 owner/admin 且可教学会话注入，绝不向普通成员泄露。
+             */
+            const sidNow = agent?.session?.id;
+            const curSp = sidNow ? speaker.get(sidNow) : null;
+            const teachHint = !override
+              && !masterOff()
+              && p.teach?.enabled !== false
+              && isTeachEligibleBucket(curSp?.bucket)
+              && isSupportedTeachKind(curSp?.payload?.chat?.kind || chat.kind)
+              ? TEACH_REMINDER
+              : '';
 
             return [
               `别人叫你「${globalName(persona)}」；别人问起就说这个名字，不要自称别的名字。`,
               PERSONA_BASE,
               bodyText,
+              ...supplementBlocks,
               /**
                * 示例对话：比形容词准得多。
                * 放在性格后面读，作为"她平时具体怎么说话"的锚。
@@ -11692,6 +11784,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                * 无条件追加会让「换人格」看起来没生效）。
                */
               legacyPersonaText(persona, p.text),
+              teachHint,
             ]
               .filter(Boolean)
               .join('\n');
@@ -12419,7 +12512,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * （见 `onInbound` 的收尾），计数**随轮次自动清零**，不用额外的清理逻辑，
        * 也不会被上一轮污染。上限由 `chat.lookMaxCalls` 控制。
        */
-      speaker.set(sid, { payload, bucket, system: payload.system || '', lookCalls: 0 });
+      speaker.set(sid, {
+        payload,
+        bucket,
+        system: payload.system || '',
+        lookCalls: 0,
+        /** U40 批 A：本轮每条原始消息 `{id, senderId, text}`（现场教学的唯一来源） */
+        turnMessages: Array.isArray((payload as any).turnMessages) ? (payload as any).turnMessages : [],
+      });
       /**
        * 出站那一层（`resolveImage`）拿不到会话，记一份最近的给它算发图额度。
        * 和 `speaker` 是同一条假设：同一时刻只有一轮在跑。

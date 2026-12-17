@@ -2056,6 +2056,14 @@ export const DEFAULTS = {
          * 设 0 表示不裁剪（回到以前的全量注入）。
          */
         maxChars: 8000,
+        /**
+         * U40 批 A：人格「现场教学」。
+         *
+         * enabled=false 时工具拒绝、提示词不注入；confirmDestructive 控制 replace/clear
+         * 是否需要同人 120 秒内再回一句「确认」（默认开）。
+         * **必须写在这里**：saveConfig 用 pruneTo(DEFAULTS) 裁键，漏了会被静默丢掉。
+         */
+        teach: { enabled: true, confirmDestructive: true },
     },
     /**
      * 本体自更新（设置页最上面那一块）。
@@ -2628,6 +2636,30 @@ export function normalizeChatInterrupt(interrupt) {
     box.hard = bool(box.hard, true);
     return box;
 }
+/**
+ * U40 批 A：`persona.teach` 读盘/存盘归一化（与 normalizeReview 同一口径：
+ * 缺省/认不出的值按默认开，只有显式 `false` / `'false'` 才算关）。
+ */
+export function normalizePersonaTeach(persona) {
+    const box = persona && typeof persona === 'object' && !Array.isArray(persona) ? persona : {};
+    const teach = box.teach && typeof box.teach === 'object' && !Array.isArray(box.teach) ? box.teach : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'false')
+            return false;
+        if (s === 'true')
+            return true;
+        return d;
+    };
+    teach.enabled = bool(teach.enabled, true);
+    teach.confirmDestructive = bool(teach.confirmDestructive, true);
+    box.teach = teach;
+    return box;
+}
 export function normalizeScriptsCfg(scripts) {
     const box = scripts && typeof scripts === 'object' && !Array.isArray(scripts) ? scripts : { enabled: true };
     const v = box.enabled;
@@ -2753,6 +2785,8 @@ export function loadConfig() {
     normalizeScriptsCfg(cfg.scripts);
     /** 051：发送前审核的读盘兜底（默认开；非法 mode / 越界数值 / 缺 scopes 键都归一化） */
     normalizeReview(cfg.review);
+    /** U40 批 A：人格现场教学开关的读盘兜底（`"false"` 字符串也要判成关） */
+    normalizePersonaTeach(cfg.persona);
     return cfg;
 }
 /**
@@ -3028,6 +3062,8 @@ export function saveConfig(next) {
     normalizeMoodEmotions(cfg.mood);
     /** 好感度（043）：`enabled: "false"` 这种手写值也要真的算关（读盘/写盘同一口径） */
     normalizeAffinity(cfg.affinity);
+    /** U40 批 A：存盘也归一化 persona.teach（与 loadConfig 出口同一口径） */
+    normalizePersonaTeach(cfg.persona);
     writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
     /**
      * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。
