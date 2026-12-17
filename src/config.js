@@ -1040,6 +1040,17 @@ export const DEFAULTS = {
     extensions: {
         enabled: false,
         /**
+         * 开发者模式总闸（B2 · 104 子方案 §4.2）：源码直装 / 显式热重载 / ToolDebug
+         * 共同前提，**默认关**。生产环境不显示任何重载按钮、`extensions.dev.reload`
+         * 直接拒 `dev_disabled`；`scripts.enabled` / `perScript.disabled` 停用门
+         * 在开发模式下照样最先生效。
+         */
+        devMode: false,
+        /** ToolDebug 被动观测（B4 消费；须 `devMode=true` 才生效，默认关） */
+        toolDebug: false,
+        /** ToolDebug 只读白名单试跑（B4 消费；须 `devMode` 且 `toolDebug`，默认关） */
+        toolDebugAllowRun: false,
+        /**
          * 市场数据源：`github` / `gitee` / `custom`。
          *
          * 默认 `github`（官方源）。国内访问 `raw.githubusercontent.com` 与
@@ -2734,6 +2745,33 @@ export function normalizeBackupSnapshots(backup) {
     box.snapshots = raw;
     return box;
 }
+/**
+ * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
+ *
+ * `pruneTo` 只裁键不裁值：手写 `"devMode": "false"` 时字符串不等于 `false`，
+ * 门禁按 `!== true` 判还能挡住，但 `"true"` 字符串会被当成关（面板开了却没生效）。
+ * 这里统一折成布尔：`'true'` / `'false'`（去空白、忽略大小写）收敛，认不出的
+ * 值一律回落默认 `false`（fail-closed：开发模式不能靠手滑的值打开）。
+ */
+export function normalizeExtensionsCfg(extensions) {
+    const box = extensions && typeof extensions === 'object' && !Array.isArray(extensions) ? extensions : {};
+    const bool = (v) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return false;
+        const s = v.trim().toLowerCase();
+        if (s === 'true')
+            return true;
+        if (s === 'false')
+            return false;
+        return false;
+    };
+    box.devMode = bool(box.devMode);
+    box.toolDebug = bool(box.toolDebug);
+    box.toolDebugAllowRun = bool(box.toolDebugAllowRun);
+    return box;
+}
 export function loadConfig() {
     /**
      * 读配置要重试。
@@ -2841,6 +2879,8 @@ export function loadConfig() {
     normalizeMemoryImportMask(cfg.memory);
     /** 032：脚本总开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
     normalizeScriptsCfg(cfg.scripts);
+    /** B2：扩展开发开关（devMode / toolDebug / toolDebugAllowRun）读盘兜底，默认全关 */
+    normalizeExtensionsCfg(cfg.extensions);
     /** 051：发送前审核的读盘兜底（默认开；非法 mode / 越界数值 / 缺 scopes 键都归一化） */
     normalizeReview(cfg.review);
     /** U40 批 A：人格现场教学开关的读盘兜底（`"false"` 字符串也要判成关） */
@@ -3116,6 +3156,8 @@ export function saveConfig(next) {
     normalizeMemoryImportMask(cfg.memory);
     /** 032：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */
     normalizeScriptsCfg(cfg.scripts);
+    /** B2：存盘也归一化扩展开发开关（与 loadConfig 同一口径） */
+    normalizeExtensionsCfg(cfg.extensions);
     /** 051：存盘也归一化（与 loadConfig 出口同一口径） */
     normalizeReview(cfg.review);
     normalizeChatGroup(cfg.group);

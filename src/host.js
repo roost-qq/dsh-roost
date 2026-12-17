@@ -349,7 +349,7 @@ import { createPurposePolicy, createSharedBudget } from './outbound-purpose-poli
 import { buildFollowUpCandidates } from './followup-candidate.js';
 import { normalizeUiSpec, readUiData, UI_KINDS, UI_GROUPS } from './ext-ui.js';
 import { createUiActionQueue } from './ext-ui-actions.js';
-import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm, forgetInProcess, prefetchInProcessContext, scriptContextStats, setWorkerCrashHandler } from './ext-inprocess.js';
+import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm, forgetInProcess, reloadInProcess, prefetchInProcessContext, scriptContextStats, setWorkerCrashHandler } from './ext-inprocess.js';
 import { createScriptSupervisor } from './ext-script-supervise.js';
 import { createExtHealth, retryDecision } from './ext-health.js';
 import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_SOURCE_FILE, hasPerm, resolveScriptRuntime, scriptRootOf, scriptsEnabled } from './ext-script-perms.js';
@@ -16759,6 +16759,111 @@ export function apply(ctx) {
                                     catch { /* 清缓存失败不影响保存 */ }
                                 }
                                 return send(res, out.status, out.body);
+                            }
+                            /**
+                             * B2 显式热重载（104 子方案 §Q3 / §4.3）：开发者模式专用。
+                             *   · `devMode !== true` → 403 `dev_disabled`（零动作）；
+                             *   · 已装扩展：`ui.runtime==='inprocess'` → 清缓存 + 重踢预热；
+                             *     MCP 形态 → 同步受管块后如实返回 `needDshReconnect`（不假装热重载）；
+                             *   · 已装脚本：worker 形态走入口指纹换新（先起新后停旧），inprocess 清缓存重踢；
+                             *   · 坏 id → 400 `bad_id`；未知 id → 404 `not_found`。
+                             * 权限面 `ext:manage`（quick 表 fail-closed）；审计由通用 `/quick` 入口记 op。
+                             */
+                            case 'extensions.dev.reload': {
+                                if (cfg?.extensions?.devMode !== true) {
+                                    return send(res, 403, {
+                                        ok: false, reason: 'dev_disabled',
+                                        message: '开发者模式未开启（config.extensions.devMode）',
+                                    });
+                                }
+                                const reloadId = String(arg?.id ?? '').trim();
+                                if (!EXT_ID_RE.test(reloadId)) {
+                                    return send(res, 400, { ok: false, reason: 'bad_id', message: '扩展 id 不合法' });
+                                }
+                                const reloadExt = extRegistry.list().find((x) => x.id === reloadId);
+                                if (reloadExt) {
+                                    const spec = normalizeUiSpec(reloadExt.manifest?.ui);
+                                    const runtime = spec?.ok && spec.spec?.runtime === 'inprocess' ? 'inprocess' : 'mcp';
+                                    if (runtime === 'inprocess') {
+                                        warmFailedAt.delete(reloadId);
+                                        extHealth.clear(reloadId);
+                                        try {
+                                            await reloadInProcess(reloadId);
+                                        }
+                                        catch (e) {
+                                            log.debug(`扩展 ${reloadId} 清缓存失败：${e?.message ?? e}`);
+                                        }
+                                        try {
+                                            scheduleExtWarm(reloadExt);
+                                        }
+                                        catch (e) {
+                                            log.debug(`扩展 ${reloadId} 重载预热失败：${e?.message ?? e}`);
+                                        }
+                                        return send(res, 200, { ok: true, id: reloadId, waiting: true, mode: 'inprocess', message: '已触发重载，稍后刷新查看结果' });
+                                    }
+                                    try {
+                                        extMarket?.syncBlock?.();
+                                    }
+                                    catch (e) {
+                                        log.debug(`扩展受管块同步失败：${e?.message ?? e}`);
+                                    }
+                                    return send(res, 200, {
+                                        ok: true, id: reloadId, waiting: false, mode: 'mcp', needDshReconnect: true,
+                                        message: 'MCP 扩展由 DSH 拉起，请重连该扩展或重启 DSH',
+                                    });
+                                }
+                                const reloadScript = scriptAt(reloadId);
+                                if (reloadScript) {
+                                    if (!scriptsEnabled(cfg)) {
+                                        return send(res, 409, {
+                                            ok: false, id: reloadId, reason: 'disabled',
+                                            message: '脚本功能已停用（config.scripts.enabled = false）',
+                                        });
+                                    }
+                                    if (cfg?.scripts?.perScript?.[reloadId]?.disabled === true) {
+                                        return send(res, 409, {
+                                            ok: false, id: reloadId, reason: 'disabled',
+                                            message: '脚本已停用（面板可重试）',
+                                        });
+                                    }
+                                    const rt = scriptRuntimeOf(reloadScript) === 'worker' ? 'worker' : 'inprocess';
+                                    warmFailedAt.delete(reloadId);
+                                    extHealth.clear(reloadId);
+                                    if (rt !== 'worker') {
+                                        try {
+                                            await reloadInProcess(reloadId);
+                                        }
+                                        catch (e) {
+                                            log.debug(`脚本 ${reloadId} 清缓存失败：${e?.message ?? e}`);
+                                        }
+                                    }
+                                    /**
+                                     * 脚本预热不走 `scheduleScriptWarm` 的 fire-and-forget（那里不写健康表）：
+                                     * 这里按同一口径记录 `warmFailedAt` / `extHealth`，让坏入口在面板可见；
+                                     * worker 形态不清缓存 → `ensureWorkerActions` 指纹换新，新起失败旧 worker 仍可用。
+                                     */
+                                    if (!warming.has(reloadId)) {
+                                        warming.add(reloadId);
+                                        warmScript(reloadScript)
+                                            .then((r) => {
+                                            if (r?.ok) {
+                                                warmFailedAt.delete(reloadId);
+                                                extHealth.recordOk(reloadId);
+                                            }
+                                            else {
+                                                warmFailedAt.set(reloadId, Date.now());
+                                                extHealth.recordFail(reloadId, r?.reason || '预热失败');
+                                            }
+                                        })
+                                            .catch((e) => {
+                                            warmFailedAt.set(reloadId, Date.now());
+                                            extHealth.recordFail(reloadId, e?.message ?? String(e));
+                                        })
+                                            .finally(() => warming.delete(reloadId));
+                                    }
+                                    return send(res, 200, { ok: true, id: reloadId, waiting: true, mode: rt, message: '已触发重载，稍后刷新查看结果' });
+                                }
+                                return send(res, 404, { ok: false, reason: 'not_found', message: '没有这个扩展' });
                             }
                             /**
                              * 设置页「只清扩展记忆」：阶段 4 台账留的 5.2 待办。破坏性操作要显式 confirm，

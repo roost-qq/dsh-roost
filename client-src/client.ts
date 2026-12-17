@@ -24870,9 +24870,15 @@ window.__ModuleLoader__.load({
        */
       const [hist, setHist] = useState(null)
       const [histBusy, setHistBusy] = useState(false)
+      /**
+       * B2：开发者模式（`config.extensions.devMode`）。与 hist 同一次 `/config`
+       * 读取带回；为真时已装扩展行才显示「重载」按钮（默认关 = 生产不显示）。
+       */
+      const [devMode, setDevMode] = useState(false)
       const loadHist = async () => {
         const r = await get('/config')
         setHist(r.ok === false ? null : (r.config?.extensions?.history || null))
+        setDevMode(r.ok === false ? false : r.config?.extensions?.devMode === true)
       }
       /**
        * 写一项历史出口的配置。
@@ -26190,6 +26196,15 @@ window.__ModuleLoader__.load({
                           mr.pinned ? { mode: 'follow' } : { mode: 'pin', ...(mr.installedVersion ? { version: mr.installedVersion } : {}) }),
                       }, mr.pinned ? '跟随最新' : '固定版本')
                     : null))(pinRowForInstalled(x)),
+                  /** B2 开发者模式：已装行的「重载」按钮（devMode 关时不显示） */
+                  devMode
+                    ? h('button', {
+                        type: 'button', className: 'roost-btn',
+                        disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
+                        title: '重新加载扩展入口（开发者模式）；MCP 扩展需在 DSH 侧重连',
+                        onClick: () => marketAct('extensions.dev.reload', x.id),
+                      }, '重载')
+                    : null,
                 ),
                 cfgFor === x.id && cfgData
                   ? h('div', {

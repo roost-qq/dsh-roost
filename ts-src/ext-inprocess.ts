@@ -201,6 +201,8 @@ function ctxOf(id) {
       permKey: '', perms: null, script: false,
       /** 正在建的 actions（Promise）：预热与面板动作可能同时到，靠它去重 */
       building: null,
+      /** B2：worker 入口指纹（`entry|sha256前16`），用于「入口内容变了 → 先起新后停旧」 */
+      workerStamp: '',
     };
     cache.set(id, c);
   }
@@ -335,55 +337,118 @@ function workerRpcOf(host) {
 }
 
 /**
- * worker 形态的 `ensureActions` 分支（C1b PR1）。
+ * worker 入口内容指纹（B2 · 104 子方案 §Q3）：`entry|sha256 前 16 位`。
+ *
+ * 只在宿主侧读一次文件（上限同 `loadModule` / worker 运行时），读不到返回
+ * `!<reason>` —— 与正常指纹必然不同，于是会触发一次「起新 worker」尝试，
+ * 新 worker 启动失败时保留旧 worker（写坏入口的语义由启动结果兜底）。
+ */
+function entryStampOf({ root, entry }: any) {
+  try {
+    const abs = safeJoin(root, entry);
+    const st = statSync(abs);
+    if (!st.isFile()) return { ok: false, stamp: `!${entry} 不是文件` };
+    if (Number(SCRIPT_MAX_BYTES) > 0 && st.size > Number(SCRIPT_MAX_BYTES)) {
+      return { ok: false, stamp: `!${entry} 超过 ${Math.round(Number(SCRIPT_MAX_BYTES) / 1024)}KB` };
+    }
+    const bytes = readFileSync(abs);
+    if (Number(SCRIPT_MAX_BYTES) > 0 && bytes.length > Number(SCRIPT_MAX_BYTES)) {
+      return { ok: false, stamp: `!${entry} 超过 ${Math.round(Number(SCRIPT_MAX_BYTES) / 1024)}KB` };
+    }
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    return { ok: true, stamp: `${entry}|${hash}` };
+  } catch (e) {
+    return { ok: false, stamp: `!读不到入口文件 ${entry}：${e?.message ?? e}` };
+  }
+}
+
+/**
+ * worker 形态的 `ensureActions` 分支（C1b PR1；B2 加指纹换新）。
  *
  * 动作表不在宿主进程里：`rec.worker` 是 worker 宿主句柄，`rec.remoteActions`
  * 是 worker 报回来的动作名集合；**不设 `rec.actions`**。
+ *
+ * B2 热重载口径（104 子方案 §Q3 / §7）：
+ *   · 权限集合变 → 旧行为：先停旧再起新；
+ *   · 入口内容（或入口路径）变 → **先起新 worker，ready 后才停旧**，新起失败
+ *     则保留旧 worker（旧动作表仍可用）并返回失败；
+ *   · 指纹没变 → 只刷新配置，不重启。
  */
 async function ensureWorkerActions({
   id, root, entry, config, secrets, env, log, script, perms, dataDir, host, limits,
+  checkStamp = false,
 }: any) {
   if (forgotten.has(String(id))) return { ok: false, reason: 'worker 已停止' };
   const rec = ctxOf(id);
   const normPerms = perms === null || perms === undefined ? null : normalizePerms(perms).perms;
   const permKey = normPerms === null ? '~legacy' : `~${normPerms.slice().sort().join(',')}`;
+  const stampInfo = entryStampOf({ root, entry });
+  const stamp = stampInfo.stamp;
+
+  const startWorker = async () => {
+    const whost = createWorkerHost({
+      id,
+      root,
+      entry,
+      dataDir: dataDir || '',
+      log,
+      limits,
+      onRpc: workerRpcOf(host),
+      /** 054：worker 侧崩溃 / 心跳超时 / 动作超时统一回传宿主监督层 */
+      onCrash: (info: any) => {
+        try { crashHandler?.(info); } catch { /* 旁路 */ }
+      },
+    });
+    const started = await whost.start({
+      config: config || {},
+      secrets: secrets || {},
+      env: env || {},
+      perms: perms === undefined ? null : perms,
+      script: script === true,
+    });
+    return { whost, started };
+  };
 
   if (rec.worker) {
     if (!rec.worker.isWarm()) return { ok: false, reason: 'worker 已终止' };
-    if (rec.permKey && rec.permKey !== permKey) {
-      await rec.worker.stop('permissions-changed');
-      rec.worker = null;
-      rec.remoteActions = null;
-      rec.hasContext = false;
-    } else {
+    const permChanged = Boolean(rec.permKey && rec.permKey !== permKey);
+    /** B2：指纹只在显式预热 / 重载路径比较（普通动作调用不触发重启，缺口证明靠 reload） */
+    const stampChanged = Boolean(checkStamp && rec.workerStamp && rec.workerStamp !== stamp);
+    if (!permChanged && !stampChanged) {
       rec.script = script === true;
       rec.perms = normPerms;
       rec.permKey = permKey;
       rec.worker.refreshConfig(config || {}, secrets || {}, env || {});
       return { ok: true };
     }
+    if (permChanged) {
+      await rec.worker.stop('permissions-changed');
+      rec.worker = null;
+      rec.remoteActions = null;
+      rec.hasContext = false;
+      rec.workerStamp = '';
+    } else {
+      /** B2：先起新后停旧；新 worker 起不来就保留旧 worker（旧动作仍可跑） */
+      const old = rec.worker;
+      const { whost, started } = await startWorker();
+      if (!started?.ok) {
+        try { old.refreshConfig(config || {}, secrets || {}, env || {}); } catch { /* 旁路 */ }
+        return { ok: false, reason: started?.reason || 'worker 启动失败' };
+      }
+      rec.worker = whost;
+      rec.remoteActions = new Set(Array.isArray(started.actionNames) ? started.actionNames : []);
+      rec.hasContext = started.hasContext === true;
+      rec.script = script === true;
+      rec.perms = normPerms;
+      rec.permKey = permKey;
+      rec.workerStamp = stamp;
+      rec.actions = null;
+      try { await old.stop('reload'); } catch { /* 旧 worker 停失败不影响新 worker 已接管 */ }
+      return { ok: true };
+    }
   }
 
-  const whost = createWorkerHost({
-    id,
-    root,
-    entry,
-    dataDir: dataDir || '',
-    log,
-    limits,
-    onRpc: workerRpcOf(host),
-    /** 054：worker 侧崩溃 / 心跳超时 / 动作超时统一回传宿主监督层 */
-    onCrash: (info: any) => {
-      try { crashHandler?.(info); } catch { /* 旁路 */ }
-    },
-  });
-  const started = await whost.start({
-    config: config || {},
-    secrets: secrets || {},
-    env: env || {},
-    perms: perms === undefined ? null : perms,
-    script: script === true,
-  });
+  const { whost, started } = await startWorker();
   if (!started?.ok) {
     return { ok: false, reason: started?.reason || 'worker 启动失败' };
   }
@@ -393,6 +458,7 @@ async function ensureWorkerActions({
   rec.script = script === true;
   rec.perms = normPerms;
   rec.permKey = permKey;
+  rec.workerStamp = stamp;
   /** worker 形态动作表不在宿主进程：不设 rec.actions */
   rec.actions = null;
   return { ok: true };
@@ -422,6 +488,8 @@ async function ensureActions({
   cfg = null,
   /** 执行形态（C1b PR1）：默认 'inprocess'；不传时下面的现有路径逐字不变 */
   runtime = 'inprocess',
+  /** B2：仅显式预热 / 重载路径（warmInProcess）比较 worker 入口指纹，普通动作不自动重启 */
+  checkStamp = false,
 }: any) {
   /**
    * 总闸在**最前面**：停用之后连 import 都不做，缓存里已有的也不复用。
@@ -439,6 +507,7 @@ async function ensureActions({
     return ensureWorkerActions({
       id, root, entry, config, secrets, env, log, script, perms, dataDir, host,
       limits: cfg?.scripts?.limits,
+      checkStamp: checkStamp === true,
     });
   }
   const { mod, stamp } = await loadModule({ id, root, entry });
@@ -560,11 +629,64 @@ export async function warmInProcess(opts: any = {}) {
   /** 重新预热 = 解除 forget 留下的停止标记（允许再次为它起 worker） */
   forgotten.delete(String(opts.id));
   try {
-    const r = await ensureActions(opts);
+    /** B2：预热 / 重载路径显式比较 worker 入口指纹（动作调用路径不传 checkStamp） */
+    const r = await ensureActions({ ...opts, checkStamp: true });
     return r.ok ? { ok: true } : r;
   } catch (e) {
     return { ok: false, reason: String(e?.message ?? e) };
   }
+}
+
+/**
+ * B2 显式热重载（104 子方案 §Q3 / §4.3）：给 `extensions.dev.reload` 与面板
+ * 「重载」按钮用，不改 `warmInProcess` 原有语义。
+ *
+ * 两种调用形态：
+ *   · `reloadInProcess(id)` 或 `reloadInProcess({ id })` —— 只清模块缓存
+ *     （`clearInProcessCache` + 清 `forgotten`），下次预热 / 动作重新 `import`；
+ *   · `reloadInProcess({ id, root, entry, ...warmOpts })` —— 清缓存后立刻
+ *     重新预热并返回 `warmInProcess` 的结果（附 `mode`）。
+ *
+ * 两条口径：
+ *   · **worker 形态不清缓存**：交给 `ensureWorkerActions` 的入口指纹换新
+ *     （先起新 worker、ready 后才停旧；新起失败保留旧 worker 可用）；
+ *   · **停用门最先生效**：`perScript[id].disabled` 或 `script===true` 且
+ *     `scripts.enabled=false` → 清掉旧缓存并返回
+ *     `{ ok:false, disabled:true, reason:'disabled' }`，不重启。
+ */
+export async function reloadInProcess(opts: any = {}) {
+  const o = typeof opts === 'string' ? { id: opts } : (opts && typeof opts === 'object' ? opts : {});
+  const id = String(o.id ?? '').trim();
+  if (!id) return { ok: false, reason: '缺参数' };
+  const cfg = o.cfg || null;
+  const disabledByCfg = cfg?.scripts?.perScript?.[id]?.disabled === true;
+  const disabledByGate = o.script === true && !scriptsEnabled(cfg);
+  if (disabledByCfg || disabledByGate) {
+    forgotten.delete(id);
+    clearInProcessCache(id);
+    return {
+      ok: false,
+      id,
+      disabled: true,
+      reason: 'disabled',
+      message: disabledByCfg ? '脚本已停用（面板可重试）' : '脚本功能已停用（config.scripts.enabled = false）',
+    };
+  }
+  const mode = String(o.runtime ?? 'inprocess') === 'worker' ? 'worker' : 'inprocess';
+  if (mode === 'worker') {
+    if (!o.root || !o.entry) {
+      clearInProcessCache(id);
+      forgotten.delete(id);
+      return { ok: true, id, cleared: true, mode };
+    }
+    const r = await warmInProcess(o);
+    return { ...r, id, mode };
+  }
+  clearInProcessCache(id);
+  forgotten.delete(id);
+  if (!o.root || !o.entry) return { ok: true, id, cleared: true, mode };
+  const r = await warmInProcess(o);
+  return { ...r, id, mode };
 }
 
 /**
