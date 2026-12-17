@@ -11339,6 +11339,7 @@ window.__ModuleLoader__.load({
             'prompt:write': '写提示词', 'agent:write': '开独立会话',
             'config:write': '改配置', 'group:write': '管群', 'core:write': '接管内置功能',
             'rule:write': '加长期规则', 'groups:read': '读群清单',
+            'mood:write': '改心情',
             'model:write': '改模型与配额', 'host:maintenance': '动程序本体',
             'memory:purge': '彻底删记忆', 'ext:manage': '管其它扩展',
         };

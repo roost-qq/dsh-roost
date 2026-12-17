@@ -66,6 +66,12 @@ export const EXT_ALLOWED_SCOPES = Object.freeze([
     'memory:read', 'memory:write', 'proactive:write', 'session:write',
     'prompt:write', 'config:write', 'group:write', 'agent:write', 'core:write', 'rule:write',
     /**
+     * `mood:write`（D5）：调她当前的心情（`POST /v1/mood/nudge`）。
+     * 与 `state:write` 分开——那是写扩展自己的数据目录，心情是全局宿主状态，
+     * 会影响她之后所有对话的语气，安装时得单独告知、二次确认。
+     */
+    'mood:write',
+    /**
      * `history:read`（045）：读账本原文（`POST /v1/history`）。
      * 与 `memory:read` 分开授予——记忆是归纳过的，历史是原文，隐私面不同。
      */
@@ -89,6 +95,11 @@ export const EXT_ALLOWED_SCOPES = Object.freeze([
 export const EXT_SENSITIVE_SCOPES = Object.freeze([
     'message:write', 'say:write', 'proactive:write', 'session:write', 'prompt:write', 'agent:write',
     'config:write', 'group:write', 'core:write', 'rule:write',
+    /**
+     * 改心情（D5）：心情是全局宿主状态，会影响她之后所有对话的语气，
+     * 安装时必须逐条列出、二次确认——不因「只是调一个数」降级。
+     */
+    'mood:write',
     /**
      * 往磁盘落东西也算敏感：安装确认框要让主人看见「这个扩展会存文件」。
      * 它碰不到别人的数据，但会占空间、会进备份——这两件事得让主人知道。

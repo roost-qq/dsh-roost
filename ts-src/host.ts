@@ -368,7 +368,7 @@ import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_SOURCE_FILE, hasPerm, resolveScriptR
 import { createExtContextJoiner } from './ext-context.js';
 import * as sharedDeps from './shared-deps.js';
 import { mergeGroupCandidates, localGroupCandidates, mergeSeenGroups } from './group-list.js';
-import { createLlmVision, usageFromStreamChunk } from './ext-llm.js';
+import { createLlmVision, createLlmText, usageFromStreamChunk } from './ext-llm.js';
 import {
   pageOf, locate, readSidecar, writeSidecar, suggestTags, removeFiles,
   createTagJob, statsOf, PAGE_SIZE,
@@ -4043,6 +4043,8 @@ export function apply(ctx) {
     rulesOf: () => extRules,
     moodOf: () => mood.get(),
     moodTextOf: () => mood.text(),
+    /** D5：`POST /v1/mood/nudge` 的写入落点（`mood.set` 是绝对值接口，自带落盘与历史） */
+    moodSetOf: (patch) => mood.set(patch),
     memoryOf: () => memory,
     journalOf: () => journal,
     aliasesOf: (chatId) => aliasesOf(chatId),
@@ -4104,6 +4106,23 @@ export function apply(ctx) {
         usage.recordOnce({ source: 'ext-llm', extId, model, usage: u });
       } catch (e: any) {
         log.debug(`看图用量归集失败：${e?.message ?? e}`);
+      }
+    },
+  });
+
+  /** 扩展纯文本单轮生成（D6）：不挂工具、不走附件服务，只能由宿主代调 `llm.stream` */
+  const llmText = createLlmText({
+    getCtx: () => ctx,
+    cfgOf: () => cfg,
+    modelCatalog,
+    /** 同 llmVision：这个模块要的是 `(msg) => void`，传错会在成功路径上炸 */
+    log: (m) => log.warn(m),
+    /** 与 llmVision 同口径：直调流有 usage 回报才 recordOnce；extId 来自令牌注入 */
+    onUsage: ({ extId, model, usage: u }: any) => {
+      try {
+        usage.recordOnce({ source: 'ext-llm', extId, model, usage: u });
+      } catch (e: any) {
+        log.debug(`文本生成用量归集失败：${e?.message ?? e}`);
       }
     },
   });
@@ -4503,6 +4522,14 @@ export function apply(ctx) {
          * 这里从令牌读，扩展自报的一律顶掉。
          */
         const r = await llmVision({ ...body, extId: String(client?.extId ?? '') });
+        return { status: r.ok ? 200 : 400, body: r };
+      },
+      'llm.text': async ({ body, client }) => {
+        /**
+         * 同 `llm.vision`：`ext-llm.js` 拿 extId 当会话 id（`ext-text-<extId>`），
+         * 必须从令牌读并顶掉 `body.extId`，否则能冒用别的扩展的会话 id 造成串扰。
+         */
+        const r = await llmText({ ...body, extId: String(client?.extId ?? '') });
         return { status: r.ok ? 200 : 400, body: r };
       },
       /** 后台写：extId 已由 api-v1 从令牌读出并覆盖 body，这里不再自报。 */

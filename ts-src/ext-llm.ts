@@ -200,3 +200,119 @@ export function createLlmVision({
     return { ok: true, text: out, model: sel.model, ms: Date.now() - started };
   };
 }
+
+/**
+ * 纯文本单轮生成（D6）：让模型「说一句话」，无图、无工具、不走附件服务。
+ *
+ * 为什么放在宿主：扩展进程里没有 `llm`，只能由宿主代调；边界刻意窄：
+ *   · 单轮（一条 user 消息），不挂工具、不开会话、不写文件；
+ *   · prompt ≤2000 字、system ≤1000 字、输出预算夹 16..400、temperature 夹 0..1；
+ *   · 模型选择与 `createLlmVision` 同一条链（`sel` 覆盖 → `pickModelFor`）；
+ *   · 用量归集与 vision 同口径：直调流有 usage 回报才回调 `onUsage`（宿主
+ *     `recordOnce({ source:'ext-llm' })`），无回报不估算；`extId` 只能由宿主
+ *     从令牌注入（见 host.ts 的 `llm.text` hook），不许扩展自报。
+ *
+ * @param {{
+ *   getCtx?: () => any,
+ *   cfgOf?: () => object,
+ *   modelCatalog?: {canSee?: Function} | null,
+ *   log?: Function,
+ *   onUsage?: Function | null,
+ * }} [o]
+ */
+export function createLlmText({
+  getCtx = () => null, cfgOf = () => ({}), modelCatalog = null, log = () => {}, onUsage = null,
+}: any = {}) {
+  /** 与 vision 同口径：调用方可能传 logger 对象或什么都不传，不信任其类型 */
+  const say = typeof log === 'function' ? log : () => {};
+  const DEFAULT_SYSTEM = '你只输出要说的那一句话本身，简短自然，不复述要求，不用 Markdown。';
+
+  return async function text(body: any = {}) {
+    const prompt = String(body?.prompt ?? '').trim().slice(0, 2000);
+    if (!prompt) return { ok: false, message: '缺 prompt' };
+    const system = String(body?.system ?? '').trim().slice(0, 1000) || DEFAULT_SYSTEM;
+
+    const rawMax = body?.maxTokens;
+    const maxNum = rawMax === undefined || rawMax === null || rawMax === '' ? NaN : Number(rawMax);
+    const maxTokens = Number.isFinite(maxNum) ? Math.max(16, Math.min(400, maxNum)) : 120;
+    const rawTemp = body?.temperature;
+    const tempNum = rawTemp === undefined || rawTemp === null || rawTemp === '' ? NaN : Number(rawTemp);
+    const temperature = Number.isFinite(tempNum) ? Math.max(0, Math.min(1, tempNum)) : 0.7;
+
+    const ctx = getCtx?.();
+    const llm = ctx?.get?.('llm');
+    if (!llm || typeof llm.stream !== 'function') {
+      return { ok: false, message: '宿主没有暴露 llm（DSH 版本太旧或模型服务没就绪）' };
+    }
+
+    const cfg = cfgOf() ?? {};
+    /** `sel` 覆盖判据与 vision 的 `forced` 一致：provider 与 model 都非空才生效 */
+    const forced = body?.sel && typeof body.sel === 'object'
+      ? { provider: String(body.sel.provider || '').trim(), model: String(body.sel.model || '').trim() }
+      : null;
+    const sel = forced?.provider && forced?.model
+      ? forced
+      : pickModelFor({
+        byChat: cfg?.model?.byChat,
+        byKind: cfg?.model?.byKind,
+        defaultSel: cfg?.model?.default,
+        chatId: '',
+        kind: '',
+        globalSel: (() => {
+          try { return ctx?.get?.('agentDefaultModel')?.currentSelection?.() || null; } catch { return null; }
+        })(),
+      });
+    if (!sel) return { ok: false, message: '还没有可用的模型（去「模型」页选一个）' };
+
+    const started = Date.now();
+    let textOut = '';
+    let billed = null;
+    try {
+      const stream = llm.stream({
+        provider: sel.provider,
+        model: sel.model,
+        system,
+        messages: [{
+          role: 'user',
+          id: randomUUID(),
+          content: [{ type: 'text', text: prompt }],
+          source: { kind: 'plugin', plugin: 'dsh-roost' },
+        }],
+        maxTokens,
+        temperature,
+        /**
+         * 后台调用没有会话，得自带一个：opencode 那条路由要求请求头，不带就 400。
+         * `extId` **只能由宿主从令牌注入**（见 host.ts 的 llm.text hook），
+         * 不许扩展自报——否则能冒用别的扩展的会话 id 造成串扰。
+         */
+        sessionId: `ext-text-${String(body?.extId || 'unknown').slice(0, 32)}`,
+      });
+      for await (const chunk of stream) {
+        if (!chunk) continue;
+        const metered = usageFromStreamChunk(chunk);
+        if (metered) billed = metered;
+        if (chunk.type === 'text-delta') textOut += String(chunk.text ?? '');
+        if (chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
+          const f = chunk.reason.failure || {};
+          return { ok: false, message: `模型报错：${f.message || f.code || '未知'}` };
+        }
+      }
+    } catch (e) {
+      return { ok: false, message: `生成失败：${e?.message ?? e}` };
+    } finally {
+      /** 与 vision 同口径：直调流有服务商回报的用量才回调宿主记 `recordOnce`；回调失败只吞掉 */
+      if (billed && typeof onUsage === 'function') {
+        try {
+          onUsage({ extId: String(body?.extId || ''), model: sel.model, usage: billed });
+        } catch (e: any) {
+          say(`文本生成用量归集失败：${e?.message ?? e}`);
+        }
+      }
+    }
+
+    const out = textOut.trim();
+    say(`扩展 ${String(body?.extId ?? '?')} 文本生成：${out.length} 字，${Date.now() - started}ms`);
+    if (!out) return { ok: false, message: '模型没有输出' };
+    return { ok: true, text: out, model: sel.model, ms: Date.now() - started };
+  };
+}
