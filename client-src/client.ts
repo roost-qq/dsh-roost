@@ -7049,8 +7049,8 @@ window.__ModuleLoader__.load({
          */
         h(Sec, { title: '翻一翻', defaultOpen: false },
           h('div', { className: 'roost-note', style: { marginBottom: 8 } },
-            '跨「事实 + 日记」一起搜，搜到就能就地改、归档或作废。日记那半边在开了向量（本地或远程）后也走语义，' +
-            '像「最近睡不好」能带出「经常熬夜」；事实那半边仍是关键词匹配。'),
+            '跨「事实 + 日记」一起搜，搜到就能就地改、归档或作废。开了向量（本地或远程）后两边都走语义，' +
+            '像「最近睡不好」能带出「经常熬夜」；事实的关键词命中始终保留，向量不可用、失败或超时自动回落关键词。'),
           h('div', { style: { display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
             h('input', {
               className: 'roost-input',

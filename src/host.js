@@ -65,6 +65,7 @@ import { createSelf } from './self.js';
 import { createConsolidate, yesterdayOf } from './consolidate.js';
 import { createDream } from './dream.js';
 import { createEmbedder } from './embed.js';
+import { createFactVectorService } from './fact-vector.js';
 import { createMood, feedbackArgsOf } from './mood.js';
 import { observe, moodPrompt } from './mood-observe.js';
 import { createHistoryRing } from './history-ring.js';
@@ -19082,7 +19083,13 @@ export function apply(ctx) {
                         return send(res, 200, { ok: false, message: `读待整理进度失败：${e.message}` });
                     }
                 }),
-                route('/memory/browse', async (req, res) => {
+                /**
+                 * 翻一翻 facts 向量候选（U44）：进程内 LRU、不落盘、零新配置键；
+                 * 任何失败/超时都返回 ok:false，路由内逐字回落纯关键词。
+                 * 用 IIFE 把 service 实例挂在「这一条路由」的闭包里（路由表是数组字面量，
+                 * 不能直接写 const；这样每个 host 实例一份缓存，重载自然清掉）。
+                 */
+                ((factVector) => route('/memory/browse', async (req, res) => {
                     const url = new URL(req.url || '/', 'http://localhost');
                     const q = String(url.searchParams.get('q') || '').trim();
                     const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit')) || 20));
@@ -19090,18 +19097,61 @@ export function apply(ctx) {
                     const chatId = String(url.searchParams.get('chatId') || lastScene?.chatId || '');
                     const aliases = aliasesOf(chatId);
                     const kw = q.toLowerCase();
+                    /** U44：`semantic=0`（或 false）= 显式关掉 facts 向量候选；缺省启用，仅 embedder 可用且 q 非空时生效 */
+                    const semanticParam = String(url.searchParams.get('semantic') ?? '').trim().toLowerCase();
+                    const semanticOff = semanticParam === '0' || semanticParam === 'false';
                     const items = [];
                     try {
                         const f = memory.listFull(chatId, aliases);
+                        const factRows = [];
                         for (const [scope, arr] of [['global', f.global], ['chat', f.chat]]) {
                             for (const x of arr) {
-                                if (kw && !String(x.text || '').toLowerCase().includes(kw))
+                                factRows.push({
+                                    key: `${scope}:${x.id}`,
+                                    text: String(x.text || ''),
+                                    item: {
+                                        kind: 'fact', scope, id: x.id, text: x.text, at: x.at,
+                                        tier: x.tier, pin: x.pin, brightness: x.brightness,
+                                        archived: Boolean(x.until || x.archivedAt),
+                                    },
+                                });
+                            }
+                        }
+                        /**
+                         * 向量候选只决定「保留哪些 facts」：关键词命中 ∪ 余弦 ≥ minScore 的前 topK。
+                         * 向量路未启用 / 失败 / 超时 / 维度不符 → service 返回 ok:false → 逐字回落旧子串口径。
+                         */
+                        let picked = null;
+                        if (q && !semanticOff && factRows.length) {
+                            try {
+                                const r = await factVector.search({
+                                    q,
+                                    facts: factRows.map(({ key, text }) => ({ key, text })),
+                                });
+                                if (r && r.ok && r.hits instanceof Map)
+                                    picked = r.hits;
+                            }
+                            catch (e) {
+                                log.warn(`翻一翻语义候选失败，回落关键词：${e.message}`);
+                            }
+                        }
+                        if (picked) {
+                            for (const row of factRows) {
+                                const hit = picked.get(row.key);
+                                if (!hit)
                                     continue;
                                 items.push({
-                                    kind: 'fact', scope, id: x.id, text: x.text, at: x.at,
-                                    tier: x.tier, pin: x.pin, brightness: x.brightness,
-                                    archived: Boolean(x.until || x.archivedAt),
+                                    ...row.item,
+                                    via: hit.via,
+                                    ...(hit.score !== undefined ? { score: hit.score } : {}),
                                 });
+                            }
+                        }
+                        else {
+                            for (const row of factRows) {
+                                if (kw && !row.text.toLowerCase().includes(kw))
+                                    continue;
+                                items.push(row.item);
                             }
                         }
                     }
@@ -19129,7 +19179,7 @@ export function apply(ctx) {
                         ok: true, total, hasMore: offset + limit < total,
                         items: items.slice(offset, offset + limit),
                     });
-                }),
+                }))(createFactVectorService({ embedder, log: (m) => log.warn(m) })),
                 route('/memory/node', async (req, res) => {
                     const b = await readBody(req);
                     const kind = String(b?.kind ?? '');
