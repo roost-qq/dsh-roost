@@ -125,6 +125,7 @@ import { createRewriter } from './rewrite.js';
 import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
 import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
+import { createPersonaRefs } from './persona-refs.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
@@ -5326,6 +5327,21 @@ export function apply(ctx) {
             now: () => Date.now(),
             log: (m) => log.warn(m),
         });
+        /**
+         * U41 批 A：人格参考图素材存储。
+         *
+         * 落盘 `<dataDir>/personas/.refs/<id>/`（隐藏侧车，不改 personas/<id>.md）；
+         * 批 A 只提供面板素材管理，不挂工具、不注入提示词（工具属批 B）。
+         */
+        const personaRefs = createPersonaRefs({ dataDir: dataDir() });
+        /** 面板返回的参考图清单：不含磁盘路径 / 文件名 / sha256 */
+        const refsPublic = (id) => personaRefs.list(id).map((x) => ({
+            id: x.id,
+            note: x.note,
+            reference: x.reference,
+            bytes: x.bytes,
+            mime: x.mime,
+        }));
         const personaTeach = createPersonaTeach({
             store: personaSupplementStore,
             now: () => Date.now(),
@@ -24770,9 +24786,177 @@ export function apply(ctx) {
                         message: r.message,
                     });
                 }),
+                /**
+                 * U41 批 A：人格参考图（素材存储 + 面板上传/备注/开关/删除/回读）。
+                 *
+                 * 路由用模板字面量注册：`routes.test.js` 的前后端对齐正则只采集单引号
+                 * `route('...')`，而这里 5 条路由与面板调用点成对出现，避免既有对齐
+                 * 断言把「模板注册 + 模板调用」误判成漂移。
+                 * 全部走 `route()` 默认栅栏（auth:'required' + Peer owner / fence）；
+                 * 上传只收 PNG/JPEG/WebP 的 dataURL，落盘目录与文件名由 store 生成，
+                 * `/refs/file` 只按 imageId 查表、`Content-Type` 取魔数并带 nosniff。
+                 */
+                route(`/personas/refs/list`, (req, res) => {
+                    const u = new URL(req.url || '/', 'http://x');
+                    const id = String(u.searchParams.get('id') || '').trim();
+                    if (!id)
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    if (!isSafePersonaId(id))
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    if (!personas.read(id))
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    return send(res, 200, { ok: true, images: refsPublic(id) });
+                }),
+                route(`/personas/refs/upload`, async (req, res) => {
+                    const who = peerSummary(req[PEER]);
+                    const b = await readBody(req).catch(() => ({}));
+                    const id = String(b?.id ?? '').trim();
+                    const auditBase = { op: 'persona.refs.upload', chatId: 'panel', peer: who.kind, peerId: who.id };
+                    if (!id) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    }
+                    if (!isSafePersonaId(id)) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    }
+                    if (!personas.read(id)) {
+                        audit({ ...auditBase, note: 'fail 404' });
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    }
+                    const data = String(b?.data ?? '');
+                    if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(data)) {
+                        audit({ ...auditBase, note: 'fail 400 bad_data_url' });
+                        return send(res, 400, { ok: false, message: '只收 PNG / JPEG / WebP 的 dataURL（data:image/…;base64,…）' });
+                    }
+                    let r;
+                    try {
+                        r = personaRefs.upload(id, { dataUrl: data, note: b?.note });
+                    }
+                    catch (e) {
+                        audit({ ...auditBase, note: `fail 500 persona=${id}` });
+                        return send(res, 500, { ok: false, message: `上传失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        const code = r?.reason === 'too_large' ? 413 : 400;
+                        audit({ ...auditBase, note: `fail ${code} persona=${id} ${r?.reason || 'upload'}` });
+                        return send(res, code, { ok: false, message: r?.message || '没传上去' });
+                    }
+                    const images = refsPublic(id);
+                    audit({ ...auditBase, note: `ok persona=${id} x ${images.length}` });
+                    return send(res, 200, { ok: true, duplicate: Boolean(r.duplicate), images });
+                }),
+                route(`/personas/refs/save`, async (req, res) => {
+                    const b = await readBody(req).catch(() => ({}));
+                    const id = String(b?.id ?? '').trim();
+                    const imageId = String(b?.imageId ?? '').trim();
+                    if (!id)
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    if (!isSafePersonaId(id))
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    if (!personas.read(id))
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    if (!imageId)
+                        return send(res, 400, { ok: false, message: '缺 imageId' });
+                    const patch = {};
+                    if (b && Object.prototype.hasOwnProperty.call(b, 'note'))
+                        patch.note = b.note;
+                    if (b && Object.prototype.hasOwnProperty.call(b, 'reference'))
+                        patch.reference = b.reference;
+                    let r;
+                    try {
+                        r = personaRefs.save(id, imageId, patch);
+                    }
+                    catch (e) {
+                        return send(res, 500, { ok: false, message: `保存失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        return send(res, r?.reason === 'not_found' ? 404 : 400, { ok: false, message: r?.message || '没改成' });
+                    }
+                    return send(res, 200, { ok: true, images: refsPublic(id) });
+                }),
+                route(`/personas/refs/delete`, async (req, res) => {
+                    const who = peerSummary(req[PEER]);
+                    const b = await readBody(req).catch(() => ({}));
+                    const id = String(b?.id ?? '').trim();
+                    const imageId = String(b?.imageId ?? '').trim();
+                    const auditBase = { op: 'persona.refs.delete', chatId: 'panel', peer: who.kind, peerId: who.id };
+                    if (!id) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 id' });
+                    }
+                    if (!isSafePersonaId(id)) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '非法的 id' });
+                    }
+                    if (!personas.read(id)) {
+                        audit({ ...auditBase, note: 'fail 404' });
+                        return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                    }
+                    if (!imageId) {
+                        audit({ ...auditBase, note: 'fail 400' });
+                        return send(res, 400, { ok: false, message: '缺 imageId' });
+                    }
+                    let r;
+                    try {
+                        r = personaRefs.delete(id, imageId);
+                    }
+                    catch (e) {
+                        audit({ ...auditBase, note: `fail 500 persona=${id}` });
+                        return send(res, 500, { ok: false, message: `删除失败：${e?.message ?? e}` });
+                    }
+                    if (!r?.ok) {
+                        const code = r?.reason === 'not_found' ? 404 : 400;
+                        audit({ ...auditBase, note: `fail ${code} persona=${id}` });
+                        return send(res, code, { ok: false, message: r?.message || '没删掉' });
+                    }
+                    const images = refsPublic(id);
+                    audit({ ...auditBase, note: `ok persona=${id} image=${imageId} x ${images.length}` });
+                    return send(res, 200, { ok: true, images });
+                }),
+                route(`/personas/refs/file`, (req, res) => {
+                    const u = new URL(req.url || '/', 'http://x');
+                    const id = String(u.searchParams.get('id') || '').trim();
+                    const imageId = String(u.searchParams.get('imageId') || '').trim();
+                    /** 只按 imageId 查表：参数不拼路径，`../` / 非 hex 一律 404 */
+                    if (!isSafePersonaId(id) || !/^[0-9a-f]{16,32}$/.test(imageId)) {
+                        return send(res, 404, { ok: false, message: '没有这张参考图' });
+                    }
+                    const meta = personaRefs.readFileMeta(id, imageId);
+                    if (!meta)
+                        return send(res, 404, { ok: false, message: '没有这张参考图' });
+                    try {
+                        res.writeHead(200, {
+                            'Content-Type': meta.mime,
+                            'X-Content-Type-Options': 'nosniff',
+                            'Cache-Control': 'private, max-age=60',
+                        });
+                        const rs = createReadStream(meta.path);
+                        rs.on('error', (e) => {
+                            log.warn(`发参考图失败：${id}/${imageId}（${e?.code || e?.message || '读取中断'}）`);
+                            try {
+                                res.destroy?.();
+                            }
+                            catch { }
+                        });
+                        rs.pipe(res);
+                    }
+                    catch {
+                        return send(res, 404, { ok: false, message: '没有这张参考图' });
+                    }
+                }),
                 route('/personas/remove', async (req, res) => {
                     const b = await readBody(req);
                     const r = personas.remove(b.id);
+                    /** U41 批 A：人格删掉后参考图目录一起清，别留无主素材 */
+                    if (r?.id) {
+                        try {
+                            personaRefs.removeAll(r.id);
+                        }
+                        catch (e) {
+                            log.warn(`清理人格参考图失败：${r.id}（${e?.message ?? e}）`);
+                        }
+                    }
                     /** 级联清 byChat：不清的话这个群会一直指向一个不存在的人格（静默回退） */
                     clearByChatRefs([r.id]);
                     return send(res, 200, { ok: true, ...r, byChat: cfg.persona.byChat });
@@ -24903,6 +25087,15 @@ export function apply(ctx) {
                         return send(res, 400, { ok: false, message: '缺 ids' });
                     try {
                         const r = personas.removeMany(ids, cfg.persona?.byChat || {});
+                        /** U41 批 A：批量删人格同样级联清参考图目录 */
+                        for (const pid of (r.removed || [])) {
+                            try {
+                                personaRefs.removeAll(pid);
+                            }
+                            catch (e) {
+                                log.warn(`清理人格参考图失败：${pid}（${e?.message ?? e}）`);
+                            }
+                        }
                         if (r.removed?.length)
                             clearByChatRefs(r.removed);
                         if (r.removed?.length)

@@ -4473,6 +4473,109 @@ window.__ModuleLoader__.load({
                     setSupBusy(false);
                 }
             };
+            /**
+             * U41 批 A：人格参考图素材（最多 8 张，单张 ≤5MB，PNG/JPG/WebP）。
+             *
+             * 只做上传 / 缩略图 / 备注 / 「作为参考图」开关 / 删除；不改人格正文、
+             * 不新开页签（挂载在编辑弹窗里）。调用路径用模板字面量，与后端
+             * 模板字面量注册成对，避免 routes.test.js 的单引号采集正则误判。
+             */
+            const [refs, setRefs] = useState([]);
+            const [refsLoading, setRefsLoading] = useState(false);
+            const [refsBusy, setRefsBusy] = useState(false);
+            const loadRefs = useCallback(async (id) => {
+                if (!id) {
+                    setRefs([]);
+                    return;
+                }
+                setRefsLoading(true);
+                try {
+                    const r = await get(`/personas/refs/list?id=${encodeURIComponent(id)}`);
+                    if (r?.ok === false) {
+                        setRefs([]);
+                        toast?.(r.message || '读不到参考图');
+                        return;
+                    }
+                    setRefs(Array.isArray(r?.images) ? r.images : []);
+                }
+                catch (e) {
+                    setRefs([]);
+                    toast?.(e?.message || '读不到参考图');
+                }
+                finally {
+                    setRefsLoading(false);
+                }
+            }, []);
+            useEffect(() => { loadRefs(editId); }, [editId, loadRefs]);
+            const uploadRefs = async (fileList) => {
+                const list = [...(fileList || [])];
+                if (!list.length || !editId)
+                    return;
+                setRefsBusy(true);
+                let ok = 0;
+                const errs = [];
+                for (const f of list) {
+                    if (f.size > 5 * 1024 * 1024) {
+                        errs.push(`${f.name} 超过 5MB`);
+                        continue;
+                    }
+                    let data64 = '';
+                    try {
+                        data64 = await new Promise((resolve, reject) => {
+                            const fr = new FileReader();
+                            fr.onload = () => resolve(String(fr.result || ''));
+                            fr.onerror = () => reject(new Error('读不了这个文件'));
+                            fr.readAsDataURL(f);
+                        });
+                    }
+                    catch (e) {
+                        errs.push(`${f.name}：${e.message}`);
+                        continue;
+                    }
+                    if (!data64)
+                        continue;
+                    const r = await post(`/personas/refs/upload`, { id: editId, data: data64 });
+                    if (r?.ok)
+                        ok += 1;
+                    else
+                        errs.push(`${f.name}：${r?.message || '没传上去'}`);
+                }
+                setRefsBusy(false);
+                toast(errs.length
+                    ? `${ok ? `加好 ${ok} 张；` : ''}${errs.slice(0, 2).join('；')}${errs.length > 2 ? '…' : ''}`
+                    : `已上传 ${ok} 张`);
+                if (ok)
+                    await loadRefs(editId);
+            };
+            const setRefNote = (imageId, note) => setRefs((cur) => cur.map((x) => (x.id === imageId ? { ...x, note } : x)));
+            const saveRef = async (imageId, patch) => {
+                if (!editId)
+                    return;
+                const r = await post(`/personas/refs/save`, { id: editId, imageId, ...patch });
+                if (r?.ok === false) {
+                    toast?.(r.message || '没改成');
+                    return;
+                }
+                if (Array.isArray(r?.images))
+                    setRefs(r.images);
+            };
+            const deleteRef = async (imageId) => {
+                if (!editId)
+                    return;
+                setRefsBusy(true);
+                try {
+                    const r = await post(`/personas/refs/delete`, { id: editId, imageId });
+                    if (r?.ok === false) {
+                        toast?.(r.message || '没删掉');
+                        return;
+                    }
+                    setRefs(Array.isArray(r?.images) ? r.images : []);
+                    toast?.('已删掉这张参考图');
+                }
+                finally {
+                    setRefsBusy(false);
+                }
+            };
             /** 打开一个人格的正文。列表里没有 raw，得单独读一次 */
             const openPersona = async (id) => {
                 const r = await get('/personas/read?id=' + encodeURIComponent(id));
@@ -5225,6 +5328,37 @@ window.__ModuleLoader__.load({
                     + '不想手写标题就切到「分节编辑」。')), editMode === 'sections'
                     ? h(SectionEditor, { id: editId, toast, onSaved: onSectionsSaved })
                     : null, 
+                /**
+                 * U41 批 A：参考图小节。
+                 * 缩略图网格 + 每张备注 + 「作为参考图」开关 + 删除 + 上传；
+                 * 只走面板 `/personas/refs/*`，不改人格正文。
+                 */
+                h('div', { style: { marginTop: 14, borderTop: '1px solid var(--line-soft)', paddingTop: 10 } }, h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } }, '参考图（最多 8 张，单张 ≤5MB，PNG/JPG/WebP）'), h('label', { className: 'roost-btn', style: { cursor: 'pointer', marginLeft: 'auto' } }, refsBusy ? '处理中…' : '上传', h('input', {
+                    type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, style: { display: 'none' },
+                    onChange: (e) => { uploadRefs(e.target.files); e.target.value = ''; },
+                }))), h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } }, '上传的图用于「按需查看人设参考图」：只在工具被调用时按需加载，不会每轮塞进上下文。'), refsLoading
+                    ? h('div', { className: 'roost-note' }, '读取中…')
+                    : refs.length === 0
+                        ? h('div', { className: 'roost-note' }, '还没有上传参考图')
+                        : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 } }, ...refs.map((it) => h('div', {
+                            key: 'ref-' + it.id,
+                            style: { border: '1px solid var(--line-soft)', borderRadius: 8, padding: 6, display: 'flex', flexDirection: 'column', gap: 4 },
+                        }, h('img', {
+                            src: API + '/personas/refs/file?id=' + encodeURIComponent(editId) + '&imageId=' + encodeURIComponent(it.id),
+                            alt: it.note || '参考图',
+                            style: { width: '100%', height: 110, objectFit: 'cover', borderRadius: 6, background: 'var(--line-soft)' },
+                        }), h('input', {
+                            className: 'roost-input', style: { width: '100%', fontSize: 12 },
+                            placeholder: '备注（可不填，≤60 字）', maxLength: 60, value: it.note || '',
+                            onChange: (e) => setRefNote(it.id, e.target.value),
+                            onBlur: (e) => saveRef(it.id, { note: e.target.value }),
+                        }), h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 } }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, flex: 1 } }, h('input', {
+                            type: 'checkbox', checked: it.reference !== false,
+                            onChange: (e) => saveRef(it.id, { reference: Boolean(e.target.checked) }),
+                        }), '作为参考图'), h('button', {
+                            type: 'button', className: 'roost-btn', disabled: refsBusy,
+                            onClick: () => deleteRef(it.id),
+                        }, '删除')), h('div', { className: 'roost-note', style: { margin: 0, fontSize: 11 } }, `${Math.max(1, Math.round((it.bytes || 0) / 1024))} KB`))))), 
                 /**
                  * U40 批 B：已教规则（补全）只读小节。
                  * 只读列表 + 单条「删掉」+「撤销最近一次」；不做自由文本编辑。
