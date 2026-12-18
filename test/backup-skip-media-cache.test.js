@@ -39,6 +39,8 @@ test('T14 shouldSkip：media-cache 顶层与 bots/<id>/media-cache 跳过，不�
     'bots/q1/media-cache',
     'bots/q1/media-cache/index.json',
     'bots/q1/media-cache/blobs/abc.bin',
+    /** 162 B2：`bots` 整树加入 SKIP（per-bot 状态/令牌不进任何备份） */
+    'bots/q1/other/media-cache/a.bin',
   ]) {
     assert.equal(shouldSkip(rel), true, `应跳过 ${rel}`);
   }
@@ -48,7 +50,6 @@ test('T14 shouldSkip：media-cache 顶层与 bots/<id>/media-cache 跳过，不�
     'media-cache-notes.txt',
     'my-media-cache/index.json',
     'x/media-cache/a.bin',
-    'bots/q1/other/media-cache/a.bin',
   ]) {
     assert.equal(shouldSkip(rel), false, `不应误伤 ${rel}`);
   }

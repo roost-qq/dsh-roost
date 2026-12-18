@@ -9574,6 +9574,10 @@ window.__ModuleLoader__.load({
                     toast(r.message || '已暂存，重启 DSH 后生效');
                     if (r.warn)
                         toast('⚠ ' + r.warn);
+                    /** 162：旧根包（无 botId）在 per-bot 下放行但必须把 legacy 警告显出来 */
+                    if (r.info?.legacy || r.info?.warn) {
+                        toast('⚠ ' + (r.info.warn || '这是旧版根模式备份（不含 botId），将按当前机器人恢复；如非本意请取消 DSH_ROOST_BOT 以根模式恢复'));
+                    }
                     if (reload)
                         reload();
                 }
@@ -9766,7 +9770,10 @@ window.__ModuleLoader__.load({
                 : null, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '打包配置、记忆、日记、图谱、人格等；SQLite 用一致性快照，运行中导出也安全。'
                 + '⚠ 包里含 config.json（里面有密钥、端口、路径），别外传；'
                 + '**导入会连旧机器的 config.json 一起带过来**（只把数据目录那段换成本机路径）。'
-                + '导入只暂存到 .restore/，**重启 DSH 才换上**，现有数据不动，随时能在第 02 节反悔。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } }, h('button', {
+                + '导入只暂存到 .restore/，**重启 DSH 才换上**，现有数据不动，随时能在第 02 节反悔。'), h('div', { className: 'roost-note', style: { marginBottom: 8 } }, 'per-bot 模式（设了 DSH_ROOST_BOT=<id>）备份保存在 bots/<id>/backups/，'
+                + '只含当前机器人的每鸟状态；跨机器人恢复会被拒绝（提示切换 DSH_ROOST_BOT 或取消 env 以根模式恢复），'
+                + '旧版根模式备份（无 botId）在 per-bot 下会以 legacy 警告放行；per-bot 备份在根模式下需设对应 DSH_ROOST_BOT。'
+                + '根模式备份不再带走共享的 roost/、extensions/、deps/、tts-models/、tts-runtime/、tts-edge/（可重装）。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } }, h('button', {
                 type: 'button', className: 'roost-primary',
                 onClick: () => downloadBackupZip(toast, reload),
             }, '导出备份（zip）'), h('button', {
@@ -9816,6 +9823,8 @@ window.__ModuleLoader__.load({
                 ['media-cache/', '入站图片读缓存（可重建；关闭入站图片缓存后不再写入）'],
                 ['secrets/', '扩展长期令牌明文，故意排除'],
                 ['onnx-runtime/ · onnx-models/ · .market-tmp/ · node_modules/', '可重装的运行时/模型、安装暂存与依赖'],
+                ['bots/ · roost/ · extensions/ · deps/ · tts-models/ · tts-runtime/ · tts-edge/',
+                    'per-bot 保留目录与共享资产（可重装；根模式备份也不带走共享扩展/依赖/语音模型）'],
                 ['.tmp · SQLite WAL/SHM · 符号链接 · 单文件 >2GB', '临时文件、超大文件与链接'],
             ].map(([k, v], i) => h('div', { key: i, className: 'roost-note' }, '· ' + k + '：' + v))), h('div', { className: 'roost-note', style: { marginTop: 8 } }, '快照与整包都只覆盖当前数据目录：per-bot 模式下共享的 extensions/、deps/、onnx-*、tts-* '
                 + '与别的机器人不带走（可重装或重建）；快照里的 SQLite（journal.sqlite / graph.sqlite）'
@@ -11751,21 +11760,31 @@ window.__ModuleLoader__.load({
          */
         const WIZ_STEPS = ['接入说明', '装好 Roost', '一键直连', '自测完成'];
         /** `initial*` 三个只给渲染测试注入状态用；生产不传，由 load() 拉真实值、从第 1 步开始 */
-        function SetupWizard({ st, toast, onDone, reload, initialSetup = null, initialPair = null, initialStep = 0, }) {
+        function SetupWizard({ st, toast, onDone, reload, initialSetup = null, initialPair = null, initialStep = 0, initialPerBot = null, }) {
             const [step, setStep] = useState(initialStep);
             const [busy, setWizardBusy] = useState(false);
             const [msg, setMsg] = useState('');
             const [pair, setWizardPair] = useState(initialPair);
             const [setupState, setSetupState] = useState(initialSetup);
             const [tested, setTested] = useState(false);
+            /** C2 per-bot 162：本实例身份/迁移卡/回滚入口（拉 /per-bot/status） */
+            const [perBot, setPerBot] = useState(initialPerBot);
+            const [pbAction, setPbAction] = useState('');
+            const [pbConfirmText, setPbConfirmText] = useState('');
+            const [pbBusy, setPbBusy] = useState(false);
             /** 自己填的安装目录（绑定已有安装用），以及输入框展开开关 */
             const [dirInput, setDirInput] = useState('');
             const [dirOpen, setDirOpen] = useState(false);
             const load = async () => {
                 try {
-                    const [p, s] = await Promise.all([get('/roost/pair'), get('/setup')]);
+                    const [p, s, pb] = await Promise.all([
+                        get('/roost/pair'),
+                        get('/setup'),
+                        get('/per-bot/status').catch(() => null),
+                    ]);
                     setWizardPair(p && p.ok !== false ? p : null);
                     setSetupState(s && s.ok !== false ? s : null);
+                    setPerBot(pb && pb.ok !== false ? pb : null);
                 }
                 catch (e) {
                     setMsg(`读状态失败：${e?.message ?? e}`);
@@ -11891,6 +11910,34 @@ window.__ModuleLoader__.load({
                 onDone?.();
                 reload?.();
             };
+            /** C2 per-bot 162：显式请求 + 手打确认词二次确认；只登记，重启 DSH 才执行 */
+            const doPerBotRequest = async (kind) => {
+                const confirmWord = kind === 'migrate' ? 'MIGRATE' : 'ROLLBACK';
+                if (pbConfirmText.trim() !== confirmWord) {
+                    setMsg(`✗ 请先输入 ${confirmWord} 确认`);
+                    return;
+                }
+                setPbBusy(true);
+                setMsg('');
+                try {
+                    const r = await post(kind === 'migrate' ? '/per-bot/migrate' : '/per-bot/rollback', { confirm: confirmWord });
+                    if (r?.ok === false) {
+                        setMsg(`✗ ${r.message || '没登记上'}`);
+                    }
+                    else {
+                        setMsg(`✓ ${r?.message || '已登记，重启 DSH 后生效'}`);
+                        setPbAction('');
+                        setPbConfirmText('');
+                        await load();
+                    }
+                }
+                catch (e) {
+                    setMsg(`✗ ${e?.message ?? e}`);
+                }
+                finally {
+                    setPbBusy(false);
+                }
+            };
             const upgraded = Boolean(st?.wizard?.upgraded);
             const pairStep = pair?.step || 'no-roost';
             const roostReady = Boolean(setupState?.installed && setupState?.running);
@@ -11904,6 +11951,63 @@ window.__ModuleLoader__.load({
                 }, it.label),
             ]));
             const todo = (rows) => h('div', { className: 'roost-wiz-todo' }, rows.map((r, i) => h('div', { key: r, className: 'roost-wiz-todo-row' }, h('span', { className: 'roost-wiz-todo-num' }, String(i + 1)), h('span', null, r))));
+            /** C2 per-bot 162：内嵌在向导第 1 步的身份卡 / 迁移卡 / 回滚入口（不改 WIZ_STEPS） */
+            const perBotNote = perBot ? (() => {
+                const id = perBot.botId || '';
+                const migratedBots = Array.isArray(perBot.migratedBots) ? perBot.migratedBots : [];
+                const pendingMigrate = Boolean(perBot.pendingRequest);
+                const pendingRollback = Boolean(perBot.pendingRollback);
+                return h('div', { className: 'roost-note', style: { marginTop: 16, borderTop: '1px solid var(--line-soft)', paddingTop: 12 } }, h('div', { style: { fontWeight: 600, marginBottom: 6 } }, '本实例身份（per-bot）'), h('div', null, `当前实例：${id ? id : '根目录模式（未设 DSH_ROOST_BOT）'}`), h('div', null, id
+                    ? `数据布局：per-bot（bots/${id}/；备份在 bots/<id>/backups/）`
+                    : '数据布局：根目录模式（备份在 backups/）'), h('div', { className: 'roost-mono', style: { overflowWrap: 'anywhere' } }, `设置方法：DSH_ROOST_BOT=${id || '<机器人 id>'}，重启 DSH 后生效`), h('div', null, perBot.migrated
+                    ? '状态：已迁移到 per-bot 布局'
+                    : perBot.canMigrate
+                        ? '状态：根目录有旧数据，可迁移给这只鸟'
+                        : (perBot.reason ? `状态：${perBot.reason}` : '状态：尚未迁移')), !id
+                    ? h('div', null, migratedBots.length
+                        ? `注意：bots/ 下已有已迁移机器人（${migratedBots.join('、')}）；同一 root 只有一个未设 env 的根实例。`
+                        : '未设 DSH_ROOST_BOT：当前以根目录模式运行；要多鸟隔离请给每个实例设不同 DSH_ROOST_BOT。')
+                    : null, pendingMigrate
+                    ? h('div', null, '迁移请求已登记，重启 DSH 后生效（迁移前自动备份到 backups/pre-per-bot-*.zip）。')
+                    : null, pendingRollback
+                    ? h('div', null, '回滚请求已登记，重启 DSH 后生效。')
+                    : null, perBot.canMigrate && !perBot.migrated && !pendingMigrate
+                    ? h('div', { style: { marginTop: 8 } }, h('div', null, '把现有数据迁给这只鸟：先自动备份到 backups/pre-per-bot-*.zip，只搬每鸟状态，'
+                        + '共享的 extensions/、deps/、roost/、tts-*、onnx-* 留在根；提交后重启 DSH 后生效，可回滚。'), pbAction === 'migrate'
+                        ? h('div', { style: { marginTop: 6 } }, h('div', null, '二次确认：输入 MIGRATE 后提交（不会在运行中搬盘）。'), h('div', { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' } }, h('input', {
+                            className: 'roost-input', placeholder: '输入 MIGRATE', value: pbConfirmText,
+                            onChange: (e) => setPbConfirmText(e.target.value), style: { minWidth: 140 },
+                        }), h('button', {
+                            type: 'button', className: 'roost-primary',
+                            disabled: pbBusy || pbConfirmText.trim() !== 'MIGRATE',
+                            onClick: () => doPerBotRequest('migrate'),
+                        }, pbBusy ? '提交中…' : '确认迁移'), h('button', {
+                            type: 'button', className: 'roost-btn', disabled: pbBusy,
+                            onClick: () => { setPbAction(''); setPbConfirmText(''); },
+                        }, '取消')))
+                        : h('button', {
+                            type: 'button', className: 'roost-btn', style: { marginTop: 4 },
+                            onClick: () => { setPbAction('migrate'); setPbConfirmText(''); },
+                        }, '把现有数据迁给这只鸟…'))
+                    : null, perBot.migrated && !pendingRollback
+                    ? h('div', { style: { marginTop: 8 } }, pbAction === 'rollback'
+                        ? h('div', null, h('div', null, '二次确认：输入 ROLLBACK 后提交（把 bots/<id> 数据移回根目录，重启 DSH 后生效）。'), h('div', { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' } }, h('input', {
+                            className: 'roost-input', placeholder: '输入 ROLLBACK', value: pbConfirmText,
+                            onChange: (e) => setPbConfirmText(e.target.value), style: { minWidth: 140 },
+                        }), h('button', {
+                            type: 'button', className: 'roost-btn',
+                            disabled: pbBusy || pbConfirmText.trim() !== 'ROLLBACK',
+                            onClick: () => doPerBotRequest('rollback'),
+                        }, pbBusy ? '提交中…' : '确认回滚迁移'), h('button', {
+                            type: 'button', className: 'roost-btn', disabled: pbBusy,
+                            onClick: () => { setPbAction(''); setPbConfirmText(''); },
+                        }, '取消')))
+                        : h('button', {
+                            type: 'button', className: 'roost-btn',
+                            onClick: () => { setPbAction('rollback'); setPbConfirmText(''); },
+                        }, '回滚迁移…'))
+                    : null);
+            })() : h('div', { className: 'roost-note', style: { marginTop: 16 } }, '正在读取本实例身份（/per-bot/status）…');
             const body = [
                 // 0 接入说明
                 h('div', null, h('p', { className: 'roost-note' }, upgraded
@@ -11920,7 +12024,7 @@ window.__ModuleLoader__.load({
                     '自测通过后完成接入',
                 ]), upgraded
                     ? h('div', { className: 'roost-banner', style: { marginTop: 16 } }, '你的人格、记忆、日记、权限设置都会保留；这一步只重连消息通道。')
-                    : null),
+                    : null, perBotNote),
                 // 1 装好 Roost：装 / 绑 / 启动都在本页做完
                 h('div', null, h('p', { className: 'roost-note' }, 'Roost 是消息进出的框架。装好、启动，就这一步能全部做完。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 } }, h('div', { className: 'roost-pill' }, setupState?.installed ? `✓ 已装 v${setupState.version || '?'}` : '未安装'), h('div', { className: 'roost-pill' }, setupState?.running ? '✓ 正在运行' : '未运行'), h('div', { className: 'roost-pill' }, setupState?.hasCreds ? '✓ 机器人凭证' : '缺机器人凭证'), h('div', { className: 'roost-pill' }, `面板端口 ${setupState?.port || '—'}`)), 
                 /** 目录一行：让人知道自己装在哪、也让人能把已有安装指过来 */
@@ -11982,7 +12086,11 @@ window.__ModuleLoader__.load({
                     type: 'button', className: 'roost-primary', disabled: busy, onClick: doDone,
                 }, '完成接入')), tested ? h('div', { className: 'roost-note', style: { marginTop: 10 } }, '✓ 自测通过，可以点「完成接入」了。') : null),
             ][step];
-            return h('div', { className: 'roost-wizard', role: 'dialog', 'aria-label': '首次接入向导' }, h('div', { className: 'roost-wizard-card' }, h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' } }, h('div', { className: 'roost-title-lg' }, '首次接入'), h('span', { className: 'roost-note' }, `第 ${step + 1} / ${WIZ_STEPS.length} 步 · ${WIZ_STEPS[step]}`)), h('div', { style: { display: 'flex', gap: 4, margin: '14px 0' } }, WIZ_STEPS.map((name, i) => h('button', {
+            return h('div', { className: 'roost-wizard', role: 'dialog', 'aria-label': '首次接入向导' }, h('div', { className: 'roost-wizard-card' }, h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' } }, h('div', { className: 'roost-title-lg' }, '首次接入'), h('span', { className: 'roost-note' }, `第 ${step + 1} / ${WIZ_STEPS.length} 步 · ${WIZ_STEPS[step]}`)), perBot && !perBot.envSet && Array.isArray(perBot.migratedBots) && perBot.migratedBots.length
+                ? h('div', { className: 'roost-note roost-warn-panel', style: { margin: '10px 0' } }, `⚠ 检测到 bots/ 下已有已迁移机器人（${perBot.migratedBots.join('、')}），`
+                    + '但当前未设置 DSH_ROOST_BOT：将以根目录新建默认实例。'
+                    + `要访问旧数据请设置 DSH_ROOST_BOT=${perBot.migratedBots[0]} 并重启 DSH。`)
+                : null, h('div', { style: { display: 'flex', gap: 4, margin: '14px 0' } }, WIZ_STEPS.map((name, i) => h('button', {
                 key: name, type: 'button',
                 className: 'roost-pill' + (i === step ? ' on' : ''),
                 style: { flex: 1, cursor: i <= step ? 'pointer' : 'default', opacity: i <= step ? 1 : 0.5 },

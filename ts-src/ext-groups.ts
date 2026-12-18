@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import { join } from 'node:path';
 
-import { dataDir, sharedDir } from './config.js';
+import { sharedDir } from './config.js';
 import { writeFileAtomic } from './atomic.js';
 import { extensionsDir } from './ext-registry.js';
 

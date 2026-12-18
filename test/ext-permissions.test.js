@@ -259,12 +259,13 @@ test('影子组：悬空引用能被检出来；并发持锁串行', (t) => {
   assert.equal(fs.existsSync(shadow.lockFile), false, '锁必须被释放');
 });
 
-test('E4 备份排除：secrets / .installing / .old 不进包，正常扩展清单进包', () => {
+test('E4 备份排除：secrets / .installing / .old / 共享 extensions 不进包，配置清单进包', () => {
   assert.equal(shouldSkip('secrets/bili.json'), true);
   assert.equal(shouldSkip('secrets'), true);
   assert.equal(shouldSkip('extensions/.bili.installing/plugin.json'), true);
   assert.equal(shouldSkip('extensions/.bili.old/plugin.json'), true);
-  assert.equal(shouldSkip('extensions/bili/plugin.json'), false);
+  /** 162 B2（141 D4）：extensions/ 是留根共享资产，整树不进任何备份（可重装） */
+  assert.equal(shouldSkip('extensions/bili/plugin.json'), true);
   assert.equal(shouldSkip('ext-groups.json'), false);
   assert.equal(shouldSkip('capabilities.json'), false);
 });

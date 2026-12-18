@@ -870,6 +870,8 @@ export function readStatus({ root, botId = '', envSet, log, fs } = {}) {
         rootHasState: false, botDirHasState: false, migrated: false,
         canMigrate: false, reason: '', pendingRequest: null, pendingRollback: null,
         marker: null, backupFile: '', sharedKeep: [...SHARED_KEEP],
+        /** 162 D6：bots/<id>/config.json 已存在的已迁移机器人（供面板未设 env 警告条） */
+        migratedBots: [],
     };
     let id = '';
     try {
@@ -883,6 +885,25 @@ export function readStatus({ root, botId = '', envSet, log, fs } = {}) {
     if (!rootStr)
         return { ...base, reason: 'no-root-state' };
     const rootHasState = F.existsSync(join(rootStr, 'config.json'));
+    base.rootHasState = rootHasState;
+    try {
+        const botsRoot = join(rootStr, 'bots');
+        if (F.existsSync(botsRoot)) {
+            for (const name of F.readdirSync(botsRoot)) {
+                if (!name || name.startsWith('.'))
+                    continue;
+                try {
+                    if (F.statSync(join(botsRoot, name)).isDirectory()
+                        && F.existsSync(join(botsRoot, name, 'config.json'))) {
+                        base.migratedBots.push(name);
+                    }
+                }
+                catch { }
+            }
+        }
+        base.migratedBots.sort();
+    }
+    catch { }
     const botDirHasState = Boolean(id) && F.existsSync(join(rootStr, 'bots', id, 'config.json'));
     base.rootHasState = rootHasState;
     base.botDirHasState = botDirHasState;

@@ -3,14 +3,21 @@
  * 一键备份 CLI（E4）
  *
  *   node scripts/backup.mjs export [--data <数据目录>] [--out <导出目录>]
- *   node scripts/backup.mjs import <备份.zip> [--data <数据目录>]
+ *   node scripts/backup.mjs import <备份.zip> [--data <数据目录>] [--force-bot]
  *   node scripts/backup.mjs list   [--data <数据目录>]
  *   node scripts/backup.mjs cancel [--data <数据目录>]
  *
  * `--data` 不填就走 `src/config.js` 的 `dataDir()`（默认 ~/.dsh/dsh-roost，
- * 可用 DSH_ROOST_DATA 覆盖）。**import 只把文件解到 .restore/**，不碰现在
- * 正在用的数据；下次启动 dsh-roost 时、读配置之前才换上去，被换掉的旧文件
- * 会留在 backups/pre-restore-<时间戳>/ 里。
+ * 可用 DSH_ROOST_DATA 覆盖；设了 DSH_ROOST_BOT=<id> 时数据目录是
+ * `<数据根>/bots/<id>`，备份保存在 `bots/<id>/backups/`）。**import 只把文件
+ * 解到 .restore/**，不碰现在正在用的数据；下次启动 dsh-roost 时、读配置之前
+ * 才换上去，被换掉的旧文件会留在 backups/pre-restore-<时间戳>/ 里。
+ *
+ * 备份不含共享资产（extensions/、deps/、roost/、tts-models/、tts-runtime/、
+ * tts-edge/、onnx-*，可重装），也不含别的机器人的 `bots/` 目录。
+ * 跨机器人恢复默认拒绝；旧版根包（无 botId）在 per-bot 下会放行并给出 legacy
+ * 警告；per-bot 包在根模式下需设 `DSH_ROOST_BOT=<包内 id>`，或显式加
+ * `--force-bot` 才放行。
  *
  * 想在运行中的 DSH 上导出也不用停机：SQLite 走 `VACUUM INTO` 一致性快照。
  */
@@ -53,9 +60,10 @@ try {
     console.log('  换电脑后：node scripts/backup.mjs import <这个 zip>，然后重启 DSH。');
   } else if (cmd === 'import') {
     const zip = argv[1];
-    if (!zip) throw new Error('用法：import <备份.zip>');
-    const r = stageRestore({ zip: resolve(zip), root });
+    if (!zip) throw new Error('用法：import <备份.zip> [--force-bot]');
+    const r = stageRestore({ zip: resolve(zip), root, forceBot: argv.includes('--force-bot') });
     console.log(`✓ 已校验 ${r.files} 个文件，暂存到 ${resolve(root, '.restore')}`);
+    if (r.warn) console.log(`⚠ ${r.warn}`);
     console.log(`  备份时间：${r.info.createdAt || '未知'} · 现有数据一个字节都没动。`);
     console.log('  **重启 DSH 后生效**（启动时读配置之前才换上），旧文件留在 backups/pre-restore-*/。');
     console.log('  反悔：node scripts/backup.mjs cancel');
@@ -78,10 +86,15 @@ try {
   } else {
     console.log(`用法：
   node scripts/backup.mjs export [--data <dir>] [--out <dir>]   导出 zip
-  node scripts/backup.mjs import <zip> [--data <dir>]           校验并暂存（重启才生效）
+  node scripts/backup.mjs import <zip> [--data <dir>] [--force-bot]  校验并暂存（重启才生效）
   node scripts/backup.mjs list   [--data <dir>]                 列出备份
   node scripts/backup.mjs cancel [--data <dir>]                 取消待生效的恢复
-  node scripts/backup.mjs apply  [--data <dir>]                 离线维护用，立即应用`);
+  node scripts/backup.mjs apply  [--data <dir>]                 离线维护用，立即应用
+
+per-bot（多机器人）：设了 DSH_ROOST_BOT=<id> 时数据目录是 <数据根>/bots/<id>，
+备份落在 bots/<id>/backups/；备份不含共享资产（extensions/、deps/、roost/、tts-*、onnx-*）
+与别的机器人的 bots/。同鸟包才能恢复；旧根包（无 botId）在 per-bot 下放行但显示 legacy 警告；
+per-bot 包在根模式下请设 DSH_ROOST_BOT=<包内 id>，或显式加 --force-bot 放行。`);
   }
 } catch (e) {
   fail(e);

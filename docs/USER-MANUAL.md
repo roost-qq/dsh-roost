@@ -468,6 +468,29 @@ node scripts/backup.mjs cancel                      # 反悔：取消待生效�
 
 数据目录默认 `~/.dsh/dsh-roost`，可用环境变量 `DSH_ROOST_DATA` 或 `--data <目录>` 覆盖。
 
+### 多机器人（per-bot）与备份口径
+
+给实例设环境变量 `DSH_ROOST_BOT=<机器人 id>` 并重启 DSH，数据目录变为
+`<数据根>/bots/<id>/`（每鸟独立状态）；共享的 `extensions/`、`deps/`、`roost/`、
+`tts-models/`、`tts-runtime/`、`tts-edge/`、`onnx-models/`、`onnx-runtime/` 留在根目录。
+
+- **显式请求 + 重启执行**：面板「首次接入」向导内嵌本实例身份卡/迁移卡/回滚入口，也提供
+  `GET /per-bot/status`、`POST /per-bot/migrate`（需 `confirm: MIGRATE`）、
+  `POST /per-bot/rollback`（需 `confirm: ROLLBACK`）。接口只登记请求，**不在运行中搬盘**，
+  **重启 DSH 后才执行**；迁移前自动备份到 `backups/pre-per-bot-*.zip`，可回滚。
+- **备份位置**：per-bot 模式下备份保存在 `bots/<id>/backups/`（快照在 `bots/<id>/backups/snapshots/`），
+  只含当前机器人的状态；根 `backups/` 旧包不会出现在本鸟清单里。
+- **备份不含共享资产**：`roost/`、`extensions/`、`deps/`、`tts-models/`、`tts-runtime/`、
+  `tts-edge/`、`onnx-*` 与 `bots/`、`media-cache/` 均不进 zip（可重装/重建）；因此根模式备份
+  也不再带走扩展/依赖/语音模型，换机器后可重新安装。
+- **跨机器人恢复规则**：同鸟备份可恢复；异鸟（包与当前 `DSH_ROOST_BOT` 不同）**拒绝**并提示切换
+  `DSH_ROOST_BOT` 或取消 env 以根模式恢复；per-bot 包在根模式下**拒绝**（提示设
+  `DSH_ROOST_BOT=<包内 id>`，CLI 可用 `--force-bot` 显式放行）；旧版根模式备份（无 botId）在
+  per-bot 下放行但返回 `legacy` 警告，面板会 toast 提示。
+- **未设 env 警告**：迁移后若忘了设 `DSH_ROOST_BOT`，实例会以根目录模式新建默认鸟；
+  `/per-bot/status` 返回的 `migratedBots` 会让向导显示警告条，提示设置 `DSH_ROOST_BOT=<id>`。
+  同一数据根下只有一个未设 env 的根实例；要多鸟隔离请给每个实例设不同 id。
+
 **不想开终端就用面板**：「备份」页第 01 节有「导出备份（zip）」和「导入备份（zip）」，
 第 03 节的每份整包右侧有「用它恢复」（文件已经在 `backups/` 里时用这个，不用再传一遍）。
 面板走的是同一套暂存逻辑，语义完全一样——**只暂存，重启 DSH 后才换上**，第 02 节
