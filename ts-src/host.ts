@@ -15,6 +15,7 @@
 
 import { basename, dirname, join, resolve, extname, relative, sep } from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
 import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, formatSpan, currentBotId } from './config.js';
 import { callStatus } from './provider-health.js';
@@ -49,6 +50,7 @@ import { createCapabilityStore } from './capability-store.js';
 import { createExtGroups } from './ext-groups.js';
 import { createQuota, shouldCharge, QUOTA_DEFAULTS } from './quota.js';
 import { createSetup } from './setup.js';
+import { createPluginFilterUx } from './plugin-filter-ux.js';
 import { checkUrlSync } from './ssrf.js';
 import { shouldRegisterQqTools } from './qq-tools.js';
 import { createMemory, W_EXPLICIT } from './memory.js';
@@ -1753,6 +1755,71 @@ export function apply(ctx) {
   /** 观测数据层：`<dataDir>/review-log.json`（环形 200 条，052 面板直接消费） */
   const reviewLog = createReviewLog({ dirOf: dataDir, log });
 
+  /* ---------------- U55 插件过滤器生成轮（批 3） ---------------- */
+
+  /** 生成轮串行链：与审核轮同理，同一 `system:plugin-filter` 会话并发会抛 busy */
+  const pluginFilterQueue = createReviewQueue();
+
+  /**
+   * 插件过滤生成轮：照 `reviewTurn` 建 `system:plugin-filter` 窗口 + noTools + 15s。
+   *
+   * 模型只能输出一条表达式，一个工具都不给；工具限制没落地或残留
+   * `qq_send` 等保留工具时直接放弃这一轮（fail-closed）。
+   */
+  async function pluginFilterTurn(input, { timeoutMs = 15000 }: any = {}) {
+    const system = typeof input === 'string' ? '' : String(input?.system ?? '');
+    const user = typeof input === 'string' ? String(input) : String(input?.user ?? '');
+    const text = system ? `${system}\n\n${user}` : user;
+    const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
+    const waitMs = Math.max(200, Math.floor(budget / 2) || 200);
+    let release: any = null;
+    try {
+      release = await pluginFilterQueue.acquire(waitMs);
+    } catch {
+      throw Object.assign(new Error('插件过滤生成排队超时，未保存'), { kind: 'timeout' });
+    }
+    const chat = {
+      chatId: 'system:plugin-filter', sessionKey: 'system:plugin-filter',
+      kind: 'system', name: '插件过滤生成',
+    };
+    try {
+      const { agent, sessionId: filterSid } = await agentFor(chat);
+      const filterProvider = String(modelStateOf(chat.chatId, chat.kind).effective?.provider ?? '');
+      const cut = restrictTurnTools(agent, {
+        mode: 'all', bucket: 'owner', chatId: chat.chatId, noTools: true,
+      });
+      if (!cut?.ok) throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
+      try {
+        const left = (agent?.ctx?.tools?.schemas?.() || [])
+          .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
+        if (danger.length) throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
+      } catch (e) {
+        if (String(e?.message || '').startsWith('插件过滤轮还留着')) throw e;
+      }
+      try {
+        return await turns.run(agent, text, {
+          source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
+          timeoutMs: budget,
+        });
+      } catch (e: any) {
+        const mapped = modelAvailability.modelFailure(filterProvider, e);
+        throw mapped instanceof ModelUnavailable ? mapped : e;
+      } finally {
+        await recordSessionTurn({
+          meterKey: chat.chatId,
+          sessionId: filterSid || sessions.get(chat.sessionKey) || '',
+          source: 'system',
+          extId: 'plugin-filter',
+          model: usageModelNameOf(agent, chat.chatId, chat.kind),
+          personaId: personaByChat.get(chat.chatId) || '',
+        });
+      }
+    } finally {
+      release();
+    }
+  }
+
   const reviewer = createReviewer({
     runTurn: (prompt, opts) => reviewTurn(prompt, opts),
     /** 现读：面板改完配置下一轮就生效，不用重启 */
@@ -2475,6 +2542,16 @@ export function apply(ctx) {
    * 不自动安装，也不在插件侧留第二份。
    */
   const wsDeps = createWsDeps({ log: (m) => log.info(m) });
+
+  /**
+   * U55 插件过滤器生成 UX（批 3）：纯逻辑层注入宿主能力。
+   * 写框架全部经 `setup.api()`（自带 key 与 15s 超时）；模型调用走受限轮。
+   */
+  const pluginFilterUx = createPluginFilterUx({
+    callFramework: (path, init) => setup.api(path, init),
+    callModel: (input) => pluginFilterTurn(input),
+    log,
+  });
 
   /** 找框架安装目录：配置里填了就用，没填问 detect（它会自己猜） */
   async function roostDirOf() {
@@ -22389,6 +22466,107 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           log.warn(`保存指令覆盖失败：${e?.message ?? e}`);
           return send(res, 500, { ok: false, error: 'internal_error', message: `保存失败：${e?.message ?? e}` });
         }
+      }),
+
+      /**
+       * U55 插件过滤器面板（批 3）：5 条路由全部走 `route()` 自动栅栏 + owner，
+       * **不读 `body.actor`**，`masterOff` 不拦（与 `/panel/chat-commands` 同口径）。
+       * 写框架统一经 `setup.api()`；日志只记插件 id / 错误码 / 表达式摘要，不记正文与密钥。
+       */
+      route('/panel/plugin-filters/plugins', async (req, res) => {
+        if (req.method !== 'GET') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只读接口' });
+        }
+        const r = await pluginFilterUx.listPlugins();
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters/generate', async (req, res) => {
+        if (req.method !== 'POST') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 POST' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return send(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是 JSON 对象' });
+        }
+        const pluginId = String(body.pluginId ?? '').trim();
+        const description = typeof body.description === 'string' ? body.description : '';
+        const r = await pluginFilterUx.generate({ pluginId, description });
+        if (r.ok) {
+          log.info(`插件过滤生成成功｜plugin=${pluginId} 归一化长度=${String(r.normalized || '').length}`);
+        } else {
+          log.warn(`插件过滤生成失败｜plugin=${pluginId} error=${r.error || 'unknown'}${r.status ? ` status=${r.status}` : ''}`);
+        }
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters/check', async (req, res) => {
+        if (req.method !== 'POST') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 POST' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return send(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是 JSON 对象' });
+        }
+        const r = await pluginFilterUx.check({ expression: body.expression, samples: body.samples });
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters/save', async (req, res) => {
+        if (req.method !== 'PUT') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 PUT' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return send(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是 JSON 对象' });
+        }
+        const pluginId = String(body.pluginId ?? '').trim();
+        const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+        const expression = typeof body.expression === 'string' ? body.expression : '';
+        if (!pluginId) return send(res, 400, { ok: false, error: 'bad_request', message: '缺 pluginId' });
+        if (typeof body.expression !== 'string') {
+          return send(res, 400, { ok: false, error: 'bad_request', message: 'expression 必须是字符串' });
+        }
+        let oldExpr = '';
+        try {
+          const cur = await setup.api(`/api/plugins/${encodeURIComponent(pluginId)}/filter`);
+          if (cur?.ok !== false && cur?.filter && typeof cur.filter.expression === 'string') {
+            oldExpr = cur.filter.expression;
+          }
+        } catch { /* 读旧表达式失败不拦保存；框架过旧由 save 映射 426 */ }
+        const r = await pluginFilterUx.save({ pluginId, prompt, expression });
+        if (r.ok) {
+          const digest = (s) => {
+            const t = String(s ?? '');
+            return t ? createHash('sha256').update(t).digest('hex').slice(0, 12) : 'none';
+          };
+          const newExpr = String(r.filter?.expression ?? expression);
+          log.info(`插件过滤器已保存｜plugin=${pluginId} 旧=${digest(oldExpr)} 新=${digest(newExpr)} removed=${r.removed === true}`);
+        } else {
+          log.warn(`插件过滤器保存失败｜plugin=${pluginId} error=${r.error || 'unknown'}${r.status ? ` status=${r.status}` : ''}`);
+        }
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters', async (req, res) => {
+        if (req.method !== 'DELETE') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 DELETE' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        let qId = '';
+        try {
+          qId = new URL(String(req.url || '/'), 'http://127.0.0.1').searchParams.get('pluginId') || '';
+        } catch {}
+        const bodyId = body && typeof body === 'object' && !Array.isArray(body) ? body.pluginId : '';
+        const pluginId = String(bodyId ?? '').trim() || String(qId).trim();
+        if (!pluginId) return send(res, 400, { ok: false, error: 'bad_request', message: '缺 pluginId' });
+        const r = await pluginFilterUx.clear(pluginId);
+        if (r.ok) {
+          log.info(`插件过滤器已清空｜plugin=${pluginId} removed=${r.removed === true}`);
+        } else {
+          log.warn(`插件过滤器清空失败｜plugin=${pluginId} error=${r.error || 'unknown'}${r.status ? ` status=${r.status}` : ''}`);
+        }
+        return send(res, r.ok ? 200 : (r.status || 400), r);
       }),
 
       /**

@@ -21,7 +21,7 @@ function sliceBetween(src, from, to) {
 
 test('页签与导航：commands「指令管理」进 TABS 与「扩展」组（源码 + 产物）', () => {
   assert.ok(SRC.includes("['commands', '指令管理']"), 'TABS 缺 commands 页签');
-  assert.ok(SRC.includes("tabs: ['ext', 'ext-market', 'ext-api', 'commands']"), 'NAV_GROUPS 扩展组缺 commands');
+  assert.ok(SRC.includes("tabs: ['ext', 'ext-market', 'ext-api', 'commands', 'plugin-filters']"), 'NAV_GROUPS 扩展组缺 commands/plugin-filters');
   assert.ok(SRC.includes("tab === 'commands' ? h(CommandsTab, { toast }) : null"), 'RoostPage 没渲染 CommandsTab');
   assert.ok(BUILT.includes("['commands', '指令管理']"), 'client.js 产物未同步（要跑 build:ts）');
   assert.ok(BUILT.includes("'/commands/save'"), 'client.js 产物缺 /commands/save 调用');
