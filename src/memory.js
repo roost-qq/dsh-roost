@@ -447,6 +447,50 @@ const ALPHA = 0.25;
 const EVIDENCE_MAX = 12;
 const TREND_RECENT_DAYS = 30;
 const TREND_OLD_DAYS = 90;
+/** U43 批 C：事实信念单日正向净增缺省上限（guard 未带上限时回落） */
+const CONFIDENCE_UP_DEFAULT = 0.5;
+/**
+ * 本地日历日键（与 `profiles.ts` 的 `dayKey` 同口径：本地时区、非 UTC）。
+ * 凌晨巩固时 UTC 还停在前一天，用 `toISOString()` 会把跨日算错。
+ */
+function localDayKey(ts) {
+    const d = new Date(Number(ts) || 0);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+/**
+ * 当日已记证据的 delta 净增（正向加、负向减）。
+ * 只认带合法 `relation` 且 `delta` 为有限数的条目——老数据没有这两个字段，
+ * 一律跳过（不计数、不改写旧条目）。
+ */
+function dayDeltaNet(evidence, day) {
+    let net = 0;
+    for (const e of Array.isArray(evidence) ? evidence : []) {
+        if (!e || typeof e !== 'object')
+            continue;
+        if (!EVIDENCE_RELATIONS.includes(String(e.relation ?? '')))
+            continue;
+        const d = Number(e.delta);
+        if (!Number.isFinite(d))
+            continue;
+        const at = Number(e.at);
+        if (!(at > 0) || localDayKey(at) !== day)
+            continue;
+        net += d;
+    }
+    return net;
+}
+/** 入口把 `opts.stabilityGuard` 整理成 applyEvidence 的 opts；关着（非 true）一律不传 = 老路径 */
+function evidenceGuardOpts(opts = null) {
+    if (!opts || typeof opts !== 'object')
+        return null;
+    const g = opts.stabilityGuard;
+    if (!g || typeof g !== 'object' || g.facts !== true)
+        return null;
+    const o = { stabilityGuard: g };
+    if (Number(opts.now) > 0)
+        o.now = Number(opts.now);
+    return o;
+}
 /** 归一化：老数据没有这些字段时给默认，不写回盘 */
 /* ---------------- 双时态 + 记忆种类（A2，对齐 Hindsight 的 world/experience/observation） ---------------- */
 /**
@@ -498,17 +542,64 @@ export function evidenceOf(meta) {
  * 这里**不改 status、不改 w**：跨级顶替护栏（`canSupersede`）仍由 `addInto` 守，
  * 证据只影响置信度，不动"谁能关掉谁"——否则信源判断会被绕过。
  */
-export function applyEvidence(prev, relation, item = null) {
+export function applyEvidence(prev, relation, item = null, opts = null) {
+    /**
+     * 兼容两种传参：规范是 `(prev, relation, item, { stabilityGuard, now })`；
+     * 只传选项、没有出处时也接受第三参 = `{ stabilityGuard, … }`（无 kind/detail/at）。
+     */
+    if (!opts && item && typeof item === 'object' && Object.prototype.hasOwnProperty.call(item, 'stabilityGuard')) {
+        opts = item;
+        item = null;
+    }
     const cur = evidenceOf(prev);
     const rel = EVIDENCE_RELATIONS.includes(relation) ? relation : 'neutral';
-    const delta = rel === 'reinforce' ? ALPHA : rel === 'weaken' ? -ALPHA : rel === 'contradict' ? -2 * ALPHA : 0;
+    let delta = rel === 'reinforce' ? ALPHA : rel === 'weaken' ? -ALPHA : rel === 'contradict' ? -2 * ALPHA : 0;
     const withItem = item && typeof item === 'object' && Object.keys(item).length > 0;
-    const evidence = withItem
-        ? [...cur.evidence, { ...item, at: Number(item.at) > 0 ? Number(item.at) : Date.now() }].slice(-EVIDENCE_MAX)
-        : cur.evidence;
+    const guard = opts && typeof opts === 'object' && opts.stabilityGuard && typeof opts.stabilityGuard === 'object'
+        ? opts.stabilityGuard
+        : null;
+    /** 仅 `facts === true` 才进入批 C 限幅；关着时下面完全走老分支（逐字节一致） */
+    const guardOn = guard !== null && guard.facts === true;
+    if (!guardOn) {
+        const evidence = withItem
+            ? [...cur.evidence, { ...item, at: Number(item.at) > 0 ? Number(item.at) : Date.now() }].slice(-EVIDENCE_MAX)
+            : cur.evidence;
+        return {
+            proofs: cur.proofs + (withItem ? 1 : 0),
+            evidence,
+            confidence: clamp01(cur.confidence + delta),
+        };
+    }
+    /** 批 C：本次证据的落盘时间（缺省用注入的 now，再退真实时钟，和旧口径一致） */
+    const nowOpt = Number(opts?.now) > 0 ? Number(opts.now) : 0;
+    const entryAt = withItem
+        ? (Number(item.at) > 0 ? Number(item.at) : (nowOpt || Date.now()))
+        : (nowOpt || Date.now());
+    if (delta > 0) {
+        const capRaw = Number(guard.maxConfidenceUpPerDay);
+        const cap = Number.isFinite(capRaw) ? Math.min(1, Math.max(0, capRaw)) : CONFIDENCE_UP_DEFAULT;
+        const round6 = (n) => Math.round(n * 1e6) / 1e6;
+        const day = localDayKey(entryAt);
+        /** 当日净增按已记 evidence 的 delta 累计（只认同本地日、有 relation+delta 的新数据） */
+        const remaining = round6(cap - dayDeltaNet(cur.evidence, day));
+        if (!(remaining > 0))
+            delta = 0;
+        else if (delta > remaining)
+            delta = round6(remaining);
+    }
+    /**
+     * 新写入项 additive 带 `{ relation, delta, at }`；老条目原样保留、不改写。
+     * 无出处但 guard 开着且真的动了信念时也记一条账（否则同日重复调用没法计数），
+     * 但不加 `proofs`（没带出处不涨条数）。
+     */
+    let nextEntry = null;
+    if (withItem)
+        nextEntry = { ...item, at: entryAt, relation: rel, delta };
+    else if (delta !== 0)
+        nextEntry = { relation: rel, delta, at: entryAt };
     return {
         proofs: cur.proofs + (withItem ? 1 : 0),
-        evidence,
+        evidence: nextEntry ? [...cur.evidence, nextEntry].slice(-EVIDENCE_MAX) : cur.evidence,
         confidence: clamp01(cur.confidence + delta),
     };
 }
@@ -1469,7 +1560,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
              * confidence，不动 status（`canSupersede` 仍在 supersede() 里守）。
              */
             if (opts.evidence) {
-                writeEvidence(next, applyEvidence(old, 'reinforce', opts.evidence));
+                writeEvidence(next, applyEvidence(old, 'reinforce', opts.evidence, evidenceGuardOpts(opts)));
                 /**
                  * B1 自动升档：证据够了就往深一级走（short→long→core）。
                  * 只在真有证据写进来时判——老调用点不传 evidence，这一行不执行，
@@ -1508,7 +1599,7 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
         };
         /** 新建就带出处＝第一条证据；老调用点不传 evidence，这一行是空操作 */
         if (opts.evidence)
-            writeEvidence(fresh, applyEvidence({}, 'reinforce', opts.evidence));
+            writeEvidence(fresh, applyEvidence({}, 'reinforce', opts.evidence, evidenceGuardOpts(opts)));
         metaMap[f] = fresh;
         supersede();
         /**
@@ -1817,16 +1908,23 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
          *
          * 同样守跨级护栏的定位口径：只认完全相等，不猜、不模糊匹配（同 locateFact）。
          *
+         * U43 批 C：`opts` 可带 `{ stabilityGuard, now }`（也可作为第 5 参对象传入）——
+         * 仅 `guard.facts === true` 时对当日正向净增生效；不传与老调用逐字节一致。
+         *
          * @returns {{ok:boolean, why?:string, confidence?:number, proofs?:number}}
          */
-        recordEvidence(chatId, text, relation, evidence = null, scope = 'global') {
+        recordEvidence(chatId, text, relation, evidence = null, scope = 'global', opts = null) {
+            if (scope && typeof scope === 'object') {
+                opts = scope;
+                scope = 'global';
+            }
             const m = load();
             const hit = locateFact(m, { scope, chatId, text });
             if (!hit)
                 return { ok: false, why: 'not_found' };
             if (!EVIDENCE_RELATIONS.includes(relation))
                 return { ok: false, why: 'bad_relation' };
-            const next = applyEvidence(hit.mm[hit.text], relation, evidence);
+            const next = applyEvidence(hit.mm[hit.text], relation, evidence, evidenceGuardOpts(opts));
             writeEvidence(hit.mm[hit.text], next);
             /**
              * B1：只有 reinforce 才升档。weaken/contradict 虽然也记一条证据，

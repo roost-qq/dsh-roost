@@ -21,8 +21,8 @@
  */
 
 import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { dataDir } from './config.js';
 import { textOf } from './roost-merge.js';
 import { clipQuote, describeQuoteAttachments } from './inbound.js';
 import { prepareInboundImage as defaultPrepareInboundImage } from './image-compress.js';
@@ -63,10 +63,6 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 /** 权限档位缓存。同一个人连续说话不该每轮都查一次 */
 const PERM_TTL_MS = 60_000;
-
-function dataDir() {
-  return process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
-}
 
 function extOf(mime) {
   if (mime === 'image/png') return '.png';

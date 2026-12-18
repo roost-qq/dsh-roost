@@ -25,6 +25,14 @@ import { isOff, isOn, isExplicitOn } from './toggle.js';
 import { levelsOf, validateLevels } from './affinity.js';
 /** U56：聊天指令覆盖（别名 / 禁用触发名 / 冷却 / 0–5 权限）的归一化规则唯一出口 */
 import { normalizeOverrides } from './command-overrides.js';
+/**
+ * F1 批 1：子智能体委派配置的归一化规则唯一出口在 `subagent-bridge.js`
+ * （纯逻辑，不依赖本文件，不会成环）。这里 import 并转出，配置/测试共用同一份。
+ */
+import { normalizeChatSubagent } from './subagent-bridge.js';
+export { normalizeChatSubagent };
+/** F2 B0：后台任务 kind 白名单的唯一来源（bg-tasks.ts 不依赖 config，不成环） */
+import { BG_DEFAULT_KINDS, BG_KINDS } from './bg-tasks.js';
 
 
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
@@ -116,6 +124,26 @@ export const DEFAULTS = {
    * 开着门闸但没有可用引擎时一律不放行——绝不静默退回直发。
    */
   outboundPolicy: { tier: 'pass', activePolicy: 'auto' },
+  /**
+   * F2 后台任务（B0 仅契约层，默认关零接线）。
+   *
+   * `enabled:false` 时所有入口保持旧同步路径、runner 不启动、无新定时器；
+   * 键必须全列在这里，否则 `saveConfig` 的 `pruneTo(DEFAULTS)` 会静默裁掉。
+   * 手改字符串/越界值由 `backgroundSettings()` 在 load/save 两处归一化。
+   */
+  background: {
+    enabled: false,
+    maxConcurrent: 1,
+    queueMax: 8,
+    timeoutSec: 600,
+    cancelGraceSec: 15,
+    keepTerminalDays: 7,
+    keepTerminalMax: 200,
+    notifyOnDone: true,
+    notifyMaxChars: 180,
+    notifyMaxPerHour: 6,
+    kinds: [...BG_DEFAULT_KINDS],
+  },
   /**
    * 扩展级配置（`ext.<id>.*`）：目的引擎 `ext.purpose.*`、自驱 `ext.autotelic.*` 都落这里。
    *
@@ -406,6 +434,23 @@ export const DEFAULTS = {
     interrupt: {
       enabled: true,
       hard: true,
+    },
+    /**
+     * F1 子智能体委派（默认关，批 1 只落配置与 feature，不接线）。
+     *
+     * `enabled` 是总开关（`features.chatSubagent` 同源）；`agentPreset` 只接受
+     * 安全 id，空/非法回落 `roost-subagent`；`timeoutSec` 夹 10..600 且运行时
+     * 再受父轮预算−10s 夹紧；`allowInGroup:false` 表示仅主人私聊可委派。
+     * 手改配置由 `normalizeChatSubagent()` 在 load/save 两处归一。
+     */
+    subagent: {
+      enabled: false,
+      agentPreset: 'roost-subagent',
+      timeoutSec: 120,
+      maxPerTurn: 2,
+      resultMaxChars: 4000,
+      maxTaskChars: 8000,
+      allowInGroup: false,
     },
     /**
      * 整轮一段正文都没吐、但思考里其实写了定稿时，从思考里把那段捞出来发。
@@ -953,6 +998,9 @@ export const DEFAULTS = {
       minAutoAnchorSimilarity: 0.35,
       minAutoAnchorSimilarityPersona: 0.6,
       warnChangedLinesPerDay: 8,
+      /** U43 批 C：事实记忆信念单日正向净增上限（0=关掉限幅，仅在 facts:true 时生效） */
+      facts: false,
+      maxConfidenceUpPerDay: 0.5,
     },
     anchorAuto: true,
     maxEvents: 500,
@@ -2636,6 +2684,58 @@ export function longTaskSettings(value) {
 }
 
 /**
+ * 归一化后台任务配置（F2 B0）：仿 `longTaskSettings`，clamp 范围、非法回落默认、
+ * 布尔认 `'true'/'false'`（大小写/空白容忍）、`kinds` 只留 `BG_KINDS` 白名单去重。
+ * 只裁值不裁键；键的裁剪由 saveConfig 的 pruneTo(DEFAULTS) 负责。
+ */
+export function backgroundSettings(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const bool = (v, fallback) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (s === 'true') return true;
+      if (s === 'false') return false;
+    }
+    return fallback;
+  };
+  const int = (v, lo, hi, fallback) => {
+    if (typeof v !== 'number' && typeof v !== 'string') return fallback;
+    if (typeof v === 'string' && !v.trim()) return fallback;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(hi, Math.max(lo, Math.round(n)));
+  };
+  let kinds = BG_DEFAULT_KINDS.slice();
+  if (Array.isArray(raw.kinds)) {
+    const seen = new Set<string>();
+    const picked: string[] = [];
+    for (const k of raw.kinds) {
+      if (typeof k !== 'string') continue;
+      const s = k.trim();
+      if (!BG_KINDS.includes(s) || seen.has(s)) continue;
+      seen.add(s);
+      picked.push(s);
+      if (picked.length >= BG_KINDS.length) break;
+    }
+    if (picked.length) kinds = picked;
+  }
+  return {
+    enabled: bool(raw.enabled, false),
+    maxConcurrent: int(raw.maxConcurrent, 1, 4, 1),
+    queueMax: int(raw.queueMax, 1, 32, 8),
+    timeoutSec: int(raw.timeoutSec, 30, 7200, 600),
+    cancelGraceSec: int(raw.cancelGraceSec, 5, 120, 15),
+    keepTerminalDays: int(raw.keepTerminalDays, 1, 90, 7),
+    keepTerminalMax: int(raw.keepTerminalMax, 10, 1000, 200),
+    notifyOnDone: bool(raw.notifyOnDone, true),
+    notifyMaxChars: int(raw.notifyMaxChars, 40, 600, 180),
+    notifyMaxPerHour: int(raw.notifyMaxPerHour, 1, 60, 6),
+    kinds,
+  };
+}
+
+/**
  * 把秒数说成人话：>=120 用分钟，否则用秒。
  * 提醒文案与提示词共用，避免把「5 分钟」写死而 `idleSec` 已改成别的值。
  */
@@ -2786,6 +2886,20 @@ export function normalizeStability(cfg) {
   guard.minAutoAnchorSimilarity = num(guard.minAutoAnchorSimilarity, 0.35, 0, 1);
   guard.minAutoAnchorSimilarityPersona = num(guard.minAutoAnchorSimilarityPersona, 0.6, 0, 1);
   guard.warnChangedLinesPerDay = num(guard.warnChangedLinesPerDay, 8, 0, 1000, true);
+  /**
+   * U43 批 C：事实信念日净增守卫。`facts` 只认布尔/字符串 true/false，
+   * 非法回落 false（默认关）；上限严格按 0..1 夹紧，空串/null/布尔/非数字回落 0.5。
+   * 不复用上面的 `num`：`Number('')`/`Number(null)` 都是 0，会把「没填」误判成 0。
+   */
+  guard.facts = bool(guard.facts, false);
+  const upRaw = guard.maxConfidenceUpPerDay;
+  const upNum = typeof upRaw === 'boolean' || upRaw === null || upRaw === undefined
+    || (typeof upRaw === 'string' && upRaw.trim() === '')
+    ? NaN
+    : Number(upRaw);
+  guard.maxConfidenceUpPerDay = Number.isFinite(upNum)
+    ? Math.min(1, Math.max(0, upNum))
+    : 0.5;
   box.guard = guard;
   box.maxEvents = num(box.maxEvents, 500, 1, 5000, true);
   root.stability = box;
@@ -2971,6 +3085,8 @@ export function loadConfig() {
   cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
   /** U34 批 2：新消息打断开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
   cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
+  /** F1 批 1：子智能体委派配置读盘兜底（默认关；缺键归一出默认、不触发写盘） */
+  cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
   /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
   normalizeChatImpression(cfg.memory);
   /** U42：导入脱敏开关的读盘/写盘兜底（默认开；仅显式 false 关） */
@@ -2989,6 +3105,8 @@ export function loadConfig() {
   normalizeBackupSnapshots(cfg.backup);
   /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+  /** F2 B0：后台任务配置读盘兜底（缺键归一出默认、不写盘；手改脏值归一） */
+  cfg.background = backgroundSettings(cfg.background);
   return cfg;
 }
 
@@ -3246,6 +3364,8 @@ export function saveConfig(next) {
   cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
   /** U34 批 2：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */
   cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
+  /** F1 批 1：存盘也归一化子智能体委派配置（手改字符串/越界值不落盘） */
+  cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
   /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
   normalizeChatImpression(cfg.memory);
   /** U42：存盘也归一化导入脱敏开关（与 loadConfig 出口同一口径） */
@@ -3270,6 +3390,8 @@ export function saveConfig(next) {
   normalizeBackupSnapshots(cfg.backup);
   /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+  /** F2 B0：后台任务配置存盘归一化（与 loadConfig 同一口径） */
+  cfg.background = backgroundSettings(cfg.background);
   writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
   /**
    * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。

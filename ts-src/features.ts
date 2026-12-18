@@ -639,6 +639,25 @@ export const FEATURES = [
     advanced: true,
     /** 阶段 5 已上线：开关只管「扩展说明进不进 QQ 会话提示词」；/v1 与令牌不受它管。 */
   },
+  {
+    /**
+     * F1 批 1：子智能体委派（默认关；批 2 才注册 `roost_delegate` 工具）。
+     *
+     * **必须显式写 `default: false`**：`readFeatures` 把 `undefined` 当开；
+     * 不写这一行，空配置下会把工具名收走/放开的判定弄反。`affects` 指向
+     * 批 2 的工具名，工具未注册时 `planDenyTools` 会按实际挂载过滤。
+     */
+    id: 'chatSubagent',
+    label: '子智能体委派',
+    desc: '把自足的多步任务交给子智能体跑完，再把最终文本结果收回当前回复',
+    source: 'config',
+    path: ['chat', 'subagent', 'enabled'],
+    default: false,
+    requires: NONE,
+    affects: ['roost_delegate'],
+    offHint: '模型看不到 roost_delegate 工具，不能委派子任务；不影响当前对话与其它功能。',
+    advanced: true,
+  },
 ];
 
 /** id → 定义。查不到返回 undefined 而不是抛错：调用方常来自面板参数 */
@@ -870,7 +889,7 @@ export const FEATURE_GROUPS = [
   {
     /** 高级项：默认折叠（前端 Sec 02 按 `advanced` 收进 details），避免一上来 20+ 个开关淹没用户 */
     id: 'advanced', label: '高级 · 新功能（逐步开放）', advanced: true,
-    ids: ['retentionFactsMode', 'retentionJournalMode', 'retentionThresholdPct', 'retentionMinProtectDays', 'moodEffects', 'profiles', 'events', 'leakGuard', 'bridge', 'extensions'],
+    ids: ['retentionFactsMode', 'retentionJournalMode', 'retentionThresholdPct', 'retentionMinProtectDays', 'moodEffects', 'profiles', 'events', 'leakGuard', 'bridge', 'extensions', 'chatSubagent'],
   },
 ];
 
@@ -919,6 +938,8 @@ export const FEATURE_HOME = {
   queueMax: 'talk',
   queueMinBudgetSec: 'talk',
   chatInterrupt: 'talk',
+  /** F1 子智能体委派：批 1 只登记开关与归属，批 2 才接工具/文档 */
+  chatSubagent: 'talk',
 
   /**
    * 引用回复 / 引用概率 / 撤回三项目前归**群聊策略页**。

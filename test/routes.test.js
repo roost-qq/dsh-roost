@@ -1236,7 +1236,14 @@ test('对齐：后端每条路由在前端都有入口', async () => {
    * `/review/release`、页头清空打 `/review/clear`），所以这两条按当时的约定
    * **从这张表里删掉了**——它们现在和别的面板接口一样，前端必须真有入口。
    */
-  const NO_PANEL_ENTRY = ['/channels', '/stickers/manage', '/stickers/delete', '/stickers/file'];
+  /**
+   * `/per-bot/*` 三条（146 B1）：后端迁移内核/路由先落地，面板身份卡与迁移/回滚入口
+   * 归下一批 B2（`client.ts` 在本批禁改）。B2 接上入口后应从这张表移除。
+   */
+  const NO_PANEL_ENTRY = [
+    '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file',
+    '/per-bot/status', '/per-bot/migrate', '/per-bot/rollback',
+  ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);
   assert.ok(routes.length >= 30, `只解析到 ${routes.length} 条路由，正则可能失效了`);
@@ -1339,13 +1346,18 @@ test('对齐：后端有的配置段，设置页也要列出来', async () => {
    * 且不是 `staged`。这样它就不能被拿来塞「先加个配置键、回头再接界面」。
    */
   const RUNTIME_ONLY = ['enabled', 'dryRun'];
+  /**
+   * F2 B0（148）：`background` 只先落配置契约（默认关、零接线、无 feature toggle），
+   * 面板开关/卡片按 handoff/143 子方案留到 B2；届时删掉这一行并列入 JSON_SECTIONS。
+   */
+  const B0_CONFIG_ONLY = ['background'];
   for (const k of RUNTIME_ONLY) {
     const f = FEATURES.find((x) => Array.isArray(x.path) && x.path.length === 1 && x.path[0] === k);
     assert.ok(f, `RUNTIME_ONLY 里的 ${k} 必须在 FEATURES 里有对应的开关，否则它就是绕过界面的漏网配置`);
     assert.equal(f.staged, undefined, `${k} 已经能用了，不该还挂着 staged`);
   }
 
-  const missing = Object.keys(DEFAULTS).filter((k) => !keys.includes(k) && !NOT_SHIPPED.includes(k) && !RUNTIME_ONLY.includes(k));
+  const missing = Object.keys(DEFAULTS).filter((k) => !keys.includes(k) && !NOT_SHIPPED.includes(k) && !RUNTIME_ONLY.includes(k) && !B0_CONFIG_ONLY.includes(k));
   assert.deepEqual(missing, [], `后端有、设置页没列出的配置段：${missing.join('、')}`);
 });
 

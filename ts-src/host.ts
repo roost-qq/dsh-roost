@@ -15,6 +15,7 @@
 
 import { basename, dirname, join, resolve, extname, relative, sep } from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
 import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, formatSpan, currentBotId } from './config.js';
 import { callStatus } from './provider-health.js';
@@ -49,6 +50,7 @@ import { createCapabilityStore } from './capability-store.js';
 import { createExtGroups } from './ext-groups.js';
 import { createQuota, shouldCharge, QUOTA_DEFAULTS } from './quota.js';
 import { createSetup } from './setup.js';
+import { createPluginFilterUx } from './plugin-filter-ux.js';
 import { checkUrlSync } from './ssrf.js';
 import { shouldRegisterQqTools } from './qq-tools.js';
 import { createMemory, W_EXPLICIT } from './memory.js';
@@ -104,7 +106,7 @@ import { createFormRegistry } from './ext-forms.js';
 import { createExtApiHooks } from './ext-api-hooks.js';
 import { createExtPromptContexts } from './ext-prompt.js';
 import { createExtRules } from './ext-rules.js';
-import { createExtPersona } from './ext-persona.js';
+import { createExtPersona, composePersonaText } from './ext-persona.js';
 import { createExtConfigHooks } from './ext-config-hooks.js';
 import { createExtMemoryEdit } from './ext-memory-edit.js';
 import { createExtObserve } from './ext-observe.js';
@@ -138,7 +140,10 @@ import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaRefs } from './persona-refs.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
-import { createStabilityStore, buildReport, chatHashOf } from './persona-stability.js';
+import {
+  createStabilityStore, buildReport, chatHashOf,
+  resolveGuardConfig, judgeTeachStep, judgePersonaAnchorWrite,
+} from './persona-stability.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
 import { createPersonaRepo, scanPersona } from './persona-repo.js';
@@ -423,6 +428,10 @@ import {
 } from './snapshot.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
 import { checkStorageSchemas } from './sqlite-health.js';
+import {
+  runPerBotStartup, readStatus as readPerBotStatus, precheckPerBotMigration,
+  writeMigrateRequest, writeRollbackRequest, readMigrateMarker,
+} from './per-bot-migrate.js';
 import { createSubscriptionHub, isValidOrigin, roomKeyOf, normalizeOrigin } from './subscriptions.js';
 import { createSubscriptionStore } from './subscriptions-store.js';
 import { boardView, targetsView } from './subscriptions-view.js';
@@ -771,6 +780,18 @@ export function apply(ctx) {
    * 缓存在这里供 `/backup/status.schemaHealth` 读取；正常启动保持 `null`（不额外开库）。
    */
   let schemaHealth: any = null;
+  /**
+   * C2 per-bot B1：启动迁移接线。
+   * 必须在 setActiveBotId 之后、首个 dataDir()/loadConfig() 之前：
+   * 迁移/恢复/回滚只动盘，不碰任何已打开的 store；无 botId 时零副作用。
+   * 失败 fail-closed（runPerBotStartup 写 activate-error.log 并抛错中止本次激活）。
+   */
+  try {
+    runPerBotStartup({ root: sharedDir(), botId: currentBotId(), log });
+  } catch (e) {
+    log.error(`[per-bot] 启动迁移/恢复/回滚失败（已中止激活）：${e?.message ?? e}`);
+    throw e;
+  }
   /**
    * 批 2：历史回滚中断自愈（`.rollback-journal.json`）。必须在 zip 恢复与
    * `loadConfig()` 之前：按 journal 反向还原到回滚前（committed 只清残留）。
@@ -1750,6 +1771,71 @@ export function apply(ctx) {
   /** 观测数据层：`<dataDir>/review-log.json`（环形 200 条，052 面板直接消费） */
   const reviewLog = createReviewLog({ dirOf: dataDir, log });
 
+  /* ---------------- U55 插件过滤器生成轮（批 3） ---------------- */
+
+  /** 生成轮串行链：与审核轮同理，同一 `system:plugin-filter` 会话并发会抛 busy */
+  const pluginFilterQueue = createReviewQueue();
+
+  /**
+   * 插件过滤生成轮：照 `reviewTurn` 建 `system:plugin-filter` 窗口 + noTools + 15s。
+   *
+   * 模型只能输出一条表达式，一个工具都不给；工具限制没落地或残留
+   * `qq_send` 等保留工具时直接放弃这一轮（fail-closed）。
+   */
+  async function pluginFilterTurn(input, { timeoutMs = 15000 }: any = {}) {
+    const system = typeof input === 'string' ? '' : String(input?.system ?? '');
+    const user = typeof input === 'string' ? String(input) : String(input?.user ?? '');
+    const text = system ? `${system}\n\n${user}` : user;
+    const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
+    const waitMs = Math.max(200, Math.floor(budget / 2) || 200);
+    let release: any = null;
+    try {
+      release = await pluginFilterQueue.acquire(waitMs);
+    } catch {
+      throw Object.assign(new Error('插件过滤生成排队超时，未保存'), { kind: 'timeout' });
+    }
+    const chat = {
+      chatId: 'system:plugin-filter', sessionKey: 'system:plugin-filter',
+      kind: 'system', name: '插件过滤生成',
+    };
+    try {
+      const { agent, sessionId: filterSid } = await agentFor(chat);
+      const filterProvider = String(modelStateOf(chat.chatId, chat.kind).effective?.provider ?? '');
+      const cut = restrictTurnTools(agent, {
+        mode: 'all', bucket: 'owner', chatId: chat.chatId, noTools: true,
+      });
+      if (!cut?.ok) throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
+      try {
+        const left = (agent?.ctx?.tools?.schemas?.() || [])
+          .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
+        if (danger.length) throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
+      } catch (e) {
+        if (String(e?.message || '').startsWith('插件过滤轮还留着')) throw e;
+      }
+      try {
+        return await turns.run(agent, text, {
+          source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
+          timeoutMs: budget,
+        });
+      } catch (e: any) {
+        const mapped = modelAvailability.modelFailure(filterProvider, e);
+        throw mapped instanceof ModelUnavailable ? mapped : e;
+      } finally {
+        await recordSessionTurn({
+          meterKey: chat.chatId,
+          sessionId: filterSid || sessions.get(chat.sessionKey) || '',
+          source: 'system',
+          extId: 'plugin-filter',
+          model: usageModelNameOf(agent, chat.chatId, chat.kind),
+          personaId: personaByChat.get(chat.chatId) || '',
+        });
+      }
+    } finally {
+      release();
+    }
+  }
+
   const reviewer = createReviewer({
     runTurn: (prompt, opts) => reviewTurn(prompt, opts),
     /** 现读：面板改完配置下一轮就生效，不用重启 */
@@ -2472,6 +2558,16 @@ export function apply(ctx) {
    * 不自动安装，也不在插件侧留第二份。
    */
   const wsDeps = createWsDeps({ log: (m) => log.info(m) });
+
+  /**
+   * U55 插件过滤器生成 UX（批 3）：纯逻辑层注入宿主能力。
+   * 写框架全部经 `setup.api()`（自带 key 与 15s 超时）；模型调用走受限轮。
+   */
+  const pluginFilterUx = createPluginFilterUx({
+    callFramework: (path, init) => setup.api(path, init),
+    callModel: (input) => pluginFilterTurn(input),
+    log,
+  });
 
   /** 找框架安装目录：配置里填了就用，没填问 detect（它会自己猜） */
   async function roostDirOf() {
@@ -4723,6 +4819,119 @@ export function apply(ctx) {
     log: (m) => log.warn(m),
   });
 
+  /**
+   * U43 批 B：扩展人格写入口的 L1 锚点阈值（仅扩展自动写入；面板/仓库/restore 不经过这里）。
+   * 只包 `personas.save` / `personas.create`，其余 hook 原样透传。
+   */
+  function wrapExtPersonaHooks(base) {
+    const src = base && typeof base === 'object' ? base : {};
+    return {
+      ...src,
+      'personas.save': (args) => guardExtPersonaWrite('save', args, src['personas.save']),
+      'personas.create': (args) => guardExtPersonaWrite('create', args, src['personas.create']),
+    };
+  }
+
+  async function guardExtPersonaWrite(kind, args, runBase) {
+    let decision: any = null;
+    let guardCfg: any = null;
+    try {
+      if (stabilityOn()) {
+        guardCfg = resolveGuardConfig(cfg.stability);
+        if (guardCfg.enabled && guardCfg.mode !== 'off') {
+          const b = args?.body && typeof args.body === 'object' ? args.body : {};
+          const id = String(b.id ?? '').trim();
+          if (id) {
+            const existing = personas.read(id);
+            const overwriteExisting = kind === 'save' ? Boolean(existing) : (kind === 'create' && existing && b.overwrite === true);
+            if (overwriteExisting) {
+              const anchor: any = stabilityStore.getAnchor('persona', id);
+              const anchorText = anchor?.body && typeof anchor.body.text === 'string' ? anchor.body.text : '';
+              if (anchorText) {
+                const nextRaw = kind === 'save'
+                  ? (typeof b.raw === 'string' ? b.raw : '')
+                  : composePersonaText({
+                    raw: 'raw' in b ? b.raw : '',
+                    label: b.label,
+                    selfName: b.selfName,
+                    tags: Array.isArray(b.tags) ? b.tags : [],
+                  });
+                const judged = judgePersonaAnchorWrite({ anchorText, nextText: nextRaw, guard: guardCfg });
+                if (judged.drift) {
+                  decision = {
+                    id, kind, mode: judged.mode, similarity: judged.similarity,
+                    chars: Array.from(nextRaw).length,
+                    peerId: String(args?.client?.id ?? args?.client?.extId ?? '').slice(0, 8),
+                  };
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (e: any) {
+      log.warn(`扩展人格稳定度判定失败（放行写入）：${e?.message ?? e}`);
+      decision = null;
+    }
+    if (decision && decision.mode === 'clamp') {
+      try {
+        stabilityRecord({
+          layer: 'persona', target: decision.id, actor: 'ext', kind: 'clamp', clamped: true,
+          delta: {
+            chars: Number(decision.chars) || 0,
+            ...(typeof decision.similarity === 'number' ? { similarity: Number(decision.similarity.toFixed(4)) } : {}),
+          },
+          detail: `anchor_drift kind=${kind}`,
+        });
+      } catch {}
+      try {
+        audit({
+          op: 'persona.stability.clamp',
+          chatId: 'panel',
+          peer: 'ext',
+          peerId: decision.peerId || 'ext',
+          note: `persona ${String(decision.id).slice(0, 64)} fields=1 clamped=1`,
+        });
+      } catch {}
+      return {
+        status: 400,
+        body: { ok: false, error: 'anchor_drift', message: '改动过大，请先由主人在面板确认' },
+      };
+    }
+    const out = await runBase(args);
+    if (decision && decision.mode === 'warn' && out && out.status === 200) {
+      try {
+        const today = dayKey(Date.now());
+        const events = stabilityStore.read().events || [];
+        const warned = events.some((e) => e
+          && e.layer === 'persona'
+          && String(e.target ?? '') === String(decision.id)
+          && e.kind === 'anchor_drift'
+          && dayKey(Number(e.at) || 0) === today);
+        if (!warned) {
+          stabilityRecord({
+            layer: 'persona', target: decision.id, actor: 'ext', kind: 'anchor_drift', clamped: false,
+            delta: {
+              chars: Number(decision.chars) || 0,
+              ...(typeof decision.similarity === 'number' ? { similarity: Number(decision.similarity.toFixed(4)) } : {}),
+            },
+            detail: `anchor_drift kind=${kind}`,
+          });
+          audit({
+            op: 'persona.stability.warn',
+            chatId: 'panel',
+            peer: 'ext',
+            peerId: decision.peerId || 'ext',
+            note: `persona ${String(decision.id).slice(0, 64)} fields=1 clamped=0`,
+          });
+        }
+      } catch (e: any) {
+        log.warn(`扩展人格稳定度告警失败（不影响写入）：${e?.message ?? e}`);
+      }
+    }
+    return out;
+  }
+
   const apiV1 = createApiV1({
     dir: dataDir(), log, clientStore: extClientStore, onReject,
     hooks: {
@@ -4785,8 +4994,8 @@ export function apply(ctx) {
         body: await extMemory.writeFromApi({ extId: body.extId, fact: body.fact ?? body.text, body }),
       }),
       ...extApiHooks,
-      /** 人格：列 / 读 / 改 / 建 / 删 / 切（`ext-persona.js`） */
-      ...extPersonaHooks,
+      /** 人格：列 / 读 / 改 / 建 / 删 / 切（`ext-persona.js`；U43 批 B 对 save/create 加 L1 锚点阈值） */
+      ...wrapExtPersonaHooks(extPersonaHooks),
       /** 配置：读 / 局部写（`ext-config-hooks.js`，与面板 `/config` 同一份实现） */
       ...extConfigHooks,
       /** 记忆：带 id 的读 + 改一条 / 归档（`ext-memory-edit.js`） */
@@ -5487,21 +5696,68 @@ export function apply(ctx) {
       });
     } catch (e: any) { log.warn(`记录扩展写人格稳定度失败：${e?.message ?? e}`); }
   };
+  const stabilityJudgeTeachStep = (info) => {
+    try {
+      if (!stabilityOn()) return { active: false, mode: 'off', exceeded: false };
+      const g = resolveGuardConfig(cfg.stability);
+      if (!g.enabled || g.mode === 'off') return { active: false, mode: 'off', exceeded: false };
+      const events = stabilityStore.read().events || [];
+      return judgeTeachStep({
+        guard: g,
+        events,
+        personaId: info?.personaId,
+        changedLines: info?.changedLines,
+        at: info?.at ?? Date.now(),
+      });
+    } catch (e: any) {
+      log.warn(`教学步长判定失败（按放行）：${e?.message ?? e}`);
+      return { active: false, mode: 'off', exceeded: false };
+    }
+  };
   const stabilityOnTeachEvent = (info) => {
-    if (!stabilityOn() || !info || info.changed === false) return;
+    if (!stabilityOn() || !info) return;
     try {
       const id = String(info.personaId ?? '').trim();
       if (!id) return;
+      if (info.step === 'clamp' && info.changed === false) {
+        stabilityRecord({
+          layer: 'supplement', target: id, actor: 'teach', kind: 'clamp', clamped: true,
+          delta: {
+            lines: Number(info.changedLines) || 0,
+            ...(Number.isFinite(Number(info.limit)) ? { limit: Number(info.limit) } : {}),
+          },
+          detail: `scope=${String(info.scope || 'persona')} action=${String(info.action || 'write')} step_cap`,
+        });
+        return;
+      }
+      if (info.changed === false) return;
       stabilityRefreshSupplement(id, {
         chatId: info.scope === 'group' ? String(info.chatId ?? '') : '',
         source: 'manual', actor: 'teach', detail: `teach-${String(info.action || 'write')}`,
       });
+      const stepWarn = info.step === 'warn';
       stabilityRecord({
-        layer: 'supplement', target: id, actor: 'teach', kind: 'write',
+        layer: 'supplement', target: id, actor: 'teach', kind: stepWarn ? 'warn' : 'write',
+        clamped: false,
         delta: { lines: Number(info.changedLines) || 0 },
-        detail: `scope=${String(info.scope || 'persona')} action=${String(info.action || 'write')}`,
+        detail: `scope=${String(info.scope || 'persona')} action=${String(info.action || 'write')}${stepWarn ? ' step_cap' : ''}`,
       });
     } catch (e: any) { log.warn(`记录教学稳定度失败：${e?.message ?? e}`); }
+  };
+  /** U43 批 B：给巩固的 L3 档案限幅上下文（现读配置/事件/锚点，写失败吞掉） */
+  const stabilityConsolidateGuard = {
+    config: () => cfg.stability,
+    events: () => { try { return stabilityStore.read().events || []; } catch { return []; } },
+    anchorOf: (key) => { try { return stabilityStore.getAnchor('profiles', key); } catch { return null; } },
+    recordEvent: (ev) => stabilityRecord(ev),
+    audit: (entry) => {
+      try {
+        audit({
+          chatId: 'panel', peer: 'system', peerId: 'consolidate',
+          ...entry,
+        });
+      } catch {}
+    },
   };
   stabilityWriteHook = stabilityOnExtWrite;
   /**
@@ -5535,6 +5791,7 @@ export function apply(ctx) {
     isMasterOff: () => masterOff(),
     audit: (entry) => audit(entry),
     onEvent: (info) => stabilityOnTeachEvent(info),
+    onStepJudge: (info) => stabilityJudgeTeachStep(info),
     log: (m) => log.info?.(m) ?? log.warn?.(m),
     ledgerOf: () => ledgerRead,
     contextOf: (toolCtx) => {
@@ -5963,6 +6220,8 @@ export function apply(ctx) {
     /** D7：实例常驻，开关实时读 cfg（能力页改了不用重启） */
     profiles,
     profilesEnabled: () => cfg.profiles?.enabled === true,
+    /** U43 批 B：L3 人物档案自动写入步长/锚点限幅（关闭态零行为） */
+    stabilityGuard: stabilityConsolidateGuard,
     /** E2 待跟进：开关实时读 cfg（面板改了不用重启） */
     followUpEnabled: () => cfg.memory?.followUp?.enabled === true,
     /** 相关链接：默认关；开着时巩固结束后多调一次模型判「同一实体的不同事」 */
@@ -22226,6 +22485,107 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       }),
 
       /**
+       * U55 插件过滤器面板（批 3）：5 条路由全部走 `route()` 自动栅栏 + owner，
+       * **不读 `body.actor`**，`masterOff` 不拦（与 `/panel/chat-commands` 同口径）。
+       * 写框架统一经 `setup.api()`；日志只记插件 id / 错误码 / 表达式摘要，不记正文与密钥。
+       */
+      route('/panel/plugin-filters/plugins', async (req, res) => {
+        if (req.method !== 'GET') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只读接口' });
+        }
+        const r = await pluginFilterUx.listPlugins();
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters/generate', async (req, res) => {
+        if (req.method !== 'POST') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 POST' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return send(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是 JSON 对象' });
+        }
+        const pluginId = String(body.pluginId ?? '').trim();
+        const description = typeof body.description === 'string' ? body.description : '';
+        const r = await pluginFilterUx.generate({ pluginId, description });
+        if (r.ok) {
+          log.info(`插件过滤生成成功｜plugin=${pluginId} 归一化长度=${String(r.normalized || '').length}`);
+        } else {
+          log.warn(`插件过滤生成失败｜plugin=${pluginId} error=${r.error || 'unknown'}${r.status ? ` status=${r.status}` : ''}`);
+        }
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters/check', async (req, res) => {
+        if (req.method !== 'POST') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 POST' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return send(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是 JSON 对象' });
+        }
+        const r = await pluginFilterUx.check({ expression: body.expression, samples: body.samples });
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters/save', async (req, res) => {
+        if (req.method !== 'PUT') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 PUT' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return send(res, 400, { ok: false, error: 'bad_request', message: '请求体必须是 JSON 对象' });
+        }
+        const pluginId = String(body.pluginId ?? '').trim();
+        const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+        const expression = typeof body.expression === 'string' ? body.expression : '';
+        if (!pluginId) return send(res, 400, { ok: false, error: 'bad_request', message: '缺 pluginId' });
+        if (typeof body.expression !== 'string') {
+          return send(res, 400, { ok: false, error: 'bad_request', message: 'expression 必须是字符串' });
+        }
+        let oldExpr = '';
+        try {
+          const cur = await setup.api(`/api/plugins/${encodeURIComponent(pluginId)}/filter`);
+          if (cur?.ok !== false && cur?.filter && typeof cur.filter.expression === 'string') {
+            oldExpr = cur.filter.expression;
+          }
+        } catch { /* 读旧表达式失败不拦保存；框架过旧由 save 映射 426 */ }
+        const r = await pluginFilterUx.save({ pluginId, prompt, expression });
+        if (r.ok) {
+          const digest = (s) => {
+            const t = String(s ?? '');
+            return t ? createHash('sha256').update(t).digest('hex').slice(0, 12) : 'none';
+          };
+          const newExpr = String(r.filter?.expression ?? expression);
+          log.info(`插件过滤器已保存｜plugin=${pluginId} 旧=${digest(oldExpr)} 新=${digest(newExpr)} removed=${r.removed === true}`);
+        } else {
+          log.warn(`插件过滤器保存失败｜plugin=${pluginId} error=${r.error || 'unknown'}${r.status ? ` status=${r.status}` : ''}`);
+        }
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      route('/panel/plugin-filters', async (req, res) => {
+        if (req.method !== 'DELETE') {
+          return send(res, 405, { ok: false, error: 'method_not_allowed', message: '只接受 DELETE' });
+        }
+        const body = await readBody(req).catch(() => ({}));
+        let qId = '';
+        try {
+          qId = new URL(String(req.url || '/'), 'http://127.0.0.1').searchParams.get('pluginId') || '';
+        } catch {}
+        const bodyId = body && typeof body === 'object' && !Array.isArray(body) ? body.pluginId : '';
+        const pluginId = String(bodyId ?? '').trim() || String(qId).trim();
+        if (!pluginId) return send(res, 400, { ok: false, error: 'bad_request', message: '缺 pluginId' });
+        const r = await pluginFilterUx.clear(pluginId);
+        if (r.ok) {
+          log.info(`插件过滤器已清空｜plugin=${pluginId} removed=${r.removed === true}`);
+        } else {
+          log.warn(`插件过滤器清空失败｜plugin=${pluginId} error=${r.error || 'unknown'}${r.status ? ` status=${r.status}` : ''}`);
+        }
+        return send(res, r.ok ? 200 : (r.status || 400), r);
+      }),
+
+      /**
        * 主动发言出站策略面板（P3 完整移植）：GET 看中文视图；POST 改档位/策略源。
        * 档位只认 pass/gate/broker，activePolicy 只认 auto/purpose——坏值不改配置。
        */
@@ -22392,6 +22752,80 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       route('/setup/wizard/reopen', (req, res) =>
         Promise.resolve(wizard.reopen()).then((r) => send(res, 200, r))
           .catch((e) => send(res, 200, { ok: false, message: e?.message ?? String(e) }))),
+
+      /**
+       * C2 per-bot B1：实例身份 / 迁移 / 回滚。
+       * 状态只读；迁移与回滚只登记请求（confirm 严格校验），真正搬盘在下次启动的
+       * runPerBotStartup 里执行——运行中绝不 rename（SQLite 句柄已打开）。
+       */
+      route('/per-bot/status', (req, res) => {
+        try {
+          return send(res, 200, readPerBotStatus({
+            root: sharedDir(), botId: currentBotId(), envSet: Boolean(currentBotId()), log,
+          }));
+        } catch (e) {
+          return send(res, 500, { ok: false, message: `读 per-bot 状态失败：${e?.message ?? e}` });
+        }
+      }),
+      route('/per-bot/migrate', async (req, res) => {
+        const body = await readBody(req).catch(() => ({}));
+        if (body?.confirm !== 'MIGRATE') {
+          return send(res, 400, { ok: false, message: '需要输入 MIGRATE 确认' });
+        }
+        const botId = currentBotId();
+        if (!botId) {
+          return send(res, 400, {
+            ok: false, reason: 'no-bot-id',
+            message: '当前实例未设置 DSH_ROOST_BOT；请先设置环境变量并重启 DSH 后再登记迁移',
+          });
+        }
+        const root = sharedDir();
+        const pre = precheckPerBotMigration({ root, botId, log });
+        if (!pre.ok) {
+          const code = pre.reason === 'bad-bot-id' ? 400 : 409;
+          return send(res, code, { ok: false, reason: pre.reason, message: pre.message, plan: pre.plan });
+        }
+        if (pre.already) {
+          return send(res, 200, {
+            ok: true, already: true, reason: 'already-done',
+            message: '数据已在 per-bot 布局中，无需迁移',
+          });
+        }
+        const wr = writeMigrateRequest({ root, botId });
+        if (!wr.ok) return send(res, 400, { ok: false, reason: wr.reason, message: wr.message });
+        return send(res, 200, {
+          ok: true, already: false, ...wr,
+          message: '已登记，重启 DSH 后生效（迁移前会自动备份到 backups/pre-per-bot-*.zip）',
+        });
+      }),
+      route('/per-bot/rollback', async (req, res) => {
+        const body = await readBody(req).catch(() => ({}));
+        if (body?.confirm !== 'ROLLBACK') {
+          return send(res, 400, { ok: false, message: '需要输入 ROLLBACK 确认' });
+        }
+        const botId = currentBotId();
+        if (!botId) {
+          return send(res, 400, {
+            ok: false, reason: 'no-bot-id',
+            message: '当前实例未设置 DSH_ROOST_BOT；请先设置环境变量并重启 DSH',
+          });
+        }
+        const root = sharedDir();
+        const marker = readMigrateMarker({ root, botId, log });
+        const migrated = Boolean(
+          (marker && (marker.phase === 'done' || marker.phase === 'failed'))
+          || (existsSync(join(root, 'bots', botId, 'config.json')) && !existsSync(join(root, 'config.json')))
+        );
+        if (!migrated) {
+          return send(res, 409, {
+            ok: false, reason: 'not-migrated',
+            message: '当前没有已完成的 per-bot 迁移，无需回滚',
+          });
+        }
+        const wr = writeRollbackRequest({ root, botId });
+        if (!wr.ok) return send(res, 400, { ok: false, reason: wr.reason, message: wr.message });
+        return send(res, 200, { ok: true, ...wr, message: '已登记，重启 DSH 后生效' });
+      }),
 
       /**
        * 可选依赖 `ws`：查状态 / 给框架一键装。
@@ -25516,6 +25950,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         try {
           const r = await personaRepo.install(String(b.id));
           if (r.ok && !r.already) addLog('info', 'persona', `已安装人格：${r.name || b.id}${r.localId && r.localId !== b.id ? `（存为 ${r.localId}）` : ''}`);
+          /** U43 批 B：仓库安装属人工动作——永不拦截，成功后刷新正文锚点 */
+          if (r?.ok) {
+            const rid = String(r.localId || r.id || b.id);
+            try {
+              const p = personas.read(rid);
+              if (p) stabilityRefreshBody(rid, { actor: 'panel', detail: 'repo-install', chars: Array.from(String(p.raw ?? '')).length });
+            } catch {}
+          }
           return send(res, r.ok ? 200 : 400, r);
         } catch (e) {
           return send(res, 502, { ok: false, message: e.message });
@@ -25529,6 +25971,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         try {
           const r = await personaRepo.restore(String(b.id));
           addLog('info', 'persona', `已恢复官方人格：${r.name || b.id}`);
+          /** U43 批 B：恢复官方版本属人工动作——永不拦截，成功后刷新正文锚点 */
+          if (r?.ok) {
+            const rid = String(r.id || b.id);
+            try {
+              const p = personas.read(rid);
+              if (p) stabilityRefreshBody(rid, { actor: 'panel', detail: 'repo-restore', chars: Array.from(String(p.raw ?? '')).length });
+            } catch {}
+          }
           return send(res, r.ok ? 200 : 500, r);
         } catch (e) {
           return send(res, 502, { ok: false, message: e.message });
