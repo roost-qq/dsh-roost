@@ -526,16 +526,21 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
                 const rows = src.recent({ chatId: gid, limit: lim });
                 const items = rows.map((x) => ({
                     time: x.time,
-                    who: x.who,
+                    /** C-07：本号自己发的行显示「你」（对齐 chat_look），不再落成「（未知）」 */
+                    who: x.self ? '你' : x.who,
                     text: String(x.text).slice(0, 120),
                 }));
-                /** 按人聚合，顺序按第一次出现排（时间线是正序的） */
+                /** 按人聚合，顺序按第一次出现排（时间线是正序的）；本号行不并入 people */
                 const byWho = new Map();
-                for (const it of items) {
-                    const e = byWho.get(it.who) || { who: it.who, count: 0, last: '' };
+                for (const x of rows) {
+                    if (x.self)
+                        continue;
+                    const who = x.who;
+                    const text = String(x.text).slice(0, 120);
+                    const e = byWho.get(who) || { who, count: 0, last: '' };
                     e.count += 1;
-                    e.last = it.text;
-                    byWho.set(it.who, e);
+                    e.last = text;
+                    byWho.set(who, e);
                 }
                 const title = String(ent.title ?? '').replace(/^QQ · /, '').trim();
                 return {

@@ -179,9 +179,9 @@ import { createActionRunner } from './outbound-actions.js';
 import { createCapabilityClient } from './roost-capabilities.js';
 import { registerRoostTools } from './roost-tools.js';
 import { createRoostHost, protocolAlive } from './roost-host.js';
-import { createPayloadBuilder, buildRendered } from './roost-payload.js';
+import { createPayloadBuilder, buildRendered, skipInboundImagePrepare } from './roost-payload.js';
 import { observeFieldsOf } from './roost-observe.js';
-import { shrinkImage } from './image-compress.js';
+import { shrinkImage, prepareInboundImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
 import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
@@ -5770,6 +5770,31 @@ export function apply(ctx) {
                 log.warn(`刷新档案稳定度锚点失败：${e?.message ?? e}`);
             }
         };
+        /**
+         * G1-06：群印象手动保存的稳定度旁路。
+         * `anchors` 结构只有 `personas` / `profiles` 两层（137/144 未预留群印象锚点层，
+         * 本批不改存储结构），这里最小新增：只按现有 `stabilityStore` 记一条
+         * `layer:'impression'` 事件（target 用群 hash、delta 只放字段数，不放正文）；
+         * 旁路失败只 log，不影响保存结果。
+         */
+        const stabilityRefreshChatImpression = (chatId, { actor = 'panel', detail = 'chatprofile-save' } = {}) => {
+            if (!stabilityOn() || !stabilityEventsOn())
+                return;
+            try {
+                const row = chatProfiles.get(chatId);
+                if (!row)
+                    return;
+                const fields = ['vibe', 'topics', 'impression']
+                    .reduce((n, f) => n + (String(row[f] ?? '').trim() ? 1 : 0), 0);
+                stabilityRecord({
+                    layer: 'impression', target: chatHashOf(chatId), actor, kind: 'write',
+                    delta: { fields }, detail,
+                });
+            }
+            catch (e) {
+                log.warn(`记录群印象稳定度失败：${e?.message ?? e}`);
+            }
+        };
         const stabilityOnExtWrite = (info) => {
             if (!stabilityOn() || !info)
                 return;
@@ -7105,6 +7130,17 @@ export function apply(ctx) {
                     return null;
                 return shrinkImage({ buf, mime, maxBytes });
             },
+            /**
+             * G1-09（U30 残余）：入站图片统一预处理入口（GIF 抽帧 / 长图分段 / 超限压缩）。
+             * `compressImages:false` 时全链不预处理（`skipInboundImagePrepare`：未超限原样直通、
+             * 超限只报 too-large，不抽帧/不分段/不找 ffmpeg）；开启时走默认统一入口并沿用
+             * `shrinkImage` 作为超限压缩器，`true` 默认行为不变。
+             */
+            prepareInboundImage: async (args) => {
+                if (cfg.roostHost?.compressImages === false)
+                    return skipInboundImagePrepare(args);
+                return await prepareInboundImage({ ...args, shrink: shrinkImage });
+            },
             /** 单张上限热读：面板改成 10MB，下一轮就生效 */
             maxImageMB: () => cfg.roostHost?.imageMaxMB,
         });
@@ -7554,13 +7590,14 @@ export function apply(ctx) {
                  * 不可打断 / 阶段不在 model / 群聊权限不够）→ 下面现有 steer / 攒批一字不变。
                  *
                  * 发送者取新消息本身（`batch.msg.sender.openid`）；档位见 `steererBucketOf`。
-                 * `mode==='must'` 的判定结果宿主当前没存进事件（decider 只返回给入站链路），
-                 * 拿不到按 undefined 传——私聊 / 群主人 / 本轮触发者三条门不受影响。
+                 * G1-24：`mode==='must'` 由 `deliverFromRoost` 把本次判定结果以只读字段挂到
+                 * 入站事件、`batchOf()` 带入批次，这里读 `batch.mode`（旧 `batch.msg.mode` 兜底）；
+                 * 私聊 / 群主人 / 本轮触发者三条门不受影响。
                  */
                 const hit = turnControl.tryInterrupt(String(chatId), {
                     senderId: String(batch?.msg?.sender?.openid ?? batch?.msg?.sender?.id ?? '').trim(),
                     bucket: await steererBucketOf(batch?.msg),
-                    mode: String(batch?.msg?.mode ?? '').trim() || undefined,
+                    mode: String(batch?.mode ?? batch?.msg?.mode ?? '').trim() || undefined,
                 });
                 if (hit.interrupted) {
                     log.debug(`新消息打断上一轮（${hit.reason}）`);
@@ -7692,7 +7729,24 @@ export function apply(ctx) {
                     log.info(line);
                 return;
             }
-            roostMerger.add(evt, {
+            /**
+             * G1-24：把本次判定的只读 `mode` 挂到入站事件上（非枚举、不可写），
+             * 由 `batchOf()` 带入 `batch.mode` 供 `onSteer` 的打断权限门使用。
+             * 不写日记 / 不进 payload；事件被冻结挂不上时退回浅拷贝，仍不影响其它字段。
+             */
+            const verdictMode = String(verdict.mode ?? '').trim();
+            let queued = evt;
+            if (verdictMode) {
+                try {
+                    Object.defineProperty(evt, 'mode', {
+                        value: verdictMode, enumerable: false, writable: false, configurable: true,
+                    });
+                }
+                catch {
+                    queued = { ...evt, mode: verdictMode };
+                }
+            }
+            roostMerger.add(queued, {
                 force: Boolean(verdict.force),
                 delayMs: Number(verdict.delayMs) || 0,
             });
@@ -18492,6 +18546,9 @@ export function apply(ctx) {
                                 const r = chatProfiles.save(chatId, {
                                     vibe: arg?.vibe, topics: arg?.topics, impression: arg?.impression,
                                 }, { source: 'manual' });
+                                /** G1-06：群印象手动保存成功后记稳定度旁路事件（失败只 log，不改返回） */
+                                if (r?.ok !== false)
+                                    stabilityRefreshChatImpression(chatId, { actor: 'panel', detail: 'chatprofile-save' });
                                 return send(res, 200, r);
                             }
                             /** 阶段6：清空某个群的印象档案（不动记忆本体） */
@@ -18553,6 +18610,9 @@ export function apply(ctx) {
                                     return send(res, 400, { ok: false, message: '缺人物 key' });
                                 const scope = arg?.scope === undefined || arg?.scope === null ? '*' : String(arg.scope);
                                 const r = profiles.setAddress(key, arg?.value ?? '', { scope });
+                                /** G1-06：人工改称呼成功后刷新 L3 档案锚点 + 记事件（同 persona.edit 口径；旁路失败吞掉） */
+                                if (r?.ok !== false)
+                                    stabilityRefreshProfile(key, { detail: 'address' });
                                 return send(res, r?.ok === false ? 400 : 200, r);
                             }
                             /**
@@ -26209,6 +26269,12 @@ export function apply(ctx) {
                     }
                     const all = personaSupplementStore.readAll(id, chatId);
                     audit({ ...auditBase, note: `ok scope=${scope} persona=${id} removed=1` });
+                    /** G1-06：删除成功后刷新补全/群补全锚点 + 记 remove 事件（旁路失败吞掉） */
+                    stabilityRefreshSupplement(id, { chatId: scope === 'group' ? chatId : '', actor: 'panel', detail: 'remove' });
+                    stabilityRecord({
+                        layer: 'supplement', target: id, actor: 'panel', kind: 'write',
+                        delta: { lines: 1 }, detail: 'remove',
+                    });
                     return send(res, 200, {
                         ok: true,
                         id,
@@ -26265,6 +26331,12 @@ export function apply(ctx) {
                     }
                     const all = personaSupplementStore.readAll(id, chatId);
                     audit({ ...auditBase, note: `ok scope=${scope} persona=${id} restored=1` });
+                    /** G1-06：撤销成功后刷新补全/群补全锚点 + 记 undo 事件（旁路失败吞掉） */
+                    stabilityRefreshSupplement(id, { chatId: scope === 'group' ? chatId : '', actor: 'panel', detail: 'undo' });
+                    stabilityRecord({
+                        layer: 'supplement', target: id, actor: 'panel', kind: 'write',
+                        delta: { lines: 1 }, detail: 'undo',
+                    });
                     return send(res, 200, {
                         ok: true,
                         id,

@@ -279,7 +279,7 @@ test('C7 sweepPkg：按 at 过期回收 + 条数限额；installInner 结束时�
   const stale2 = mk('oldy2', 'd'.repeat(64), Date.now() - 8 * day);
   const out = await r.market.install('bili');
   assert.equal(out.ok, true, out.message);
-  assert.equal(fs.existsSync(stale2), false, 'install 入口必须调一次 sweepPkg');
+  assert.equal(fs.existsSync(stale2), false, 'installInner 结束时清一次（保护本次那份）');
 });
 
 test('C8 同 id 并发：第二次 busy，之后仍能正常装（没把缓存/落位抢坏）', async () => {

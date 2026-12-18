@@ -21829,10 +21829,12 @@ window.__ModuleLoader__.load({
                 startProgress();
                 try {
                     const r = await EXT_POST('extensions.market.updateAll', {});
-                    const rows = Array.isArray(r?.results) ? r.results : [];
-                    setBatchResult(rows.length ? { rows, message: r?.message || '' } : null);
-                    const needConfirm = batchConfirmRowsOf(rows);
-                    const bad = rows.filter((x) => !x.ok);
+                    const results = Array.isArray(r?.results) ? r.results : [];
+                    /** C-06/112：真正更新成功的行（pin/L3 skipped 行的 ok:true 只是「跳过」不算更新） */
+                    const updated = results.filter((x) => x && x.ok === true && x.skipped === undefined);
+                    setBatchResult(results.length ? { rows: results, message: r?.message || '' } : null);
+                    const needConfirm = batchConfirmRowsOf(results);
+                    const bad = results.filter((x) => !x.ok);
                     if (needConfirm.length) {
                         /**
                          * 151：需要权限确认的 L2 行弹一次聚合确认框——逐项展示扩展名、
@@ -21841,16 +21843,16 @@ window.__ModuleLoader__.load({
                          */
                         setBatchScopeAsk({ rows: needConfirm });
                     }
-                    else if (!rows.length)
+                    else if (!results.length)
                         toast(r?.message || (r?.ok === false ? '全部更新失败' : '没有需要更新的扩展'));
                     else if (!bad.length)
-                        toast(`已更新 ${rows.length} 个扩展`);
+                        toast(`已更新 ${updated.length} 个扩展`);
                     else {
                         /** 只要有一条要单独确认权限，就把 id 点出来，别让人去猜 */
                         const need = bad.filter((x) => x.reason === 'needs_scope_confirm' || x.reason === 'needs_tier_confirm');
                         toast(need.length
-                            ? `更新了 ${rows.length - bad.length} 个；${need.length} 个要单独确认权限：${need.map((x) => x.id).join('、')}`
-                            : `更新了 ${rows.length - bad.length} 个；${bad.length} 个失败：${bad.map((x) => x.name || x.id).join('、')}`);
+                            ? `更新了 ${updated.length} 个；${need.length} 个要单独确认权限：${need.map((x) => x.id).join('、')}`
+                            : `更新了 ${updated.length} 个；${bad.length} 个失败：${bad.map((x) => x.name || x.id).join('、')}`);
                     }
                     await load();
                     if (reloadExtPages)

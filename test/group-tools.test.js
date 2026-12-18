@@ -451,3 +451,18 @@ test('qq_ban_all：把 confirm 原样交给下层；官方未开放写入时如�
   assert.equal(r.ok, false);
   assert.match(r.message, /QQ 群设置/);
 });
+
+test('163-C-07 qq_group_brief：本号行显示「你」，不进入 people 聚合；群友行不变', async () => {
+  const ledger = makeLedger([
+    { time: '10:01', who: '唐三', text: '今天打不打', self: false },
+    { time: '10:02', who: '（未知）', text: '八点见', self: true },
+    { time: '10:03', who: '小舞', text: '好', self: false },
+  ]);
+  const t = tool(briefCtx({ ledger }), 'qq_group_brief');
+  const r = await t.execute({ groupId: 'G_1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 3);
+  assert.deepEqual(r.items.map((x) => x.who), ['唐三', '你', '小舞']);
+  assert.deepEqual(r.people.map((p) => [p.who, p.count]), [['唐三', 1], ['小舞', 1]]);
+  assert.equal(r.people.some((p) => p.who === '你' || p.who === '（未知）'), false, '本号行不进 people 聚合');
+});
