@@ -195,9 +195,9 @@ import { createActionRunner } from './outbound-actions.js';
 import { createCapabilityClient } from './roost-capabilities.js';
 import { registerRoostTools } from './roost-tools.js';
 import { createRoostHost, protocolAlive } from './roost-host.js';
-import { createPayloadBuilder, buildRendered } from './roost-payload.js';
+import { createPayloadBuilder, buildRendered, skipInboundImagePrepare } from './roost-payload.js';
 import { observeFieldsOf } from './roost-observe.js';
-import { shrinkImage } from './image-compress.js';
+import { shrinkImage, prepareInboundImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
 import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
@@ -347,6 +347,8 @@ import { createSetupWizard } from './setup-wizard.js';
 import { createWsDeps } from './ws-deps.js';
 import { createDeliveryTrack } from './delivery.js';
 import { classifySendResult } from './delivery-receipt.js';
+import { createBgRunner } from './bg-runner.js';
+import { dedupeKeyOf } from './bg-tasks.js';
 import { createQrRegistration, createManualRegistration, createRegistrationRegistry } from './registration.js';
 import { createLease, candidates } from './lease.js';
 import { fitBudget } from './budget.js';
@@ -5670,6 +5672,26 @@ export function apply(ctx) {
       });
     } catch (e: any) { log.warn(`刷新档案稳定度锚点失败：${e?.message ?? e}`); }
   };
+  /**
+   * G1-06：群印象手动保存的稳定度旁路。
+   * `anchors` 结构只有 `personas` / `profiles` 两层（137/144 未预留群印象锚点层，
+   * 本批不改存储结构），这里最小新增：只按现有 `stabilityStore` 记一条
+   * `layer:'impression'` 事件（target 用群 hash、delta 只放字段数，不放正文）；
+   * 旁路失败只 log，不影响保存结果。
+   */
+  const stabilityRefreshChatImpression = (chatId, { actor = 'panel', detail = 'chatprofile-save' }: any = {}) => {
+    if (!stabilityOn() || !stabilityEventsOn()) return;
+    try {
+      const row = chatProfiles.get(chatId);
+      if (!row) return;
+      const fields = ['vibe', 'topics', 'impression']
+        .reduce((n, f) => n + (String(row[f] ?? '').trim() ? 1 : 0), 0);
+      stabilityRecord({
+        layer: 'impression', target: chatHashOf(chatId), actor, kind: 'write',
+        delta: { fields }, detail,
+      });
+    } catch (e: any) { log.warn(`记录群印象稳定度失败：${e?.message ?? e}`); }
+  };
   const stabilityOnExtWrite = (info) => {
     if (!stabilityOn() || !info) return;
     try {
@@ -6174,7 +6196,11 @@ export function apply(ctx) {
       try {
         try {
           return await withOwnerSpeaker(agent, () =>
-            turns.run(agent, prompt, { source: { kind: opts.source || 'roost-consolidate' } }),
+            turns.run(agent, prompt, {
+              source: { kind: opts.source || 'roost-consolidate' },
+              /** F2 B1：后台任务超时/取消时把 signal 透传给 turns.run（缺省不传，旧路径零变化） */
+              ...(opts?.signal ? { signal: opts.signal } : {}),
+            }),
           );
         } catch (e: any) {
           const mapped = modelAvailability.modelFailure(
@@ -6958,6 +6984,16 @@ export function apply(ctx) {
       if (cfg.roostHost?.compressImages === false) return null;
       return shrinkImage({ buf, mime, maxBytes });
     },
+    /**
+     * G1-09（U30 残余）：入站图片统一预处理入口（GIF 抽帧 / 长图分段 / 超限压缩）。
+     * `compressImages:false` 时全链不预处理（`skipInboundImagePrepare`：未超限原样直通、
+     * 超限只报 too-large，不抽帧/不分段/不找 ffmpeg）；开启时走默认统一入口并沿用
+     * `shrinkImage` 作为超限压缩器，`true` 默认行为不变。
+     */
+    prepareInboundImage: async (args: any) => {
+      if (cfg.roostHost?.compressImages === false) return skipInboundImagePrepare(args);
+      return await prepareInboundImage({ ...args, shrink: shrinkImage });
+    },
     /** 单张上限热读：面板改成 10MB，下一轮就生效 */
     maxImageMB: () => cfg.roostHost?.imageMaxMB,
   });
@@ -7386,13 +7422,14 @@ export function apply(ctx) {
        * 不可打断 / 阶段不在 model / 群聊权限不够）→ 下面现有 steer / 攒批一字不变。
        *
        * 发送者取新消息本身（`batch.msg.sender.openid`）；档位见 `steererBucketOf`。
-       * `mode==='must'` 的判定结果宿主当前没存进事件（decider 只返回给入站链路），
-       * 拿不到按 undefined 传——私聊 / 群主人 / 本轮触发者三条门不受影响。
+       * G1-24：`mode==='must'` 由 `deliverFromRoost` 把本次判定结果以只读字段挂到
+       * 入站事件、`batchOf()` 带入批次，这里读 `batch.mode`（旧 `batch.msg.mode` 兜底）；
+       * 私聊 / 群主人 / 本轮触发者三条门不受影响。
        */
       const hit = turnControl.tryInterrupt(String(chatId), {
         senderId: String(batch?.msg?.sender?.openid ?? batch?.msg?.sender?.id ?? '').trim(),
         bucket: await steererBucketOf(batch?.msg),
-        mode: String((batch?.msg as any)?.mode ?? '').trim() || undefined,
+        mode: String(batch?.mode ?? (batch?.msg as any)?.mode ?? '').trim() || undefined,
       });
       if (hit.interrupted) {
         log.debug(`新消息打断上一轮（${hit.reason}）`);
@@ -7517,7 +7554,23 @@ export function apply(ctx) {
       else log.info(line);
       return;
     }
-    roostMerger.add(evt, {
+    /**
+     * G1-24：把本次判定的只读 `mode` 挂到入站事件上（非枚举、不可写），
+     * 由 `batchOf()` 带入 `batch.mode` 供 `onSteer` 的打断权限门使用。
+     * 不写日记 / 不进 payload；事件被冻结挂不上时退回浅拷贝，仍不影响其它字段。
+     */
+    const verdictMode = String(verdict.mode ?? '').trim();
+    let queued = evt;
+    if (verdictMode) {
+      try {
+        Object.defineProperty(evt, 'mode', {
+          value: verdictMode, enumerable: false, writable: false, configurable: true,
+        });
+      } catch {
+        queued = { ...evt, mode: verdictMode };
+      }
+    }
+    roostMerger.add(queued, {
       force: Boolean(verdict.force),
       delayMs: Number(verdict.delayMs) || 0,
     });
@@ -8579,6 +8632,34 @@ export function apply(ctx) {
     }
     return r;
   };
+
+  /**
+   * F2 B1：后台任务运行器（默认关，`background.enabled:false` 时零行为变化）。
+   *
+   * 台账落 `dataDir()/background/tasks.json`（per-bot 隔离）；构造时 load +
+   * recoverOnLoad（遗留 running→failed/queued→cancelled，不自动重跑）。
+   * 完成回执走 `sendOut` + U15（先 inflight 落盘再发，unknown 永不重发）。
+   */
+  const bgRunner = createBgRunner({
+    file: join(dataDir(), 'background', 'tasks.json'),
+    config: () => cfg,
+    now: () => Date.now(),
+    rand: () => Math.random().toString(36).slice(2),
+    timers: createTimers({ log }),
+    log,
+    audit,
+    ownerOf: ownerId,
+    exec: async () => {
+      throw Object.assign(new Error('没有注册后台任务执行器'), { code: 'internal' });
+    },
+    notify: async (task, { attemptId, owner, text }) => sendOut({
+      scene: 'c2c',
+      kind: 'c2c',
+      target: owner,
+      text,
+      requestId: attemptId,
+    }),
+  });
 
   /**
    * 订阅中心 S2a（061）：三份持久化文件 + 常驻 hub。
@@ -15950,6 +16031,31 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       }),
 
       /**
+       * F2 B1：后台任务台账只读列表（`GET /background/tasks`）。
+       *
+       * 走 `route()` 自动过 fence（非 owner 403）；响应只含 `viewOf` 白名单字段
+       * （id/kind/status/时间/进度/摘要/错误），不含 params、dedupeKey、正文。
+       * `enabled=false` 时也可查询（返回历史台账或空列表）。
+       */
+      route('/background/tasks', (req, res) => {
+        if ((req.method || 'GET').toUpperCase() !== 'GET') {
+          return send(res, 405, { ok: false, message: '只读接口' });
+        }
+        const u = new URL(req.url ?? '/', 'http://x');
+        const status = String(u.searchParams.get('status') || '').trim();
+        const limitRaw = u.searchParams.get('limit');
+        const limitNum = Number(limitRaw);
+        const limit = limitRaw !== null && Number.isFinite(limitNum)
+          ? Math.min(200, Math.max(1, Math.floor(limitNum)))
+          : 50;
+        return send(res, 200, {
+          ok: true,
+          enabled: cfg.background?.enabled === true,
+          ...bgRunner.snapshot({ status: status || undefined, limit }),
+        });
+      }),
+
+      /**
        * 发送前审核的观测出口（B2a 数据层，052 面板直接消费）。
        *
        * 三条都在 `route()` 里注册 → 自动过 `fence()` 那道令牌栅栏，
@@ -17940,6 +18046,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               const r = chatProfiles.save(chatId, {
                 vibe: arg?.vibe, topics: arg?.topics, impression: arg?.impression,
               }, { source: 'manual' });
+              /** G1-06：群印象手动保存成功后记稳定度旁路事件（失败只 log，不改返回） */
+              if (r?.ok !== false) stabilityRefreshChatImpression(chatId, { actor: 'panel', detail: 'chatprofile-save' });
               return send(res, 200, r);
             }
 
@@ -18001,6 +18109,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               if (!key) return send(res, 400, { ok: false, message: '缺人物 key' });
               const scope = arg?.scope === undefined || arg?.scope === null ? '*' : String(arg.scope);
               const r = profiles.setAddress(key, arg?.value ?? '', { scope });
+              /** G1-06：人工改称呼成功后刷新 L3 档案锚点 + 记事件（同 persona.edit 口径；旁路失败吞掉） */
+              if (r?.ok !== false) stabilityRefreshProfile(key, { detail: 'address' });
               return send(res, r?.ok === false ? 400 : 200, r);
             }
 
@@ -19839,7 +19949,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const versionsBefore = versionsOf();
         const noMemoryBefore = noMemoryOf(row);
         const who = peerSummary(req[PEER]);
-        try {
+
+        /**
+         * 同步/后台共用的一次重建执行：返回 `{ status, body }`。
+         * 各分支状态码、文案、审计字段与接入后台前逐字一致；
+         * 后台执行时透传 AbortSignal，超时/取消后在写回前再查一次 aborted。
+         */
+        const runRebuild = async (signal: any = null): Promise<any> => {
+          const abortedError = () => {
+            const err: any = new Error('已中止');
+            err.code = 'aborted';
+            return err;
+          };
           let raw: any;
           try {
             const owners = Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [];
@@ -19850,11 +19971,16 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               profile: { ...row },
               items: sources.items,
             });
-            raw = await backgroundGenerate(prompt, { source: 'roost-profile-rebuild' });
+            raw = await backgroundGenerate(prompt, {
+              source: 'roost-profile-rebuild',
+              ...(signal ? { signal } : {}),
+            });
           } catch (e: any) {
+            if (signal?.aborted) throw abortedError();
             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
-            return send(res, 200, { ok: false, message: `重建失败：${e?.message || e}` });
+            return { status: 200, body: { ok: false, message: `重建失败：${e?.message || e}` } };
           }
+          if (signal?.aborted) throw abortedError();
 
           /** await 后重取行：期间有遗忘（forgetVersion 变 / noMemory 变 / 行被删）就丢弃结果 */
           const afterRow = (profiles.recent(0) || []).find((r) => normKey(r.key) === normKey(rowKey)) || null;
@@ -19865,13 +19991,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             || versionsAfter.some((v, i) => v !== versionsBefore[i]);
           if (race) {
             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
-            return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+            return { status: 409, body: { ok: false, message: '期间有遗忘操作，稍后重试' } };
           }
 
           const parsed = parseRebuildJson(raw);
           if (!parsed) {
             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
-            return send(res, 200, { ok: false, message: '模型这次没给出可用的档案，稍后再试' });
+            return { status: 200, body: { ok: false, message: '模型这次没给出可用的档案，稍后再试' } };
           }
           const freshRow = afterRow;
           const plan = planRebuild({
@@ -19882,22 +20008,25 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           });
           if (!plan.ok) {
             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0 skipped=${plan.skipped.join(',') || '-'}` });
-            return send(res, 200, {
-              ok: false,
-              message: plan.skipped.length
-                ? `这些字段是你手填锁定的，不能覆盖：${plan.skipped.join('、')}`
-                : '模型这次没给出可用的档案，稍后再试',
-              skipped: plan.skipped,
-            });
+            return {
+              status: 200,
+              body: {
+                ok: false,
+                message: plan.skipped.length
+                  ? `这些字段是你手填锁定的，不能覆盖：${plan.skipped.join('、')}`
+                  : '模型这次没给出可用的档案，稍后再试',
+                skipped: plan.skipped,
+              },
+            };
           }
           const w = profiles.rebuild(rowKey, plan.patch);
           if (!w?.ok) {
             if (w?.dropped) {
               audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
-              return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+              return { status: 409, body: { ok: false, message: '期间有遗忘操作，稍后重试' } };
             }
             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'ok=0' });
-            return send(res, 200, { ok: false, message: w?.message || '没有写进去' });
+            return { status: 200, body: { ok: false, message: w?.message || '没有写进去' } };
           }
           const rebuilt = Array.isArray(w.rebuilt) ? w.rebuilt : Object.keys(plan.patch);
           const skipped = Array.isArray(w.skipped) && w.skipped.length ? w.skipped : plan.skipped;
@@ -19909,13 +20038,73 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             peerId: who.id,
             note: `sources=${sources.items.length} rebuilt=${rebuilt.join(',') || '-'} skipped=${skipped.join(',') || '-'}`,
           });
-          return send(res, 200, {
-            ok: true,
-            message: '按记忆重写好了',
-            rebuilt,
-            skipped,
-            sources: sources.items.length,
-          });
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              message: '按记忆重写好了',
+              rebuilt,
+              skipped,
+              sources: sources.items.length,
+            },
+          };
+        };
+
+        /**
+         * F2 B1：开了 `background.enabled` 才入队（返回 taskId + 状态），
+         * 保留既有前置校验/冷却/单飞/遗忘竞态语义；默认关走下方同步旧路径逐字不变。
+         */
+        if (cfg.background?.enabled === true) {
+          const dedupeKey = dedupeKeyOf({ kind: 'profile-rebuild', personKey: rowKey }) || `profile-rebuild:${rowKey}`;
+          try {
+            const submitted = bgRunner.submit({
+              kind: 'profile-rebuild',
+              label: '重建档案',
+              origin: 'panel',
+              owner: { peer: 'owner' },
+              dedupeKey,
+              params: { sources: sources.items.length },
+              run: async (_task, { signal, progress }: any) => {
+                try {
+                  if (progress) progress({ done: 0, total: 1, text: '重建中' });
+                  const out = await runRebuild(signal);
+                  const b = out?.body || {};
+                  if (out?.status === 200 && b.ok === true) {
+                    if (progress) progress({ done: 1, total: 1, text: '写入完成' });
+                    const fields = Array.isArray(b.rebuilt) ? b.rebuilt : [];
+                    return {
+                      ok: true,
+                      summary: `档案已更新 ${fields.length} 项${fields.length ? `（${fields.join('、')}）` : ''}`,
+                    };
+                  }
+                  const code = out?.status === 409 ? 'aborted'
+                    : /模型/.test(String(b.message || '')) ? 'model' : 'internal';
+                  throw Object.assign(new Error(String(b.message || '重建未完成')), { code });
+                } finally {
+                  rebuildInFlight.delete(coolKey);
+                }
+              },
+            });
+            return send(res, 202, {
+              ok: true,
+              taskId: submitted.task.id,
+              status: submitted.task.status,
+              ...(submitted.deduped ? { deduped: true } : {}),
+            });
+          } catch (e: any) {
+            rebuildInFlight.delete(coolKey);
+            rebuildCooldown.delete(coolKey);
+            const code = e?.code || 'internal';
+            const message = code === 'queue_full' ? '后台任务队列已满，稍后再试'
+              : code === 'disabled' ? '后台任务未开启'
+              : '后台任务入队失败，稍后再试';
+            return send(res, 409, { ok: false, message });
+          }
+        }
+
+        try {
+          const out = await runRebuild(null);
+          return send(res, out.status, out.body);
         } finally {
           rebuildInFlight.delete(coolKey);
         }
@@ -25334,6 +25523,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
         const all = personaSupplementStore.readAll(id, chatId);
         audit({ ...auditBase, note: `ok scope=${scope} persona=${id} removed=1` });
+        /** G1-06：删除成功后刷新补全/群补全锚点 + 记 remove 事件（旁路失败吞掉） */
+        stabilityRefreshSupplement(id, { chatId: scope === 'group' ? chatId : '', actor: 'panel', detail: 'remove' });
+        stabilityRecord({
+          layer: 'supplement', target: id, actor: 'panel', kind: 'write',
+          delta: { lines: 1 }, detail: 'remove',
+        });
         return send(res, 200, {
           ok: true,
           id,
@@ -25390,6 +25585,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
         const all = personaSupplementStore.readAll(id, chatId);
         audit({ ...auditBase, note: `ok scope=${scope} persona=${id} restored=1` });
+        /** G1-06：撤销成功后刷新补全/群补全锚点 + 记 undo 事件（旁路失败吞掉） */
+        stabilityRefreshSupplement(id, { chatId: scope === 'group' ? chatId : '', actor: 'panel', detail: 'undo' });
+        stabilityRecord({
+          layer: 'supplement', target: id, actor: 'panel', kind: 'write',
+          delta: { lines: 1 }, detail: 'undo',
+        });
         return send(res, 200, {
           ok: true,
           id,
@@ -26268,6 +26469,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 还在跑，表现是同一时刻备份两遍、同一条帖发两次、同一条投递查两次。
        * 现在统一登记在 `timers` 里，加定时器不必再回来补这一行。
        */
+      try { bgRunner.clear(); } catch {}
       timers.clearAll();
       /** 表情补标签是任务级定时器，重载发生在任务中途时也要清掉 */
       if (stickerTagTimer) {

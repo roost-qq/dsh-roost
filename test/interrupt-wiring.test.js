@@ -214,7 +214,11 @@ test('T13 批 3 契约：主对话轮 turns.run 必带 signal 与 onAssistantMes
   const mainCall = between(ht, 'const rawReply = await turns.run(agent, text, {', '});', '主对话轮 turns.run：');
   assert.match(mainCall, /signal:\s*turnAbort\.signal/, '主 turns.run 必须传 signal: turnAbort.signal');
   assert.ok(mainCall.includes('onAssistantMessage'), '主 turns.run 必须传 onAssistantMessage');
-  /** 其余调用点附近 500 字符内仍不得出现 signal: / onAssistantMessage */
+  /**
+   * 其余调用点附近 500 字符内仍不得出现 U34 的 signal: turnAbort.signal /
+   * onAssistantMessage。F2 B1（161）起 backgroundGenerate 会把后台任务自己的
+   * 超时/取消 signal 透传给 turns.run（与主对话轮打断无关），只放行这一种专用信号。
+   */
   const mainAbs = HOST.indexOf('const rawReply = await turns.run(agent, text, {');
   assert.ok(mainAbs >= 0, '找不到主对话轮 turns.run 的绝对位置');
   const mainCallAt = calls.find((at) => at > mainAbs && at < mainAbs + 120);
@@ -222,7 +226,7 @@ test('T13 批 3 契约：主对话轮 turns.run 必带 signal 与 onAssistantMes
   for (const at of calls) {
     if (at === mainCallAt) continue;
     const win = HOST.slice(at, at + 500);
-    assert.ok(!/signal\s*:/.test(win), `其余 turns.run 调用点附近不得出现 signal:（@${at}）`);
+    assert.ok(!/signal\s*:\s*turnAbort\.signal/.test(win), `其余 turns.run 调用点附近不得出现 U34 的 signal: turnAbort.signal（@${at}）`);
     assert.ok(!win.includes('onAssistantMessage'), `其余 turns.run 调用点附近不得出现 onAssistantMessage（@${at}）`);
   }
   /** onSteer 命中分支：hard 开才 abort 当前轮（批 3） */

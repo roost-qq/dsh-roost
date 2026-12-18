@@ -13,7 +13,7 @@
  *   · `save(tasks, meta?)` 用 `writeJsonAtomic`（随机 tmp + rename），
  *     写入前把上一版合法主文件留到 `.bak`（损坏的旧文件不会覆盖好 `.bak`）。
  */
-import fs from 'node:fs';
+import nodeFs from 'node:fs';
 import { writeJsonAtomic } from './atomic.js';
 import { BG_STATUSES, recoverOnLoad } from './bg-tasks.js';
 
@@ -76,7 +76,7 @@ function parseLedger(text: string): { version: number; seq: number; updatedAt: n
   return { version, seq, updatedAt, tasks };
 }
 
-function archiveCorrupt(file: string, ms: number, warn: (m: string) => void): string {
+function archiveCorrupt(fs: any, file: string, ms: number, warn: (m: string) => void): string {
   let target = `${file}.corrupt-${ms}`;
   let n = 1;
   while (fs.existsSync(target)) target = `${file}.corrupt-${ms}-${n++}`;
@@ -102,8 +102,10 @@ function archiveCorrupt(file: string, ms: number, warn: (m: string) => void): st
  * @param {number|(() => number)} [opts.now] 时钟（毫秒）
  * @param {{ warn?: (m: string) => void } | ((m: string) => void)} [opts.log]
  */
-export function createBgStore({ file, now, log }: any = {}) {
+export function createBgStore({ file, now, log, fs: fsIn }: any = {}) {
   if (typeof file !== 'string' || !file.trim()) throw new TypeError('createBgStore 需要注入 file 路径');
+  /** 可选注入 fs（B1 runner 单测用）；默认 node:fs，不影响既有调用 */
+  const fs: any = fsIn && typeof fsIn === 'object' ? fsIn : nodeFs;
   const warn = warnOf(log);
   const bakFile = `${file}.bak`;
   /** 最近一次 load 看到的 seq（save 取大者，保证 load→裁剪→save 后 seq 不回退） */
@@ -119,7 +121,7 @@ export function createBgStore({ file, now, log }: any = {}) {
       const text = fs.readFileSync(file, 'utf8');
       const parsed = parseLedger(text);
       if (!parsed) {
-        const archived = archiveCorrupt(file, nowOf(now), warn);
+        const archived = archiveCorrupt(fs, file, nowOf(now), warn);
         warn(`后台任务台账保存前发现损坏主文件，已归档到 ${archived || '(归档失败)'}`);
         return;
       }
@@ -155,7 +157,7 @@ export function createBgStore({ file, now, log }: any = {}) {
     let parsed = parseLedger(text);
     if (!parsed) {
       corrupt = true;
-      archived = archiveCorrupt(file, ms, warn);
+      archived = archiveCorrupt(fs, file, ms, warn);
       warn(`后台任务台账损坏，已归档到 ${archived || '(归档失败)'}，尝试从 .bak 恢复`);
       /** .bak 可用则恢复：解析后原子写回主文件，避免下次启动又空台账 */
       let bakParsed = null;

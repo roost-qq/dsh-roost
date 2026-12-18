@@ -134,7 +134,8 @@ function foldWordQuotes(s: string): string {
   // 词首引用片段紧跟词字符：`'r'm` / `"r"m`（后面不是词字符就不折，`echo 'a' b` 不受影响）
   for (let i = 0; i < 3; i++) {
     t = t.replace(/(^|[\s;|&()])'([^']*)'(?=[A-Za-z0-9_./-])/g, '$1$2');
-    t = t.replace(/(^|[\s;|&()])"([^"]*)"(?=[A-Za-z0-9_./-])/g, '$1$2');
+    /** 164：双引号内允许转义引号（`python -c "...rmtree(\"/\")"`），别把 `\"` 当收尾 */
+    t = t.replace(/(^|[\s;|&()])"((?:\\.|[^"\\])*)"(?=[A-Za-z0-9_./-])/g, '$1$2');
   }
   // 词首反斜杠：`\rm`
   return t.replace(/(^|[\s;|&()])\\(?=[A-Za-z])/g, '$1');
@@ -493,6 +494,54 @@ type DeepHit = { id: string; reason: string };
 
 const ROOT_DELETE: DeepHit = { id: 'rm-root', reason: '递归删除根目录 / 家目录' };
 
+/** ---------- 164：U04 残余（变量根删除 / Python 内联运行期删除） ---------- */
+const VAR_ROOT_DELETE: DeepHit = { id: 'rm-var-root', reason: '递归删除变量指向的根目录（目标运行期才确定）' };
+/** 整个操作数就是一个 shell 变量（可带结尾 `/` 或 `/*`）；`$DIR/cache` 这种显式子路径不算 */
+const VAR_ROOT_TARGET = /^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})(?:\/\*?)?$/;
+const PY_RMTREE_DELETE: DeepHit = { id: 'py-rmtree', reason: 'Python 内联运行期递归删除（shutil.rmtree）' };
+const PY_EXEC_DELETE: DeepHit = { id: 'py-exec', reason: 'Python 内联运行期执行删除命令' };
+const PY_INLINE = /^python(?:2|3)?(?:\.\d+)*$/;
+
+/** 取 python 内联源码（`-c` 后的参数；`-cCODE` 贴写也算） */
+function pythonInlineCode(cmd: string, args: string[]): string {
+  if (!PY_INLINE.test(cmd)) return '';
+  for (let i = 0; i < args.length; i++) {
+    const a = unquote(args[i]);
+    if (a === '-c') return i + 1 < args.length ? unquote(args[i + 1]) : '';
+    if (a.startsWith('-c') && !a.startsWith('--')) return a.slice(2);
+  }
+  return '';
+}
+
+/**
+ * Python 内联（`python -c ...`）里的运行期删除：
+ *   · `shutil.rmtree(...)` / `from shutil import rmtree; rmtree(...)`；
+ *   · `os.system("rm -rf /")` / `subprocess.*(..., shell=True)` 里的命令串再走深检。
+ * 先剥字符串字面再看 rmtree，`print("shutil.rmtree")` 不误判。
+ */
+function pythonInlineDanger(cmd: string, args: string[]): DeepHit | null {
+  const code = pythonInlineCode(cmd, args);
+  if (!code) return null;
+  const stripped = code.replace(/'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, "''");
+  const shutilNames = ['shutil'];
+  for (const m of stripped.matchAll(/\bimport\s+shutil\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/g)) shutilNames.push(m[1]);
+  for (const name of shutilNames) {
+    if (new RegExp(`\\b${name}\\s*\\.\\s*rmtree\\s*\\(`).test(stripped)) return PY_RMTREE_DELETE;
+  }
+  const fromImp = /\bfrom\s+shutil\s+import\b([^;\n]*)/.exec(stripped);
+  if (fromImp && /\brmtree\b/.test(fromImp[1])) {
+    const asName = /\brmtree\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(fromImp[1]);
+    const callName = asName ? asName[1] : 'rmtree';
+    if (new RegExp(`\\b${callName}\\s*\\(`).test(stripped)) return PY_RMTREE_DELETE;
+  }
+  const sysRe = /\b(?:os\s*\.\s*(?:system|popen)|subprocess\s*\.\s*(?:run|call|check_call|check_output|Popen))\s*\(\s*(['"])((?:\\.|(?!\1)[\s\S])*)\1/g;
+  for (const m of code.matchAll(sysRe)) {
+    const inner = m[2].replace(/\\(['"])/g, '$1');
+    if (deepScanOne(inner, 1)) return PY_EXEC_DELETE;
+  }
+  return null;
+}
+
 /**
  * 深检一段文本。命中即返回 `{id, reason}`，否则 null。
  *
@@ -529,6 +578,11 @@ function deepScanOne(input: string, depth = 0): DeepHit | null {
       for (const p of downloadTargets(cmd, args)) downloads.push(p);
       continue;
     }
+    if (isInterpreter(cmd)) {
+      const pyHit = pythonInlineDanger(cmd, args);
+      if (pyHit) return pyHit;
+    }
+
     if (isInterpreter(cmd) && downloads.length) {
       const script = scriptOperand(cmd, args);
       if (script && downloads.some((d) => samePath(d, script))) return DOWNLOAD_EXEC;
@@ -540,6 +594,7 @@ function deepScanOne(input: string, depth = 0): DeepHit | null {
         const t = unquote(a);
         if (t.startsWith('-')) continue;
         if (rootish(t, { cwdRoot })) return ROOT_DELETE;
+        if (VAR_ROOT_TARGET.test(t)) return VAR_ROOT_DELETE;
       }
       continue;
     }

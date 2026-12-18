@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
+import { createHash } from 'node:crypto';
 
 import { createBackup, stageRestore, shouldSkip } from '../src/backup.js';
 import { createPersonaSupplementStore } from '../src/persona-supplement.js';
@@ -538,4 +539,190 @@ test('teach onEvent：写入成功后回调（含 changedLines/scope），失败
   assert.equal(r3.ok, true);
   assert.equal(r3.changed, false);
   assert.equal(skippedEvents.length, 0, 'skip/未写入不回调');
+});
+
+/* ---------------- 163 · G1-06 锚点补口（address / 群印象 / 补全 remove+undo） ---------------- */
+
+const seedProfile163 = (dir) => writeFileSync(join(dir, 'profiles.json'), JSON.stringify([
+  { key: 'u1', name: '小明', impression: '旧印象', tips: '', dislikes: '', style: '', persona: '', at: 1, hits: 1 },
+]), 'utf8');
+const seedSupplement163 = (dir) => {
+  const store = createPersonaSupplementStore({ dataDir: dir });
+  store.apply({ personaId: 'default', action: 'append', content: '规则一' });
+  store.apply({ personaId: 'default', action: 'append', content: '规则二' });
+};
+const chatHash163 = (chatId) => createHash('sha256').update(String(chatId), 'utf8').digest('hex');
+
+test('163-1a /quick persona.address 成功后刷新档案锚点并记 manual/address 事件；失败不刷', async () => {
+  const h = await bootHost({ seedFn: seedProfile163 });
+  try {
+    const q = await h.call('/quick', {
+      method: 'POST',
+      body: { viaExt: '@panel', op: 'persona.address', arg: { key: 'u1', scope: '*', value: '小A' } },
+    });
+    assert.equal(q.status, 200);
+    assert.equal(q.json.ok, true);
+    const st = readState(h.dir);
+    assert.equal(st.anchors.profiles.u1.source, 'manual');
+    assert.ok(st.events.some((e) => e.layer === 'profiles' && e.target === 'u1' && e.actor === 'manual' && e.kind === 'write' && e.detail === 'address'),
+      'address 成功要刷新 L3 锚点并记 address 事件');
+    const before = st.events.length;
+    const miss = await h.call('/quick', {
+      method: 'POST',
+      body: { viaExt: '@panel', op: 'persona.address', arg: { key: 'nobody', scope: '*', value: 'x' } },
+    });
+    assert.equal(miss.json.ok, false);
+    assert.equal(readState(h.dir).events.length, before, '失败不刷新/不记事件');
+  } finally { h.close(); }
+});
+
+test('163-1b /quick chatprofile.save 成功后记群印象稳定度事件（无正文）；失败/关闭不写', async () => {
+  const h = await bootHost();
+  try {
+    const r = await h.call('/quick', {
+      method: 'POST',
+      body: { viaExt: '@panel', op: 'chatprofile.save', arg: { chatId: 'g1', vibe: '热闹', topics: '聊球', impression: '友善' } },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+    const raw = readFileSync(stateFile(h.dir), 'utf8');
+    const st = JSON.parse(raw);
+    const ev = st.events.find((e) => e.layer === 'impression' && e.detail === 'chatprofile-save');
+    assert.ok(ev, '必须记群印象写入事件');
+    assert.equal(ev.actor, 'panel');
+    assert.equal(ev.kind, 'write');
+    assert.equal(ev.target, chatHash163('g1'), 'target 用群 hash，不落原始 chatId');
+    assert.equal(ev.delta.fields, 3);
+    assert.ok(!raw.includes('热闹') && !raw.includes('聊球') && !raw.includes('友善'), '事件不得带正文');
+    const before = st.events.length;
+    const bad = await h.call('/quick', {
+      method: 'POST',
+      body: { viaExt: '@panel', op: 'chatprofile.save', arg: { vibe: '热闹' } },
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.ok, false);
+    assert.equal(readState(h.dir).events.length, before, '保存失败不记事件');
+  } finally { h.close(); }
+
+  const off = await bootHost({ cfgPatch: { stability: { enabled: false } } });
+  try {
+    const r = await off.call('/quick', {
+      method: 'POST',
+      body: { viaExt: '@panel', op: 'chatprofile.save', arg: { chatId: 'g1', vibe: '热闹' } },
+    });
+    assert.equal(r.json.ok, true);
+    assert.equal(existsSync(stateFile(off.dir)), false, '关闭态不写盘');
+  } finally { off.close(); }
+});
+
+test('163-1c 补全面板 remove/undo 成功后刷新补全锚点并记 remove/undo 事件；失败不刷', async () => {
+  const h = await bootHost({
+    seedFn: (dir) => {
+      seedSupplement163(dir);
+      writeFileSync(join(dir, 'personas', 'other.md'), PERSONA_MD, 'utf8');
+    },
+  });
+  try {
+    const rm = await h.call('/personas/supplement/remove', {
+      method: 'POST', body: { id: 'default', scope: 'persona', line: '规则一' },
+    });
+    assert.equal(rm.status, 200);
+    assert.equal(rm.json.ok, true);
+    let st = readState(h.dir);
+    assert.deepEqual(st.anchors.personas.default.supplement.lines, ['规则二'], '删后锚点同步为剩余补全');
+    assert.equal(st.anchors.personas.default.supplement.source, 'manual');
+    assert.ok(st.events.some((e) => e.layer === 'supplement' && e.target === 'default' && e.actor === 'panel' && e.kind === 'write' && e.detail === 'remove'));
+    const evAfterRm = st.events.length;
+    const miss = await h.call('/personas/supplement/remove', {
+      method: 'POST', body: { id: 'default', scope: 'persona', line: '不存在的行' },
+    });
+    assert.equal(miss.status, 404);
+    st = readState(h.dir);
+    assert.equal(st.events.length, evAfterRm, '失败不刷新/不记事件');
+    assert.deepEqual(st.anchors.personas.default.supplement.lines, ['规则二']);
+
+    const un = await h.call('/personas/supplement/undo', {
+      method: 'POST', body: { id: 'default', scope: 'persona' },
+    });
+    assert.equal(un.status, 200);
+    assert.equal(un.json.ok, true);
+    st = readState(h.dir);
+    assert.deepEqual([...st.anchors.personas.default.supplement.lines].sort(), ['规则一', '规则二'], '撤销后锚点同步为恢复后的补全');
+    assert.ok(st.events.some((e) => e.layer === 'supplement' && e.target === 'default' && e.actor === 'panel' && e.kind === 'write' && e.detail === 'undo'));
+    const evAfterUn = st.events.length;
+    const again = await h.call('/personas/supplement/undo', {
+      method: 'POST', body: { id: 'other', scope: 'persona' },
+    });
+    assert.equal(again.status, 404);
+    st = readState(h.dir);
+    assert.equal(st.events.length, evAfterUn, '无记录可撤不刷新/不记事件');
+    assert.equal(st.anchors.personas.other, undefined, '失败不得建锚点');
+  } finally { h.close(); }
+});
+
+test('163-1d 关闭态不写盘/不记事件，旁路写失败不影响主操作', async () => {
+  const off = await bootHost({
+    cfgPatch: { stability: { enabled: false } },
+    seedFn: (d) => { seedProfile163(d); seedSupplement163(d); },
+  });
+  try {
+    const a = await off.call('/quick', {
+      method: 'POST', body: { viaExt: '@panel', op: 'persona.address', arg: { key: 'u1', scope: '*', value: '小A' } },
+    });
+    assert.equal(a.status, 200);
+    assert.equal(a.json.ok, true);
+    const c = await off.call('/quick', {
+      method: 'POST', body: { viaExt: '@panel', op: 'chatprofile.save', arg: { chatId: 'g1', vibe: '热闹' } },
+    });
+    assert.equal(c.json.ok, true);
+    const r = await off.call('/personas/supplement/remove', {
+      method: 'POST', body: { id: 'default', scope: 'persona', line: '规则一' },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+    assert.equal(existsSync(stateFile(off.dir)), false, 'enabled:false 不得创建 sidecar');
+  } finally { off.close(); }
+
+  const goff = await bootHost({
+    cfgPatch: { stability: { guard: { mode: 'off' } } },
+    seedFn: (d) => { seedProfile163(d); seedSupplement163(d); },
+  });
+  try {
+    const a = await goff.call('/quick', {
+      method: 'POST', body: { viaExt: '@panel', op: 'persona.address', arg: { key: 'u1', scope: '*', value: '小A' } },
+    });
+    assert.equal(a.status, 200);
+    const r = await goff.call('/personas/supplement/remove', {
+      method: 'POST', body: { id: 'default', scope: 'persona', line: '规则一' },
+    });
+    assert.equal(r.status, 200);
+    const c = await goff.call('/quick', {
+      method: 'POST', body: { viaExt: '@panel', op: 'chatprofile.save', arg: { chatId: 'g1', vibe: '热闹' } },
+    });
+    assert.equal(c.json.ok, true);
+    const st = readState(goff.dir);
+    assert.equal(st.events.length, 0, 'guard.mode=off 不得记事件');
+    assert.deepEqual(st.anchors.personas.default.supplement.lines, ['规则二'], 'off 下手动 remove 仍刷新锚点');
+    assert.ok(st.anchors.profiles.u1, 'off 下 address 仍刷新档案锚点');
+  } finally { goff.close(); }
+
+  const broken = await bootHost({
+    seedFn: (d) => { mkdirSync(stateFile(d), { recursive: true }); seedProfile163(d); seedSupplement163(d); },
+  });
+  try {
+    const a = await broken.call('/quick', {
+      method: 'POST', body: { viaExt: '@panel', op: 'persona.address', arg: { key: 'u1', scope: '*', value: '小A' } },
+    });
+    assert.equal(a.status, 200);
+    assert.equal(a.json.ok, true);
+    const c = await broken.call('/quick', {
+      method: 'POST', body: { viaExt: '@panel', op: 'chatprofile.save', arg: { chatId: 'g1', vibe: '热闹' } },
+    });
+    assert.equal(c.json.ok, true);
+    const r = await broken.call('/personas/supplement/remove', {
+      method: 'POST', body: { id: 'default', scope: 'persona', line: '规则一' },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+  } finally { broken.close(); }
 });

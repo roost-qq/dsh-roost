@@ -53,6 +53,12 @@ function batchOf(items) {
      * 也会带名字，但 onSteer 会按 kind 决定用不用它。
      */
     steerText: items.map(lineOf).join('\n'),
+    /**
+     * G1-24：入站判定的只读 `mode`（`must` / `engaged` / `interject` / `none`）。
+     * 取末条（真正触发这次合并的消息）；缺失归一为空串，不伪造 `must`。
+     * 只随批次传给 `onSteer`，不写日记 / 不进 payload / 不持久化。
+     */
+    mode: String(last?.mode ?? '').trim(),
     count: items.length,
     /** 多条就算「批次」。上层据此不再在外面套统一的发送者标签 */
     multi: items.length > 1,

@@ -978,3 +978,30 @@ test('P7 前端不兼容提示：市场行展示 incompatible 文案且不显示
     assert.equal(text.includes('· 有更新'), false, '不兼容行不该标「有更新」');
   } finally { env.restore(); }
 });
+
+test('T16 前端 toast 不计 skipped：pin 行不算「已更新 N 个」', async () => {
+  const env = await mountExtBlock({
+    marketRows: [baseMarketRow('a', '甲'), baseMarketRow('b', '乙')],
+    handler: ({ op }) => {
+      if (op === 'extensions.market.updateAll') {
+        return {
+          ok: true,
+          results: [
+            { id: 'a', ok: true },
+            { id: 'b', ok: true, skipped: 'pin', reason: 'pinned-hold' },
+          ],
+          skipped: 1,
+          message: '已更新 1 个扩展（跳过 1 个已固定版本（不自动更新））',
+        };
+      }
+      return undefined;
+    },
+  });
+  try {
+    const link = rawFind(env.tree, (n) => typeof n.props?.label === 'string' && n.props.label.startsWith('全部更新'));
+    await link.props.onConfirm();
+    await env.render();
+    assert.ok(env.toasts.some((t) => t.includes('已更新 1 个扩展')), `toast 只计真正更新行：${JSON.stringify(env.toasts)}`);
+    assert.equal(env.toasts.some((t) => t.includes('已更新 2 个扩展')), false, 'skipped 行不得计入 N');
+  } finally { env.restore(); }
+});

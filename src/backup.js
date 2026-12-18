@@ -28,7 +28,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { writeFileAtomic } from './atomic.js';
-import { DEFAULTS } from './config.js';
+import { DEFAULTS, currentBotId } from './config.js';
 import { EXT_DEFAULT_SCOPES } from './ext-registry.js';
 import { checkPath, clearAuthReset, clearRestoreJournal, dataBoundary, moveChecked, readAuthReset, readRestoreJournal, restoreOrderOf, safeRel, unsafePath, writeAuthReset, writeRestoreJournal, } from './backup-boundary.js';
 export { safeRel, restoreOrderOf };
@@ -78,6 +78,14 @@ const SKIP = [
      * 换机器重装一次就行，别拿备份带宽换。
      */
     'onnx-runtime', 'onnx-models',
+    /**
+     * C2 per-bot 162（141 D4）：以下目录要么是 per-bot 保留区（`bots/` 下是
+     * 别的机器人的状态/令牌/请求文件，绝不能跨鸟打包），要么是可重装的共享
+     * 资产（扩展/依赖/框架/语音模型）：留根不迁、不进备份，根模式备份=纯状态
+     * 且不超过 `stageRestore` 512MB 解包上限，换机器可重装。
+     */
+    'bots', 'roost', 'extensions', 'deps',
+    'tts-models', 'tts-runtime', 'tts-edge',
 ];
 /**
  * 例外：D11 `purge` 留下的行级备份要**进统一包格式**（§3③），否则换电脑
@@ -341,6 +349,8 @@ export function createBackup({ root, out, now = new Date(), version = '', log = 
             createdAt: now.toISOString(), dataDir: resolve(root), home: homedir(),
             platform: process.platform, files: entries.length, bytes,
             snapshots, skipped,
+            /** C2 per-bot 162：当前实例身份（根模式为空串）；旧读者忽略该可选字段 */
+            botId: currentBotId() || '',
         };
         put(MANIFEST, Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'), now);
         const central = Buffer.concat(entries.map(centralHeader));
@@ -425,11 +435,62 @@ function readEntry(fh, e) {
     return data;
 }
 /**
+ * C2 per-bot 162（141 D4 联动）：恢复来源与当前实例身份校验（纯函数）。
+ *
+ * 四态：
+ *   · 同鸟（包与当前都有 botId 且相同）→ 通过；
+ *   · 异鸟（都有 botId 且不同）→ 拒绝，提示切换 `DSH_ROOST_BOT` 或取消 env 以根模式恢复；
+ *   · per-bot 包（有 botId）在根模式（当前空串）→ 拒绝并提示设 `DSH_ROOST_BOT=<包内 botId>`；
+ *     CLI 显式 `--force-bot` 可放行一次（`{ forceBot:true }`）；
+ *   · 旧根包（无 botId）在 per-bot 下 → 允许但 `legacy:true` + 警告文本（面板必显）。
+ *
+ * @param {object} manifest 备份 zip 里的 manifest（可为 null）
+ * @param {string} [curBotId] 当前实例 id（默认 `currentBotId()`）
+ * @param {{forceBot?:boolean}} [opts]
+ * @returns {{ok:boolean, legacy:boolean, reason:string, botId:string, message:string, forced?:boolean}}
+ */
+export function checkBackupForBot(manifest, curBotId = currentBotId(), opts = {}) {
+    const packBot = String(manifest && typeof manifest === 'object' ? (manifest.botId || '') : '').trim();
+    const cur = String(curBotId || '').trim();
+    const force = opts && opts.forceBot === true;
+    if (packBot && cur) {
+        if (packBot === cur) {
+            return { ok: true, legacy: false, reason: '', botId: packBot, message: '' };
+        }
+        return {
+            ok: false, legacy: false, reason: 'bot-mismatch', botId: packBot,
+            message: `这份备份属于机器人「${packBot}」，当前实例是「${cur}」：跨机器人恢复已拒绝。`
+                + `请切换 DSH_ROOST_BOT=${packBot} 并重启后再恢复，或取消 DSH_ROOST_BOT 以根模式恢复（需显式 --force-bot）。`,
+        };
+    }
+    if (packBot && !cur) {
+        if (force) {
+            return {
+                ok: true, legacy: false, forced: true, reason: '', botId: packBot,
+                message: `已用 --force-bot 强制把机器人「${packBot}」的备份恢复到根模式目录，请确认这是你要的结果。`,
+            };
+        }
+        return {
+            ok: false, legacy: false, reason: 'per-bot-package-in-root', botId: packBot,
+            message: `这份备份来自 per-bot 机器人「${packBot}」，而当前未设置 DSH_ROOST_BOT（根目录模式）。`
+                + `请设置 DSH_ROOST_BOT=${packBot} 并重启后再恢复；如确实要恢复到根目录，CLI 可用 --force-bot 显式放行。`,
+        };
+    }
+    if (!packBot && cur) {
+        return {
+            ok: true, legacy: true, reason: 'legacy-package', botId: '',
+            message: `这是旧版根模式备份（不含 botId），将按当前机器人「${cur}」的状态恢复；`
+                + '如非本意，请取消 DSH_ROOST_BOT 以根模式恢复。',
+        };
+    }
+    return { ok: true, legacy: false, reason: '', botId: '', message: '' };
+}
+/**
  * 校验备份并**只**解到 `.restore/`，下次启动才换上去。
  * 这个函数绝不碰现有的数据文件 —— 运行中调用也安全。
- * @param {{zip:string, root:string}} opts
+ * @param {{zip:string, root:string, forceBot?:boolean}} opts
  */
-export function stageRestore({ zip, root, now = new Date() } = {}) {
+export function stageRestore({ zip, root, now = new Date(), forceBot = false } = {}) {
     if (!zip || !root)
         throw new Error('没给备份文件或数据目录');
     /** 批 1 源校验：备份文件本身必须是单链接普通文件（拒符号链接 / 硬链接） */
@@ -457,6 +518,10 @@ export function stageRestore({ zip, root, now = new Date() } = {}) {
         const manifest = JSON.parse(readEntry(fh, head).toString('utf8'));
         if (manifest.schema !== SCHEMA || manifest.app !== APP)
             throw new Error('这个备份的格式认不出来，先更新插件');
+        /** C2 per-bot 162：来源 bot 校验（异鸟/根模式收到 per-bot 包拒绝；旧根包 legacy 放行） */
+        const botCheck = checkBackupForBot(manifest, currentBotId(), { forceBot: forceBot === true });
+        if (!botCheck.ok)
+            throw new Error(botCheck.message);
         // 先全部校验完、解到暂存；任何一条坏掉都不留下半份 .restore/
         rmSync(stage, { recursive: true, force: true });
         rmSync(pendingFile(root), { force: true });
@@ -488,9 +553,17 @@ export function stageRestore({ zip, root, now = new Date() } = {}) {
             at: now.getTime(), files, createdAt: manifest.createdAt, version: manifest.version,
             dataDir: manifest.dataDir, home: manifest.home, platform: manifest.platform,
             snapshots: manifest.snapshots || [],
+            /** C2 per-bot 162：来源 bot / legacy 标记与警告（面板 toast 必显 legacy 警告） */
+            botId: typeof manifest.botId === 'string' ? manifest.botId : '',
+            legacy: botCheck.legacy === true,
+            warn: botCheck.message || '',
         };
         writeFileSync(pendingFile(root), JSON.stringify(info, null, 2), 'utf8');
-        return { ok: true, files, info, manifest };
+        return {
+            ok: true, files, info, manifest,
+            botId: info.botId, legacy: info.legacy, warn: info.warn,
+            ...(botCheck.forced ? { forced: true } : {}),
+        };
     }
     catch (e) {
         rmSync(stage, { recursive: true, force: true });

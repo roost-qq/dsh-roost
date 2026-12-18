@@ -31,6 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import http from 'node:http';
 
 import { createLedgerReader } from '../src/ledger-read.js';
 import { createExtApiHooks } from '../src/ext-api-hooks.js';
@@ -216,20 +217,48 @@ async function boot({
   await new Promise((r) => { if (inst.server.listening) return r(); inst.server.once('listening', r); });
   const at = inst.actualPort();
 
-  const call = async (body, tk = token) => {
-    const res = await fetch(`http://127.0.0.1:${at}/v1/history`, {
+  /**
+   * 164（H10 偶发 `fetch failed` 稳定化）：原 `fetch` 走全局 undici 连接池并默认
+   * keep-alive，同进程 14 个用例各起一套 server，`server.close()` 不等连接归还，
+   * 下一次请求可能复用正在关闭的 socket → `TypeError: fetch failed`。
+   * 这里改用 `node:http` + `agent: false`（短连接、无全局池、连接随响应结束），
+   * 返回形状与断言不变。
+   */
+  const call = (body, tk = token) => new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = http.request(`http://127.0.0.1:${at}/v1/history`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${tk}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      agent: false,
+      headers: {
+        authorization: `Bearer ${tk}`,
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(data),
+      },
+    }, (res) => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { raw += c; });
+      res.on('end', () => {
+        let parsed = {};
+        try { parsed = raw ? JSON.parse(raw) : {}; } catch { parsed = {}; }
+        resolve({ status: res.statusCode, body: parsed });
+      });
     });
-    return { status: res.status, body: await res.json().catch(() => ({})) };
-  };
+    req.on('error', reject);
+    req.end(data);
+  });
 
   return {
     dir, call, at,
-    close: () => {
-      try { inst.server.close(); } catch { /* 已关 */ }
-      try { ledger.close(); } catch { /* 忽略 */ }
+    close: async () => {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        try { inst.server.close(finish); } catch { finish(); }
+        try { inst.server.closeAllConnections?.(); } catch { /* 忽略 */ }
+        try { ledger.close(); } catch { /* 忽略 */ }
+        if (!inst.server.listening) finish();
+      });
     },
   };
 }
@@ -241,7 +270,7 @@ async function withHost(opts, fn) {
   try {
     return await fn(h);
   } finally {
-    h.close();
+    await h.close();
   }
 }
 

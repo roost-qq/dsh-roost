@@ -282,6 +282,26 @@ export function buildRendered(evt, text, { images = null, quotedImageUrls = [] }
 }
 
 /**
+ * `roostHost.compressImages === false` 时的入站图片预处理：**全链不预处理**。
+ *
+ * 不压缩、不抽 GIF 帧、不分段（也不找 ffmpeg）：
+ *   · 超过上限 → `too-large`（调用方给带原因的占位，不硬塞给模型）；
+ *   · 未超限 → 原样直通单张（GIF 也按原字节 `image/gif` 送出）。
+ * 返回结构与 `prepareInboundImage` 成功分支一致，供 payload builder 直接消费。
+ */
+export function skipInboundImagePrepare({ buf, mime = '', maxBytes = MAX_BYTES }: any = {}) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return { ok: false, reason: 'unreadable' };
+  const cap = Number(maxBytes) > 0 ? Number(maxBytes) : MAX_BYTES;
+  if (buf.length > cap) return { ok: false, reason: 'too-large' };
+  return {
+    ok: true,
+    parts: [{ buf, mediaType: String(mime || '') || 'image/png', kind: 'whole' }],
+    shrunk: false,
+    fromBytes: buf.length,
+  };
+}
+
+/**
  * 造 payload 工厂。
  *
  * @param {object} o
