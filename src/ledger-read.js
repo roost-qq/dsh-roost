@@ -26,11 +26,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
-/** 与 `config.js` 的 `dataDir()` 保持一致，但不建目录（只读工具不该写盘） */
-function dataDir() {
-    return process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
-}
+import { sharedDir } from './config.js';
 /**
  * 找账本文件 + 它的 botId + 框架根目录。
  *
@@ -50,7 +46,7 @@ function dataDir() {
  * @returns {{file:string, botId:string, base:string}} 找不到时 file/botId 是空串
  */
 export function resolveLedger({ roostDir = '' } = {}) {
-    const base = String(roostDir || '').trim() || join(dataDir(), 'roost');
+    const base = String(roostDir || '').trim() || join(sharedDir(), 'roost');
     const bots = join(base, 'data', 'bots');
     try {
         if (!existsSync(bots))

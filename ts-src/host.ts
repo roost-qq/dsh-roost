@@ -428,6 +428,10 @@ import {
 } from './snapshot.js';
 import { pushBackup, scheduleDue } from './backup-remote.js';
 import { checkStorageSchemas } from './sqlite-health.js';
+import {
+  runPerBotStartup, readStatus as readPerBotStatus, precheckPerBotMigration,
+  writeMigrateRequest, writeRollbackRequest, readMigrateMarker,
+} from './per-bot-migrate.js';
 import { createSubscriptionHub, isValidOrigin, roomKeyOf, normalizeOrigin } from './subscriptions.js';
 import { createSubscriptionStore } from './subscriptions-store.js';
 import { boardView, targetsView } from './subscriptions-view.js';
@@ -776,6 +780,18 @@ export function apply(ctx) {
    * 缓存在这里供 `/backup/status.schemaHealth` 读取；正常启动保持 `null`（不额外开库）。
    */
   let schemaHealth: any = null;
+  /**
+   * C2 per-bot B1：启动迁移接线。
+   * 必须在 setActiveBotId 之后、首个 dataDir()/loadConfig() 之前：
+   * 迁移/恢复/回滚只动盘，不碰任何已打开的 store；无 botId 时零副作用。
+   * 失败 fail-closed（runPerBotStartup 写 activate-error.log 并抛错中止本次激活）。
+   */
+  try {
+    runPerBotStartup({ root: sharedDir(), botId: currentBotId(), log });
+  } catch (e) {
+    log.error(`[per-bot] 启动迁移/恢复/回滚失败（已中止激活）：${e?.message ?? e}`);
+    throw e;
+  }
   /**
    * 批 2：历史回滚中断自愈（`.rollback-journal.json`）。必须在 zip 恢复与
    * `loadConfig()` 之前：按 journal 反向还原到回滚前（committed 只清残留）。
@@ -22736,6 +22752,80 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       route('/setup/wizard/reopen', (req, res) =>
         Promise.resolve(wizard.reopen()).then((r) => send(res, 200, r))
           .catch((e) => send(res, 200, { ok: false, message: e?.message ?? String(e) }))),
+
+      /**
+       * C2 per-bot B1：实例身份 / 迁移 / 回滚。
+       * 状态只读；迁移与回滚只登记请求（confirm 严格校验），真正搬盘在下次启动的
+       * runPerBotStartup 里执行——运行中绝不 rename（SQLite 句柄已打开）。
+       */
+      route('/per-bot/status', (req, res) => {
+        try {
+          return send(res, 200, readPerBotStatus({
+            root: sharedDir(), botId: currentBotId(), envSet: Boolean(currentBotId()), log,
+          }));
+        } catch (e) {
+          return send(res, 500, { ok: false, message: `读 per-bot 状态失败：${e?.message ?? e}` });
+        }
+      }),
+      route('/per-bot/migrate', async (req, res) => {
+        const body = await readBody(req).catch(() => ({}));
+        if (body?.confirm !== 'MIGRATE') {
+          return send(res, 400, { ok: false, message: '需要输入 MIGRATE 确认' });
+        }
+        const botId = currentBotId();
+        if (!botId) {
+          return send(res, 400, {
+            ok: false, reason: 'no-bot-id',
+            message: '当前实例未设置 DSH_ROOST_BOT；请先设置环境变量并重启 DSH 后再登记迁移',
+          });
+        }
+        const root = sharedDir();
+        const pre = precheckPerBotMigration({ root, botId, log });
+        if (!pre.ok) {
+          const code = pre.reason === 'bad-bot-id' ? 400 : 409;
+          return send(res, code, { ok: false, reason: pre.reason, message: pre.message, plan: pre.plan });
+        }
+        if (pre.already) {
+          return send(res, 200, {
+            ok: true, already: true, reason: 'already-done',
+            message: '数据已在 per-bot 布局中，无需迁移',
+          });
+        }
+        const wr = writeMigrateRequest({ root, botId });
+        if (!wr.ok) return send(res, 400, { ok: false, reason: wr.reason, message: wr.message });
+        return send(res, 200, {
+          ok: true, already: false, ...wr,
+          message: '已登记，重启 DSH 后生效（迁移前会自动备份到 backups/pre-per-bot-*.zip）',
+        });
+      }),
+      route('/per-bot/rollback', async (req, res) => {
+        const body = await readBody(req).catch(() => ({}));
+        if (body?.confirm !== 'ROLLBACK') {
+          return send(res, 400, { ok: false, message: '需要输入 ROLLBACK 确认' });
+        }
+        const botId = currentBotId();
+        if (!botId) {
+          return send(res, 400, {
+            ok: false, reason: 'no-bot-id',
+            message: '当前实例未设置 DSH_ROOST_BOT；请先设置环境变量并重启 DSH',
+          });
+        }
+        const root = sharedDir();
+        const marker = readMigrateMarker({ root, botId, log });
+        const migrated = Boolean(
+          (marker && (marker.phase === 'done' || marker.phase === 'failed'))
+          || (existsSync(join(root, 'bots', botId, 'config.json')) && !existsSync(join(root, 'config.json')))
+        );
+        if (!migrated) {
+          return send(res, 409, {
+            ok: false, reason: 'not-migrated',
+            message: '当前没有已完成的 per-bot 迁移，无需回滚',
+          });
+        }
+        const wr = writeRollbackRequest({ root, botId });
+        if (!wr.ok) return send(res, 400, { ok: false, reason: wr.reason, message: wr.message });
+        return send(res, 200, { ok: true, ...wr, message: '已登记，重启 DSH 后生效' });
+      }),
 
       /**
        * 可选依赖 `ws`：查状态 / 给框架一键装。

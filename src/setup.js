@@ -22,6 +22,7 @@ import { checkUrlSync } from './ssrf.js';
 import { Readable } from 'node:stream';
 import { tmpdir, homedir } from 'node:os';
 import { FW_REPO as REPO, GITEE_FW_REPO as GITEE_REPO } from './repo.js';
+import { sharedDir } from './config.js';
 /**
  * 下载源，**按可用性排序**。
  *
@@ -449,7 +450,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => { }, installer
      * **不再死认配置**：用户会移动目录（配置指着桌面、实际在别处）。
      * 这里走 resolveRoostDir()，端口、密钥、插件配置全都跟着真实安装位置。
      */
-    const dirOf = () => resolveRoostDir().dir || join(dataDir(), 'roost');
+    const dirOf = () => resolveRoostDir().dir || join(sharedDir(), 'roost');
     const versionOf = () => cfgOf().setup.version || 'v0.8.1';
     /** 比大小用的：把 "0.10.2" 拆成 [0,10,2] */
     const parseVer = (s) => String(s || '')
@@ -906,16 +907,16 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => { }, installer
         }
         const home = process.env.USERPROFILE || process.env.HOME || '';
         const candidates = [
-            join(dataDir(), 'roost'),
+            join(sharedDir(), 'roost'),
             join(home, 'Desktop', 'qq-bot-roost'),
             join(home, 'qq-bot-roost'),
         ];
         for (const c of candidates) {
             if (looksLikeRoost(c)) {
-                return { dir: c, how: c === join(dataDir(), 'roost') ? '一键安装目录' : '自动找到' };
+                return { dir: c, how: c === join(sharedDir(), 'roost') ? '一键安装目录' : '自动找到' };
             }
         }
-        return { dir: join(dataDir(), 'roost'), how: '没配，也没找到现成的' };
+        return { dir: join(sharedDir(), 'roost'), how: '没配，也没找到现成的' };
     }
     /**
      * 问面板「你和你的机器人怎么样了」。

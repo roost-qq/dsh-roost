@@ -1236,7 +1236,14 @@ test('对齐：后端每条路由在前端都有入口', async () => {
    * `/review/release`、页头清空打 `/review/clear`），所以这两条按当时的约定
    * **从这张表里删掉了**——它们现在和别的面板接口一样，前端必须真有入口。
    */
-  const NO_PANEL_ENTRY = ['/channels', '/stickers/manage', '/stickers/delete', '/stickers/file'];
+  /**
+   * `/per-bot/*` 三条（146 B1）：后端迁移内核/路由先落地，面板身份卡与迁移/回滚入口
+   * 归下一批 B2（`client.ts` 在本批禁改）。B2 接上入口后应从这张表移除。
+   */
+  const NO_PANEL_ENTRY = [
+    '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file',
+    '/per-bot/status', '/per-bot/migrate', '/per-bot/rollback',
+  ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);
   assert.ok(routes.length >= 30, `只解析到 ${routes.length} 条路由，正则可能失效了`);
