@@ -645,6 +645,22 @@ export function resolveGuardConfig(stability: any = {}) {
     const x = int ? Math.round(n) : n;
     return Math.min(max, Math.max(min, x));
   };
+  const boolOf = (v, d) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v !== 'string') return d;
+    const t = v.trim().toLowerCase();
+    if (t === 'true') return true;
+    if (t === 'false') return false;
+    return d;
+  };
+  /** U43 批 C 同源归一：`facts` 只认布尔/字符串真假，`maxConfidenceUpPerDay` 夹 0..1（默认 0.5） */
+  const facts = boolOf(guardRaw.facts, false);
+  const upRaw = guardRaw.maxConfidenceUpPerDay;
+  const upNum = typeof upRaw === 'boolean' || upRaw === null || upRaw === undefined
+    || (typeof upRaw === 'string' && upRaw.trim() === '')
+    ? NaN
+    : Number(upRaw);
+  const maxConfidenceUpPerDay = Number.isFinite(upNum) ? Math.min(1, Math.max(0, upNum)) : 0.5;
   return {
     enabled,
     mode: enabled ? mode : 'off',
@@ -652,6 +668,9 @@ export function resolveGuardConfig(stability: any = {}) {
     minAutoAnchorSimilarity: num(guardRaw.minAutoAnchorSimilarity, STABILITY_GUARD_DEFAULTS.minAutoAnchorSimilarity, 0, 1),
     minAutoAnchorSimilarityPersona: num(guardRaw.minAutoAnchorSimilarityPersona, STABILITY_GUARD_DEFAULTS.minAutoAnchorSimilarityPersona, 0, 1),
     warnChangedLinesPerDay: num(guardRaw.warnChangedLinesPerDay, STABILITY_GUARD_DEFAULTS.warnChangedLinesPerDay, 0, 1000, true),
+    /** U43 批 C：事实信念日净增限幅（host 传一份 guard 即可兼顾 profiles 与 facts） */
+    facts,
+    maxConfidenceUpPerDay,
   };
 }
 

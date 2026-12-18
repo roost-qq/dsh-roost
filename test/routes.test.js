@@ -1239,14 +1239,11 @@ test('对齐：后端每条路由在前端都有入口', async () => {
   /**
    * 162 B2：`/per-bot/*` 三条已在 `SetupWizard` 接入（身份卡/迁移卡/回滚入口），
    * 从这里移除豁免；其余未接面板入口的仍逐条列在这里。
+   * F2 B2（168）：`/background/tasks` 已由记忆页「后台任务」卡片接入（列表/取消），
+   * 从豁免表移除。
    */
   const NO_PANEL_ENTRY = [
     '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file',
-    /**
-     * `/background/tasks`（161 · F2 B1）：只读台账接口先落地，面板卡片/查询/取消
-     * 按 handoff/143 子方案归 B2（本批禁改 client.ts）；B2 接上后从本表移除。
-     */
-    '/background/tasks',
   ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);

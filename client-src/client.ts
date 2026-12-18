@@ -9331,6 +9331,41 @@ window.__ModuleLoader__.load({
       const [chatEditForm, setChatEditForm] = useState(null)
       const [chatEditBusy, setChatEditBusy] = useState(false)
       const [chatUnlockBusy, setChatUnlockBusy] = useState('')
+
+      /**
+       * F2 B2：后台任务卡片（只读列表 + 取消）。
+       * 走既有面板路由 `/background/tasks`（列表）与 `/background/tasks/cancel`；
+       * 默认关时列表仍可读历史，卡片提示「后台任务未开启」。
+       */
+      const [bgTasks, setBgTasks] = useState(null)
+      const [bgErr, setBgErr] = useState('')
+      const [bgBusy, setBgBusy] = useState(false)
+      const BG_STATUS_TEXT = { queued: '排队中', running: '运行中', done: '已完成', failed: '失败', cancelled: '已取消' }
+      const BG_NOTIFY_TEXT = {
+        none: '未发送', pending: '待通知', inflight: '通知发送中',
+        sent: '已发送', review: '审核中', skipped: '未发送', failed: '未送达', unknown: '结果未知（可能已送达）',
+      }
+      const loadBgTasks = async () => {
+        setBgBusy(true)
+        try {
+          const r = await get('/background/tasks?limit=20')
+          if (r?.ok === false) { setBgErr(r.message || '后台任务读不出来'); return }
+          setBgErr('')
+          setBgTasks(r)
+        } catch (e) { setBgErr(e.message); setBgTasks(null) }
+        finally { setBgBusy(false) }
+      }
+      const cancelBgTask = async (id) => {
+        setBgBusy(true)
+        try {
+          const r = await post('/background/tasks/cancel', { id })
+          if (r?.ok === false) { toast(r.message || '取消失败'); return }
+          toast(r.changed ? '已发出取消请求' : '这条任务已经结束了')
+          await loadBgTasks()
+        } catch (e) { toast('取消失败：' + e.message) }
+        finally { setBgBusy(false) }
+      }
+
       /**
        * 按人遗忘（三档）+ 待确认别名。
        *
@@ -10033,6 +10068,61 @@ window.__ModuleLoader__.load({
                                   '· ' + (m.at ? shortTime(m.at) : '') + ` [${m.level || ''}] ` + m.text
                                   + (m.why ? `（${m.why}）` : ''))))
                             : null))),
+        ),
+
+        /**
+         * F2 B2：后台任务小卡（列表/进度/取消/通知态）。
+         * 不新增页签、不引组件库；沿用人物页既有 Sec/roost-item 样式。
+         */
+        h(Sec, { title: '后台任务', right: h('button', {
+          type: 'button', className: 'roost-btn', disabled: bgBusy, onClick: loadBgTasks,
+        }, bgBusy ? '…' : '刷新') },
+          h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+            '后台任务由队列串行执行；这里只看最近 20 条，运行/排队中可取消，',
+            '完成回执走主人私聊（已发送 / 审核中 / 未送达）。'),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 } },
+            h('button', { type: 'button', className: 'roost-btn', disabled: bgBusy, onClick: loadBgTasks }, '看后台任务')),
+          bgErr ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, bgErr) : null,
+          bgTasks?.enabled === false
+            ? h('div', { className: 'roost-note', style: { marginBottom: 6 } },
+                '后台任务未开启（在配置 background.enabled 打开后才入队；下面是历史记录）')
+            : null,
+          !bgTasks
+            ? h('div', { className: 'roost-muted', style: { fontSize: 11 } }, '点「看后台任务」拉列表')
+            : (bgTasks.tasks || []).length
+              ? h('div', {}, (bgTasks.tasks || []).map((t) => h('div', {
+                  key: t.id, className: 'roost-item',
+                  style: { marginBottom: 4, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
+                },
+                h('span', { className: 't' }, String(t.label || t.kind || '后台任务')),
+                h('span', { className: 'd roost-tl-chip' }, BG_STATUS_TEXT[t.status] || String(t.status || '')),
+                h('span', { className: 'roost-muted', style: { fontSize: 10.5 } }, String(t.id || '')),
+                t.progress && (t.status === 'running' || t.status === 'queued')
+                  ? h('span', { className: 'roost-muted', style: { fontSize: 11 } },
+                      `进度 ${Number(t.progress.done) || 0}/${Number(t.progress.total) || 0}${t.progress.text ? ` · ${t.progress.text}` : ''}`)
+                  : null,
+                t.result?.summary
+                  ? h('span', { className: 'roost-muted', style: { fontSize: 11 } }, String(t.result.summary).slice(0, 100))
+                  : null,
+                t.error?.message
+                  ? h('span', { className: 'roost-muted', style: { fontSize: 11, color: 'var(--bad)' } }, String(t.error.message).slice(0, 100))
+                  : null,
+                (t.status === 'done' || t.status === 'failed')
+                  ? h('span', { className: 'roost-muted', style: { fontSize: 11 } },
+                      `通知：${BG_NOTIFY_TEXT[t.notify?.state] || '未发送'}`)
+                  : null,
+                t.finishedAt || t.createdAt
+                  ? h('span', { className: 'roost-muted', style: { fontSize: 10.5 } },
+                      new Date(Number(t.finishedAt || t.createdAt)).toLocaleString('zh-CN'))
+                  : null,
+                (t.status === 'queued' || t.status === 'running')
+                  ? h('button', {
+                      type: 'button', className: 'roost-btn', disabled: bgBusy,
+                      onClick: () => cancelBgTask(t.id),
+                    }, '取消')
+                  : null,
+              )))
+              : h('div', { className: 'roost-empty' }, '还没有后台任务'),
         ),
 
         h(Sec, {

@@ -1579,10 +1579,18 @@ export function createMemory({ now = () => Date.now(), capacityOf = null, factFi
         }
         list.push(f);
         /** 面板「加一颗」可以直接给重要度与层级（可选；老调用方不传，行为不变） */
+        /**
+         * memory-review 契约的事实重要度（0..1，只影响衰减 τ）：夹紧后落 `meta.importance`；
+         * 缺省/非数字/布尔不写该字段——老调用方与老库字节不变。
+         */
+        const impRaw = opts.importance;
+        const impNum = impRaw === undefined || impRaw === null || impRaw === '' || typeof impRaw === 'boolean'
+            ? NaN : Number(impRaw);
         const fresh = {
             w: Number(opts.w) > 0 ? Number(opts.w) : 1, at: t, src,
             ...(opts.pin !== undefined ? { pin: clamp01(opts.pin) } : {}),
             ...(FACT_TIERS.includes(opts.tier) ? { tier: opts.tier } : {}),
+            ...(Number.isFinite(impNum) ? { importance: clamp01(impNum) } : {}),
             ...(nextStatus && nextStatus !== 'fact' ? { status: nextStatus } : {}),
             /** 双时态：只在调用方明确给时才落盘，老调用方字节不变 */
             ...(FACT_KINDS.includes(opts.kind) && opts.kind !== 'world' ? { kind: opts.kind } : {}),

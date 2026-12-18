@@ -142,6 +142,33 @@ export function accumulate(prev, add, max) {
     }
     return clipChars(out.join('；'), max);
 }
+/** 来源引用（只作面板/审计，不注入提示词）：最多 6 条 `{day, journalId, at, fields, quote}` */
+export const PROFILE_SOURCES_MAX = 6;
+/** 归一化来源引用：丢坏项、同签名去重、只留最近 6 条 */
+export function normalizeProfileSources(raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const seen = new Set();
+    const out = [];
+    for (const it of list) {
+        if (!it || typeof it !== 'object' || Array.isArray(it))
+            continue;
+        const day = clipChars(String(it.day ?? '').trim(), 16);
+        const journalId = clipChars(String(it.journalId ?? '').trim(), 120);
+        const at = Number(it.at);
+        const atOk = Number.isFinite(at) && at > 0 ? at : 0;
+        const fields = [...new Set((Array.isArray(it.fields) ? it.fields : [])
+                .map((f) => clipChars(String(f ?? '').trim(), 24)).filter(Boolean))];
+        const quote = clipChars(String(it.quote ?? '').replace(/\s+/g, ' ').trim(), 120);
+        if (!day && !journalId && !atOk && !fields.length && !quote)
+            continue;
+        const sig = `${day}|${journalId}|${atOk}|${fields.join(',')}|${quote}`;
+        if (seen.has(sig))
+            continue;
+        seen.add(sig);
+        out.push({ day, journalId, at: atOk, fields, quote });
+    }
+    return out.slice(-PROFILE_SOURCES_MAX);
+}
 /** 默认关时一个字都不给（等价基线由接线测试锁死） */
 export function shouldInjectProfiles({ enabled } = {}) {
     return enabled === true;
@@ -170,7 +197,11 @@ export function createProfiles({ file, max = PROFILE_MAX, now = () => Date.now()
 /** 按人遗忘的权威在 `persons`（`noMemory` 只是镜像），注入/写入都要问它 */
 isForgotten = null, log = () => { }, } = {}) {
     let rows = null;
-    /** { day, value }：同一天的渲染结果冻结，跨天才重算（保 prompt cache） */
+    /**
+     * { day, limit, value }：同一个日历日的渲染结果缓存（保 prompt cache）。
+     * 写入即失效：`save()` 会清掉**当前日历日**的缓存，写入后下一次 `text()` 立即重算；
+     * 同日无写入的重复读仍命中。key 含 `limit`（不同条数不串结果）。
+     */
     let renderCache = null;
     /** 判一个人是不是已「不再记住」。没注入回调 = 只认本地标记（老行为） */
     function forgotten(key) {
@@ -184,6 +215,18 @@ isForgotten = null, log = () => { }, } = {}) {
         }
     }
     function save() {
+        /**
+         * 写入即失效（158 §7）：只清「当前日历日」的缓存——生产调用方传的正是
+         * `dayKey(now())`，所以任何写入后下一次注入都会刷新；显式传历史 day 的回放
+         * 仍保持按日冻结。缓存 key 含 limit，同一天不同 limit 不互相串。
+         */
+        try {
+            if (renderCache && renderCache.day === dayKey(now()))
+                renderCache = null;
+        }
+        catch {
+            renderCache = null;
+        }
         try {
             writeJsonAtomic(file, load(), { indent: 0 });
         }
@@ -280,7 +323,7 @@ isForgotten = null, log = () => { }, } = {}) {
          * 记一笔。`openid` 优先于显示名当键；`aliases` 传 aliasesOf(chatId)。
          * 开关关着时由调用方决定不调这里——本模块不偷偷读配置（单一真相在 config）。
          */
-        note({ who = '', openid = '', impression = '', tips = '', dislikes = '', style = '', persona = '', aliases = [], current = '' } = {}) {
+        note({ who = '', openid = '', impression = '', tips = '', dislikes = '', style = '', persona = '', alias = '', sources = [], aliases = [], current = '' } = {}) {
             const key = canonicalKey(openid || who, aliases, current);
             if (!key)
                 return 0;
@@ -290,7 +333,9 @@ isForgotten = null, log = () => { }, } = {}) {
             const bad = accumulate('', dislikes, DISLIKES_MAX);
             const sty = accumulate('', style, STYLE_MAX);
             const per = accumulate('', persona, PERSONA_MAX);
-            if (!imp && !tip && !bad && !sty && !per)
+            const aliasIn = clipChars(String(alias ?? '').trim(), ADDRESS_MAX);
+            const srcs = Array.isArray(sources) ? normalizeProfileSources(sources) : [];
+            if (!imp && !tip && !bad && !sty && !per && !aliasIn)
                 return 0;
             const name = clipChars(String(who || openid || key).trim(), 24) || key;
             const cur = all.find((r) => r.key === key);
@@ -316,6 +361,21 @@ isForgotten = null, log = () => { }, } = {}) {
                     cur.style = accumulate(cur.style || '', style, STYLE_MAX);
                 if (per && !manual.has('persona'))
                     cur.persona = accumulate(cur.persona || '', persona, PERSONA_MAX);
+                /**
+                 * 可选称呼：仅在本人**没有**全局称呼（旧 `alias` 与 `addresses['*']` 都空）
+                 * 且未被主人手填锁定（ownerFields）时才填——绝不覆盖主人设的叫法。
+                 */
+                if (aliasIn && !manual.has('alias')
+                    && !String(cur.alias ?? '').trim()
+                    && !(cur.addresses && typeof cur.addresses === 'object' && String(cur.addresses['*'] ?? '').trim())) {
+                    cur.alias = aliasIn;
+                }
+                /** 来源引用：行内 additive（最多 6 条），只作面板/审计，不注入 */
+                if (srcs.length) {
+                    const merged = normalizeProfileSources([...(Array.isArray(cur.sources) ? cur.sources : []), ...srcs]);
+                    if (merged.length)
+                        cur.sources = merged;
+                }
                 cur.at = now();
                 cur.hits = Number(cur.hits || 0) + 1;
             }
@@ -323,7 +383,12 @@ isForgotten = null, log = () => { }, } = {}) {
                 /** 已遗忘的人不新建档案——否则巩固一次就长出半条，第二天又注入了 */
                 if (forgotten(key))
                     return 0;
-                all.push({ key, name, impression: imp, tips: tip, dislikes: bad, style: sty, persona: per, at: now(), hits: 1 });
+                all.push({
+                    key, name, impression: imp, tips: tip, dislikes: bad, style: sty, persona: per,
+                    ...(aliasIn ? { alias: aliasIn } : {}),
+                    ...(srcs.length ? { sources: srcs } : {}),
+                    at: now(), hits: 1,
+                });
             }
             if (all.length > max)
                 all.splice(0, all.length - max);
@@ -335,10 +400,11 @@ isForgotten = null, log = () => { }, } = {}) {
         text({ enabled = true, day = dayKey(now()), limit = 6 } = {}) {
             if (!shouldInjectProfiles({ enabled }))
                 return '';
-            if (renderCache && renderCache.day === day)
+            const lim = Number(limit);
+            if (renderCache && renderCache.day === day && renderCache.limit === lim)
                 return renderCache.value;
-            const value = render(limit);
-            renderCache = { day, value };
+            const value = render(lim);
+            renderCache = { day, limit: lim, value };
             return value;
         },
         /** 面板只读展示，最新在前；开关关着也给，否则用户清不掉旧数据 */
@@ -531,7 +597,7 @@ isForgotten = null, log = () => { }, } = {}) {
                  * 备注也要清：它是**人写的一段话**，比模型印象更具体（"这人是同事、
                  * 别聊工作"）。"不再记住"却把备注留着，等于档案正文只清了一半。
                  */
-                for (const f of ['impression', 'tips', 'dislikes', 'style', 'persona', 'alias', 'notes', 'tags', 'tagsBy', 'ownerFields', 'addresses', 'nicknames']) {
+                for (const f of ['impression', 'tips', 'dislikes', 'style', 'persona', 'alias', 'notes', 'tags', 'tagsBy', 'ownerFields', 'addresses', 'nicknames', 'sources']) {
                     delete row[f];
                 }
             }
@@ -619,6 +685,55 @@ isForgotten = null, log = () => { }, } = {}) {
             renderCache = null;
             save();
             return true;
+        },
+        /**
+         * 自动标签（memory-review 的 `people[].like` → 喜欢/讨厌）：
+         *   · 只在档案已存在、未被遗忘、`tagsBy !== 'owner'`（主人手填的标签不动）时改；
+         *   · 喜欢/讨厌互斥（写一个就移除另一个）；最多 `PERSON_TAGS_MAX` 个；
+         *   · 主人不能被自动打「讨厌」（`isOwner:true` 时硬拒）。
+         * @returns {{ok:true, tags:string[]} | {ok:false, message:string}}
+         */
+        addAutoTag(key, tag, { isOwner = false } = {}) {
+            const k = keyOf(key);
+            if (!k)
+                return { ok: false, message: '缺人物 key' };
+            const raw = String(tag ?? '').trim();
+            if (!raw)
+                return { ok: false, message: '标签不能为空' };
+            if (Array.from(raw).length > PERSON_TAG_LEN)
+                return { ok: false, message: `每个标签最多 ${PERSON_TAG_LEN} 个字` };
+            const row = load().find((r) => keyOf(r.key) === k);
+            if (!row)
+                return { ok: false, message: '还没有这个人的档案' };
+            if (row.noMemory || forgotten(row.key))
+                return { ok: false, message: '这个人已不再记住，不能改标签' };
+            if (row.tagsBy === 'owner')
+                return { ok: false, message: '标签是主人手填的，自动整理不改' };
+            if (isOwner && raw === '讨厌')
+                return { ok: false, message: '不能讨厌主人' };
+            let tags = Array.isArray(row.tags) ? row.tags.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
+            /** 喜/恶互斥：写入其中一个会移除另一个 */
+            if (raw === '喜欢')
+                tags = tags.filter((x) => x !== '讨厌');
+            else if (raw === '讨厌')
+                tags = tags.filter((x) => x !== '喜欢');
+            if (tags.includes(raw)) {
+                if (Array.isArray(row.tags) && row.tags.join('|') === tags.join('|'))
+                    return { ok: true, tags };
+                row.tags = tags;
+                row.tagsBy = 'auto';
+                row.at = now();
+                save();
+                return { ok: true, tags };
+            }
+            if (tags.length >= PERSON_TAGS_MAX)
+                return { ok: false, message: `标签最多 ${PERSON_TAGS_MAX} 个` };
+            tags.push(raw);
+            row.tags = tags;
+            row.tagsBy = 'auto';
+            row.at = now();
+            save();
+            return { ok: true, tags };
         },
         /**
          * 只作废当日渲染缓存，**不动数据**。

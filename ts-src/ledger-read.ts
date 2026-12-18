@@ -469,6 +469,8 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
    * 什么都查不到。`null` = 还没判。
    */
   let msgIdCol = null;
+  /** `user_id`（发送人 openid）判一次缓存住：老库/极简假库可能没有这一列 */
+  let uidCol = null;
   /** `media`（v6）判一次缓存住，见 `hasMediaCol()` */
   let mediaCol = null;
   /** 命令前缀，`open()` 时从框架配置读一次（默认 `/`） */
@@ -517,6 +519,20 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
       msgIdCol = false;
     }
     return msgIdCol;
+  }
+
+  /** `user_id` 列在不在：缺列时 `uid` 一律空串（additive，不破老库与极简假库） */
+  function hasUidCol() {
+    const d = open();
+    if (!d) return false;
+    if (uidCol !== null) return uidCol;
+    try {
+      const cols = new Set(d.prepare('PRAGMA table_info(events)').all().map((c) => c.name));
+      uidCol = cols.has('user_id');
+    } catch {
+      uidCol = false;
+    }
+    return uidCol;
   }
 
   function hasOutCols() {
@@ -628,12 +644,14 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
     const withRefs = hasRefCols();
     const withLink = hasLinkCols();
     const withMsgId = hasMsgIdCol();
+    const withUid = hasUidCol();
     if (!d || !chatId || (withBot && !botId)) return { rows: [], withRefs, out, withLink, withMsgId };
     const lim = Math.min(Math.max(Number(limit) || 20, 1), withBot ? 100 : 50);
     const cols = 'seq, kind, chat_id, user_name, content, payload, at, time_basis'
       + (withRefs ? ', quoted, ref_msg_idx' : '')
       + (out.plugin ? ', plugin' : '')
-      + (out.source ? ', source' : '');
+      + (out.source ? ', source' : '')
+      + (withUid ? ', user_id' : '');
     /**
      * `msg_id` 两种场合要：精确命令剔除拿它跟别家出站的 `reply_to` 配对；
      * 撤回要拿它当官方消息 ID。**别无条件加**：`recent()` 的调用方有些跑在
@@ -778,6 +796,8 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
         at: Number(r.at),
         time: hhmm(r.at),
         who: String(r.user_name ?? '') || '（未知）',
+        /** 发送人 openid（additive；老库缺列时为空串）。老调用方不读即零影响 */
+        uid: String(r.user_id ?? ''),
         text: textOf(r),
         kind: String(r.kind ?? ''),
         /**
@@ -839,6 +859,7 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
           at: Number(r.at),
           time: hhmm(r.at),
           who: sender || '（未知）',
+          uid: String(r.user_id ?? ''),
           text: textOf(r),
           self,
           kind: String(r.kind ?? ''),
@@ -1052,6 +1073,74 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
         hasMore,
         next: hasMore && page.length ? String(page[0].seq) : '',
       };
+    },
+
+    /**
+     * catchUp 补漏候选：窗口 `[since, now]` 内按 `chat_id` 聚合**白名单入站行人**的
+     * 条数与最后发言时间（只读 SQL；缺库/查询失败返回 `[]`，不抛）。
+     *
+     * 口径与 `readContext()` 的 `pickContextRows()` 同源：`time_basis != 'unknown'`、
+     * 排除 `notice`、排除机器人自己的（`plugin='host'`）与别的插件回复（`plugin<>''`）、
+     * 入站要求 `source in (gateway, webhook, '')` 且有名（老库按 `user_name` 判）。
+     * 命令剔除依赖相邻行判定，留给上层取具体窗口时再走 `gap()/recent()`。
+     *
+     * @returns {Array<{chatId:string, kind:string, count:number, lastAt:number}>}
+     *   按待整理行数降序、最后时间升序（最早积压优先）排序。
+     */
+    reviewCandidates({ since = 0, now: atNow = 0 }: any = {}) {
+      const d = open();
+      if (!d) return [];
+      const end = Number(atNow) > 0 ? Number(atNow) : Date.now();
+      let from = Number(since);
+      if (!Number.isFinite(from) || from <= 0) from = end - 24 * 3600_000;
+      const out = hasOutCols();
+      const where = [
+        "time_basis != 'unknown'",
+        "kind != 'notice'",
+        'chat_id IS NOT NULL',
+        "chat_id != ''",
+        'at >= ?',
+        'at <= ?',
+      ];
+      if (out.plugin && out.source) {
+        where.push("(plugin IS NULL OR plugin = '')");
+        where.push("(source IN ('gateway', 'webhook') OR ((source IS NULL OR source = '') AND COALESCE(user_name, '') <> ''))");
+      } else if (out.plugin) {
+        where.push("(plugin IS NULL OR plugin = '')");
+        where.push("COALESCE(user_name, '') <> ''");
+      } else {
+        where.push("COALESCE(user_name, '') <> ''");
+      }
+      try {
+        const rows = d
+          .prepare(
+            `SELECT chat_id, kind, COUNT(*) n, MAX(at) last_at
+               FROM events
+              WHERE ${where.join(' AND ')}
+              GROUP BY chat_id, kind`,
+          )
+          .all(from, end);
+        const merged = new Map();
+        for (const r of rows) {
+          const chatId = String(r.chat_id ?? '');
+          if (!chatId) continue;
+          const kind = String(r.kind ?? '');
+          const count = Number(r.n) || 0;
+          const lastAt = Number(r.last_at) || 0;
+          const prev = merged.get(chatId);
+          if (!prev) merged.set(chatId, { chatId, kind, count, lastAt });
+          else {
+            prev.count += count;
+            if (lastAt >= prev.lastAt) { prev.lastAt = lastAt; prev.kind = kind; }
+          }
+        }
+        return [...merged.values()].sort((a, b) => b.count - a.count
+          || a.lastAt - b.lastAt
+          || a.chatId.localeCompare(b.chatId));
+      } catch (e) {
+        log(`账本候选聚合失败：${e.message}`);
+        return [];
+      }
     },
 
     close() {

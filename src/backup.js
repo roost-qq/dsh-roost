@@ -66,6 +66,12 @@ const SKIP = [
      * （默认 200MB），不进备份（per-bot 嵌套路径由 shouldSkip 的路径段规则兜住）。
      */
     'media-cache',
+    /**
+     * F2 B2（143 D6 推荐 A）：后台任务台账 `<dataDir>/background/tasks.json`
+     * 是运行态（含 error 摘要/通知态），默认不进备份包；恢复后按重启语义收尾。
+     * per-bot 嵌套路径由 shouldSkip 的路径段规则兜住。
+     */
+    'background',
     /** 方案 L：一扩展一令牌的明文，进 E4 包等于把长期凭据复制到备份文件 */
     'secrets',
     /** 市场安装的暂存目录（`.market-tmp/<id>`）：随时可重建，没必要进包；
