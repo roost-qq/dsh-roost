@@ -25,6 +25,8 @@ import { dataDir } from './config.js';
 import { writeJsonAtomic } from './atomic.js';
 import { RE_CORRECTION, MIN_BOT_LINES } from './self.js';
 import { isRevocation, isIdentityFact, isPoliteRevocation } from './journal-bridge.js';
+import { canonicalKey } from './profiles.js';
+import { guardProfileWrite, resolveGuardConfig, STABILITY_PROFILE_FIELDS } from './persona-stability.js';
 
 /**
  * C1：一次 run 里同一个会话最多补几批、整轮最多调几次模型。
@@ -665,7 +667,13 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * 落盘、开关、容错都在宿主那一层（consolidate 不认识 chat-profiles.json）。
    * 抛错只记一行日志，不影响整理主流程。
    */
-  onChatProfile = null }: any = {}) {
+  onChatProfile = null,
+  /**
+   * U43 批 B：L3 人物档案限幅上下文（可选；不传 = 关闭、零行为）。
+   * 宿主提供 `{ config(), events(), anchorOf(key), recordEvent(ev), audit(entry) }`；
+   * 纯函数 `guardProfileWrite` 负责计算，事件/审计失败吞掉不影响巩固。
+   */
+  stabilityGuard = null }: any = {}) {
   /**
    * D7：开关判据留在 host（config 是唯一真相），这里只认「有没有实例 + 开没开」。
    * 传函数是为了运行时改配置能立刻生效，不用重启 DSH。
@@ -1516,6 +1524,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     /* 4.5 D7：熟人小档案 —— 每天巩固顺带提炼，天级写入，不进消息热链路 */
     if (profOn()) {
       const ppl = Array.isArray(plan?.profiles) ? plan.profiles : [];
+      const sg = stabilityGuard && typeof stabilityGuard === 'object' ? stabilityGuard : null;
       for (const p of ppl) {
         const who = String(p?.who ?? '').trim().slice(0, 24);
         if (!who) continue;
@@ -1524,19 +1533,93 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
           continue;
         }
         try {
-          profiles.note({
+          const baseArgs = {
             who,
             openid: String(p?.openid ?? '').slice(0, 64),
             impression: String(p?.impression ?? ''),
             tips: String(p?.tips ?? ''),
             /** E4：只写他明确表达过的雷区，模型没给就空串（不覆盖已有） */
             dislikes: String(p?.dislikes ?? ''),
+            style: '',
+            persona: '',
             /** 换机器人后 openid 变了，归到同一条档案（报告 §15.1-D） */
             aliases: aliasesOf(chatId),
             /** 私聊里说话人 openid === chatId，靠它把新 openid 也归户 */
             current: chatId,
-          });
+          };
+          let noteArgs: any = {
+            who: baseArgs.who,
+            openid: baseArgs.openid,
+            impression: baseArgs.impression,
+            tips: baseArgs.tips,
+            dislikes: baseArgs.dislikes,
+            aliases: baseArgs.aliases,
+            current: baseArgs.current,
+          };
+          let guardPlan: any = null;
+          if (sg) {
+            try {
+              const gcfg = resolveGuardConfig(sg.config?.() ?? sg.config);
+              if (gcfg.enabled && gcfg.mode !== 'off') {
+                const key = canonicalKey(baseArgs.openid || baseArgs.who, baseArgs.aliases, baseArgs.current);
+                if (key) {
+                  const rows = profiles.recent?.(0) || [];
+                  const curRow = rows.find((r) => String(r?.key ?? '') === key);
+                  const oldFields: Record<string, string> = {};
+                  const incoming: Record<string, string> = {};
+                  for (const f of STABILITY_PROFILE_FIELDS) {
+                    oldFields[f] = String(curRow?.[f] ?? '');
+                    incoming[f] = String((baseArgs as any)[f] ?? '');
+                  }
+                  const anchor = sg.anchorOf?.(key) || null;
+                  guardPlan = guardProfileWrite({
+                    key,
+                    oldFields,
+                    incoming,
+                    ownerFields: Array.isArray(curRow?.ownerFields) ? curRow.ownerFields : [],
+                    anchorFields: anchor?.fields && typeof anchor.fields === 'object' ? anchor.fields : null,
+                    guard: gcfg,
+                    events: (() => { try { return sg.events?.() || []; } catch { return []; } })(),
+                    at: now(),
+                    actor: 'consolidate',
+                  });
+                  if (guardPlan?.active) {
+                    noteArgs = {
+                      who: baseArgs.who,
+                      openid: baseArgs.openid,
+                      impression: String(guardPlan.write?.impression ?? ''),
+                      tips: String(guardPlan.write?.tips ?? ''),
+                      dislikes: String(guardPlan.write?.dislikes ?? ''),
+                      aliases: baseArgs.aliases,
+                      current: baseArgs.current,
+                    };
+                  }
+                }
+              }
+            } catch (e: any) {
+              log(`人物档案稳定度限幅计算失败（按原样写入）：${e?.message || e}`);
+              guardPlan = null;
+              noteArgs = {
+                who: baseArgs.who,
+                openid: baseArgs.openid,
+                impression: baseArgs.impression,
+                tips: baseArgs.tips,
+                dislikes: baseArgs.dislikes,
+                aliases: baseArgs.aliases,
+                current: baseArgs.current,
+              };
+            }
+          }
+          profiles.note(noteArgs);
           out.profiles += 1;
+          if (guardPlan?.active) {
+            for (const ev of guardPlan.events || []) {
+              try { sg?.recordEvent?.(ev); } catch {}
+            }
+            for (const au of guardPlan.audits || []) {
+              try { sg?.audit?.(au); } catch {}
+            }
+          }
         } catch (e) {
           log(`写人物档案失败：${e.message}`);
         }

@@ -17,7 +17,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { usageFromStreamChunk } from './ext-llm.js';
-import { isSafePersonaId, cleanSupplementSingleLine, } from './persona-supplement.js';
+import { isSafePersonaId, cleanSupplementSingleLine, applyLineAction, } from './persona-supplement.js';
 export const TEACH_ACTIONS = Object.freeze(['teach', 'get', 'undo']);
 export const TEACH_LLM_ACTIONS = Object.freeze(['append', 'edit', 'remove', 'replace', 'clear', 'skip']);
 export const TEACH_SCOPES = Object.freeze(['persona', 'group']);
@@ -215,8 +215,9 @@ function asBool(v, d) {
  * @param {() => any} [deps.ledgerOf]
  * @param {(u:any)=>void} [deps.onUsage]
  * @param {(info:object)=>void} [deps.onEvent] 写入成功后的旁路通知（默认 no-op，失败吞掉，不影响返回/顺序）
+ * @param {(info:object)=>{mode?:string,exceeded?:boolean,usedBefore?:number,limit?:number}} [deps.onStepJudge] 写入前步长判定（默认 off；失败按 off 放行）
  */
-export function createPersonaTeach({ store, now = () => Date.now(), getLlm = () => null, getModelSel = () => null, getConfig = () => ({}), isMasterOff = () => false, audit = () => { }, log = () => { }, contextOf = () => null, ledgerOf = () => null, onUsage = null, onEvent = () => { }, } = {}) {
+export function createPersonaTeach({ store, now = () => Date.now(), getLlm = () => null, getModelSel = () => null, getConfig = () => ({}), isMasterOff = () => false, audit = () => { }, log = () => { }, contextOf = () => null, ledgerOf = () => null, onUsage = null, onEvent = () => { }, onStepJudge = () => ({ mode: 'off', exceeded: false }), } = {}) {
     const pending = new Map();
     const inFlight = new Map();
     const completed = new Map();
@@ -277,9 +278,52 @@ export function createPersonaTeach({ store, now = () => Date.now(), getLlm = () 
                 changedLines: Number(info?.changedLines) || 0,
                 actor: String(turn?.senderId ?? ''),
                 at: safeNow(),
+                ...(info?.step ? { step: String(info.step), clamped: info.clamped === true } : {}),
+                ...(info?.usedBefore !== undefined ? { usedBefore: Number(info.usedBefore) || 0 } : {}),
+                ...(info?.limit !== undefined ? { limit: Number(info.limit) || 0 } : {}),
             });
         }
         catch { }
+    }
+    /** apply 前预测改动行（对称差）；预测失败/无变化按 0（不误伤） */
+    function predictChangedLines(before, action, content, previous) {
+        try {
+            const r = applyLineAction(String(before ?? ''), { action, content, previous });
+            if (!r || r.ok === false || r.changed === false)
+                return 0;
+            return changedLinesOf(before, r.text ?? '');
+        }
+        catch {
+            return 0;
+        }
+    }
+    function judgeStep(turn, { personaId, scope, action, changedLines }) {
+        let decision = { mode: 'off', exceeded: false };
+        try {
+            const got = onStepJudge?.({
+                layer: 'supplement',
+                personaId: String(personaId ?? ''),
+                chatId: String(turn?.chatId ?? ''),
+                scope: String(scope ?? 'persona'),
+                action: String(action ?? ''),
+                changedLines: Number(changedLines) || 0,
+                at: safeNow(),
+            });
+            if (got && typeof got === 'object')
+                decision = got;
+        }
+        catch {
+            decision = { mode: 'off', exceeded: false };
+        }
+        const mode = ['off', 'warn', 'clamp'].includes(String(decision?.mode || ''))
+            ? String(decision.mode) : 'off';
+        return {
+            mode,
+            exceeded: decision?.exceeded === true,
+            usedBefore: Number(decision?.usedBefore) || 0,
+            limit: Number(decision?.limit) || 0,
+            changedLines: Number(changedLines) || 0,
+        };
     }
     function readTurn(toolCtx) {
         try {
@@ -355,6 +399,68 @@ export function createPersonaTeach({ store, now = () => Date.now(), getLlm = () 
         if (action === 'clear')
             return `已清空${scope === 'group' ? '本群的补全' : '当前人格的补全'}。`;
         return `已更新${scope === 'group' ? '本群的补全' : '当前人格的补全'}，下轮生效。`;
+    }
+    /**
+     * U43 批 B：apply 前做步长判定（必须在 expectedBefore/stale 复核之后调用）。
+     * · clamp + 超阈值：拒绝（不写盘/不推历史），记事件 + 审计；
+     * · warn + 超阈值：照常写入，成功且 changed 后记 warn 事件 + 审计；
+     * · off / 未超阈值：与旧流程逐字一致。
+     */
+    function applyWithStepGuard({ turn, personaId, scope, chatId, action, content, previous, before, actor }) {
+        const changedLines = predictChangedLines(before, action, content, previous);
+        const judged = judgeStep(turn, { personaId, scope, action, changedLines });
+        if (judged.mode === 'clamp' && judged.exceeded) {
+            emitWriteEvent(turn, {
+                personaId, scope, action, changed: false, changedLines,
+                step: 'clamp', clamped: true, usedBefore: judged.usedBefore, limit: judged.limit,
+            });
+            emitAudit('persona.stability.clamp', turn, `supplement ${personaId} lines=${changedLines} used=${judged.usedBefore} limit=${judged.limit} action=${action}`);
+            return {
+                rejected: true,
+                result: failTeach(turn, action, scope, personaId, 'step_cap', '今天的补全改动行数已达上限，本次未写入。'),
+            };
+        }
+        const r = store.apply({
+            personaId,
+            scope,
+            chatId,
+            action,
+            content,
+            previous,
+            expectedBefore: before,
+            actor,
+            at: safeNow(),
+        });
+        if (!r.ok) {
+            return {
+                rejected: false,
+                result: failTeach(turn, action, scope, personaId, r.reason || 'apply_failed', r.message || '未能写入。'),
+            };
+        }
+        emitAudit('persona.teach', turn, `${action} ${scope} ${personaId} changed=${r.changed ? 1 : 0}`);
+        if (r.changed) {
+            const stepWarn = judged.mode === 'warn' && judged.exceeded;
+            if (stepWarn) {
+                emitAudit('persona.stability.warn', turn, `supplement ${personaId} lines=${changedLines} used=${judged.usedBefore} limit=${judged.limit} action=${action}`);
+            }
+            emitWriteEvent(turn, {
+                personaId, scope, action, changed: true,
+                changedLines: changedLinesOf(before, store.read(personaId, { scope, chatId })),
+                ...(stepWarn
+                    ? { step: 'warn', clamped: false, usedBefore: judged.usedBefore, limit: judged.limit }
+                    : {}),
+            });
+        }
+        return {
+            rejected: false,
+            result: {
+                ok: true,
+                changed: Boolean(r.changed),
+                action,
+                scope,
+                message: r.message || successMessage(action, scope),
+            },
+        };
     }
     function handleGet(turn) {
         const personaId = String(turn?.personaId ?? '');
@@ -441,34 +547,18 @@ export function createPersonaTeach({ store, now = () => Date.now(), getLlm = () 
                     if (cur !== pend.before) {
                         return failTeach(turn, pend.action, pend.scope, personaId, 'stale', '这份补全刚刚更新过，请按当前内容重试。');
                     }
-                    const r = store.apply({
+                    const done = applyWithStepGuard({
+                        turn,
                         personaId,
                         scope: pend.scope,
                         chatId: pend.scope === 'group' ? turn.chatId : '',
                         action: pend.action,
                         content: pend.content,
                         previous: pend.previous,
-                        expectedBefore: pend.before,
+                        before: pend.before,
                         actor: turn.senderId,
-                        at: safeNow(),
                     });
-                    if (!r.ok) {
-                        return failTeach(turn, pend.action, pend.scope, personaId, r.reason || 'apply_failed', r.message || '未能写入。');
-                    }
-                    emitAudit('persona.teach', turn, `${pend.action} ${pend.scope} ${personaId} changed=${r.changed ? 1 : 0}`);
-                    if (r.changed) {
-                        emitWriteEvent(turn, {
-                            personaId, scope: pend.scope, action: pend.action, changed: true,
-                            changedLines: changedLinesOf(pend.before, store.read(personaId, { scope: pend.scope, chatId: pend.scope === 'group' ? turn.chatId : '' })),
-                        });
-                    }
-                    return {
-                        ok: true,
-                        changed: Boolean(r.changed),
-                        action: pend.action,
-                        scope: pend.scope,
-                        message: r.message || successMessage(pend.action, pend.scope),
-                    };
+                    return done.result;
                 }
                 /** 同人但这一句不是确认 → 丢弃待确认，按普通教学继续 */
                 pending.delete(pkey);
@@ -658,34 +748,18 @@ export function createPersonaTeach({ store, now = () => Date.now(), getLlm = () 
                 };
             }
             /** ⑤ 写入 + 审计（审计只记动作/范围/人格/是否变更，不含正文/原话） */
-            const r = store.apply({
+            const done = applyWithStepGuard({
+                turn,
                 personaId,
                 scope: parsed.scope,
                 chatId: parsed.scope === 'group' ? turn.chatId : '',
                 action: parsed.action,
                 content: parsed.content,
                 previous: parsed.previous,
-                expectedBefore: beforeScope,
+                before: beforeScope,
                 actor: turn.senderId,
-                at: safeNow(),
             });
-            if (!r.ok) {
-                return failTeach(turn, parsed.action, parsed.scope, personaId, r.reason || 'apply_failed', r.message || '未能写入。');
-            }
-            emitAudit('persona.teach', turn, `${parsed.action} ${parsed.scope} ${personaId} changed=${r.changed ? 1 : 0}`);
-            if (r.changed) {
-                emitWriteEvent(turn, {
-                    personaId, scope: parsed.scope, action: parsed.action, changed: true,
-                    changedLines: changedLinesOf(beforeScope, store.read(personaId, { scope: parsed.scope, chatId: parsed.scope === 'group' ? turn.chatId : '' })),
-                });
-            }
-            return {
-                ok: true,
-                changed: Boolean(r.changed),
-                action: parsed.action,
-                scope: parsed.scope,
-                message: r.message || successMessage(parsed.action, parsed.scope),
-            };
+            return done.result;
         };
         const promise = run();
         inFlight.set(cacheKey, promise);

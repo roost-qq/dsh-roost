@@ -20,6 +20,9 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { writeJsonAtomic } from './atomic.js';
+import {
+  dayKey, accumulate, IMPRESSION_MAX, TIPS_MAX, DISLIKES_MAX, STYLE_MAX, PERSONA_MAX,
+} from './profiles.js';
 
 export { writeJsonAtomic };
 
@@ -602,5 +605,348 @@ export function createStabilityStore({
     recordEvent,
     recentEvents,
     writeJsonAtomic,
+  };
+}
+
+/* ========================================================================== */
+/* U43 批 B · 自动写入步长 / 锚点限幅（纯函数，可单测）                         */
+/* ========================================================================== */
+
+export const STABILITY_GUARD_DEFAULTS = Object.freeze({
+  mode: 'warn',
+  maxNewProfileSentencesPerDay: 1,
+  minAutoAnchorSimilarity: 0.35,
+  minAutoAnchorSimilarityPersona: 0.6,
+  warnChangedLinesPerDay: 8,
+});
+
+const PROFILE_FIELD_MAX: Record<string, number> = {
+  impression: IMPRESSION_MAX,
+  tips: TIPS_MAX,
+  dislikes: DISLIKES_MAX,
+  style: STYLE_MAX,
+  persona: PERSONA_MAX,
+};
+
+/**
+ * 读取 `config.stability` 的 guard 段并归一（纯函数，不读盘）。
+ * 兼容传整块 `{ enabled, guard: {...} }` 或直接传 `guard` 对象。
+ * `enabled:false` 时 `mode` 强制为 `'off'`（零行为）。
+ */
+export function resolveGuardConfig(stability: any = {}) {
+  const box = obj(stability);
+  const guardRaw = box.guard && typeof box.guard === 'object' ? obj(box.guard) : box;
+  const enabled = box.enabled !== false && box.enabled !== 'false';
+  const modeRaw = String(guardRaw.mode ?? 'warn').trim().toLowerCase();
+  const mode = ['off', 'warn', 'clamp'].includes(modeRaw) ? modeRaw : 'warn';
+  const num = (v, d, min, max, int = false) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return d;
+    const x = int ? Math.round(n) : n;
+    return Math.min(max, Math.max(min, x));
+  };
+  return {
+    enabled,
+    mode: enabled ? mode : 'off',
+    maxNewProfileSentencesPerDay: num(guardRaw.maxNewProfileSentencesPerDay, STABILITY_GUARD_DEFAULTS.maxNewProfileSentencesPerDay, 0, 50, true),
+    minAutoAnchorSimilarity: num(guardRaw.minAutoAnchorSimilarity, STABILITY_GUARD_DEFAULTS.minAutoAnchorSimilarity, 0, 1),
+    minAutoAnchorSimilarityPersona: num(guardRaw.minAutoAnchorSimilarityPersona, STABILITY_GUARD_DEFAULTS.minAutoAnchorSimilarityPersona, 0, 1),
+    warnChangedLinesPerDay: num(guardRaw.warnChangedLinesPerDay, STABILITY_GUARD_DEFAULTS.warnChangedLinesPerDay, 0, 1000, true),
+  };
+}
+
+/** 本次自动写入相对旧字段的「新增句」（去空、去重、排除旧句；保持出现顺序） */
+export function profileNewSentences(oldText, nextText) {
+  const oldSet = new Set(splitProfileSentences(oldText));
+  const out: string[] = [];
+  const seen = new Set();
+  for (const s of splitProfileSentences(nextText)) {
+    if (oldSet.has(s) || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
+}
+
+/**
+ * 从事件账本恢复某个档案 key 在本地日的已用步长与已告警字段。
+ * 只认 `layer:'profiles'` + 同 target + 同本地日；`detail` 里的 `field=` 用来区分字段。
+ */
+export function profileGuardUsageFromEvents(events, key, at = Date.now()) {
+  const day = dayKey(at);
+  const usedToday: Record<string, number> = {};
+  const warnedToday: Record<string, boolean> = {};
+  for (const e of Array.isArray(events) ? events : []) {
+    if (!e || e.layer !== 'profiles' || String(e.target ?? '') !== String(key ?? '')) continue;
+    if (dayKey(Number(e.at) || 0) !== day) continue;
+    const detail = String(e.detail || '');
+    const m = detail.match(/field=([a-z]+)/);
+    const field = m ? m[1] : '';
+    if (!field) continue;
+    const kind = String(e.kind || '');
+    const n = Number(e.delta?.newSentences) || 0;
+    if ((kind === 'write' || kind === 'warn' || kind === 'clamp') && n > 0) {
+      usedToday[field] = (usedToday[field] || 0) + n;
+    }
+    if (kind === 'anchor_drift' || (kind === 'warn' && detail.includes('anchor_drift'))) {
+      warnedToday[field] = true;
+    }
+  }
+  return { day, usedToday, warnedToday };
+}
+
+/**
+ * L3 人物档案自动写入限幅（纯函数）。
+ *
+ * @param {object} input
+ * @param {string} input.key             档案 key
+ * @param {object} input.oldFields       `{ impression, tips, dislikes, style, persona }`
+ * @param {object} input.incoming        模型本次给的同形字段
+ * @param {string[]} [input.ownerFields] 主人手填锁定的字段（跳过）
+ * @param {object|null} [input.anchorFields] 锚点字段快照（无锚点/空字段跳过锚点判定）
+ * @param {object} input.guard           `cfg.stability`（或已 resolve 的 guard）
+ * @param {object[]} [input.events]      事件账本（用于当日累计/去重）
+ * @param {number} [input.at]
+ * @param {string} [input.actor]
+ */
+export function guardProfileWrite({
+  key = '',
+  oldFields = {},
+  incoming = {},
+  ownerFields = [],
+  anchorFields = null,
+  guard = {},
+  events = [],
+  at = Date.now(),
+  actor = 'consolidate',
+}: any = {}) {
+  const cfg = resolveGuardConfig(guard);
+  const incomingBox = obj(incoming);
+  const oldBox = obj(oldFields);
+  const write: Record<string, string> = {};
+  for (const f of STABILITY_PROFILE_FIELDS) write[f] = String(incomingBox[f] ?? '');
+  const result: any = {
+    active: false,
+    mode: cfg.mode,
+    write,
+    fields: {},
+    events: [],
+    audits: [],
+    clamped: false,
+    warned: false,
+  };
+  if (!cfg.enabled || cfg.mode === 'off') return result;
+  result.active = true;
+
+  const manual = new Set((Array.isArray(ownerFields) ? ownerFields : []).map((x) => String(x)));
+  const usage = profileGuardUsageFromEvents(events, key, at);
+  const anchorBox = anchorFields && typeof anchorFields === 'object' ? anchorFields : null;
+  const threshold = cfg.minAutoAnchorSimilarity;
+  let warnFields = 0;
+  let clampFields = 0;
+
+  for (const field of STABILITY_PROFILE_FIELDS) {
+    const oldText = String(oldBox[field] ?? '');
+    const incomingText = String(incomingBox[field] ?? '');
+    const info: any = {
+      skipped: false,
+      oldText,
+      incomingText,
+      writeText: incomingText,
+      proposedText: oldText,
+      newSentences: 0,
+      accepted: 0,
+      dropped: 0,
+      step: 'none',
+      anchor: 'skip',
+      similarity: null,
+      clamped: false,
+      warned: false,
+    };
+    if (manual.has(field)) {
+      info.skipped = true;
+      info.writeText = incomingText;
+      result.fields[field] = info;
+      continue;
+    }
+    const newSents = profileNewSentences(oldText, incomingText);
+    info.newSentences = newSents.length;
+    if (!newSents.length) {
+      result.fields[field] = info;
+      continue;
+    }
+
+    const maxNew = cfg.maxNewProfileSentencesPerDay;
+    const usedBefore = Number(usage.usedToday[field]) || 0;
+    const remaining = Math.max(0, maxNew - usedBefore);
+    let acceptedSents = newSents;
+    let stepKind = 'write';
+    let writeText = incomingText;
+    let dropped = 0;
+    if (newSents.length > remaining) {
+      if (cfg.mode === 'clamp') {
+        acceptedSents = newSents.slice(0, remaining);
+        dropped = newSents.length - acceptedSents.length;
+        stepKind = 'clamp';
+        writeText = acceptedSents.join('；');
+      } else {
+        stepKind = 'warn';
+        dropped = newSents.length - remaining;
+        writeText = incomingText;
+      }
+    }
+    info.accepted = acceptedSents.length;
+    info.dropped = dropped;
+    info.step = stepKind;
+    info.writeText = writeText;
+
+    const proposed = accumulate(oldText, writeText, PROFILE_FIELD_MAX[field] || 200);
+    info.proposedText = proposed;
+
+    let anchorKind = 'skip';
+    let similarity: number | null = null;
+    if (anchorBox) {
+      const anchorText = String(anchorBox[field] ?? '');
+      if (anchorText.trim() && proposed.trim()) {
+        similarity = Jaccard2(anchorText, proposed);
+        if (similarity < threshold) anchorKind = cfg.mode === 'clamp' ? 'clamp' : 'warn';
+        else anchorKind = 'ok';
+      }
+    }
+    info.anchor = anchorKind;
+    info.similarity = similarity;
+
+    const simRounded = similarity === null ? null : Number(similarity.toFixed(4));
+    if (anchorKind === 'clamp') {
+      writeText = '';
+      info.writeText = '';
+      info.accepted = 0;
+      info.dropped = newSents.length;
+      info.step = 'clamp';
+      info.clamped = true;
+      info.anchor = 'clamp';
+      clampFields += 1;
+      const detail = dropped > 0 || stepKind === 'clamp'
+        ? `field=${field} anchor_drift step_cap`
+        : `field=${field} anchor_drift`;
+      result.events.push({
+        at, layer: 'profiles', target: key, actor, kind: 'clamp', clamped: true,
+        delta: { newSentences: 0, dropped: newSents.length, ...(simRounded === null ? {} : { similarity: simRounded }) },
+        detail,
+      });
+    } else {
+      if (stepKind === 'clamp') {
+        info.clamped = true;
+        clampFields += 1;
+        result.events.push({
+          at, layer: 'profiles', target: key, actor, kind: 'clamp', clamped: true,
+          delta: { newSentences: acceptedSents.length, dropped },
+          detail: `field=${field} step_cap`,
+        });
+      } else if (stepKind === 'warn') {
+        info.warned = true;
+        warnFields += 1;
+        result.events.push({
+          at, layer: 'profiles', target: key, actor, kind: 'warn', clamped: false,
+          delta: { newSentences: newSents.length, dropped },
+          detail: `field=${field} step_cap`,
+        });
+      } else {
+        result.events.push({
+          at, layer: 'profiles', target: key, actor, kind: 'write', clamped: false,
+          delta: { newSentences: acceptedSents.length },
+          detail: `field=${field}`,
+        });
+      }
+      if (anchorKind === 'warn' && !usage.warnedToday[field]) {
+        info.warned = true;
+        warnFields += 1;
+        result.events.push({
+          at, layer: 'profiles', target: key, actor, kind: 'anchor_drift', clamped: false,
+          delta: { ...(simRounded === null ? {} : { similarity: simRounded }) },
+          detail: `field=${field} anchor_drift`,
+        });
+        usage.warnedToday[field] = true;
+      }
+      write[field] = writeText;
+    }
+    if (anchorKind === 'clamp') write[field] = '';
+    if (info.clamped) result.clamped = true;
+    if (info.warned) result.warned = true;
+    result.fields[field] = info;
+  }
+
+  if (warnFields > 0) {
+    result.audits.push({
+      op: 'persona.stability.warn',
+      note: `profiles ${String(key ?? '').slice(0, 64)} fields=${warnFields} clamped=0`,
+    });
+  }
+  if (clampFields > 0) {
+    result.audits.push({
+      op: 'persona.stability.clamp',
+      note: `profiles ${String(key ?? '').slice(0, 64)} fields=${clampFields} clamped=${clampFields}`,
+    });
+  }
+  return result;
+}
+
+/**
+ * L2 补全现场教学步长判定（纯函数）。
+ * 按 `personaId` + 本地日累计已写事件 `delta.lines`；超过 `warnChangedLinesPerDay` 时
+ * 返回 `exceeded:true`（warn 由调用方仍写并告警，clamp 拒绝）。
+ */
+export function judgeTeachStep({
+  guard = {},
+  events = [],
+  personaId = '',
+  changedLines = 0,
+  at = Date.now(),
+}: any = {}) {
+  const cfg = resolveGuardConfig(guard);
+  const lines = Math.max(0, Number(changedLines) || 0);
+  const limit = cfg.warnChangedLinesPerDay;
+  if (!cfg.enabled || cfg.mode === 'off') {
+    return { active: false, mode: 'off', exceeded: false, usedBefore: 0, limit, changedLines: lines, day: dayKey(at) };
+  }
+  const day = dayKey(at);
+  let usedBefore = 0;
+  for (const e of Array.isArray(events) ? events : []) {
+    if (!e || e.layer !== 'supplement' || String(e.target ?? '') !== String(personaId ?? '')) continue;
+    if (String(e.actor ?? '') !== 'teach') continue;
+    if (dayKey(Number(e.at) || 0) !== day) continue;
+    const kind = String(e.kind || '');
+    if (kind !== 'write' && kind !== 'warn') continue;
+    usedBefore += Math.max(0, Number(e.delta?.lines) || 0);
+  }
+  const exceeded = lines > 0 && usedBefore + lines > limit;
+  return { active: true, mode: cfg.mode, exceeded, usedBefore, limit, changedLines: lines, day };
+}
+
+/**
+ * L1 人格正文锚点判定（纯函数；仅扩展自动写入用，人工路径永不调用）。
+ * 无锚点（空/缺失）按首见规则放行（`noAnchor:true`）。
+ */
+export function judgePersonaAnchorWrite({ anchorText = '', nextText = '', guard = {} }: any = {}) {
+  const cfg = resolveGuardConfig(guard);
+  const threshold = cfg.minAutoAnchorSimilarityPersona;
+  if (!cfg.enabled || cfg.mode === 'off') {
+    return { active: false, mode: 'off', similarity: null, threshold, drift: false, clamp: false, warn: false, noAnchor: false };
+  }
+  const anchor = String(anchorText ?? '');
+  if (!anchor.trim()) {
+    return { active: true, mode: cfg.mode, similarity: null, threshold, drift: false, clamp: false, warn: false, noAnchor: true };
+  }
+  const similarity = Jaccard2(anchor, String(nextText ?? ''));
+  const drift = similarity < threshold;
+  return {
+    active: true,
+    mode: cfg.mode,
+    similarity,
+    threshold,
+    drift,
+    clamp: drift && cfg.mode === 'clamp',
+    warn: drift && cfg.mode === 'warn',
+    noAnchor: false,
   };
 }

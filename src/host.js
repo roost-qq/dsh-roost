@@ -95,7 +95,7 @@ import { createFormRegistry } from './ext-forms.js';
 import { createExtApiHooks } from './ext-api-hooks.js';
 import { createExtPromptContexts } from './ext-prompt.js';
 import { createExtRules } from './ext-rules.js';
-import { createExtPersona } from './ext-persona.js';
+import { createExtPersona, composePersonaText } from './ext-persona.js';
 import { createExtConfigHooks } from './ext-config-hooks.js';
 import { createExtMemoryEdit } from './ext-memory-edit.js';
 import { createExtObserve } from './ext-observe.js';
@@ -129,7 +129,7 @@ import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaRefs } from './persona-refs.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
-import { createStabilityStore, buildReport, chatHashOf } from './persona-stability.js';
+import { createStabilityStore, buildReport, chatHashOf, resolveGuardConfig, judgeTeachStep, judgePersonaAnchorWrite, } from './persona-stability.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
 import { createPersonaRepo, scanPersona } from './persona-repo.js';
@@ -4802,6 +4802,121 @@ export function apply(ctx) {
             resolveOriginAlias,
             log: (m) => log.warn(m),
         });
+        /**
+         * U43 批 B：扩展人格写入口的 L1 锚点阈值（仅扩展自动写入；面板/仓库/restore 不经过这里）。
+         * 只包 `personas.save` / `personas.create`，其余 hook 原样透传。
+         */
+        function wrapExtPersonaHooks(base) {
+            const src = base && typeof base === 'object' ? base : {};
+            return {
+                ...src,
+                'personas.save': (args) => guardExtPersonaWrite('save', args, src['personas.save']),
+                'personas.create': (args) => guardExtPersonaWrite('create', args, src['personas.create']),
+            };
+        }
+        async function guardExtPersonaWrite(kind, args, runBase) {
+            let decision = null;
+            let guardCfg = null;
+            try {
+                if (stabilityOn()) {
+                    guardCfg = resolveGuardConfig(cfg.stability);
+                    if (guardCfg.enabled && guardCfg.mode !== 'off') {
+                        const b = args?.body && typeof args.body === 'object' ? args.body : {};
+                        const id = String(b.id ?? '').trim();
+                        if (id) {
+                            const existing = personas.read(id);
+                            const overwriteExisting = kind === 'save' ? Boolean(existing) : (kind === 'create' && existing && b.overwrite === true);
+                            if (overwriteExisting) {
+                                const anchor = stabilityStore.getAnchor('persona', id);
+                                const anchorText = anchor?.body && typeof anchor.body.text === 'string' ? anchor.body.text : '';
+                                if (anchorText) {
+                                    const nextRaw = kind === 'save'
+                                        ? (typeof b.raw === 'string' ? b.raw : '')
+                                        : composePersonaText({
+                                            raw: 'raw' in b ? b.raw : '',
+                                            label: b.label,
+                                            selfName: b.selfName,
+                                            tags: Array.isArray(b.tags) ? b.tags : [],
+                                        });
+                                    const judged = judgePersonaAnchorWrite({ anchorText, nextText: nextRaw, guard: guardCfg });
+                                    if (judged.drift) {
+                                        decision = {
+                                            id, kind, mode: judged.mode, similarity: judged.similarity,
+                                            chars: Array.from(nextRaw).length,
+                                            peerId: String(args?.client?.id ?? args?.client?.extId ?? '').slice(0, 8),
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (e) {
+                log.warn(`扩展人格稳定度判定失败（放行写入）：${e?.message ?? e}`);
+                decision = null;
+            }
+            if (decision && decision.mode === 'clamp') {
+                try {
+                    stabilityRecord({
+                        layer: 'persona', target: decision.id, actor: 'ext', kind: 'clamp', clamped: true,
+                        delta: {
+                            chars: Number(decision.chars) || 0,
+                            ...(typeof decision.similarity === 'number' ? { similarity: Number(decision.similarity.toFixed(4)) } : {}),
+                        },
+                        detail: `anchor_drift kind=${kind}`,
+                    });
+                }
+                catch { }
+                try {
+                    audit({
+                        op: 'persona.stability.clamp',
+                        chatId: 'panel',
+                        peer: 'ext',
+                        peerId: decision.peerId || 'ext',
+                        note: `persona ${String(decision.id).slice(0, 64)} fields=1 clamped=1`,
+                    });
+                }
+                catch { }
+                return {
+                    status: 400,
+                    body: { ok: false, error: 'anchor_drift', message: '改动过大，请先由主人在面板确认' },
+                };
+            }
+            const out = await runBase(args);
+            if (decision && decision.mode === 'warn' && out && out.status === 200) {
+                try {
+                    const today = dayKey(Date.now());
+                    const events = stabilityStore.read().events || [];
+                    const warned = events.some((e) => e
+                        && e.layer === 'persona'
+                        && String(e.target ?? '') === String(decision.id)
+                        && e.kind === 'anchor_drift'
+                        && dayKey(Number(e.at) || 0) === today);
+                    if (!warned) {
+                        stabilityRecord({
+                            layer: 'persona', target: decision.id, actor: 'ext', kind: 'anchor_drift', clamped: false,
+                            delta: {
+                                chars: Number(decision.chars) || 0,
+                                ...(typeof decision.similarity === 'number' ? { similarity: Number(decision.similarity.toFixed(4)) } : {}),
+                            },
+                            detail: `anchor_drift kind=${kind}`,
+                        });
+                        audit({
+                            op: 'persona.stability.warn',
+                            chatId: 'panel',
+                            peer: 'ext',
+                            peerId: decision.peerId || 'ext',
+                            note: `persona ${String(decision.id).slice(0, 64)} fields=1 clamped=0`,
+                        });
+                    }
+                }
+                catch (e) {
+                    log.warn(`扩展人格稳定度告警失败（不影响写入）：${e?.message ?? e}`);
+                }
+            }
+            return out;
+        }
         const apiV1 = createApiV1({
             dir: dataDir(), log, clientStore: extClientStore, onReject,
             hooks: {
@@ -4866,8 +4981,8 @@ export function apply(ctx) {
                     body: await extMemory.writeFromApi({ extId: body.extId, fact: body.fact ?? body.text, body }),
                 }),
                 ...extApiHooks,
-                /** 人格：列 / 读 / 改 / 建 / 删 / 切（`ext-persona.js`） */
-                ...extPersonaHooks,
+                /** 人格：列 / 读 / 改 / 建 / 删 / 切（`ext-persona.js`；U43 批 B 对 save/create 加 L1 锚点阈值） */
+                ...wrapExtPersonaHooks(extPersonaHooks),
                 /** 配置：读 / 局部写（`ext-config-hooks.js`，与面板 `/config` 同一份实现） */
                 ...extConfigHooks,
                 /** 记忆：带 id 的读 + 改一条 / 归档（`ext-memory-edit.js`） */
@@ -5589,26 +5704,88 @@ export function apply(ctx) {
                 log.warn(`记录扩展写人格稳定度失败：${e?.message ?? e}`);
             }
         };
+        const stabilityJudgeTeachStep = (info) => {
+            try {
+                if (!stabilityOn())
+                    return { active: false, mode: 'off', exceeded: false };
+                const g = resolveGuardConfig(cfg.stability);
+                if (!g.enabled || g.mode === 'off')
+                    return { active: false, mode: 'off', exceeded: false };
+                const events = stabilityStore.read().events || [];
+                return judgeTeachStep({
+                    guard: g,
+                    events,
+                    personaId: info?.personaId,
+                    changedLines: info?.changedLines,
+                    at: info?.at ?? Date.now(),
+                });
+            }
+            catch (e) {
+                log.warn(`教学步长判定失败（按放行）：${e?.message ?? e}`);
+                return { active: false, mode: 'off', exceeded: false };
+            }
+        };
         const stabilityOnTeachEvent = (info) => {
-            if (!stabilityOn() || !info || info.changed === false)
+            if (!stabilityOn() || !info)
                 return;
             try {
                 const id = String(info.personaId ?? '').trim();
                 if (!id)
                     return;
+                if (info.step === 'clamp' && info.changed === false) {
+                    stabilityRecord({
+                        layer: 'supplement', target: id, actor: 'teach', kind: 'clamp', clamped: true,
+                        delta: {
+                            lines: Number(info.changedLines) || 0,
+                            ...(Number.isFinite(Number(info.limit)) ? { limit: Number(info.limit) } : {}),
+                        },
+                        detail: `scope=${String(info.scope || 'persona')} action=${String(info.action || 'write')} step_cap`,
+                    });
+                    return;
+                }
+                if (info.changed === false)
+                    return;
                 stabilityRefreshSupplement(id, {
                     chatId: info.scope === 'group' ? String(info.chatId ?? '') : '',
                     source: 'manual', actor: 'teach', detail: `teach-${String(info.action || 'write')}`,
                 });
+                const stepWarn = info.step === 'warn';
                 stabilityRecord({
-                    layer: 'supplement', target: id, actor: 'teach', kind: 'write',
+                    layer: 'supplement', target: id, actor: 'teach', kind: stepWarn ? 'warn' : 'write',
+                    clamped: false,
                     delta: { lines: Number(info.changedLines) || 0 },
-                    detail: `scope=${String(info.scope || 'persona')} action=${String(info.action || 'write')}`,
+                    detail: `scope=${String(info.scope || 'persona')} action=${String(info.action || 'write')}${stepWarn ? ' step_cap' : ''}`,
                 });
             }
             catch (e) {
                 log.warn(`记录教学稳定度失败：${e?.message ?? e}`);
             }
+        };
+        /** U43 批 B：给巩固的 L3 档案限幅上下文（现读配置/事件/锚点，写失败吞掉） */
+        const stabilityConsolidateGuard = {
+            config: () => cfg.stability,
+            events: () => { try {
+                return stabilityStore.read().events || [];
+            }
+            catch {
+                return [];
+            } },
+            anchorOf: (key) => { try {
+                return stabilityStore.getAnchor('profiles', key);
+            }
+            catch {
+                return null;
+            } },
+            recordEvent: (ev) => stabilityRecord(ev),
+            audit: (entry) => {
+                try {
+                    audit({
+                        chatId: 'panel', peer: 'system', peerId: 'consolidate',
+                        ...entry,
+                    });
+                }
+                catch { }
+            },
         };
         stabilityWriteHook = stabilityOnExtWrite;
         /**
@@ -5642,6 +5819,7 @@ export function apply(ctx) {
             isMasterOff: () => masterOff(),
             audit: (entry) => audit(entry),
             onEvent: (info) => stabilityOnTeachEvent(info),
+            onStepJudge: (info) => stabilityJudgeTeachStep(info),
             log: (m) => log.info?.(m) ?? log.warn?.(m),
             ledgerOf: () => ledgerRead,
             contextOf: (toolCtx) => {
@@ -6061,6 +6239,8 @@ export function apply(ctx) {
             /** D7：实例常驻，开关实时读 cfg（能力页改了不用重启） */
             profiles,
             profilesEnabled: () => cfg.profiles?.enabled === true,
+            /** U43 批 B：L3 人物档案自动写入步长/锚点限幅（关闭态零行为） */
+            stabilityGuard: stabilityConsolidateGuard,
             /** E2 待跟进：开关实时读 cfg（面板改了不用重启） */
             followUpEnabled: () => cfg.memory?.followUp?.enabled === true,
             /** 相关链接：默认关；开着时巩固结束后多调一次模型判「同一实体的不同事」 */
@@ -26264,6 +26444,16 @@ export function apply(ctx) {
                         const r = await personaRepo.install(String(b.id));
                         if (r.ok && !r.already)
                             addLog('info', 'persona', `已安装人格：${r.name || b.id}${r.localId && r.localId !== b.id ? `（存为 ${r.localId}）` : ''}`);
+                        /** U43 批 B：仓库安装属人工动作——永不拦截，成功后刷新正文锚点 */
+                        if (r?.ok) {
+                            const rid = String(r.localId || r.id || b.id);
+                            try {
+                                const p = personas.read(rid);
+                                if (p)
+                                    stabilityRefreshBody(rid, { actor: 'panel', detail: 'repo-install', chars: Array.from(String(p.raw ?? '')).length });
+                            }
+                            catch { }
+                        }
                         return send(res, r.ok ? 200 : 400, r);
                     }
                     catch (e) {
@@ -26278,6 +26468,16 @@ export function apply(ctx) {
                     try {
                         const r = await personaRepo.restore(String(b.id));
                         addLog('info', 'persona', `已恢复官方人格：${r.name || b.id}`);
+                        /** U43 批 B：恢复官方版本属人工动作——永不拦截，成功后刷新正文锚点 */
+                        if (r?.ok) {
+                            const rid = String(r.id || b.id);
+                            try {
+                                const p = personas.read(rid);
+                                if (p)
+                                    stabilityRefreshBody(rid, { actor: 'panel', detail: 'repo-restore', chars: Array.from(String(p.raw ?? '')).length });
+                            }
+                            catch { }
+                        }
                         return send(res, r.ok ? 200 : 500, r);
                     }
                     catch (e) {

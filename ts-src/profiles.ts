@@ -126,12 +126,16 @@ export function canonicalKey(who, aliases = [], current = '') {
   return clipChars(w, 64);
 }
 
+/** 人物档案按句切分（与 `persona-stability.splitProfileSentences` 同口径：`[;；|｜]`、trim、去空） */
+export function splitProfileSentences(s) {
+  return String(s ?? '').split(/[;；|｜]/).map((x) => x.trim()).filter(Boolean);
+}
+
 /** 「攒」一小段：按句去重、只留最近 3 句、总长有上限，丢最旧的 */
 export function accumulate(prev, add, max) {
-  const parts = (s) => String(s ?? '').split(/[;；|｜]/).map((x) => x.trim()).filter(Boolean);
   const seen = new Set();
   const out = [];
-  for (const p of [...parts(prev), ...parts(add)]) {
+  for (const p of [...splitProfileSentences(prev), ...splitProfileSentences(add)]) {
     /** 先按码点截断单句，否则一句超长会被下面的循环整句丢掉 */
     const q = clipChars(p, max);
     if (!q || seen.has(q)) continue;
