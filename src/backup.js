@@ -61,6 +61,11 @@ const SKIP = [
      */
     '.restore-failed.json',
     'voice-cache', 'archive-cache',
+    /**
+     * U14 入站图片读缓存（`<dataDir>/media-cache`）：纯缓存、可重建，且体积有上限
+     * （默认 200MB），不进备份（per-bot 嵌套路径由 shouldSkip 的路径段规则兜住）。
+     */
+    'media-cache',
     /** 方案 L：一扩展一令牌的明文，进 E4 包等于把长期凭据复制到备份文件 */
     'secrets',
     /** 市场安装的暂存目录（`.market-tmp/<id>`）：随时可重建，没必要进包；
@@ -93,6 +98,9 @@ export function shouldSkip(rel) {
      * `walk()` 不按点目录通用跳过，不显式排除会把半成品一起打包。
      */
     if (rel.split('/').some((s) => /^\.[^/]*\.(installing|old)$/.test(s)))
+        return true;
+    /** per-bot 数据根下的 `<bot>/media-cache`（只按路径段判，不误伤 personas/media-cache.md） */
+    if (/^bots\/[^/]+\/media-cache(?:\/|$)/.test(rel))
         return true;
     if (rel.split('/').includes('node_modules'))
         return true;

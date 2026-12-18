@@ -1515,6 +1515,19 @@ export const DEFAULTS = {
          */
         compressImages: true,
         /**
+         * U14：入站图片读缓存（`<dataDir>/media-cache`，按 fileId / 规范化 URL 复用原始字节）。
+         *
+         * 默认开（opt-out）：重复图（引用 / 抓表情 / 上下文回看）免重复下载；
+         * 设 `enabled: false` 时完全退回现行行为（不读不写不建目录不清理），热生效。
+         * `maxMB` / `ttlHours` 先进 DEFAULTS 供后端与高级用户调（面板首版只露开关），
+         * 不入 DEFAULTS 会被 `pruneTo` 静默裁掉。
+         */
+        mediaCache: {
+            enabled: true,
+            maxMB: 200,
+            ttlHours: 24,
+        },
+        /**
          * 回复走 Markdown 消息类型。旧 ai-chat 面板的 `markdown` 开关。
          * 关掉后加粗列表不渲染、`<qqbot-at-user>` 真 @ 也会退化成纯文字。
          */
@@ -2824,6 +2837,41 @@ export function normalizeBackupSnapshots(backup) {
     return box;
 }
 /**
+ * U14 入站图片缓存的读盘/写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `enabled`：默认开；布尔原样，字符串 `false`/`0`/`off` 归一为关，
+ *   `true`/`1`/`on` 归一为开，其它认不出的值回默认开（与 `!== false` 同口径）；
+ * - `maxMB` 夹逼 1–4096（默认 200）；`ttlHours` 夹逼 1–720（默认 24）；非法回默认。
+ * 就地修改并返回同一个对象（非对象则新建一份返回）。
+ */
+export function normalizeMediaCache(mc) {
+    const box = mc && typeof mc === 'object' && !Array.isArray(mc) ? mc : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'false' || s === '0' || s === 'off')
+            return false;
+        if (s === 'true' || s === '1' || s === 'on')
+            return true;
+        return d;
+    };
+    const num = (v, d, lo, hi) => {
+        if (v === null || v === undefined || typeof v === 'boolean')
+            return d;
+        if (typeof v === 'string' && !v.trim())
+            return d;
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d;
+    };
+    box.enabled = bool(box.enabled, true);
+    box.maxMB = num(box.maxMB, 200, 1, 4096);
+    box.ttlHours = num(box.ttlHours, 24, 1, 720);
+    return box;
+}
+/**
  * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
  *
  * `pruneTo` 只裁键不裁值：手写 `"devMode": "false"` 时字符串不等于 `false`，
@@ -2967,6 +3015,9 @@ export function loadConfig() {
     normalizeStability(cfg);
     /** U12 批 2：快照保留策略（keep/maxBytes）读盘兜底 */
     normalizeBackupSnapshots(cfg.backup);
+    /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
+    if (cfg.roostHost)
+        cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
     return cfg;
 }
 /**
@@ -3252,6 +3303,9 @@ export function saveConfig(next) {
     normalizeStability(cfg);
     /** U12 批 2：存盘也归一化快照保留策略（与 loadConfig 出口同一口径） */
     normalizeBackupSnapshots(cfg.backup);
+    /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
+    if (cfg.roostHost)
+        cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
     writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
     /**
      * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。

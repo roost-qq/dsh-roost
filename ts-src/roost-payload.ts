@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { textOf } from './roost-merge.js';
 import { clipQuote, describeQuoteAttachments } from './inbound.js';
 import { prepareInboundImage as defaultPrepareInboundImage } from './image-compress.js';
+import { canonicalMediaCacheKeys } from './media-cache.js';
 
 /** 最多看几张。一张图几百到几千 token，不设上限能把上下文撑爆 */
 /** 没传配置时的兜底；真实上限由 `roostHost.maxImages` 热读 */
@@ -332,6 +333,18 @@ export function createPayloadBuilder({
    * 超过就先用预处理压一轮，压不下来才如实告诉模型「图太大」。
    */
   maxImageMB = MAX_BYTES / 1024 / 1024,
+  /**
+   * U14 入站媒体缓存（可选注入）：缓存实例或 `() => 实例`。
+   * 命中直接读本地 blob 字节跳过重复下载；未注入 = 不启用（旧行为逐字不变）。
+   */
+  mediaCache = null,
+  /** 显式开关（布尔或 getter）；不传时看实例自身 `enabled !== false` */
+  mediaCacheEnabled = null,
+  /**
+   * 数据目录（宿主注入 `() => dataDir()` 以跟随 per-bot，见 D5）；
+   * 默认用本地 `dataDir()`（只看 DSH_ROOST_DATA，保持旧行为）。
+   */
+  dataDir: dataDirOpt = null,
 }: any = {}) {
   /** 通道到底走不走 Markdown：@ 标签、图文同条、按钮都跟着它变 */
   const wantMarkdown = () => {
@@ -354,7 +367,33 @@ export function createPayloadBuilder({
     const mb = Number(raw) > 0 ? Number(raw) : MAX_BYTES / 1024 / 1024;
     return Math.round(Math.max(1, Math.min(50, mb)) * 1024 * 1024);
   };
-  const imgDir = join(dataDir(), 'images');
+  /**
+   * 落盘根：宿主注入时跟随 per-bot 的 `config.dataDir()`；
+   * 未注入时退回本地 `dataDir()`（只看 `DSH_ROOST_DATA`，逐字保持旧行为）。
+   */
+  const wantDataDir = () => (typeof dataDirOpt === 'function'
+    ? String(dataDirOpt())
+    : (typeof dataDirOpt === 'string' && dataDirOpt ? dataDirOpt : dataDir()));
+  /**
+   * 取当前生效的缓存实例：未注入 / 被显式关闭 / 实例自身 `enabled === false`
+   * 一律返回 null（调用方据此完全不读不写不建目录）。
+   */
+  const cacheOf = () => {
+    let mc: any = null;
+    try {
+      mc = typeof mediaCache === 'function' ? mediaCache() : mediaCache;
+    } catch {
+      mc = null;
+    }
+    if (!mc || typeof mc.get !== 'function' || typeof mc.put !== 'function') return null;
+    try {
+      const raw = typeof mediaCacheEnabled === 'function' ? mediaCacheEnabled() : mediaCacheEnabled;
+      const on = raw === null || raw === undefined ? mc.enabled !== false : raw !== false;
+      return on ? mc : null;
+    } catch {
+      return null;
+    }
+  };
   /** 配置热读：面板上关掉看图，下一轮就该生效，不用重启 */
   const wantVision = () => (typeof vision === 'function' ? vision() : vision);
 
@@ -424,6 +463,8 @@ export function createPayloadBuilder({
 
   /** 下载图片：不走 roost 的 media.fetch，直接抓 QQ 的 URL，和 ai-chat 行为一致 */
   async function collectImages(evt) {
+    /** 每次收集时解析落盘目录：宿主注入 `() => dataDir()` 时跟随 per-bot */
+    const imgDir = join(wantDataDir(), 'images');
     if (!(await visionOn(evt))) return 'off';
     /**
      * `maxImages: 0` 是「一次都不看」，语义上等于关掉看图：要返回 `'off'`，
@@ -441,13 +482,19 @@ export function createPayloadBuilder({
      */
     const selfCands = (evt?.attachments ?? [])
       .filter(isImageAttachment)
-      .map((a, i) => ({ url: String(a.url), from: 'self', index: i }));
+      .map((a, i) => ({
+        url: String(a.url), from: 'self', index: i,
+        fileId: a.fileId, file_id: a.file_id, attachment: a,
+      }));
     const quoteCands = [];
     for (const el of evt?.elements ?? []) {
       if (el?.type !== 'quote') continue;
       for (const a of (Array.isArray(el.attachments) ? el.attachments : [])) {
         if (isImageAttachment(a)) {
-          quoteCands.push({ url: String(a.url), from: 'quote', index: selfCands.length + quoteCands.length });
+          quoteCands.push({
+            url: String(a.url), from: 'quote', index: selfCands.length + quoteCands.length,
+            fileId: a.fileId, file_id: a.file_id, attachment: a,
+          });
         }
       }
     }
@@ -484,6 +531,26 @@ export function createPayloadBuilder({
       let buf = null;
       let declared = '';
       let downloaded = false;
+      let fromCache = false;
+      /** 缓存开关热读：关闭态完全不碰缓存（不读不写不建目录） */
+      const mc = cacheOf();
+      let cacheKeys = [];
+      if (mc) {
+        try {
+          cacheKeys = canonicalMediaCacheKeys(cand.attachment ?? cand);
+          if (cacheKeys.length) {
+            const hit = mc.get(cacheKeys);
+            if (Buffer.isBuffer(hit) && hit.length > 0) {
+              buf = hit;
+              downloaded = true;
+              fromCache = true;
+            }
+          }
+        } catch (e) {
+          log(`图片缓存读取失败（按未命中继续）：${e?.message ?? e}`);
+          cacheKeys = [];
+        }
+      }
       for (let attempt = 1; attempt <= IMAGE_TRIES && !downloaded; attempt += 1) {
         const again = () => attempt < IMAGE_TRIES;
         const wait = () => {
@@ -512,6 +579,18 @@ export function createPayloadBuilder({
           log(`图片下载出错（第 ${attempt}/${IMAGE_TRIES} 次）：${e?.message ?? e}${again() ? '，稍后重试' : ''}`);
           if (!again()) break;
           await wait();
+        }
+      }
+      /**
+       * 下载成功才回填缓存：只认魔数可识别的图片字节（BMP 不缓存），
+       * 失败 / 非图片 / 超单文件上限都不写（上限由缓存层 maxFileBytes 兜底）。
+       */
+      if (!fromCache && downloaded && buf && mc && cacheKeys.length) {
+        try {
+          const magic = sniffImageType(buf);
+          if (magic && magic !== 'image/bmp') mc.put(cacheKeys, buf);
+        } catch (e) {
+          log(`图片缓存写入失败（不影响这一轮）：${e?.message ?? e}`);
         }
       }
       if (!downloaded || !buf) {

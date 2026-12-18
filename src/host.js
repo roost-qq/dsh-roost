@@ -31,6 +31,7 @@ import { readJsonBody } from './http-body.js';
 import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivateKind, isChannelChat, isChannelEvent, stripSystemCards } from './inbound.js';
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
+import { createMediaCache } from './media-cache.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore } from './capabilities.js';
@@ -6754,6 +6755,24 @@ export function apply(ctx) {
             replyToOwner({ text: `好，那就不改${r.kind === 'name' ? '名字' : ''}了。` });
             audit({ op: 'selfexpr.confirm', note: `${r.kind} cancel` });
         }
+        /**
+         * U14 入站图片读缓存：目录按 `dataDir()` 懒解析（per-bot 对齐，不能写成
+         * `dataDir('media-cache')`），容量/TTL 热读配置；不建定时器（惰性 prune）。
+         */
+        const mediaCache = createMediaCache({
+            dir: () => join(dataDir(), 'media-cache'),
+            maxBytes: () => {
+                const mb = Number(cfg.roostHost?.mediaCache?.maxMB);
+                const v = Number.isFinite(mb) && mb > 0 ? Math.max(1, Math.min(4096, mb)) : 200;
+                return Math.round(v * 1024 * 1024);
+            },
+            ttlMs: () => {
+                const h = Number(cfg.roostHost?.mediaCache?.ttlHours);
+                const v = Number.isFinite(h) && h > 0 ? Math.max(1, Math.min(720, h)) : 24;
+                return Math.round(v * 60 * 60 * 1000);
+            },
+            log: (m) => log.warn(`[roost-host] ${m}`),
+        });
         const buildFromRoost = createPayloadBuilder({
             rpc: (m, p, o) => roost.rpc(m, p, o),
             log: (m) => log.warn(`[roost-host] ${m}`),
@@ -6761,6 +6780,11 @@ export function apply(ctx) {
             vision: () => cfg.roostHost?.vision ?? true,
             maxImages: () => cfg.roostHost?.maxImages ?? 4,
             markdown: () => cfg.roostHost?.markdown !== false,
+            /** U14：入站图片缓存（开关热读；关闭态完全不读不写不建目录） */
+            mediaCache: () => mediaCache,
+            mediaCacheEnabled: () => cfg.roostHost?.mediaCache?.enabled !== false,
+            /** per-bot 数据目录注入（D5 轻量版：images/ 与 media-cache 同根） */
+            dataDir: () => dataDir(),
             /**
              * 「视觉能力 = 自动」时问一句：这个聊天最终用的模型能不能看图。
              *

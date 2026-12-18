@@ -9813,6 +9813,7 @@ window.__ModuleLoader__.load({
                 ['backups/ · backups/snapshots/', '备份自身与历史快照（例外：pre-retention-*.json 行级原文会带走）'],
                 ['.restore/ 与恢复/回滚标记', '.restore-*、.rollback-* 暂存与状态标记，换电脑与快照都不需要'],
                 ['logs/ · tmp/ · voice-cache/ · archive-cache/', '日志与缓存'],
+                ['media-cache/', '入站图片读缓存（可重建；关闭入站图片缓存后不再写入）'],
                 ['secrets/', '扩展长期令牌明文，故意排除'],
                 ['onnx-runtime/ · onnx-models/ · .market-tmp/ · node_modules/', '可重装的运行时/模型、安装暂存与依赖'],
                 ['.tmp · SQLite WAL/SHM · 符号链接 · 单文件 >2GB', '临时文件、超大文件与链接'],
@@ -19998,6 +19999,17 @@ window.__ModuleLoader__.load({
                 const r = await saveCfg({ roostHost: { compressImages: v } });
                 toast(r?.ok === false ? (r.message || '没存上') : (v ? '超大图会先压缩再发' : '超大图直接跳过'));
             };
+            /**
+             * 入站图片缓存（U14）：默认开；关掉后退回每次下载（热生效），
+             * 已缓存文件不自动删除（纯缓存，可手动删 media-cache 目录）。
+             */
+            const mediaCacheOn = config ? (config.roostHost?.mediaCache?.enabled !== false) : true;
+            const setMediaCache = async (v) => {
+                if (typeof saveCfg !== 'function')
+                    return;
+                const r = await saveCfg({ roostHost: { mediaCache: { enabled: v } } });
+                toast(r?.ok === false ? (r.message || '没存上') : (v ? '入站图片缓存已开' : '入站图片缓存已关（退回每次下载）'));
+            };
             /** 单张上限（MB）：默认 5，1–50 之间；超出先用 ffmpeg 压到这个值以下 */
             const imageMaxMB = Number(config?.roostHost?.imageMaxMB) > 0 ? Number(config.roostHost.imageMaxMB) : 5;
             const setImageMaxMB = async (raw) => {
@@ -20051,6 +20063,11 @@ window.__ModuleLoader__.load({
                     { value: 'on', label: '压缩后发' },
                     { value: 'off', label: '直接跳过' },
                 ], (v) => setCompress(v === 'on'))
+                : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')), row('入站图片缓存', '同一张图重复出现（引用 / 抓表情 / 回看）直接读本地缓存、少下一次；关闭后退回每次下载，已缓存文件不自动删除', config
+                ? seg(mediaCacheOn ? 'on' : 'off', [
+                    { value: 'on', label: '开' },
+                    { value: 'off', label: '关' },
+                ], (v) => setMediaCache(v === 'on'))
                 : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')), row('模型', '选了就用它当所有聊天的默认；「跟随 DSH 默认」= 用你在 DSH 里平时那个', h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, select(mine, optsOf(mine), (v) => apply(v ? { default: split(v) } : { default: { off: true } }, v ? '已设为默认模型' : '已改回跟随 DSH 默认')), pingTarget ? h('button', {
                 type: 'button', className: 'roost-btn', disabled: busy,
                 onClick: () => test(pingTarget),

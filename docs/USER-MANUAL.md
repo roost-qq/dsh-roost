@@ -480,7 +480,7 @@ node scripts/backup.mjs cancel                      # 反悔：取消待生效�
 
 SQLite（`journal.sqlite` / `graph.sqlite`）用只读连接的 `VACUUM INTO` 做一致性
 快照，运行中导出也不会拿到写了一半的页；恢复时旧的 `-wal` / `-shm` 会一起挪走，
-免得旧事务重放到新库上。备份里不含 logs、缓存、`node_modules`、备份自身，
+免得旧事务重放到新库上。备份里不含 logs、缓存（含入站图片读缓存 `media-cache/`，可重建）、`node_modules`、备份自身，
 也不含已进快照的 WAL/SHM 文件。零依赖：`node:zlib` 手写 zip，不装任何包。
 
 **历史回滚 / 快照 / 结构自检**：面板「备份」页第 06 节「历史回滚」列出本机完整快照
