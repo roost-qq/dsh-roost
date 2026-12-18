@@ -14210,11 +14210,44 @@ window.__ModuleLoader__.load({
       'config:write': '改配置', 'group:write': '管群', 'core:write': '接管内置功能',
       'rule:write': '加长期规则', 'groups:read': '读群清单',
       'mood:write': '改心情',
+      'history:read': '读历史原文',
+      'subscriptions:read': '读订阅来源', 'subscriptions:write': '投递订阅播报',
       'model:write': '改模型与配额', 'host:maintenance': '动程序本体',
       'memory:purge': '彻底删记忆', 'ext:manage': '管其它扩展',
     }
     const scopeNote = (s) => (SCOPE_LABEL[s] ? `（${SCOPE_LABEL[s]}）` : '')
     const scopesText = (arr) => (arr || []).map((s) => s + scopeNote(s)).join('、')
+    /**
+     * 151 批量更新：把 results[] 拆成「L2 聚合确认」与「L3 逐条确认」两组。
+     * L3（confirm:'type-name' / skipped:'tier-confirm'）绝不并入批量授权；
+     * 没有确认详情或已成功的行两边都不进。
+     */
+    const batchConfirmRowsOf = (rows) => (Array.isArray(rows) ? rows : []).filter((x) => (
+      x && x.ok !== true && x.reason === 'needs_scope_confirm'
+      && x.skipped !== 'tier-confirm' && x.confirm !== 'type-name'
+    ))
+    const batchTierRowsOf = (rows) => (Array.isArray(rows) ? rows : []).filter((x) => (
+      x && (x.skipped === 'tier-confirm' || x.confirm === 'type-name')
+    ))
+    /** 聚合确认弹窗正文：逐项列出扩展名、所需 scope（中文名）与 risks 人话后果 */
+    const batchConfirmMessageOf = (rows) => {
+      const lines = ['以下扩展需要你确认权限后才能更新：', '']
+      for (const x of rows || []) {
+        const name = x?.name || x?.id || ''
+        const tierNote = x?.tierLabel ? ` · 权限 ${x?.tier || ''} ${x.tierLabel}`.trim() : ''
+        lines.push(`· ${name}（${x?.id || ''}）${tierNote}`)
+        const sc = Array.isArray(x?.scopes) ? x.scopes : []
+        lines.push(`  申请权限：${sc.length ? scopesText(sc) : '（见下方后果说明）'}`)
+        const risks = Array.isArray(x?.risks) ? x.risks : []
+        if (risks.length) {
+          lines.push('  可能后果：')
+          for (const r of risks) lines.push(`    · ${typeof r === 'string' ? r : (r?.text || '')}`)
+        }
+        lines.push('')
+      }
+      lines.push('确认后将一次性授予上述权限并更新这些扩展；取消不会授予任何权限。')
+      return lines.join('\n')
+    }
     /** ext-tier.js 给的是语义色名，映射到面板现有的主题变量，亮/暗主题都看得清 */
     const tierColorOf = (c) => ({
       green: 'var(--good, #16a34a)', blue: 'var(--accent, #3b82f6)',
@@ -25401,6 +25434,10 @@ window.__ModuleLoader__.load({
       /** 扩展索要敏感权限时先弹窗，绝不自动带 confirmScopes 重试 */
       const [scopeAsk, setScopeAsk] = useState(null)
       const [scopeBusy, setScopeBusy] = useState(false)
+      /** 151：批量更新的聚合确认框（L2 一次确认）与最近一次批量结果（L3 逐条入口/保留原结果） */
+      const [batchScopeAsk, setBatchScopeAsk] = useState(null)
+      const [batchBusy, setBatchBusy] = useState(false)
+      const [batchResult, setBatchResult] = useState(null)
       /** L3（核心接管）按 ext-tier 的 type-name 口径手打扩展 id */
       const [tierTyped, setTierTyped] = useState('')
       const [revokeAsk, setRevokeAsk] = useState(null)
@@ -25870,8 +25907,17 @@ window.__ModuleLoader__.load({
         try {
           const r = await EXT_POST('extensions.market.updateAll', {})
           const rows = Array.isArray(r?.results) ? r.results : []
+          setBatchResult(rows.length ? { rows, message: r?.message || '' } : null)
+          const needConfirm = batchConfirmRowsOf(rows)
           const bad = rows.filter((x) => !x.ok)
-          if (!rows.length) toast(r?.message || (r?.ok === false ? '全部更新失败' : '没有需要更新的扩展'))
+          if (needConfirm.length) {
+            /**
+             * 151：需要权限确认的 L2 行弹一次聚合确认框——逐项展示扩展名、
+             * 所需 scope 与 risks；**绝不自动带 confirmScopes:true 重试**，
+             * 用户点确认才发那一次请求，取消/关闭不发任何请求。
+             */
+            setBatchScopeAsk({ rows: needConfirm })
+          } else if (!rows.length) toast(r?.message || (r?.ok === false ? '全部更新失败' : '没有需要更新的扩展'))
           else if (!bad.length) toast(`已更新 ${rows.length} 个扩展`)
           else {
             /** 只要有一条要单独确认权限，就把 id 点出来，别让人去猜 */
@@ -25887,6 +25933,32 @@ window.__ModuleLoader__.load({
           stopProgress()
           setTimeout(() => setMarketProgress(null), 3000)
           setMarketBusy('')
+        }
+      }
+      /**
+       * 151：聚合确认后**只发一次**带 confirmScopes:true 的批量更新；不循环弹窗。
+       * L3 行仍由结果区的逐条「单独确认」入口走单条 type-name 流程。
+       */
+      const confirmBatchScopesAct = async () => {
+        const ask = batchScopeAsk
+        if (!ask || batchBusy) return
+        setBatchBusy(true)
+        setMarketBusy('updateAll')
+        startProgress()
+        try {
+          const r = await EXT_POST('extensions.market.updateAll', { confirmScopes: true })
+          const rows = Array.isArray(r?.results) ? r.results : []
+          setBatchResult(rows.length ? { rows, message: r?.message || '' } : null)
+          toast(r?.message || (rows.length ? `已更新 ${rows.filter((x) => x.ok).length} 个扩展` : '更新完成'))
+          setBatchScopeAsk(null)
+          await load()
+          if (reloadExtPages) await reloadExtPages()
+          if (market) await loadMarket(true, marketFilters())
+        } finally {
+          stopProgress()
+          setTimeout(() => setMarketProgress(null), 3000)
+          setMarketBusy('')
+          setBatchBusy(false)
         }
       }
       const revokeMarket = async (id) => {
@@ -26337,6 +26409,34 @@ window.__ModuleLoader__.load({
           market && !market.ok
             ? h('div', { style: { color: 'var(--bad)', marginTop: 4 } }, market.message || '索引拉取失败')
             : null,
+          /**
+           * 151：最近一次批量更新的结果区（尤其 L3 行）——
+           * L3 不并入批量授权，这里给逐条「单独确认」入口（复用单条 type-name 流程）；
+           * 取消聚合确认后这里也保留原结果，不会让人以为「点了没反应」。
+           */
+          batchResult && (batchResult.rows || []).some((x) => x && (x.skipped === 'tier-confirm' || x.confirm === 'type-name' || x.ok !== true))
+            ? h('div', { style: { marginTop: 8 } },
+                h('div', { className: 'roost-note' }, batchResult.message || '上次批量更新结果'),
+                h('div', { className: 'roost-list', style: { marginTop: 4 } },
+                  (batchResult.rows || [])
+                    .filter((x) => x && (x.skipped === 'tier-confirm' || x.confirm === 'type-name' || x.ok !== true))
+                    .map((x) => {
+                      const isTier = x.skipped === 'tier-confirm' || x.confirm === 'type-name'
+                      const why = isTier
+                        ? 'L3 核心接管需逐条确认（输入扩展 id）'
+                        : (x.reason === 'needs_scope_confirm' ? '需要权限确认' : (x.reason === 'needs_tier_confirm' ? '需要确认等级' : (x.message || x.reason || '未更新')))
+                      return h('div', { key: `batch-${x.id}`, className: 'ext-row' },
+                        h('span', { className: 't' }, `${x.name || x.id} · ${x.id}`,
+                          h('span', { className: 'd' }, ` · ${why}`)),
+                        isTier
+                          ? h('button', {
+                              type: 'button', className: 'roost-btn', style: { marginTop: 6 },
+                              disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk || !!batchScopeAsk || batchBusy,
+                              onClick: () => marketAct('extensions.market.install', x.id),
+                            }, '单独确认')
+                          : null)
+                    })))
+            : null,
           (market?.rows || []).length
             ? h('div', { className: 'roost-list', style: { marginTop: 6 } },
                 market.rows.map((x) => h('div', { key: x.id, className: 'ext-row' },
@@ -26345,6 +26445,14 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'd' }, ` · ${x.category || '其它'} · ${x.transport}${x.author ? ` · ${x.author}` : ''}`),
                     x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null,
                     x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null,
+                    /** 151：运行时预检发现当前宿主装不上（未知 scope / minHost 不满足）时给出原因 */
+                    x.incompatible
+                      ? h('span', {
+                          className: 'd',
+                          style: { color: 'var(--warn)' },
+                          title: String(x.incompatible),
+                        }, ` · 不兼容：${x.incompatible}`)
+                      : null,
                     /** B1：固定版本徽章（旧后端无 pinned 字段 → 不画） */
                     x.pinned === true
                       ? h('span', {
@@ -27123,6 +27231,22 @@ window.__ModuleLoader__.load({
                 toast(scopeAsk.kind === 'script' ? '已取消安装（未落位）' : '已取消安装（未授权）')
               },
               onConfirm: confirmScopeAct,
+            })
+          : null,
+        /** 151：批量更新 L2 聚合确认（展示要授什么 + 后果；取消/关闭不发任何请求） */
+        batchScopeAsk && !revokeAsk && !scopeAsk
+          ? h(ConfirmModal, {
+              title: `批量更新权限确认 · ${batchScopeAsk.rows.length} 个扩展`,
+              message: batchConfirmMessageOf(batchScopeAsk.rows),
+              confirmText: '授权并更新',
+              danger: true,
+              busy: batchBusy,
+              onClose: () => {
+                if (batchBusy) return
+                setBatchScopeAsk(null)
+                toast('已取消批量授权（未更新需要确认的扩展）')
+              },
+              onConfirm: confirmBatchScopesAct,
             })
           : null,
         revokeAsk
@@ -34731,6 +34855,11 @@ window.__ModuleLoader__.load({
     /** 问题反馈弹窗：渲染测试要盯住「空数据不炸 + 四段齐全」 */
     exports.SupportModal = SupportModal
     exports.RecentErrors = RecentErrors
+    /** 151：扩展市场批量更新确认（聚合弹窗/逐条入口）——导出组件与纯函数供交互测试 */
+    exports.ExtSettingsBlock = ExtSettingsBlock
+    exports.batchConfirmRowsOf = batchConfirmRowsOf
+    exports.batchTierRowsOf = batchTierRowsOf
+    exports.batchConfirmMessageOf = batchConfirmMessageOf
     return module.exports
   },
 })

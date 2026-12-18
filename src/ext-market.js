@@ -21,7 +21,7 @@ import { isIP } from 'node:net';
 import { assertSafeUrl } from './ssrf.js';
 import { join } from 'node:path';
 import { dataDir } from './config.js';
-import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf, validateManifest } from './ext-registry.js';
+import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf, unknownScopesOf, validateManifest } from './ext-registry.js';
 import { verifyIndexWithSig, settleInstallClient } from './ext-trust.js';
 import { hashDir, extractTarGz, pickSubtree, writeFiles, rmrfSync } from './ext-bundle.js';
 import { normalizeTags, categoryOf, filterMarketRows, facetsOf, phaseView } from './market-browse.js';
@@ -831,6 +831,29 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             return '';
         }
     };
+    /**
+     * 运行时兼容性预检（151）：索引条目声明的 scope 当前宿主认不认得、目标版本
+     * 的 `minHost` 满不满足。返回空串 = 兼容；否则是给面板看的人话原因（只点出
+     * 缺失的 scope / 版本号，不拼清单正文）。
+     *
+     * 判据复用 `ext-registry.ts` 的 `unknownScopesOf` 与 `ext-versions.ts` 的
+     * `versionChoices`，不另抄一份白名单。
+     */
+    const incompatibleReasonOf = (entry, { installedVersion = '', hostVersion: hostVer = '', choices = null } = {}) => {
+        const parts = [];
+        const unknown = unknownScopesOf(entry);
+        if (unknown.length)
+            parts.push(`此版本需要宿主支持 ${unknown.join('、')}，请升级 dsh-roost`);
+        const list = Array.isArray(choices)
+            ? choices
+            : versionChoices(entry, { installedVersion, hostVersion: hostVer });
+        const latest = list.find((c) => c && c.latest === true) || list[0];
+        if (latest && latest.compatible === false) {
+            const need = latest.minHost ? ` ≥ ${latest.minHost}` : '';
+            parts.push(`此版本需要宿主版本${need}${hostVer ? `（当前 ${hostVer}）` : ''}，请升级 dsh-roost`);
+        }
+        return parts.join('；');
+    };
     /** 已装版本：优先 `.source.json.version`，缺失/非法回退已装 `manifest.version`，再缺为空串 */
     const installedVersionOf = (mine) => {
         const sv = mine?.source?.version;
@@ -1232,15 +1255,18 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             const tier = deriveTier(e, { verified: e.verified });
             const installedVersion = installedVersionOf(mine);
             const hostVer = hostVersionNow();
-            const versions = versionChoices(e, { installedVersion, hostVersion: hostVer }).map((c) => ({
+            const choices = versionChoices(e, { installedVersion, hostVersion: hostVer });
+            const versions = choices.map((c) => ({
                 version: c.version,
                 ...(c.minHost ? { minHost: c.minHost } : {}),
                 ...(c.releasedAt ? { releasedAt: c.releasedAt } : {}),
                 ...(c.revoked ? { revoked: true } : {}),
                 compatible: c.compatible !== false,
             }));
+            /** 151 运行时预检：未知 scope / minHost 不满足 → 不摆出「有更新」并给出原因 */
+            const incompatible = incompatibleReasonOf(e, { installedVersion, hostVersion: hostVer, choices });
             const updateAvailable = Boolean(mine && mine.source?.kind !== 'git'
-                && declaredHash && installedHash && !installedMatchesDeclared(installedHash, e));
+                && declaredHash && installedHash && !installedMatchesDeclared(installedHash, e)) && !incompatible;
             return {
                 id: e.id,
                 name: e.name ?? e.id,
@@ -1261,6 +1287,7 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 installed: Boolean(mine),
                 foreign: Boolean(mine?.foreign),
                 updateAvailable,
+                incompatible,
                 revoked: isRevoked(idx, e),
                 label: isRevoked(idx, e) ? '已撤回，拒绝安装' : '',
                 /**
@@ -2565,6 +2592,8 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         const pinned = [];
         /** 本次发现被撤回的已装 id（revoked 压过 pin，updateAll 不能把它们当「跳过」） */
         const revoked = [];
+        /** 151：当前宿主装不上的更新（未知 scope / minHost 不满足），不进 rows，另给明细供提示 */
+        const incompatible = [];
         for (const e of pickExtensions(idx)) {
             const mine = local.get(e.id);
             if (!mine)
@@ -2609,9 +2638,21 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 });
                 continue;
             }
+            /**
+             * 151 运行时预检：放在 pin 之后、进 rows 之前——pin/revoked 的既有优先级不变；
+             * 装不上的更新不交给 updateAll 尝试（否则会下载完才在清单校验处失败）。
+             */
+            const reason = incompatibleReasonOf(e, {
+                installedVersion: installedVersionOf(mine),
+                hostVersion: hostVersionNow(),
+            });
+            if (reason) {
+                incompatible.push({ id: e.id, name: e.name ?? e.id, reason });
+                continue;
+            }
             rows.push({ id: e.id, name: e.name ?? e.id, sha256: declared, installed: cur });
         }
-        return { ok: true, rows, pinned, revoked };
+        return { ok: true, rows, pinned, revoked, incompatible };
     }
     /**
      * 全部更新：把「已装且有更新」的扩展**顺序**更新一遍。
@@ -2628,12 +2669,30 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
      *
      * @param {string[]} [ids] 只更新这几条（面板勾选时用）；不传 = 全部有更新的
      */
-    async function updateAll(ids = []) {
+    async function updateAll(ids = [], { confirmScopes = false, confirmTier } = {}) {
         const want = new Set((Array.isArray(ids) ? ids : []).map((x) => String(x ?? '').trim()).filter(Boolean));
         const scan = await detectUpdates();
         if (scan.ok !== true) {
             return { ok: false, reason: scan.reason, message: scan.message, results: [] };
         }
+        /**
+         * 151：只有严格 `=== true` 才算已确认；字符串 'yes' / 数字 1 等脏值一律按未确认。
+         * 默认（不传 opts）与旧行为逐字节一致：L2 行回 needs_scope_confirm、其余照常更新。
+         */
+        const confirmedScopes = confirmScopes === true;
+        const installOpts = {
+            confirmScopes: confirmedScopes,
+            ...(confirmTier !== undefined ? { confirmTier } : {}),
+        };
+        /** 索引缓存（detectUpdates 刚 refresh 过）只用来判 L3：L3 不并入批量授权，绝不调 install */
+        let idxForTiers = null;
+        try {
+            idxForTiers = await index();
+        }
+        catch {
+            idxForTiers = null;
+        }
+        const entryById = new Map(pickExtensions(idxForTiers).map((e) => [String(e.id), e]));
         const pinsMap = readPins();
         const local = localById();
         /**
@@ -2689,14 +2748,48 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
         if (!targets.length && !skipped.length) {
             return { ok: true, results: [], message: want.size ? '选中的扩展没有可更新版本' : '没有需要更新的扩展' };
         }
+        /** 确认详情字段：原样带出 installInner 已返回的字段（只在结果里存在时带上） */
+        const DETAIL_KEYS = ['scopes', 'tier', 'tierLabel', 'tierColor', 'confirm', 'risks', 'overrides', 'form'];
         const updated = [];
         for (const row of targets) {
+            /**
+             * A4：L3（confirm:'type-name'）不并入批量授权——哪怕调用方带了 confirmTier，
+             * 一次批量确认也不该等于同时授权多个核心接管扩展。保留确认详情并标
+             * `skipped:'tier-confirm'`，前端按逐条 `type-name` 入口处理。
+             */
+            const entry = entryById.get(String(row.id));
+            const derived = entry ? deriveTier(entry, { verified: entry.verified }) : null;
+            if (derived && (derived.level >= 3 || derived.confirm === 'type-name')) {
+                const details = {
+                    scopes: sensitiveScopesOf(entry),
+                    tier: derived.id, tierLabel: derived.label, tierColor: derived.color,
+                    confirm: derived.confirm, risks: riskLines(derived),
+                    overrides: derived.overrides, form: derived.form,
+                };
+                updated.push({
+                    id: row.id,
+                    name: row.name || row.id,
+                    ok: false,
+                    reason: confirmedScopes ? 'needs_tier_confirm' : 'needs_scope_confirm',
+                    skipped: 'tier-confirm',
+                    ...details,
+                    message: confirmedScopes
+                        ? `扩展「${row.id}」是 ${derived.id}（${derived.label}）等级，需要明确确认后才能安装。${derived.summary}`
+                        : installNotice(derived, { name: entry?.name ?? row.id }),
+                });
+                continue;
+            }
             let one;
             try {
-                one = await install(row.id);
+                one = await install(row.id, installOpts);
             }
             catch (e) {
                 one = { ok: false, reason: 'install_failed', message: `安装失败：${e?.message ?? e}` };
+            }
+            const details = {};
+            for (const k of DETAIL_KEYS) {
+                if (one && one[k] !== undefined)
+                    details[k] = one[k];
             }
             updated.push({
                 id: row.id,
@@ -2708,6 +2801,10 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                  */
                 reason: one?.ok === true ? '' : String(one?.reason || ''),
                 message: one?.ok === true ? String(one?.message || '已更新') : String(one?.message || '更新失败'),
+                ...details,
+                /** 清单实际是 L3 但索引没标出来时，同样标成逐条确认，不放进批量授权 */
+                ...(one?.skipped !== undefined ? { skipped: one.skipped } : {}),
+                ...(!one?.ok && one?.confirm === 'type-name' && one?.skipped === undefined ? { skipped: 'tier-confirm' } : {}),
             });
         }
         const results = [...skipped, ...updated];

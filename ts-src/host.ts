@@ -16922,7 +16922,10 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                * **一律 200**：批量里「部分成功」是正常结果，用 400 会让前端把
                * 逐条结果当成整体失败丢掉。成败看 `r.ok` 与 `r.results[].ok`。
                */
-              const r = await extMarket.updateAll(arg?.ids);
+              const r = await extMarket.updateAll(arg?.ids, {
+                confirmScopes: arg?.confirmScopes === true,
+                ...(arg?.confirmTier !== undefined ? { confirmTier: arg.confirmTier } : {}),
+              });
               if ((r?.results || []).some((x) => x.ok)) syncSharedDepsDirs();
               return send(res, 200, r);
             }
