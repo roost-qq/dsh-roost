@@ -24,6 +24,12 @@ import { isOff, isOn, isExplicitOn } from './toggle.js';
 import { levelsOf, validateLevels } from './affinity.js';
 /** U56：聊天指令覆盖（别名 / 禁用触发名 / 冷却 / 0–5 权限）的归一化规则唯一出口 */
 import { normalizeOverrides } from './command-overrides.js';
+/**
+ * F1 批 1：子智能体委派配置的归一化规则唯一出口在 `subagent-bridge.js`
+ * （纯逻辑，不依赖本文件，不会成环）。这里 import 并转出，配置/测试共用同一份。
+ */
+import { normalizeChatSubagent } from './subagent-bridge.js';
+export { normalizeChatSubagent };
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
 function dataRoot() {
     return process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
@@ -396,6 +402,23 @@ export const DEFAULTS = {
         interrupt: {
             enabled: true,
             hard: true,
+        },
+        /**
+         * F1 子智能体委派（默认关，批 1 只落配置与 feature，不接线）。
+         *
+         * `enabled` 是总开关（`features.chatSubagent` 同源）；`agentPreset` 只接受
+         * 安全 id，空/非法回落 `roost-subagent`；`timeoutSec` 夹 10..600 且运行时
+         * 再受父轮预算−10s 夹紧；`allowInGroup:false` 表示仅主人私聊可委派。
+         * 手改配置由 `normalizeChatSubagent()` 在 load/save 两处归一。
+         */
+        subagent: {
+            enabled: false,
+            agentPreset: 'roost-subagent',
+            timeoutSec: 120,
+            maxPerTurn: 2,
+            resultMaxChars: 4000,
+            maxTaskChars: 8000,
+            allowInGroup: false,
         },
         /**
          * 整轮一段正文都没吐、但思考里其实写了定稿时，从思考里把那段捞出来发。
@@ -2999,6 +3022,8 @@ export function loadConfig() {
     cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
     /** U34 批 2：新消息打断开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
     cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
+    /** F1 批 1：子智能体委派配置读盘兜底（默认关；缺键归一出默认、不触发写盘） */
+    cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
     normalizeChatImpression(cfg.memory);
     /** U42：导入脱敏开关的读盘/写盘兜底（默认开；仅显式 false 关） */
@@ -3281,6 +3306,8 @@ export function saveConfig(next) {
     cfg.chat.longTask = longTaskSettings(cfg.chat?.longTask);
     /** U34 批 2：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */
     cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
+    /** F1 批 1：存盘也归一化子智能体委派配置（手改字符串/越界值不落盘） */
+    cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
     normalizeChatImpression(cfg.memory);
     /** U42：存盘也归一化导入脱敏开关（与 loadConfig 出口同一口径） */
