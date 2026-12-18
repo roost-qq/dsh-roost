@@ -4576,6 +4576,57 @@ window.__ModuleLoader__.load({
                     setRefsBusy(false);
                 }
             };
+            /**
+             * U43 批 A：人格稳定度只读小节（挂在编辑弹窗里，非编号 Sec）。
+             *
+             * 读报告不含正文；「以当前为锚点」二次确认后 POST 再刷新。
+             */
+            const [stab, setStab] = useState(null);
+            const [stabLoading, setStabLoading] = useState(false);
+            const [stabBusy, setStabBusy] = useState(false);
+            const loadStability = useCallback(async (id, cid) => {
+                if (!id) {
+                    setStab(null);
+                    return;
+                }
+                setStabLoading(true);
+                try {
+                    const r = await get('/persona/stability?id=' + encodeURIComponent(id) + (cid ? '&chatId=' + encodeURIComponent(cid) : ''));
+                    if (r?.ok === false) {
+                        setStab({ disabled: String(r?.message || '').includes('未开启'), message: r?.message || '读不到稳定度' });
+                        return;
+                    }
+                    setStab(r);
+                }
+                catch (e) {
+                    setStab({ error: e?.message || '读不到稳定度' });
+                }
+                finally {
+                    setStabLoading(false);
+                }
+            }, []);
+            useEffect(() => { loadStability(editId, chatId); }, [editId, chatId, loadStability]);
+            const setStabilityAnchor = async () => {
+                if (!editId)
+                    return;
+                setStabBusy(true);
+                try {
+                    const r = await post('/persona/stability/anchor', { id: editId, layer: 'all', confirm: true });
+                    if (r?.ok === false) {
+                        toast?.(r.message || '设置锚点失败');
+                        return;
+                    }
+                    toast?.('已把当前状态设为锚点');
+                    await loadStability(editId, chatId);
+                }
+                finally {
+                    setStabBusy(false);
+                }
+            };
+            const STAB_BAND = { stable: '稳定', mild: '轻度漂移', notable: '明显漂移', large: '大幅漂移', unknown: '尚未建立锚点' };
+            const STAB_SRC = { manual: '人工', reset: '手动重置', 'first-seen': '首次快照' };
+            const fmtDrift = (d) => (typeof d === 'number' && Number.isFinite(d) ? `${Math.round(d * 100)}%` : '—');
+            const fmtTime = (t) => (Number(t) > 0 ? new Date(Number(t)).toLocaleString() : '—');
             /** 打开一个人格的正文。列表里没有 raw，得单独读一次 */
             const openPersona = async (id) => {
                 const r = await get('/personas/read?id=' + encodeURIComponent(id));
@@ -5377,7 +5428,30 @@ window.__ModuleLoader__.load({
                         }, '删掉')))), h('div', { style: { marginTop: 8 } }, h('button', {
                     type: 'button', className: 'roost-btn', disabled: supBusy,
                     onClick: undoSupplement,
-                }, '撤销最近一次'))))))
+                }, '撤销最近一次'))), 
+                /**
+                 * U43 批 A：人格稳定度只读小节（非编号 Sec，不参与页签编号）。
+                 */
+                h(Sec, { title: '人格稳定度' }, h('div', { className: 'roost-note', style: { marginBottom: 6 } }, '只读观测：按锚点与当前正文 / 补全 / 档案的差异算 0~100 稳定度，不注入提示词。'), stabLoading && !stab
+                    ? h('div', { className: 'roost-note' }, '读取中…')
+                    : stab?.disabled
+                        ? h('div', { className: 'roost-note' }, '人格稳定度未开启')
+                        : stab?.error
+                            ? h('div', { className: 'roost-note' }, `读不到稳定度：${stab.error}`)
+                            : !stab || stab.score === null || stab.score === undefined
+                                ? h('div', null, h('div', { className: 'roost-note', style: { marginBottom: 6 } }, '尚未建立锚点'), h(ConfirmLink, {
+                                    label: '以当前为锚点', confirmLabel: '确认设为锚点', danger: false, disabled: stabBusy,
+                                    onConfirm: setStabilityAnchor,
+                                }))
+                                : h('div', null, h('div', { style: { fontWeight: 650, marginBottom: 4 } }, `稳定度 ${stab.score} / 100 · ${STAB_BAND[stab.band] || stab.band || '—'}`), h('div', { className: 'roost-note', style: { marginBottom: 4 } }, `正文漂移 ${fmtDrift(stab.components?.body?.drift)} · `
+                                    + `补全漂移 ${fmtDrift(stab.components?.supplement?.drift)} · `
+                                    + `档案漂移 ${fmtDrift(stab.components?.profiles?.drift)}`
+                                    + (typeof stab.groupD_sup === 'number' ? ` · 本群补全漂移 ${fmtDrift(stab.groupD_sup)}` : '')), h('div', { className: 'roost-note', style: { marginBottom: 4 } }, `锚点：正文 ${fmtTime(stab.anchor?.bodyAt)} / 补全 ${fmtTime(stab.anchor?.supplementAt)} / 档案 ${fmtTime(stab.anchor?.profilesAt)}`
+                                    + ` · 来源 ${STAB_SRC[stab.anchor?.source] || stab.anchor?.source || '—'}`), h('div', { className: 'roost-note', style: { marginBottom: 6 } }, `近 7 天事件 ${Number(stab.events?.last7d) || 0} · 限幅 ${Number(stab.events?.clamped7d) || 0}`
+                                    + (Number(stab.events?.latestAt) > 0 ? ` · 最近 ${fmtTime(stab.events.latestAt)}` : '')), stab.note ? h('div', { className: 'roost-note', style: { marginBottom: 6 } }, stab.note) : null, h(ConfirmLink, {
+                                    label: '以当前为锚点', confirmLabel: '确认设为锚点', danger: false, disabled: stabBusy,
+                                    onConfirm: setStabilityAnchor,
+                                }))))))
                 : null);
         }
         /* ---------------- 记忆（三层） ---------------- */
@@ -9739,6 +9813,7 @@ window.__ModuleLoader__.load({
                 ['backups/ · backups/snapshots/', '备份自身与历史快照（例外：pre-retention-*.json 行级原文会带走）'],
                 ['.restore/ 与恢复/回滚标记', '.restore-*、.rollback-* 暂存与状态标记，换电脑与快照都不需要'],
                 ['logs/ · tmp/ · voice-cache/ · archive-cache/', '日志与缓存'],
+                ['media-cache/', '入站图片读缓存（可重建；关闭入站图片缓存后不再写入）'],
                 ['secrets/', '扩展长期令牌明文，故意排除'],
                 ['onnx-runtime/ · onnx-models/ · .market-tmp/ · node_modules/', '可重装的运行时/模型、安装暂存与依赖'],
                 ['.tmp · SQLite WAL/SHM · 符号链接 · 单文件 >2GB', '临时文件、超大文件与链接'],
@@ -16956,6 +17031,9 @@ window.__ModuleLoader__.load({
             ['backup', '备份', 'schedule：每天到点自动导 zip（hour 时刻、keep 留几份）；remote：先 AES-GCM 加密再推 Gitee 私有仓（推前硬校验 private）或 WebDAV，passphrase 没配拒推不推明文；maxBytes 是推送体积上限（备份页 05 有控件）'],
             ['events', '经历', 'enabled：记不记她主动做过的事（找过人、发过文件）。24 小时自动过期，只给主人私聊当素材；关着也能在「记忆」页查看和清空已有的'],
             ['profiles', '人物档案', 'enabled：要不要把对熟人的印象攒成一小段，聊天时带上。每天凌晨巩固时提炼、跨群共用，同一天里提示词不变；关着也能在「记忆」页查看和清空已有的'],
+            ['stability', '人格稳定度', '只读观测（默认开）：按锚点与当前正文/补全/档案的差异算 0~100 稳定度，不进提示词；'
+                    + 'anchorAuto 首次读报告自动建 first-seen 锚点；maxEvents 事件环形上限；'
+                    + 'guard.mode 三档 off/warn/clamp（批 A 只记录事件，不改任何既有写入）'],
             ['affinity', '好感度', 'enabled：要不要记「她对每个人的好感度」（模型写 <<affinity: +3 原因>> 才动，独立 affinity.json，覆盖 200 人、超了按最久没互动淘汰）。inject：当前说话人那一轮提示词里带一行「好感 62（友善）」，关掉也照样记分。mode：判定口径（galgame 偏包容 / realistic 有边界 / custom 用 customPrompt 原文，空则回退 galgame）。decay：太久没互动慢慢掉分（mode linear 统一 / tiers 用 rules 分层；idleDays 多少天开始、step 每天掉多少、floor 掉到哪停住；只按整日走，重启不双扣，也不改 lastAt）。budget：全库总分上限，到顶后正向拒、负向照常（maxTotal 至少有「人数×10」的下限）。levels：九档可改，非法整份回退内置。initial/ownerInitial 是普通人/主人首次的起始分，min/max 是区间（越界在落盘前截断），upMin~downMax 是给模型的建议幅度，maxStep 是单条标签上限（解析层另有写死 ±15 的硬上限）。面板在「人物」页；衰减与档位的细项在设置页 05 高级配置'],
             ['compact', '上下文压缩', '自动换会话（默认关，日常交给引擎摘要）、开场带几条原话'],
             ['awake', '主动说话', '清醒时段、机会分门槛、群白名单（开着时 speakUp.prompt 会当额外要求一起给）'],
@@ -19921,6 +19999,17 @@ window.__ModuleLoader__.load({
                 const r = await saveCfg({ roostHost: { compressImages: v } });
                 toast(r?.ok === false ? (r.message || '没存上') : (v ? '超大图会先压缩再发' : '超大图直接跳过'));
             };
+            /**
+             * 入站图片缓存（U14）：默认开；关掉后退回每次下载（热生效），
+             * 已缓存文件不自动删除（纯缓存，可手动删 media-cache 目录）。
+             */
+            const mediaCacheOn = config ? (config.roostHost?.mediaCache?.enabled !== false) : true;
+            const setMediaCache = async (v) => {
+                if (typeof saveCfg !== 'function')
+                    return;
+                const r = await saveCfg({ roostHost: { mediaCache: { enabled: v } } });
+                toast(r?.ok === false ? (r.message || '没存上') : (v ? '入站图片缓存已开' : '入站图片缓存已关（退回每次下载）'));
+            };
             /** 单张上限（MB）：默认 5，1–50 之间；超出先用 ffmpeg 压到这个值以下 */
             const imageMaxMB = Number(config?.roostHost?.imageMaxMB) > 0 ? Number(config.roostHost.imageMaxMB) : 5;
             const setImageMaxMB = async (raw) => {
@@ -19974,6 +20063,11 @@ window.__ModuleLoader__.load({
                     { value: 'on', label: '压缩后发' },
                     { value: 'off', label: '直接跳过' },
                 ], (v) => setCompress(v === 'on'))
+                : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')), row('入站图片缓存', '同一张图重复出现（引用 / 抓表情 / 回看）直接读本地缓存、少下一次；关闭后退回每次下载，已缓存文件不自动删除', config
+                ? seg(mediaCacheOn ? 'on' : 'off', [
+                    { value: 'on', label: '开' },
+                    { value: 'off', label: '关' },
+                ], (v) => setMediaCache(v === 'on'))
                 : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')), row('模型', '选了就用它当所有聊天的默认；「跟随 DSH 默认」= 用你在 DSH 里平时那个', h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, select(mine, optsOf(mine), (v) => apply(v ? { default: split(v) } : { default: { off: true } }, v ? '已设为默认模型' : '已改回跟随 DSH 默认')), pingTarget ? h('button', {
                 type: 'button', className: 'roost-btn', disabled: busy,
                 onClick: () => test(pingTarget),

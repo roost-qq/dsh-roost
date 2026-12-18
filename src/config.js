@@ -928,6 +928,26 @@ export const DEFAULTS = {
         enabled: false,
     },
     /**
+     * U43 批 A：人格稳定度（只读观测层）。
+     *
+     * 默认开：只读报告、零模型调用、零提示词变化；`enabled:false` 时不挂路由、
+     * 不读不写 `persona-stability.json`（零行为）。`guard.mode` 三档
+     * off / warn / clamp（批 A 只记录事件，不改任何既有写入结果；clamp 留给批 B）。
+     * 这些键**必须全部列在这里**：`saveConfig` 用 `pruneTo(DEFAULTS)` 裁键。
+     */
+    stability: {
+        enabled: true,
+        guard: {
+            mode: 'warn',
+            maxNewProfileSentencesPerDay: 1,
+            minAutoAnchorSimilarity: 0.35,
+            minAutoAnchorSimilarityPersona: 0.6,
+            warnChangedLinesPerDay: 8,
+        },
+        anchorAuto: true,
+        maxEvents: 500,
+    },
+    /**
      * 好感度（B1a / 043）：数据落在**独立的** `affinity.json`，覆盖 200 人。
      *
      * 为什么不并进 `profiles`：那边 `PROFILE_MAX = 50` 是硬上限，而且
@@ -1494,6 +1514,19 @@ export const DEFAULTS = {
          * 「如实告诉模型这张图太大」，不影响正常回话。关掉 = 不压，行为同旧版。
          */
         compressImages: true,
+        /**
+         * U14：入站图片读缓存（`<dataDir>/media-cache`，按 fileId / 规范化 URL 复用原始字节）。
+         *
+         * 默认开（opt-out）：重复图（引用 / 抓表情 / 上下文回看）免重复下载；
+         * 设 `enabled: false` 时完全退回现行行为（不读不写不建目录不清理），热生效。
+         * `maxMB` / `ttlHours` 先进 DEFAULTS 供后端与高级用户调（面板首版只露开关），
+         * 不入 DEFAULTS 会被 `pruneTo` 静默裁掉。
+         */
+        mediaCache: {
+            enabled: true,
+            maxMB: 200,
+            ttlHours: 24,
+        },
         /**
          * 回复走 Markdown 消息类型。旧 ai-chat 面板的 `markdown` 开关。
          * 关掉后加粗列表不渲染、`<qqbot-at-user>` 真 @ 也会退化成纯文字。
@@ -2722,6 +2755,53 @@ export function normalizePersonaTeach(persona) {
     box.teach = teach;
     return box;
 }
+/**
+ * U43 批 A：`stability` 的读盘/存盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * `enabled` / `anchorAuto` 只有显式 `false` / `'false'` 才算关（默认开）；
+ * `guard.mode` 只接受 `off` / `warn` / `clamp`，非法回落 `warn`；
+ * 数值项越界/非数字回落默认。就地改并返回同一个 cfg 对象。
+ */
+export function normalizeStability(cfg) {
+    const root = cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : {};
+    const box = root.stability && typeof root.stability === 'object' && !Array.isArray(root.stability)
+        ? root.stability
+        : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'false')
+            return false;
+        if (s === 'true')
+            return true;
+        return d;
+    };
+    const num = (v, d, min, max, int = false) => {
+        const n = Number(v);
+        if (!Number.isFinite(n))
+            return d;
+        const x = int ? Math.round(n) : n;
+        return Math.min(max, Math.max(min, x));
+    };
+    box.enabled = bool(box.enabled, true);
+    box.anchorAuto = bool(box.anchorAuto, true);
+    const guard = box.guard && typeof box.guard === 'object' && !Array.isArray(box.guard)
+        ? box.guard
+        : {};
+    const mode = String(guard.mode ?? '').trim().toLowerCase();
+    guard.mode = ['off', 'warn', 'clamp'].includes(mode) ? mode : 'warn';
+    guard.maxNewProfileSentencesPerDay = num(guard.maxNewProfileSentencesPerDay, 1, 0, 50, true);
+    guard.minAutoAnchorSimilarity = num(guard.minAutoAnchorSimilarity, 0.35, 0, 1);
+    guard.minAutoAnchorSimilarityPersona = num(guard.minAutoAnchorSimilarityPersona, 0.6, 0, 1);
+    guard.warnChangedLinesPerDay = num(guard.warnChangedLinesPerDay, 8, 0, 1000, true);
+    box.guard = guard;
+    box.maxEvents = num(box.maxEvents, 500, 1, 5000, true);
+    root.stability = box;
+    return root;
+}
 export function normalizeScriptsCfg(scripts) {
     const box = scripts && typeof scripts === 'object' && !Array.isArray(scripts) ? scripts : { enabled: true };
     const v = box.enabled;
@@ -2754,6 +2834,41 @@ export function normalizeBackupSnapshots(backup) {
     raw.keep = Number.isFinite(keepN) ? Math.min(1000, Math.max(1, Math.round(keepN))) : 10;
     raw.maxBytes = Number.isFinite(maxN) ? Math.max(0, Math.round(maxN)) : 0;
     box.snapshots = raw;
+    return box;
+}
+/**
+ * U14 入站图片缓存的读盘/写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `enabled`：默认开；布尔原样，字符串 `false`/`0`/`off` 归一为关，
+ *   `true`/`1`/`on` 归一为开，其它认不出的值回默认开（与 `!== false` 同口径）；
+ * - `maxMB` 夹逼 1–4096（默认 200）；`ttlHours` 夹逼 1–720（默认 24）；非法回默认。
+ * 就地修改并返回同一个对象（非对象则新建一份返回）。
+ */
+export function normalizeMediaCache(mc) {
+    const box = mc && typeof mc === 'object' && !Array.isArray(mc) ? mc : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'false' || s === '0' || s === 'off')
+            return false;
+        if (s === 'true' || s === '1' || s === 'on')
+            return true;
+        return d;
+    };
+    const num = (v, d, lo, hi) => {
+        if (v === null || v === undefined || typeof v === 'boolean')
+            return d;
+        if (typeof v === 'string' && !v.trim())
+            return d;
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d;
+    };
+    box.enabled = bool(box.enabled, true);
+    box.maxMB = num(box.maxMB, 200, 1, 4096);
+    box.ttlHours = num(box.ttlHours, 24, 1, 720);
     return box;
 }
 /**
@@ -2896,8 +3011,13 @@ export function loadConfig() {
     normalizeReview(cfg.review);
     /** U40 批 A：人格现场教学开关的读盘兜底（`"false"` 字符串也要判成关） */
     normalizePersonaTeach(cfg.persona);
+    /** U43 批 A：人格稳定度配置读盘兜底（缺省归一出默认，不触发写盘） */
+    normalizeStability(cfg);
     /** U12 批 2：快照保留策略（keep/maxBytes）读盘兜底 */
     normalizeBackupSnapshots(cfg.backup);
+    /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
+    if (cfg.roostHost)
+        cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
     return cfg;
 }
 /**
@@ -3179,8 +3299,13 @@ export function saveConfig(next) {
     normalizeAffinity(cfg.affinity);
     /** U40 批 A：存盘也归一化 persona.teach（与 loadConfig 出口同一口径） */
     normalizePersonaTeach(cfg.persona);
+    /** U43 批 A：存盘也归一化 stability（与 loadConfig 出口同一口径） */
+    normalizeStability(cfg);
     /** U12 批 2：存盘也归一化快照保留策略（与 loadConfig 出口同一口径） */
     normalizeBackupSnapshots(cfg.backup);
+    /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
+    if (cfg.roostHost)
+        cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
     writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
     /**
      * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。

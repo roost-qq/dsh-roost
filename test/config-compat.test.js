@@ -5,8 +5,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { DEFAULTS } from '../src/config.js';
+import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache } from '../src/config.js';
 import { createDecider } from '../src/roost-decide.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
@@ -166,4 +169,82 @@ test('总开关：手改成字符串 "false" 也算关', () => {
   /** 试运行反过来：没写过就是关，写了字符串 "true" 才算开 */
   assert.equal(readFeatures({}).dryRun, false);
   assert.equal(readFeatures({ dryRun: 'true' }).dryRun, true);
+});
+
+/* ---------------- U14 入站媒体缓存配置（139） ---------------- */
+
+test('配置形状：roostHost.mediaCache 在 DEFAULTS 里（否则 pruneTo 静默裁掉）且 publicConfig 保留', () => {
+  assert.deepEqual(DEFAULTS.roostHost.mediaCache, { enabled: true, maxMB: 200, ttlHours: 24 });
+  const pub = publicConfig(loadConfig());
+  assert.deepEqual(pub.roostHost.mediaCache, { enabled: true, maxMB: 200, ttlHours: 24 });
+});
+
+test('normalizeMediaCache：字符串布尔归一、数值夹逼、非法回落默认', () => {
+  assert.deepEqual(normalizeMediaCache(undefined), { enabled: true, maxMB: 200, ttlHours: 24 });
+  assert.deepEqual(normalizeMediaCache(null), { enabled: true, maxMB: 200, ttlHours: 24 });
+  assert.deepEqual(normalizeMediaCache({ enabled: 'false' }), { enabled: false, maxMB: 200, ttlHours: 24 });
+  assert.equal(normalizeMediaCache({ enabled: 'false ' }).enabled, false);
+  assert.equal(normalizeMediaCache({ enabled: '0' }).enabled, false);
+  assert.equal(normalizeMediaCache({ enabled: 'off' }).enabled, false);
+  assert.equal(normalizeMediaCache({ enabled: 'true' }).enabled, true);
+  assert.equal(normalizeMediaCache({ enabled: '1' }).enabled, true);
+  assert.equal(normalizeMediaCache({ enabled: 'on' }).enabled, true);
+  assert.equal(normalizeMediaCache({ enabled: 'maybe' }).enabled, true, '认不出的值默认开');
+  assert.equal(normalizeMediaCache({ enabled: 0 }).enabled, true, '非布尔/非字符串默认开');
+  assert.equal(normalizeMediaCache({ maxMB: 99999 }).maxMB, 4096);
+  assert.equal(normalizeMediaCache({ maxMB: 0 }).maxMB, 1);
+  assert.equal(normalizeMediaCache({ maxMB: 'abc' }).maxMB, 200);
+  assert.equal(normalizeMediaCache({ maxMB: '300' }).maxMB, 300);
+  assert.equal(normalizeMediaCache({ ttlHours: 0 }).ttlHours, 1);
+  assert.equal(normalizeMediaCache({ ttlHours: 99999 }).ttlHours, 720);
+  assert.equal(normalizeMediaCache({ ttlHours: 'x' }).ttlHours, 24);
+  // 就地修改并返回同一对象
+  const box = { enabled: false };
+  assert.equal(normalizeMediaCache(box), box);
+  assert.deepEqual(box, { enabled: false, maxMB: 200, ttlHours: 24 });
+});
+
+test('配置读写：旧配置缺键归一为默认且不主动写盘；盘上 "false" 生效；局部 patch 不重置其它 roostHost 字段', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'roost-cfg-mc-'));
+  const prevEnv = process.env.DSH_ROOST_DATA;
+  process.env.DSH_ROOST_DATA = dir;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.DSH_ROOST_DATA;
+    else process.env.DSH_ROOST_DATA = prevEnv;
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
+  });
+  const file = join(dir, 'config.json');
+
+  // 旧配置完全没有 mediaCache：读出来是默认值，且读不写盘
+  writeFileSync(file, JSON.stringify({ roostHost: { maxImages: 6, vision: 'auto' } }, null, 2), 'utf8');
+  const before = readFileSync(file, 'utf8');
+  const c0 = loadConfig();
+  assert.deepEqual(c0.roostHost.mediaCache, { enabled: true, maxMB: 200, ttlHours: 24 });
+  assert.equal(c0.roostHost.maxImages, 6);
+  assert.equal(c0.roostHost.vision, 'auto');
+  assert.equal(readFileSync(file, 'utf8'), before, '读盘归一化不应主动写文件');
+
+  // 手写成字符串 "false" / 越界数字：读归一化真的生效
+  writeFileSync(file, JSON.stringify({
+    roostHost: {
+      maxImages: 6, vision: 'auto', compressImages: false,
+      mediaCache: { enabled: 'false', maxMB: 99999, ttlHours: 0 },
+    },
+  }, null, 2), 'utf8');
+  const c1 = loadConfig();
+  assert.deepEqual(c1.roostHost.mediaCache, { enabled: false, maxMB: 4096, ttlHours: 1 });
+
+  // 模拟 /config?mode=patch 只改 mediaCache.enabled：其它 roostHost 字段不被重置
+  const patched = patchConfig({ roostHost: { mediaCache: { enabled: true } } });
+  assert.equal(patched.roostHost.mediaCache.enabled, true);
+  assert.equal(patched.roostHost.maxImages, 6, 'maxImages 不能被重置回 4');
+  assert.equal(patched.roostHost.vision, 'auto', 'vision 不能被重置');
+  assert.equal(patched.roostHost.compressImages, false, 'compressImages 不能被重置');
+  const pub = publicConfig(patched);
+  assert.equal(pub.roostHost.mediaCache.enabled, true);
+  // 落盘也是归一侧（布尔而非字符串）
+  const onDisk = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(onDisk.roostHost.mediaCache.enabled, true);
+  assert.equal(onDisk.roostHost.mediaCache.maxMB, 4096, '未显式提交的 maxMB 保留原值（经归一化）');
+  assert.equal(onDisk.roostHost.mediaCache.ttlHours, 1);
 });

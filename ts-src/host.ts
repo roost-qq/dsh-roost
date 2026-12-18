@@ -36,6 +36,7 @@ import { readJsonBody } from './http-body.js';
 import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivateKind, isChannelChat, isChannelEvent, stripSystemCards } from './inbound.js';
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
+import { createMediaCache } from './media-cache.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore } from './capabilities.js';
@@ -137,6 +138,7 @@ import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaRefs } from './persona-refs.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
+import { createStabilityStore, buildReport, chatHashOf } from './persona-stability.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
 import { createPersonaRepo, scanPersona } from './persona-repo.js';
@@ -4575,13 +4577,17 @@ export function apply(ctx) {
   /**
    * 扩展人格接口。`onSwitched` 照抄面板 `/personas/use` 的两条收尾：
    * 清掉内存里的临时选择（面板显式指定优先于聊天指令），再给下一轮一句提示。
+   *
+   * U43 批 A：`onWrite` 旁路通知人格稳定度（store 在下面初始化，运行期才回调）。
    */
+  let stabilityWriteHook: any = null;
   const extPersonaHooks = createExtPersona({
     personas,
     cfgOf: () => cfg,
     loadDiskCfg: () => loadConfig(),
     saveCfg: (next) => (cfg = saveConfig(next)),
     clearRefs: (ids) => clearByChatRefs(ids),
+    onWrite: (info) => { try { stabilityWriteHook?.(info); } catch {} },
     onSwitched: ({ id, chatId, senderId, label }) => {
       /**
        * 三种作用域，提示也要分开：
@@ -5315,6 +5321,190 @@ export function apply(ctx) {
     log: (m) => log.warn(m),
   });
   /**
+   * U43 批 A：人格稳定度旁路存储（`<dataDir>/persona-stability.json`）。
+   *
+   * 批 A 只做观测：锚点快照 + 事件账本 + 只读报告；不改任何既有写入结果、
+   * 不进提示词。`enabled:false` 时零读零写、不挂路由；`guard.mode:'off'` 时不记事件。
+   */
+  const stabilityStore = createStabilityStore({
+    dataDir: () => dataDir(),
+    now: () => Date.now(),
+    log: (m) => log.warn(m),
+    maxEvents: () => Number(cfg.stability?.maxEvents) || 500,
+  });
+  const stabilityOn = () => cfg.stability?.enabled !== false;
+  const stabilityEventsOn = () => stabilityOn() && String(cfg.stability?.guard?.mode || 'warn') !== 'off';
+  const stabilityProfileFields = (row) => {
+    const r = row && typeof row === 'object' ? row : {};
+    const out: any = {};
+    for (const f of ['impression', 'tips', 'dislikes', 'style', 'persona']) out[f] = String(r[f] ?? '');
+    return out;
+  };
+  const stabilityCurrentProfiles = () => {
+    const out: any = {};
+    try {
+      for (const row of profiles.recent(0) || []) {
+        const key = String(row?.key ?? '').trim();
+        if (!key) continue;
+        const fields = stabilityProfileFields(row);
+        if (!Object.values(fields).some((v) => String(v).trim())) continue;
+        out[key] = { fields };
+      }
+    } catch {}
+    return out;
+  };
+  const stabilityProfileRowOf = (key) => {
+    try {
+      const k = String(key ?? '').trim().toLowerCase();
+      const row = (profiles.recent(0) || []).find((r) => String(r?.key ?? '').trim().toLowerCase() === k);
+      return row ? { key: String(row.key), fields: stabilityProfileFields(row) } : null;
+    } catch { return null; }
+  };
+  const stabilitySupplementLines = (id, chatId = '') => {
+    try {
+      return cleanSupplementLines(personaSupplementStore.read(id, chatId ? { scope: 'group', chatId } : { scope: 'persona' }));
+    } catch { return []; }
+  };
+  const stabilitySnapshotOf = (id, { chatId = '' } = {}) => {
+    const p = personas.read(id);
+    if (!p) return null;
+    const snap: any = {
+      body: { text: String(p.raw ?? '') },
+      supplement: { lines: stabilitySupplementLines(id) },
+    };
+    if (chatId) {
+      snap.groupSupplements = { [chatHashOf(chatId)]: { lines: stabilitySupplementLines(id, chatId) } };
+    }
+    return snap;
+  };
+  const stabilityRecord = (ev) => {
+    if (!stabilityEventsOn()) return null;
+    try {
+      return stabilityStore.recordEvent(ev);
+    } catch (e: any) {
+      log.warn(`记录人格稳定度事件失败：${e?.message ?? e}`);
+      return null;
+    }
+  };
+  /** 首次启用且 anchorAuto：只在 sidecar 无该层锚点时懒建一次 first-seen */
+  const stabilityEnsureAnchor = (id, { chatId = '' } = {}) => {
+    if (!stabilityOn() || cfg.stability?.anchorAuto === false) return;
+    try {
+      const snap = stabilitySnapshotOf(id, { chatId });
+      if (!snap) return;
+      const cur: any = stabilityStore.getAnchor('persona', id) || {};
+      const patch: any = {};
+      if (!cur.body) patch.body = snap.body;
+      if (!cur.supplement) patch.supplement = snap.supplement;
+      if (snap.groupSupplements) {
+        const hash = Object.keys(snap.groupSupplements)[0];
+        if (!cur.groupSupplements || !cur.groupSupplements[hash]) {
+          patch.groupSupplements = snap.groupSupplements;
+        }
+      }
+      if (Object.keys(patch).length) {
+        stabilityStore.setAnchor('persona', id, patch, {
+          source: 'first-seen', actor: 'system', layer: 'persona',
+          recordEvent: stabilityEventsOn(),
+        });
+      }
+      const pAnchors: any = stabilityStore.getAnchor('profiles') || {};
+      if (!Object.keys(pAnchors).length) {
+        const curProfiles = stabilityCurrentProfiles();
+        if (Object.keys(curProfiles).length) {
+          stabilityStore.setAnchor('profiles', '', curProfiles, {
+            source: 'first-seen', actor: 'system', layer: 'profiles',
+            recordEvent: stabilityEventsOn(),
+          });
+        }
+      }
+    } catch (e: any) {
+      log.warn(`建立人格稳定度首次锚点失败：${e?.message ?? e}`);
+    }
+  };
+  const stabilityRefreshBody = (id, { source = 'manual', actor = 'panel', detail = 'save', chars = 0 }: any = {}) => {
+    if (!stabilityOn()) return;
+    try {
+      const p = personas.read(id);
+      if (!p) return;
+      const text = String(p.raw ?? '');
+      stabilityStore.setAnchor('persona', id, { body: { text } }, {
+        source, actor, layer: 'persona', recordEvent: stabilityEventsOn(),
+      });
+      stabilityRecord({
+        layer: 'persona', target: id, actor, kind: 'write',
+        delta: { chars: Number(chars) || Array.from(text).length }, detail,
+      });
+    } catch (e: any) { log.warn(`刷新人格稳定度锚点失败：${e?.message ?? e}`); }
+  };
+  const stabilityRefreshSupplement = (id, { chatId = '', source = 'manual', actor = 'teach', detail = 'teach' }: any = {}) => {
+    if (!stabilityOn()) return;
+    try {
+      const patch: any = { supplement: { lines: stabilitySupplementLines(id) } };
+      if (chatId) patch.groupSupplements = { [chatHashOf(chatId)]: { lines: stabilitySupplementLines(id, chatId) } };
+      stabilityStore.setAnchor('persona', id, patch, {
+        source, actor, layer: 'supplement', recordEvent: stabilityEventsOn(),
+      });
+    } catch (e: any) { log.warn(`刷新补全稳定度锚点失败：${e?.message ?? e}`); }
+  };
+  const stabilityRefreshProfile = (key, { source = 'manual', actor = 'manual', fieldsCount = 1, detail = 'manual-edit' }: any = {}) => {
+    if (!stabilityOn()) return;
+    try {
+      const row = stabilityProfileRowOf(key);
+      if (!row) return;
+      stabilityStore.setAnchor('profiles', row.key, { fields: row.fields }, {
+        source, actor, layer: 'profiles', recordEvent: stabilityEventsOn(),
+      });
+      stabilityRecord({
+        layer: 'profiles', target: row.key, actor, kind: 'write',
+        delta: { fields: Number(fieldsCount) || 1 }, detail,
+      });
+    } catch (e: any) { log.warn(`刷新档案稳定度锚点失败：${e?.message ?? e}`); }
+  };
+  const stabilityOnExtWrite = (info) => {
+    if (!stabilityOn() || !info) return;
+    try {
+      const id = String(info.id ?? '').trim();
+      if (!id) return;
+      if (info.kind === 'remove') {
+        stabilityStore.clearAnchor('persona', id);
+        stabilityRecord({ layer: 'persona', target: id, actor: 'ext', kind: 'write', delta: {}, detail: 'remove' });
+        return;
+      }
+      /** 扩展自动写入永不改已有锚点；新 id 首次建立锚点（不触发拒绝） */
+      const cur: any = stabilityStore.getAnchor('persona', id) || {};
+      if (!cur.body) {
+        const p = personas.read(id);
+        if (p) {
+          stabilityStore.setAnchor('persona', id, { body: { text: String(p.raw ?? '') } }, {
+            source: 'first-seen', actor: 'system', layer: 'persona', recordEvent: stabilityEventsOn(),
+          });
+        }
+      }
+      stabilityRecord({
+        layer: 'persona', target: id, actor: 'ext', kind: 'write',
+        delta: { chars: Number(info.chars) || 0 }, detail: String(info.kind || 'save'),
+      });
+    } catch (e: any) { log.warn(`记录扩展写人格稳定度失败：${e?.message ?? e}`); }
+  };
+  const stabilityOnTeachEvent = (info) => {
+    if (!stabilityOn() || !info || info.changed === false) return;
+    try {
+      const id = String(info.personaId ?? '').trim();
+      if (!id) return;
+      stabilityRefreshSupplement(id, {
+        chatId: info.scope === 'group' ? String(info.chatId ?? '') : '',
+        source: 'manual', actor: 'teach', detail: `teach-${String(info.action || 'write')}`,
+      });
+      stabilityRecord({
+        layer: 'supplement', target: id, actor: 'teach', kind: 'write',
+        delta: { lines: Number(info.changedLines) || 0 },
+        detail: `scope=${String(info.scope || 'persona')} action=${String(info.action || 'write')}`,
+      });
+    } catch (e: any) { log.warn(`记录教学稳定度失败：${e?.message ?? e}`); }
+  };
+  stabilityWriteHook = stabilityOnExtWrite;
+  /**
    * U41 批 A：人格参考图素材存储。
    *
    * 落盘 `<dataDir>/personas/.refs/<id>/`（隐藏侧车，不改 personas/<id>.md）；
@@ -5344,6 +5534,7 @@ export function apply(ctx) {
     getConfig: () => cfg,
     isMasterOff: () => masterOff(),
     audit: (entry) => audit(entry),
+    onEvent: (info) => stabilityOnTeachEvent(info),
     log: (m) => log.info?.(m) ?? log.warn?.(m),
     ledgerOf: () => ledgerRead,
     contextOf: (toolCtx) => {
@@ -6440,6 +6631,25 @@ export function apply(ctx) {
     audit({ op: 'selfexpr.confirm', note: `${r.kind} cancel` });
   }
 
+  /**
+   * U14 入站图片读缓存：目录按 `dataDir()` 懒解析（per-bot 对齐，不能写成
+   * `dataDir('media-cache')`），容量/TTL 热读配置；不建定时器（惰性 prune）。
+   */
+  const mediaCache = createMediaCache({
+    dir: () => join(dataDir(), 'media-cache'),
+    maxBytes: () => {
+      const mb = Number(cfg.roostHost?.mediaCache?.maxMB);
+      const v = Number.isFinite(mb) && mb > 0 ? Math.max(1, Math.min(4096, mb)) : 200;
+      return Math.round(v * 1024 * 1024);
+    },
+    ttlMs: () => {
+      const h = Number(cfg.roostHost?.mediaCache?.ttlHours);
+      const v = Number.isFinite(h) && h > 0 ? Math.max(1, Math.min(720, h)) : 24;
+      return Math.round(v * 60 * 60 * 1000);
+    },
+    log: (m) => log.warn(`[roost-host] ${m}`),
+  });
+
   const buildFromRoost = createPayloadBuilder({
     rpc: (m, p, o) => roost.rpc(m, p, o),
     log: (m) => log.warn(`[roost-host] ${m}`),
@@ -6447,6 +6657,11 @@ export function apply(ctx) {
     vision: () => cfg.roostHost?.vision ?? true,
     maxImages: () => cfg.roostHost?.maxImages ?? 4,
     markdown: () => cfg.roostHost?.markdown !== false,
+    /** U14：入站图片缓存（开关热读；关闭态完全不读不写不建目录） */
+    mediaCache: () => mediaCache,
+    mediaCacheEnabled: () => cfg.roostHost?.mediaCache?.enabled !== false,
+    /** per-bot 数据目录注入（D5 轻量版：images/ 与 media-cache 同根） */
+    dataDir: () => dataDir(),
     /**
      * 「视觉能力 = 自动」时问一句：这个聊天最终用的模型能不能看图。
      *
@@ -11003,6 +11218,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           turnKeyOf: () => qqTurn.get(sidFor() || '')?.id || '',
           log: (m) => (typeof log.info === 'function' ? log.info(m) : log.warn(m)),
         },
+        /** U47 批 B2：挂上 lookup_meme（按需查全局梗库，内部走 lookupDetailed）。 */
+        memeLookup: (q, opts) => memeStore.lookupDetailed(q, opts),
         log: (m) => log.warn(m),
       })
         .then((r) => {
@@ -12928,6 +13145,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         bucket,
         system: payload.system || '',
         lookCalls: 0,
+        /** 这一轮 `lookup_meme` 已经查了几次（上限固定 3，轮末随 speaker 清） */
+        memeCalls: 0,
         /** U40 批 A：本轮每条原始消息 `{id, senderId, text}`（现场教学的唯一来源） */
         turnMessages: Array.isArray((payload as any).turnMessages) ? (payload as any).turnMessages : [],
       });
@@ -17497,7 +17716,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               if (!key) return send(res, 400, { ok: false, message: '缺人物 key' });
               const owners = Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases.map((x) => String(x).trim().toLowerCase()) : [];
               const isOwner = owners.includes(key.toLowerCase());
-              const r = profiles.edit(key, arg?.patch ?? arg ?? {}, { isOwner });
+              const patch = arg?.patch ?? arg ?? {};
+              const r = profiles.edit(key, patch, { isOwner });
+              /** U43 批 A：人工编辑只刷新 L3 锚点 + 记事件，不改写入结果 */
+              if (r?.ok !== false) {
+                const nFields = patch && typeof patch === 'object' ? Object.keys(patch).length : 1;
+                stabilityRefreshProfile(key, { fieldsCount: nFields });
+              }
               return send(res, 200, r);
             }
 
@@ -24204,6 +24429,93 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         return send(res, 200, { ok: true, enabled: personaScope.state().enabled, policy, owner });
       }),
 
+      /**
+       * U43 批 A：人格稳定度观测层（只读报告 + 显式锚点重置）。
+       *
+       * 关闭态不注册这两条路由（宿主 404），且不读不写 sidecar；默认面板栅栏。
+       * 报告响应不含人格/补全/档案正文，只有分数、分量、锚点元信息与事件计数。
+       */
+      ...(stabilityOn() ? [
+        route('/persona/stability', (req, res) => {
+          if (!stabilityOn()) return send(res, 404, { ok: false, message: '人格稳定度未开启' });
+          const u = new URL(req.url || '/', 'http://x');
+          const id = String(u.searchParams.get('id') || '').trim();
+          const chatId = String(u.searchParams.get('chatId') || '').trim();
+          if (!id) return send(res, 400, { ok: false, message: '缺 id' });
+          if (!isSafePersonaId(id)) return send(res, 400, { ok: false, message: '非法的 id' });
+          const p = personas.read(id);
+          if (!p) return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+          try {
+            stabilityEnsureAnchor(id, { chatId });
+            const anchor = stabilityStore.getAnchor('persona', id) || {};
+            const profilesAnchor = stabilityStore.getAnchor('profiles') || {};
+            const events = stabilityStore.read().events || [];
+            const report = buildReport({
+              personaId: id,
+              anchor,
+              profilesAnchor,
+              current: {
+                body: String(p.raw ?? ''),
+                supplement: stabilitySupplementLines(id),
+                groupSupplement: chatId ? stabilitySupplementLines(id, chatId) : [],
+                profiles: stabilityCurrentProfiles(),
+              },
+              chatId,
+              events,
+              now: Date.now(),
+            });
+            return send(res, 200, report);
+          } catch (e: any) {
+            log.warn(`生成人格稳定度报告失败：${id}（${e?.message ?? e}）`);
+            return send(res, 500, { ok: false, message: '读人格稳定度失败' });
+          }
+        }),
+
+        route('/persona/stability/anchor', async (req, res) => {
+          const who = peerSummary(req[PEER]);
+          const auditBase = { op: 'persona.anchor.set', chatId: 'panel', peer: who.kind, peerId: who.id };
+          const fail = (code, message) => {
+            try { audit({ ...auditBase, note: `fail ${code}` }); } catch {}
+            return send(res, code, { ok: false, message });
+          };
+          if (!stabilityOn()) return fail(404, '人格稳定度未开启');
+          const b = await readBody(req);
+          const id = String(b?.id ?? '').trim();
+          const layerRaw = b?.layer === undefined || b?.layer === null || b?.layer === ''
+            ? 'all'
+            : String(b.layer).trim();
+          if (!id) return fail(400, '缺 id');
+          if (!isSafePersonaId(id)) return fail(400, '非法的 id');
+          if (!['body', 'supplement', 'profiles', 'all'].includes(layerRaw)) return fail(400, '非法的 layer');
+          if (b?.confirm !== true) return fail(400, '要显式确认（confirm: true）');
+          const p = personas.read(id);
+          if (!p) return fail(404, `没有「${id}」这个人格`);
+          try {
+            const at = Date.now();
+            if (layerRaw === 'body' || layerRaw === 'all') {
+              stabilityStore.setAnchor('persona', id, { body: { text: String(p.raw ?? '') } }, {
+                source: 'reset', actor: 'panel', layer: 'persona', at,
+              });
+            }
+            if (layerRaw === 'supplement' || layerRaw === 'all') {
+              stabilityStore.setAnchor('persona', id, { supplement: { lines: stabilitySupplementLines(id) } }, {
+                source: 'reset', actor: 'panel', layer: 'supplement', at,
+              });
+            }
+            if (layerRaw === 'profiles' || layerRaw === 'all') {
+              stabilityStore.setAnchor('profiles', '', stabilityCurrentProfiles(), {
+                source: 'reset', actor: 'panel', layer: 'profiles', at,
+              });
+            }
+            audit({ ...auditBase, note: `ok persona=${id} layer=${layerRaw}` });
+            return send(res, 200, { ok: true, id, layer: layerRaw, message: '已把当前状态设为锚点' });
+          } catch (e: any) {
+            log.warn(`设置人格稳定度锚点失败：${id}（${e?.message ?? e}）`);
+            return fail(500, '设置锚点失败');
+          }
+        }),
+      ] : []),
+
       route('/personas', (req, res) => {
         const list = personas.list();
         /**
@@ -24458,6 +24770,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         } catch (e) {
           return send(res, 400, { ok: false, message: e.message });
         }
+        /** U43 批 A：面板手改刷新正文锚点 + 记 panel 事件（只记录，不改返回值） */
+        stabilityRefreshBody(b.id, { actor: 'panel', detail: 'save', chars: Array.from(String(raw ?? '')).length });
         return send(res, 200, { ok: true, message: '已保存', id: b.id, masked });
       }),
 
@@ -24482,6 +24796,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           const snap = splitPersonaText(p.raw);
           const raw = blocks ? joinPersonaBlocks(snap, blocks) : joinPersonaText(snap, sections);
           personas.save(id, raw);
+          stabilityRefreshBody(id, { actor: 'panel', detail: 'sections-save', chars: Array.from(raw).length });
           return send(res, 200, { ok: true, id, message: '已保存', chars: raw.length });
         } catch (e) {
           return send(res, 400, { ok: false, message: e.message });
@@ -24810,6 +25125,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
         /** 级联清 byChat：不清的话这个群会一直指向一个不存在的人格（静默回退） */
         clearByChatRefs([r.id]);
+        /** U43 批 A：删人格清锚点 + 记 panel 事件（保留事件账本） */
+        if (r?.id) {
+          try {
+            if (stabilityOn()) stabilityStore.clearAnchor('persona', r.id);
+            stabilityRecord({ layer: 'persona', target: r.id, actor: 'panel', kind: 'write', delta: {}, detail: 'remove' });
+          } catch (e: any) { log.warn(`清理人格稳定度锚点失败：${e?.message ?? e}`); }
+        }
         return send(res, 200, { ok: true, ...r, byChat: cfg.persona.byChat });
       }),
 

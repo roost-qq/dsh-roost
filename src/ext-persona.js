@@ -124,9 +124,10 @@ export function composePersonaText({ raw = '', label = '', selfName = '', tags =
  * @param {(next:object)=>object} p.saveCfg 整份保存并回写内存，返回新的 cfg
  * @param {(ids:string[])=>void} [p.clearRefs] 删人格后清 `byChat` 里的失效引用
  * @param {(info:{id:string,chatId:string,label:string})=>void} [p.onSwitched]
+ * @param {(info:{kind:'save'|'create'|'remove',id:string,chars:number})=>void} [p.onWrite] 写成功后通知（默认 no-op，失败不调用）
  * @param {(m:string)=>void} [p.log]
  */
-export function createExtPersona({ personas, cfgOf, loadDiskCfg, saveCfg, clearRefs = () => { }, onSwitched = () => { }, log = () => { }, } = {}) {
+export function createExtPersona({ personas, cfgOf, loadDiskCfg, saveCfg, clearRefs = () => { }, onSwitched = () => { }, onWrite = () => { }, log = () => { }, } = {}) {
     if (!personas || typeof personas.save !== 'function')
         throw new Error('人格接口需要 personas');
     if (typeof cfgOf !== 'function')
@@ -263,6 +264,10 @@ export function createExtPersona({ personas, cfgOf, loadDiskCfg, saveCfg, clearR
                 /** id 非法（含路径分隔符 / Windows 保留字符）在 save 里抛，原样转给调用方 */
                 return bad(String(e?.message ?? e));
             }
+            try {
+                onWrite({ kind: 'save', id, chars });
+            }
+            catch { }
             log(`[ext-persona] 扩展改写人格 ${id}（${chars} 字）`);
             return { status: 200, body: { ok: true, id, chars, message: '已保存' } };
         },
@@ -303,6 +308,10 @@ export function createExtPersona({ personas, cfgOf, loadDiskCfg, saveCfg, clearR
             catch (e) {
                 return bad(String(e?.message ?? e));
             }
+            try {
+                onWrite({ kind: 'create', id, chars });
+            }
+            catch { }
             log(`[ext-persona] 扩展${existed ? '覆盖' : '新建'}人格 ${id}（${chars} 字）`);
             return {
                 status: 200,
@@ -340,6 +349,10 @@ export function createExtPersona({ personas, cfgOf, loadDiskCfg, saveCfg, clearR
                 return bad(String(e?.message ?? e), 409, 'conflict');
             }
             clearRefs([r?.id || id]);
+            try {
+                onWrite({ kind: 'remove', id: r?.id || id, chars: 0 });
+            }
+            catch { }
             log(`[ext-persona] 扩展删除人格 ${id}`);
             return { status: 200, body: { ok: true, id: r?.id || id, message: '已删除' } };
         },
