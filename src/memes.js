@@ -25,6 +25,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir } from './config.js';
 import { writeJsonAtomic } from './atomic.js';
+import { compactMemeText, initialsVariants, prepareMemeQuery, scoreMemeMatch } from './meme-match.js';
 export const MEME_LIMITS = Object.freeze({
     maxEntries: 2000,
     title: 48,
@@ -33,6 +34,23 @@ export const MEME_LIMITS = Object.freeze({
     alias: 24,
     /** 命中注入的条数上限：多了会把这一轮的正文挤掉 */
     inject: 2,
+});
+/**
+ * `lookup_meme` 工具的独立上限（与 `MEME_LIMITS` 的存储/注入口径分开）。
+ *
+ * 不改变 `GET /memes` 返回的 `limits` 既有含义，也不新增配置键。
+ */
+export const MEME_TOOL_LIMITS = Object.freeze({
+    /** 每轮最多有效查询次数（零命中成功也计次，失败/异常退款） */
+    callsPerTurn: 3,
+    queryMax: 64,
+    limitMax: 5,
+    limitDefault: 3,
+    titleMax: 48,
+    aliasesMax: 6,
+    aliasMax: 24,
+    summaryMax: 300,
+    outputMax: 2400,
 });
 /**
  * 首次运行时的示例词条。
@@ -101,7 +119,13 @@ export function createMemeStore({ dir = dataDir(), log = () => { } } = {}) {
     function reindex(entries) {
         index = entries.map((entry) => ({
             entry,
-            keys: [entry.title, ...entry.aliases].map(normalizeMemeKey).filter(Boolean),
+            keys: [entry.title, ...entry.aliases]
+                .map(normalizeMemeKey)
+                .filter(Boolean)
+                .map((raw) => {
+                const compact = compactMemeText(raw);
+                return { raw, compact, initials: initialsVariants(compact, 16) };
+            }),
         }));
     }
     function load() {
@@ -138,41 +162,46 @@ export function createMemeStore({ dir = dataDir(), log = () => { } } = {}) {
     function count() {
         return load().length;
     }
-    /** 查：短词按「互相包含」判，长句按「句子里出现了词条」判 */
-    function lookup(text, { limit = MEME_LIMITS.inject } = {}) {
+    /**
+     * 查词明细：字面规则保持旧行为，下方叠加拼音首字母与有限 ASCII 模糊。
+     *
+     * `mode`：
+     *   - `'message'`（默认，注入用）：整段消息跑字面规则，另从消息里抽拉丁
+     *     token（2–24 位）跑拼音/模糊；不会把整句汉字首字母硬配，避免误报。
+     *   - `'query'`（工具用）：对整个查询跑字面规则，再用 compact 推首字母/模糊。
+     *
+     * 返回 `[{ entry, score, match }]`；`match` ∈ exact / contains /
+     * initials / initials-contains / fuzzy。
+     */
+    function lookupDetailed(text, { limit = MEME_LIMITS.inject, mode = 'message' } = {}) {
         const all = load();
         if (!all.length)
             return [];
-        const q = normalizeMemeKey(text);
-        if (!q)
+        const prep = prepareMemeQuery(text, { mode });
+        if (!prep.normalized)
             return [];
-        const term = q.length <= 24;
-        /** 单字不参与「包含」匹配：一个字能包含进半本词典，命中等于没命中 */
-        const fuzzy = q.length >= 2;
         const scored = [];
         for (const { entry, keys } of index) {
-            let best = 0;
+            let best = null;
             for (const key of keys) {
-                if (!key)
-                    continue;
-                /**
-                 * 包含关系也走 `containsKey`，不能用裸 `includes`：
-                 * 裸 includes 会让查询 `check your mail` 命中词条 `ai`（mail 里的 ai）。
-                 */
-                if (key === q)
-                    best = Math.max(best, 100 + key.length);
-                else if (term && fuzzy && containsKey(key, q))
-                    best = Math.max(best, 50 + q.length);
-                else if (term && fuzzy && containsKey(q, key))
-                    best = Math.max(best, 40 + key.length);
-                else if (!term && containsKey(q, key))
-                    best = Math.max(best, 30 + key.length);
+                const hit = scoreMemeMatch(prep, key);
+                if (hit && (!best || hit.score > best.score))
+                    best = hit;
             }
-            if (best > 0)
-                scored.push({ entry, score: best });
+            if (best)
+                scored.push({ entry, score: best.score, match: best.match });
         }
         scored.sort((a, b) => b.score - a.score || a.entry.title.localeCompare(b.entry.title, 'zh'));
-        return scored.slice(0, Math.max(1, Math.min(Number(limit) || MEME_LIMITS.inject, 5))).map((x) => x.entry);
+        return scored
+            .slice(0, Math.max(1, Math.min(Number(limit) || MEME_LIMITS.inject, 5)))
+            .map(({ entry, score, match }) => ({ entry, score, match }));
+    }
+    /**
+     * 查词（保持旧签名与返回）：只回词条对象，不把内部 `score`/`match` 漏出去。
+     * 不传 `mode` 等价 `'message'`；无拼音命中时输出与旧版逐字一致。
+     */
+    function lookup(text, opts = {}) {
+        return lookupDetailed(text, { ...opts, mode: opts?.mode ?? 'message' }).map((x) => x.entry);
     }
     /**
      * 加一条。同名（归一化后）已存在时**覆盖释义**，不新增第二条——
@@ -242,5 +271,5 @@ export function createMemeStore({ dir = dataDir(), log = () => { } } = {}) {
         save(all);
         return { added, replaced, total: all.length };
     }
-    return { file, list, count, lookup, add, remove, clear, importEntries };
+    return { file, list, count, lookup, lookupDetailed, add, remove, clear, importEntries };
 }

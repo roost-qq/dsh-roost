@@ -11193,6 +11193,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           turnKeyOf: () => qqTurn.get(sidFor() || '')?.id || '',
           log: (m) => (typeof log.info === 'function' ? log.info(m) : log.warn(m)),
         },
+        /** U47 批 B2：挂上 lookup_meme（按需查全局梗库，内部走 lookupDetailed）。 */
+        memeLookup: (q, opts) => memeStore.lookupDetailed(q, opts),
         log: (m) => log.warn(m),
       })
         .then((r) => {
@@ -13118,6 +13120,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         bucket,
         system: payload.system || '',
         lookCalls: 0,
+        /** 这一轮 `lookup_meme` 已经查了几次（上限固定 3，轮末随 speaker 清） */
+        memeCalls: 0,
         /** U40 批 A：本轮每条原始消息 `{id, senderId, text}`（现场教学的唯一来源） */
         turnMessages: Array.isArray((payload as any).turnMessages) ? (payload as any).turnMessages : [],
       });
