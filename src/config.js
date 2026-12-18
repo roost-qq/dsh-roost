@@ -426,21 +426,33 @@ export const DEFAULTS = {
             hard: true,
         },
         /**
-         * F1 子智能体委派（默认关，批 1 只落配置与 feature，不接线）。
+         * 166 B1：统一异步任务与子智能体委派（16 键，默认关，B1/B2 灰度）。
          *
-         * `enabled` 是总开关（`features.chatSubagent` 同源）；`agentPreset` 只接受
-         * 安全 id，空/非法回落 `roost-subagent`；`timeoutSec` 夹 10..600 且运行时
-         * 再受父轮预算−10s 夹紧；`allowInGroup:false` 表示仅主人私聊可委派。
-         * 手改配置由 `normalizeChatSubagent()` 在 load/save 两处归一。
+         * `enabled` 总开关（`features.chatSubagent` 同源）；`forceDelegate` 强制主会话
+         * 只用任务工具（默认关）；`agentPreset`/`workspacePreset` 只接受安全 id；
+         * `taskTimeoutMin` 1..180、`maxActive` 1..12、`maxActivePerUser` 1..4、
+         * `reviewTimeoutSec` 10..600（旧 `timeoutSec` 别名迁移，新键优先）、
+         * `dedupeWindowSec` 0..600、`noticeRetries` 0..10、`sentContextWindowSec` 0..600。
+         * 旧 `maxPerTurn` 读入忽略、不再输出。手改配置由 `normalizeChatSubagent()`
+         * 在 load/save 两处归一。
          */
         subagent: {
             enabled: false,
+            forceDelegate: false,
             agentPreset: 'roost-subagent',
-            timeoutSec: 120,
-            maxPerTurn: 2,
+            workspacePreset: 'roost-subagent-workspace',
+            taskTimeoutMin: 30,
+            maxActive: 6,
+            maxActivePerUser: 2,
             resultMaxChars: 4000,
             maxTaskChars: 8000,
+            reviewTimeoutSec: 120,
             allowInGroup: false,
+            allowAdmin: false,
+            dedupeWindowSec: 60,
+            noticeRetries: 3,
+            keepReadOnly: false,
+            sentContextWindowSec: 180,
         },
         /**
          * 整轮一段正文都没吐、但思考里其实写了定稿时，从思考里把那段捞出来发。
@@ -3021,6 +3033,26 @@ export function normalizeExtensionsCfg(extensions) {
     box.toolDebugAllowRun = bool(box.toolDebugAllowRun);
     return box;
 }
+/**
+ * 166 B1：合并 DEFAULTS 之前先对 `chat.subagent` 做旧键迁移与归一化。
+ *
+ * 为什么必须放在 merge 前：`merge(DEFAULTS, saved)` 会把新键 `reviewTimeoutSec`
+ * 的默认值 120 补进对象，之后 `normalizeChatSubagent()` 再也分不清「新键是用户
+ * 写的」还是「DEFAULTS 补的」；旧盘上的 `timeoutSec` 就无法迁移（新键优先）。
+ * 仅当 `chat.subagent` 存在时替换为归一化后的新对象；不触碰其它配置段。
+ */
+function normalizeSubagentBeforeMerge(box) {
+    if (!box || typeof box !== 'object' || Array.isArray(box))
+        return box;
+    if (!box.chat || typeof box.chat !== 'object' || Array.isArray(box.chat))
+        return box;
+    if (box.chat.subagent === undefined)
+        return box;
+    return {
+        ...box,
+        chat: { ...box.chat, subagent: normalizeChatSubagent(box.chat.subagent) },
+    };
+}
 export function loadConfig() {
     /**
      * 读配置要重试。
@@ -3062,6 +3094,7 @@ export function loadConfig() {
     migrateTtsSpeed(saved);
     migrateRetentionMode(saved);
     migrateChannel(saved);
+    saved = normalizeSubagentBeforeMerge(saved);
     const cfg = upgradeOldDefaults(merge(structuredClone(DEFAULTS), saved));
     normalizeChatGroup(cfg.group);
     normalizeChatCommandsCfg(cfg.commands);
@@ -3401,7 +3434,7 @@ export function saveConfig(next) {
      * 前提是 DEFAULTS 覆盖所有合法字段。已核对真实配置：除了 `tokenSet`，
      * 没有任何 DEFAULTS 之外的路径。
      */
-    const safeNext = restoreMaskedSecrets(next, readRawConfig() || {});
+    const safeNext = normalizeSubagentBeforeMerge(restoreMaskedSecrets(next, readRawConfig() || {}));
     const merged = merge(structuredClone(DEFAULTS), safeNext);
     const cfg = coerceSecrets(pruneTo(DEFAULTS, merged));
     /** 存盘也归一化：非法值不落盘，面板下次读到的就是运行时的真实值 */

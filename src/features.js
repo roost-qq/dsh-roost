@@ -635,21 +635,21 @@ export const FEATURES = [
     },
     {
         /**
-         * F1 批 1：子智能体委派（默认关；批 2 才注册 `roost_delegate` 工具）。
+         * 166 B1：统一异步任务与子智能体委派（默认关，B1/B2 灰度；B3b 才翻 default:true）。
          *
          * **必须显式写 `default: false`**：`readFeatures` 把 `undefined` 当开；
          * 不写这一行，空配置下会把工具名收走/放开的判定弄反。`affects` 指向
-         * 批 2 的工具名，工具未注册时 `planDenyTools` 会按实际挂载过滤。
+         * 任务工具 `roost_task`（B2 才注册），工具未注册时 `planDenyTools` 会按实际挂载过滤。
          */
         id: 'chatSubagent',
-        label: '子智能体委派',
-        desc: '把自足的多步任务交给子智能体跑完，再把最终文本结果收回当前回复',
+        label: '后台任务委派',
+        desc: '把多步/本机任务交给独立子会话在后台执行，主会话只负责聊天、派活与验收',
         source: 'config',
         path: ['chat', 'subagent', 'enabled'],
         default: false,
         requires: NONE,
-        affects: ['roost_delegate'],
-        offHint: '模型看不到 roost_delegate 工具，不能委派子任务；不影响当前对话与其它功能。',
+        affects: ['roost_task'],
+        offHint: '关闭后主会话恢复本机工具，不能使用 roost_task 后台任务；已运行的任务仍会完成并回报。',
         advanced: true,
     },
 ];

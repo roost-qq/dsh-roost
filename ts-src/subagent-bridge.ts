@@ -29,6 +29,19 @@ export const ABORTED = 'ABORTED';
 export const EMPTY_OUTPUT = 'EMPTY_OUTPUT';
 export const INCOMPLETE = 'INCOMPLETE';
 export const START_FAILED = 'START_FAILED';
+/** 166 B1 统一异步任务新增错误码（147 既有 14 码只增不删） */
+export const TASK_DISABLED = 'TASK_DISABLED';
+export const TASK_NOT_FOUND = 'TASK_NOT_FOUND';
+export const TASK_STATE = 'TASK_STATE';
+export const INVALID_ACTION = 'INVALID_ACTION';
+export const TASK_LIMIT = 'TASK_LIMIT';
+export const TASK_DEDUPED = 'TASK_DEDUPED';
+export const TASK_DUPLICATE_NEXT = 'TASK_DUPLICATE_NEXT';
+export const PRESET_UNAVAILABLE = 'PRESET_UNAVAILABLE';
+export const REVIEW_BUSY = 'REVIEW_BUSY';
+export const REVIEW_ONLY = 'REVIEW_ONLY';
+export const ROUND_CLOSED = 'ROUND_CLOSED';
+export const INTERNAL = 'INTERNAL';
 
 export const SUBAGENT_ERROR_CODES = Object.freeze({
   SUBAGENT_DISABLED,
@@ -45,6 +58,18 @@ export const SUBAGENT_ERROR_CODES = Object.freeze({
   EMPTY_OUTPUT,
   INCOMPLETE,
   START_FAILED,
+  TASK_DISABLED,
+  TASK_NOT_FOUND,
+  TASK_STATE,
+  INVALID_ACTION,
+  TASK_LIMIT,
+  TASK_DEDUPED,
+  TASK_DUPLICATE_NEXT,
+  PRESET_UNAVAILABLE,
+  REVIEW_BUSY,
+  REVIEW_ONLY,
+  ROUND_CLOSED,
+  INTERNAL,
 });
 
 export type SubagentErrorCode =
@@ -61,7 +86,19 @@ export type SubagentErrorCode =
   | 'ABORTED'
   | 'EMPTY_OUTPUT'
   | 'INCOMPLETE'
-  | 'START_FAILED';
+  | 'START_FAILED'
+  | 'TASK_DISABLED'
+  | 'TASK_NOT_FOUND'
+  | 'TASK_STATE'
+  | 'INVALID_ACTION'
+  | 'TASK_LIMIT'
+  | 'TASK_DEDUPED'
+  | 'TASK_DUPLICATE_NEXT'
+  | 'PRESET_UNAVAILABLE'
+  | 'REVIEW_BUSY'
+  | 'REVIEW_ONLY'
+  | 'ROUND_CLOSED'
+  | 'INTERNAL';
 
 /**
  * 宿主默认工具面里必须从 QQ agent 显式 deny 的原始子代理工具名。
@@ -69,15 +106,29 @@ export type SubagentErrorCode =
  */
 export const RAW_SUBAGENT_DENY = Object.freeze(['subagent', 'subagent_fork']);
 
-/** `chat.subagent` 的默认块（与 `DEFAULTS.chat.subagent` 同源同值） */
+/**
+ * `chat.subagent` 的默认块（与 `DEFAULTS.chat.subagent` 同源同值）。
+ *
+ * 166 B1：扩为 16 键（统一异步任务配置；默认仍关，灰度到 B3b 才翻正）。
+ * 旧 `timeoutSec` → `reviewTimeoutSec` 别名迁移；`maxPerTurn` 读入忽略、不输出。
+ */
 export const DEFAULT_SUBAGENT_CFG = Object.freeze({
   enabled: false,
+  forceDelegate: false,
   agentPreset: 'roost-subagent',
-  timeoutSec: 120,
-  maxPerTurn: 2,
+  workspacePreset: 'roost-subagent-workspace',
+  taskTimeoutMin: 30,
+  maxActive: 6,
+  maxActivePerUser: 2,
   resultMaxChars: 4000,
   maxTaskChars: 8000,
+  reviewTimeoutSec: 120,
   allowInGroup: false,
+  allowAdmin: false,
+  dedupeWindowSec: 60,
+  noticeRetries: 3,
+  keepReadOnly: false,
+  sentContextWindowSec: 180,
 });
 
 /* ------------------------------------------------------------------ */
@@ -132,20 +183,38 @@ const DEFAULT_PRESET = DEFAULT_SUBAGENT_CFG.agentPreset;
  * - 不修改入参，返回一份只含已知键的新对象；
  * - 布尔只认真布尔与 `'true'`/`'false'`（去空白、忽略大小写），其余回落默认；
  * - 数值越界夹紧，非数字/空串/NaN 回落默认并取整；
- * - `agentPreset` 只接受安全 id 语义，空/非法回落 `roost-subagent`；
- * - 全部默认值 fail-closed（`enabled:false`、`allowInGroup:false`）。
+ * - `agentPreset`/`workspacePreset` 只接受安全 id 语义，空/非法回落默认；
+ * - 旧键迁移：`timeoutSec` → `reviewTimeoutSec`（新键优先）；`maxPerTurn` 读入忽略、不输出；
+ * - 全部默认值 fail-closed（`enabled:false`、`forceDelegate:false`、`allowInGroup:false`）。
  */
 export function normalizeChatSubagent(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const presetRaw = typeof src.agentPreset === 'string' ? src.agentPreset.trim() : '';
+  const presetOf = (v, fallback) => {
+    const t = typeof v === 'string' ? v.trim() : '';
+    return SAFE_ID_RE.test(t) ? t : fallback;
+  };
+  const D = DEFAULT_SUBAGENT_CFG;
+  /** 新键 `reviewTimeoutSec` 优先；新键缺省/null 时读旧键 `timeoutSec`（只读取，不输出旧键） */
+  const timeoutRaw = src.reviewTimeoutSec !== undefined && src.reviewTimeoutSec !== null
+    ? src.reviewTimeoutSec
+    : src.timeoutSec;
   return {
-    enabled: boolOf(src.enabled, DEFAULT_SUBAGENT_CFG.enabled),
-    agentPreset: SAFE_ID_RE.test(presetRaw) ? presetRaw : DEFAULT_PRESET,
-    timeoutSec: intOf(src.timeoutSec, DEFAULT_SUBAGENT_CFG.timeoutSec, 10, 600),
-    maxPerTurn: intOf(src.maxPerTurn, DEFAULT_SUBAGENT_CFG.maxPerTurn, 1, 4),
-    resultMaxChars: intOf(src.resultMaxChars, DEFAULT_SUBAGENT_CFG.resultMaxChars, 200, 16000),
-    maxTaskChars: intOf(src.maxTaskChars, DEFAULT_SUBAGENT_CFG.maxTaskChars, 500, 16000),
-    allowInGroup: boolOf(src.allowInGroup, DEFAULT_SUBAGENT_CFG.allowInGroup),
+    enabled: boolOf(src.enabled, D.enabled),
+    forceDelegate: boolOf(src.forceDelegate, D.forceDelegate),
+    agentPreset: presetOf(src.agentPreset, D.agentPreset),
+    workspacePreset: presetOf(src.workspacePreset, D.workspacePreset),
+    taskTimeoutMin: intOf(src.taskTimeoutMin, D.taskTimeoutMin, 1, 180),
+    maxActive: intOf(src.maxActive, D.maxActive, 1, 12),
+    maxActivePerUser: intOf(src.maxActivePerUser, D.maxActivePerUser, 1, 4),
+    resultMaxChars: intOf(src.resultMaxChars, D.resultMaxChars, 200, 16000),
+    maxTaskChars: intOf(src.maxTaskChars, D.maxTaskChars, 500, 16000),
+    reviewTimeoutSec: intOf(timeoutRaw, D.reviewTimeoutSec, 10, 600),
+    allowInGroup: boolOf(src.allowInGroup, D.allowInGroup),
+    allowAdmin: boolOf(src.allowAdmin, D.allowAdmin),
+    dedupeWindowSec: intOf(src.dedupeWindowSec, D.dedupeWindowSec, 0, 600),
+    noticeRetries: intOf(src.noticeRetries, D.noticeRetries, 0, 10),
+    keepReadOnly: boolOf(src.keepReadOnly, D.keepReadOnly),
+    sentContextWindowSec: intOf(src.sentContextWindowSec, D.sentContextWindowSec, 0, 600),
   };
 }
 
@@ -177,14 +246,16 @@ export function validateSubagentTask(task, maxTaskChars?) {
 /**
  * 计算单次委派等待上限（毫秒，纯计算）。
  *
- * 1. `timeoutSec` 先夹 10..600 秒（默认 120）；
+ * 1. `timeoutSec`（或新键 `reviewTimeoutSec`）先夹 10..600 秒（默认 120）；
  * 2. 再受父轮预算夹紧：`longTask` 开启用其 `idleSec`（默认 300），否则用
  *    `chat.turnTimeoutSec`（默认 150）；上限 = `Math.max(10, budgetSec - 10)` 秒，
  *    避免父轮定时器先截断、子级变孤儿。
  */
 export function computeDelegateTimeoutMs(opts: any = {}) {
   const o = opts && typeof opts === 'object' ? opts : {};
-  const timeoutSec = intOf(o.timeoutSec, DEFAULT_SUBAGENT_CFG.timeoutSec, 10, 600);
+  /** 147 旧接口保留：`timeoutSec` 或新键 `reviewTimeoutSec`，缺省沿用 120s */
+  const rawTimeout = o.timeoutSec !== undefined ? o.timeoutSec : o.reviewTimeoutSec;
+  const timeoutSec = intOf(rawTimeout, DEFAULT_SUBAGENT_CFG.reviewTimeoutSec, 10, 600);
   const chat = o.chat && typeof o.chat === 'object' ? o.chat : {};
   const explicitLong = o.longTask && typeof o.longTask === 'object' ? o.longTask : null;
   const lt = explicitLong || (chat.longTask && typeof chat.longTask === 'object' ? chat.longTask : {});
@@ -242,11 +313,21 @@ function joinTextBlocks(blocks) {
     .join('\n');
 }
 
+function isToolCallBlock(v) {
+  return Boolean(v && typeof v === 'object' && (v.type === 'tool-call' || v.type === 'tool_use'));
+}
+
+function hasToolCallBlock(blocks) {
+  return Array.isArray(blocks) && blocks.some(isToolCallBlock);
+}
+
 /**
  * 从宿主结果里提取可回传的文本。
  *
  * - 只取 `output` 中 `type==='text'` 且 `text` 为字符串的块（`\n` 拼接，丢弃空白块），
- *   忽略 `reasoning`/`tool-call`/`image` 等；
+ *   忽略 `reasoning`/`image` 等；
+ * - **含 `tool-call`/`tool_use` 块整体拒为 `INCOMPLETE`**（166 B1 加严：不把含工具调用的
+ *   半成品当完成；固定文案，不把入参/正文带出）；
  * - 兼容字符串、数组、`{ output }` 对象；
  * - 对象 `stopReason !== 'completed'` → `INCOMPLETE`（不返回部分正文）；
  * - 无 text 块 → `EMPTY_OUTPUT`；`error` 字段绝不当成功输出。
@@ -258,6 +339,9 @@ export function extractSubagentResultText(result) {
       : fail(EMPTY_OUTPUT, '子任务没有返回文本');
   }
   if (Array.isArray(result)) {
+    if (hasToolCallBlock(result)) {
+      return fail(INCOMPLETE, '子任务输出含工具调用，未正常完成');
+    }
     const text = joinTextBlocks(textBlocksOf(result));
     return text
       ? { ok: true, text }
@@ -268,6 +352,9 @@ export function extractSubagentResultText(result) {
   }
   if (result.stopReason !== undefined && result.stopReason !== 'completed') {
     return fail(INCOMPLETE, `子任务未完成（${String(result.stopReason)}）`);
+  }
+  if (isToolCallBlock(result) || (Array.isArray(result.output) && hasToolCallBlock(result.output))) {
+    return fail(INCOMPLETE, '子任务输出含工具调用，未正常完成');
   }
   const hasOutput = result.output !== undefined && result.output !== null;
   const text = hasOutput
