@@ -31,6 +31,8 @@ import { normalizeOverrides } from './command-overrides.js';
  */
 import { normalizeChatSubagent } from './subagent-bridge.js';
 export { normalizeChatSubagent };
+/** F2 B0：后台任务 kind 白名单的唯一来源（bg-tasks.ts 不依赖 config，不成环） */
+import { BG_DEFAULT_KINDS, BG_KINDS } from './bg-tasks.js';
 
 
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
@@ -122,6 +124,26 @@ export const DEFAULTS = {
    * 开着门闸但没有可用引擎时一律不放行——绝不静默退回直发。
    */
   outboundPolicy: { tier: 'pass', activePolicy: 'auto' },
+  /**
+   * F2 后台任务（B0 仅契约层，默认关零接线）。
+   *
+   * `enabled:false` 时所有入口保持旧同步路径、runner 不启动、无新定时器；
+   * 键必须全列在这里，否则 `saveConfig` 的 `pruneTo(DEFAULTS)` 会静默裁掉。
+   * 手改字符串/越界值由 `backgroundSettings()` 在 load/save 两处归一化。
+   */
+  background: {
+    enabled: false,
+    maxConcurrent: 1,
+    queueMax: 8,
+    timeoutSec: 600,
+    cancelGraceSec: 15,
+    keepTerminalDays: 7,
+    keepTerminalMax: 200,
+    notifyOnDone: true,
+    notifyMaxChars: 180,
+    notifyMaxPerHour: 6,
+    kinds: [...BG_DEFAULT_KINDS],
+  },
   /**
    * 扩展级配置（`ext.<id>.*`）：目的引擎 `ext.purpose.*`、自驱 `ext.autotelic.*` 都落这里。
    *
@@ -2659,6 +2681,58 @@ export function longTaskSettings(value) {
 }
 
 /**
+ * 归一化后台任务配置（F2 B0）：仿 `longTaskSettings`，clamp 范围、非法回落默认、
+ * 布尔认 `'true'/'false'`（大小写/空白容忍）、`kinds` 只留 `BG_KINDS` 白名单去重。
+ * 只裁值不裁键；键的裁剪由 saveConfig 的 pruneTo(DEFAULTS) 负责。
+ */
+export function backgroundSettings(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const bool = (v, fallback) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (s === 'true') return true;
+      if (s === 'false') return false;
+    }
+    return fallback;
+  };
+  const int = (v, lo, hi, fallback) => {
+    if (typeof v !== 'number' && typeof v !== 'string') return fallback;
+    if (typeof v === 'string' && !v.trim()) return fallback;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(hi, Math.max(lo, Math.round(n)));
+  };
+  let kinds = BG_DEFAULT_KINDS.slice();
+  if (Array.isArray(raw.kinds)) {
+    const seen = new Set<string>();
+    const picked: string[] = [];
+    for (const k of raw.kinds) {
+      if (typeof k !== 'string') continue;
+      const s = k.trim();
+      if (!BG_KINDS.includes(s) || seen.has(s)) continue;
+      seen.add(s);
+      picked.push(s);
+      if (picked.length >= BG_KINDS.length) break;
+    }
+    if (picked.length) kinds = picked;
+  }
+  return {
+    enabled: bool(raw.enabled, false),
+    maxConcurrent: int(raw.maxConcurrent, 1, 4, 1),
+    queueMax: int(raw.queueMax, 1, 32, 8),
+    timeoutSec: int(raw.timeoutSec, 30, 7200, 600),
+    cancelGraceSec: int(raw.cancelGraceSec, 5, 120, 15),
+    keepTerminalDays: int(raw.keepTerminalDays, 1, 90, 7),
+    keepTerminalMax: int(raw.keepTerminalMax, 10, 1000, 200),
+    notifyOnDone: bool(raw.notifyOnDone, true),
+    notifyMaxChars: int(raw.notifyMaxChars, 40, 600, 180),
+    notifyMaxPerHour: int(raw.notifyMaxPerHour, 1, 60, 6),
+    kinds,
+  };
+}
+
+/**
  * 把秒数说成人话：>=120 用分钟，否则用秒。
  * 提醒文案与提示词共用，避免把「5 分钟」写死而 `idleSec` 已改成别的值。
  */
@@ -3014,6 +3088,8 @@ export function loadConfig() {
   normalizeBackupSnapshots(cfg.backup);
   /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+  /** F2 B0：后台任务配置读盘兜底（缺键归一出默认、不写盘；手改脏值归一） */
+  cfg.background = backgroundSettings(cfg.background);
   return cfg;
 }
 
@@ -3297,6 +3373,8 @@ export function saveConfig(next) {
   normalizeBackupSnapshots(cfg.backup);
   /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+  /** F2 B0：后台任务配置存盘归一化（与 loadConfig 同一口径） */
+  cfg.background = backgroundSettings(cfg.background);
   writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
   /**
    * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。
