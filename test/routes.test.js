@@ -1243,6 +1243,11 @@ test('对齐：后端每条路由在前端都有入口', async () => {
   const NO_PANEL_ENTRY = [
     '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file',
     '/per-bot/status', '/per-bot/migrate', '/per-bot/rollback',
+    /**
+     * `/background/tasks`（161 · F2 B1）：只读台账接口先落地，面板卡片/查询/取消
+     * 按 handoff/143 子方案归 B2（本批禁改 client.ts）；B2 接上后从本表移除。
+     */
+    '/background/tasks',
   ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);

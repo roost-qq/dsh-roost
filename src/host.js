@@ -314,6 +314,8 @@ import { createSetupWizard } from './setup-wizard.js';
 import { createWsDeps } from './ws-deps.js';
 import { createDeliveryTrack } from './delivery.js';
 import { classifySendResult } from './delivery-receipt.js';
+import { createBgRunner } from './bg-runner.js';
+import { dedupeKeyOf } from './bg-tasks.js';
 import { createQrRegistration, createManualRegistration, createRegistrationRegistry } from './registration.js';
 import { createLease, candidates } from './lease.js';
 import { fitBudget } from './budget.js';
@@ -6289,7 +6291,11 @@ export function apply(ctx) {
                 log.warn(`巩固收工具失败：${cut.reason}`);
             try {
                 try {
-                    return await withOwnerSpeaker(agent, () => turns.run(agent, prompt, { source: { kind: opts.source || 'roost-consolidate' } }));
+                    return await withOwnerSpeaker(agent, () => turns.run(agent, prompt, {
+                        source: { kind: opts.source || 'roost-consolidate' },
+                        /** F2 B1：后台任务超时/取消时把 signal 透传给 turns.run（缺省不传，旧路径零变化） */
+                        ...(opts?.signal ? { signal: opts.signal } : {}),
+                    }));
                 }
                 catch (e) {
                     const mapped = modelAvailability.modelFailure(String(modelStateOf(consolidateChat, 'c2c').effective?.provider ?? ''), e);
@@ -8757,6 +8763,33 @@ export function apply(ctx) {
             }
             return r;
         };
+        /**
+         * F2 B1：后台任务运行器（默认关，`background.enabled:false` 时零行为变化）。
+         *
+         * 台账落 `dataDir()/background/tasks.json`（per-bot 隔离）；构造时 load +
+         * recoverOnLoad（遗留 running→failed/queued→cancelled，不自动重跑）。
+         * 完成回执走 `sendOut` + U15（先 inflight 落盘再发，unknown 永不重发）。
+         */
+        const bgRunner = createBgRunner({
+            file: join(dataDir(), 'background', 'tasks.json'),
+            config: () => cfg,
+            now: () => Date.now(),
+            rand: () => Math.random().toString(36).slice(2),
+            timers: createTimers({ log }),
+            log,
+            audit,
+            ownerOf: ownerId,
+            exec: async () => {
+                throw Object.assign(new Error('没有注册后台任务执行器'), { code: 'internal' });
+            },
+            notify: async (task, { attemptId, owner, text }) => sendOut({
+                scene: 'c2c',
+                kind: 'c2c',
+                target: owner,
+                text,
+                requestId: attemptId,
+            }),
+        });
         /**
          * 订阅中心 S2a（061）：三份持久化文件 + 常驻 hub。
          *
@@ -16376,6 +16409,30 @@ export function apply(ctx) {
                     return send(res, 200, { ok: true, ...usage.summary({ days, pricing: cfg.usage?.pricing }) });
                 }),
                 /**
+                 * F2 B1：后台任务台账只读列表（`GET /background/tasks`）。
+                 *
+                 * 走 `route()` 自动过 fence（非 owner 403）；响应只含 `viewOf` 白名单字段
+                 * （id/kind/status/时间/进度/摘要/错误），不含 params、dedupeKey、正文。
+                 * `enabled=false` 时也可查询（返回历史台账或空列表）。
+                 */
+                route('/background/tasks', (req, res) => {
+                    if ((req.method || 'GET').toUpperCase() !== 'GET') {
+                        return send(res, 405, { ok: false, message: '只读接口' });
+                    }
+                    const u = new URL(req.url ?? '/', 'http://x');
+                    const status = String(u.searchParams.get('status') || '').trim();
+                    const limitRaw = u.searchParams.get('limit');
+                    const limitNum = Number(limitRaw);
+                    const limit = limitRaw !== null && Number.isFinite(limitNum)
+                        ? Math.min(200, Math.max(1, Math.floor(limitNum)))
+                        : 50;
+                    return send(res, 200, {
+                        ok: true,
+                        enabled: cfg.background?.enabled === true,
+                        ...bgRunner.snapshot({ status: status || undefined, limit }),
+                    });
+                }),
+                /**
                  * 发送前审核的观测出口（B2a 数据层，052 面板直接消费）。
                  *
                  * 三条都在 `route()` 里注册 → 自动过 `fence()` 那道令牌栅栏，
@@ -20425,7 +20482,17 @@ export function apply(ctx) {
                     const versionsBefore = versionsOf();
                     const noMemoryBefore = noMemoryOf(row);
                     const who = peerSummary(req[PEER]);
-                    try {
+                    /**
+                     * 同步/后台共用的一次重建执行：返回 `{ status, body }`。
+                     * 各分支状态码、文案、审计字段与接入后台前逐字一致；
+                     * 后台执行时透传 AbortSignal，超时/取消后在写回前再查一次 aborted。
+                     */
+                    const runRebuild = async (signal = null) => {
+                        const abortedError = () => {
+                            const err = new Error('已中止');
+                            err.code = 'aborted';
+                            return err;
+                        };
                         let raw;
                         try {
                             const owners = Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [];
@@ -20436,12 +20503,19 @@ export function apply(ctx) {
                                 profile: { ...row },
                                 items: sources.items,
                             });
-                            raw = await backgroundGenerate(prompt, { source: 'roost-profile-rebuild' });
+                            raw = await backgroundGenerate(prompt, {
+                                source: 'roost-profile-rebuild',
+                                ...(signal ? { signal } : {}),
+                            });
                         }
                         catch (e) {
+                            if (signal?.aborted)
+                                throw abortedError();
                             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
-                            return send(res, 200, { ok: false, message: `重建失败：${e?.message || e}` });
+                            return { status: 200, body: { ok: false, message: `重建失败：${e?.message || e}` } };
                         }
+                        if (signal?.aborted)
+                            throw abortedError();
                         /** await 后重取行：期间有遗忘（forgetVersion 变 / noMemory 变 / 行被删）就丢弃结果 */
                         const afterRow = (profiles.recent(0) || []).find((r) => normKey(r.key) === normKey(rowKey)) || null;
                         const versionsAfter = versionsOf();
@@ -20451,12 +20525,12 @@ export function apply(ctx) {
                             || versionsAfter.some((v, i) => v !== versionsBefore[i]);
                         if (race) {
                             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
-                            return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+                            return { status: 409, body: { ok: false, message: '期间有遗忘操作，稍后重试' } };
                         }
                         const parsed = parseRebuildJson(raw);
                         if (!parsed) {
                             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0` });
-                            return send(res, 200, { ok: false, message: '模型这次没给出可用的档案，稍后再试' });
+                            return { status: 200, body: { ok: false, message: '模型这次没给出可用的档案，稍后再试' } };
                         }
                         const freshRow = afterRow;
                         const plan = planRebuild({
@@ -20467,22 +20541,25 @@ export function apply(ctx) {
                         });
                         if (!plan.ok) {
                             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: `sources=${sources.items.length} ok=0 skipped=${plan.skipped.join(',') || '-'}` });
-                            return send(res, 200, {
-                                ok: false,
-                                message: plan.skipped.length
-                                    ? `这些字段是你手填锁定的，不能覆盖：${plan.skipped.join('、')}`
-                                    : '模型这次没给出可用的档案，稍后再试',
-                                skipped: plan.skipped,
-                            });
+                            return {
+                                status: 200,
+                                body: {
+                                    ok: false,
+                                    message: plan.skipped.length
+                                        ? `这些字段是你手填锁定的，不能覆盖：${plan.skipped.join('、')}`
+                                        : '模型这次没给出可用的档案，稍后再试',
+                                    skipped: plan.skipped,
+                                },
+                            };
                         }
                         const w = profiles.rebuild(rowKey, plan.patch);
                         if (!w?.ok) {
                             if (w?.dropped) {
                                 audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'discarded=forget' });
-                                return send(res, 409, { ok: false, message: '期间有遗忘操作，稍后重试' });
+                                return { status: 409, body: { ok: false, message: '期间有遗忘操作，稍后重试' } };
                             }
                             audit({ op: 'persona.rebuild', chatId: 'panel', peer: who.kind, peerId: who.id, note: 'ok=0' });
-                            return send(res, 200, { ok: false, message: w?.message || '没有写进去' });
+                            return { status: 200, body: { ok: false, message: w?.message || '没有写进去' } };
                         }
                         const rebuilt = Array.isArray(w.rebuilt) ? w.rebuilt : Object.keys(plan.patch);
                         const skipped = Array.isArray(w.skipped) && w.skipped.length ? w.skipped : plan.skipped;
@@ -20494,13 +20571,75 @@ export function apply(ctx) {
                             peerId: who.id,
                             note: `sources=${sources.items.length} rebuilt=${rebuilt.join(',') || '-'} skipped=${skipped.join(',') || '-'}`,
                         });
-                        return send(res, 200, {
-                            ok: true,
-                            message: '按记忆重写好了',
-                            rebuilt,
-                            skipped,
-                            sources: sources.items.length,
-                        });
+                        return {
+                            status: 200,
+                            body: {
+                                ok: true,
+                                message: '按记忆重写好了',
+                                rebuilt,
+                                skipped,
+                                sources: sources.items.length,
+                            },
+                        };
+                    };
+                    /**
+                     * F2 B1：开了 `background.enabled` 才入队（返回 taskId + 状态），
+                     * 保留既有前置校验/冷却/单飞/遗忘竞态语义；默认关走下方同步旧路径逐字不变。
+                     */
+                    if (cfg.background?.enabled === true) {
+                        const dedupeKey = dedupeKeyOf({ kind: 'profile-rebuild', personKey: rowKey }) || `profile-rebuild:${rowKey}`;
+                        try {
+                            const submitted = bgRunner.submit({
+                                kind: 'profile-rebuild',
+                                label: '重建档案',
+                                origin: 'panel',
+                                owner: { peer: 'owner' },
+                                dedupeKey,
+                                params: { sources: sources.items.length },
+                                run: async (_task, { signal, progress }) => {
+                                    try {
+                                        if (progress)
+                                            progress({ done: 0, total: 1, text: '重建中' });
+                                        const out = await runRebuild(signal);
+                                        const b = out?.body || {};
+                                        if (out?.status === 200 && b.ok === true) {
+                                            if (progress)
+                                                progress({ done: 1, total: 1, text: '写入完成' });
+                                            const fields = Array.isArray(b.rebuilt) ? b.rebuilt : [];
+                                            return {
+                                                ok: true,
+                                                summary: `档案已更新 ${fields.length} 项${fields.length ? `（${fields.join('、')}）` : ''}`,
+                                            };
+                                        }
+                                        const code = out?.status === 409 ? 'aborted'
+                                            : /模型/.test(String(b.message || '')) ? 'model' : 'internal';
+                                        throw Object.assign(new Error(String(b.message || '重建未完成')), { code });
+                                    }
+                                    finally {
+                                        rebuildInFlight.delete(coolKey);
+                                    }
+                                },
+                            });
+                            return send(res, 202, {
+                                ok: true,
+                                taskId: submitted.task.id,
+                                status: submitted.task.status,
+                                ...(submitted.deduped ? { deduped: true } : {}),
+                            });
+                        }
+                        catch (e) {
+                            rebuildInFlight.delete(coolKey);
+                            rebuildCooldown.delete(coolKey);
+                            const code = e?.code || 'internal';
+                            const message = code === 'queue_full' ? '后台任务队列已满，稍后再试'
+                                : code === 'disabled' ? '后台任务未开启'
+                                    : '后台任务入队失败，稍后再试';
+                            return send(res, 409, { ok: false, message });
+                        }
+                    }
+                    try {
+                        const out = await runRebuild(null);
+                        return send(res, out.status, out.body);
                     }
                     finally {
                         rebuildInFlight.delete(coolKey);
@@ -27039,6 +27178,10 @@ export function apply(ctx) {
                  * 还在跑，表现是同一时刻备份两遍、同一条帖发两次、同一条投递查两次。
                  * 现在统一登记在 `timers` 里，加定时器不必再回来补这一行。
                  */
+                try {
+                    bgRunner.clear();
+                }
+                catch { }
                 timers.clearAll();
                 /** 表情补标签是任务级定时器，重载发生在任务中途时也要清掉 */
                 if (stickerTagTimer) {
