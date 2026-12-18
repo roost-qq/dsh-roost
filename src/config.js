@@ -928,6 +928,26 @@ export const DEFAULTS = {
         enabled: false,
     },
     /**
+     * U43 批 A：人格稳定度（只读观测层）。
+     *
+     * 默认开：只读报告、零模型调用、零提示词变化；`enabled:false` 时不挂路由、
+     * 不读不写 `persona-stability.json`（零行为）。`guard.mode` 三档
+     * off / warn / clamp（批 A 只记录事件，不改任何既有写入结果；clamp 留给批 B）。
+     * 这些键**必须全部列在这里**：`saveConfig` 用 `pruneTo(DEFAULTS)` 裁键。
+     */
+    stability: {
+        enabled: true,
+        guard: {
+            mode: 'warn',
+            maxNewProfileSentencesPerDay: 1,
+            minAutoAnchorSimilarity: 0.35,
+            minAutoAnchorSimilarityPersona: 0.6,
+            warnChangedLinesPerDay: 8,
+        },
+        anchorAuto: true,
+        maxEvents: 500,
+    },
+    /**
      * 好感度（B1a / 043）：数据落在**独立的** `affinity.json`，覆盖 200 人。
      *
      * 为什么不并进 `profiles`：那边 `PROFILE_MAX = 50` 是硬上限，而且
@@ -2722,6 +2742,53 @@ export function normalizePersonaTeach(persona) {
     box.teach = teach;
     return box;
 }
+/**
+ * U43 批 A：`stability` 的读盘/存盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * `enabled` / `anchorAuto` 只有显式 `false` / `'false'` 才算关（默认开）；
+ * `guard.mode` 只接受 `off` / `warn` / `clamp`，非法回落 `warn`；
+ * 数值项越界/非数字回落默认。就地改并返回同一个 cfg 对象。
+ */
+export function normalizeStability(cfg) {
+    const root = cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg : {};
+    const box = root.stability && typeof root.stability === 'object' && !Array.isArray(root.stability)
+        ? root.stability
+        : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'false')
+            return false;
+        if (s === 'true')
+            return true;
+        return d;
+    };
+    const num = (v, d, min, max, int = false) => {
+        const n = Number(v);
+        if (!Number.isFinite(n))
+            return d;
+        const x = int ? Math.round(n) : n;
+        return Math.min(max, Math.max(min, x));
+    };
+    box.enabled = bool(box.enabled, true);
+    box.anchorAuto = bool(box.anchorAuto, true);
+    const guard = box.guard && typeof box.guard === 'object' && !Array.isArray(box.guard)
+        ? box.guard
+        : {};
+    const mode = String(guard.mode ?? '').trim().toLowerCase();
+    guard.mode = ['off', 'warn', 'clamp'].includes(mode) ? mode : 'warn';
+    guard.maxNewProfileSentencesPerDay = num(guard.maxNewProfileSentencesPerDay, 1, 0, 50, true);
+    guard.minAutoAnchorSimilarity = num(guard.minAutoAnchorSimilarity, 0.35, 0, 1);
+    guard.minAutoAnchorSimilarityPersona = num(guard.minAutoAnchorSimilarityPersona, 0.6, 0, 1);
+    guard.warnChangedLinesPerDay = num(guard.warnChangedLinesPerDay, 8, 0, 1000, true);
+    box.guard = guard;
+    box.maxEvents = num(box.maxEvents, 500, 1, 5000, true);
+    root.stability = box;
+    return root;
+}
 export function normalizeScriptsCfg(scripts) {
     const box = scripts && typeof scripts === 'object' && !Array.isArray(scripts) ? scripts : { enabled: true };
     const v = box.enabled;
@@ -2896,6 +2963,8 @@ export function loadConfig() {
     normalizeReview(cfg.review);
     /** U40 批 A：人格现场教学开关的读盘兜底（`"false"` 字符串也要判成关） */
     normalizePersonaTeach(cfg.persona);
+    /** U43 批 A：人格稳定度配置读盘兜底（缺省归一出默认，不触发写盘） */
+    normalizeStability(cfg);
     /** U12 批 2：快照保留策略（keep/maxBytes）读盘兜底 */
     normalizeBackupSnapshots(cfg.backup);
     return cfg;
@@ -3179,6 +3248,8 @@ export function saveConfig(next) {
     normalizeAffinity(cfg.affinity);
     /** U40 批 A：存盘也归一化 persona.teach（与 loadConfig 出口同一口径） */
     normalizePersonaTeach(cfg.persona);
+    /** U43 批 A：存盘也归一化 stability（与 loadConfig 出口同一口径） */
+    normalizeStability(cfg);
     /** U12 批 2：存盘也归一化快照保留策略（与 loadConfig 出口同一口径） */
     normalizeBackupSnapshots(cfg.backup);
     writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');

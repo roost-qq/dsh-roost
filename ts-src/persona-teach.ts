@@ -215,6 +215,7 @@ function asBool(v, d) {
  * @param {(toolCtx:any)=>object|null} deps.contextOf 每轮现读的快照（含 bucket/kind/chatId/senderId/messages/personaId/override/replyTo）
  * @param {() => any} [deps.ledgerOf]
  * @param {(u:any)=>void} [deps.onUsage]
+ * @param {(info:object)=>void} [deps.onEvent] 写入成功后的旁路通知（默认 no-op，失败吞掉，不影响返回/顺序）
  */
 export function createPersonaTeach({
   store,
@@ -228,6 +229,7 @@ export function createPersonaTeach({
   contextOf = () => null,
   ledgerOf = () => null,
   onUsage = null,
+  onEvent = () => {},
 }: any = {}) {
   const pending = new Map();
   const inFlight = new Map();
@@ -259,6 +261,31 @@ export function createPersonaTeach({
         peer: 'qq',
         peerId: String(turn?.senderId ?? '').slice(0, 8),
         note: String(note ?? ''),
+      });
+    } catch {}
+  }
+
+  function changedLinesOf(before, after) {
+    const A = new Set(String(before ?? '').split('\n').map((x) => x.trim()).filter(Boolean));
+    const B = new Set(String(after ?? '').split('\n').map((x) => x.trim()).filter(Boolean));
+    let n = 0;
+    for (const x of A) if (!B.has(x)) n += 1;
+    for (const x of B) if (!A.has(x)) n += 1;
+    return n;
+  }
+
+  function emitWriteEvent(turn, info) {
+    try {
+      onEvent({
+        layer: 'supplement',
+        personaId: String(info?.personaId ?? turn?.personaId ?? ''),
+        chatId: String(turn?.chatId ?? ''),
+        scope: String(info?.scope ?? 'persona'),
+        action: String(info?.action ?? ''),
+        changed: info?.changed !== false,
+        changedLines: Number(info?.changedLines) || 0,
+        actor: String(turn?.senderId ?? ''),
+        at: safeNow(),
       });
     } catch {}
   }
@@ -361,6 +388,10 @@ export function createPersonaTeach({
     if (scope === 'group' && turn.kind !== 'group') {
       return { ok: false, restored: false, scope, personaId, message: '当前会话不是群聊，不能撤销本群补全。' };
     }
+    const beforeUndo = store.read(personaId, {
+      scope,
+      chatId: scope === 'group' ? turn.chatId : '',
+    });
     const r = store.undo({
       personaId,
       scope,
@@ -370,6 +401,10 @@ export function createPersonaTeach({
     if (!r.ok) {
       return { ok: false, restored: false, scope, personaId, message: r.message || '没有可撤销的记录。' };
     }
+    emitWriteEvent(turn, {
+      personaId, scope, action: 'undo', changed: true,
+      changedLines: changedLinesOf(beforeUndo, r.after ?? ''),
+    });
     return { ok: true, restored: true, scope, personaId, message: r.message || '已撤销上一次修改。' };
   }
 
@@ -423,6 +458,15 @@ export function createPersonaTeach({
             return failTeach(turn, pend.action, pend.scope, personaId, r.reason || 'apply_failed', r.message || '未能写入。');
           }
           emitAudit('persona.teach', turn, `${pend.action} ${pend.scope} ${personaId} changed=${r.changed ? 1 : 0}`);
+          if (r.changed) {
+            emitWriteEvent(turn, {
+              personaId, scope: pend.scope, action: pend.action, changed: true,
+              changedLines: changedLinesOf(
+                pend.before,
+                store.read(personaId, { scope: pend.scope, chatId: pend.scope === 'group' ? turn.chatId : '' }),
+              ),
+            });
+          }
           return {
             ok: true,
             changed: Boolean(r.changed),
@@ -624,6 +668,15 @@ export function createPersonaTeach({
         return failTeach(turn, parsed.action, parsed.scope, personaId, r.reason || 'apply_failed', r.message || '未能写入。');
       }
       emitAudit('persona.teach', turn, `${parsed.action} ${parsed.scope} ${personaId} changed=${r.changed ? 1 : 0}`);
+      if (r.changed) {
+        emitWriteEvent(turn, {
+          personaId, scope: parsed.scope, action: parsed.action, changed: true,
+          changedLines: changedLinesOf(
+            beforeScope,
+            store.read(personaId, { scope: parsed.scope, chatId: parsed.scope === 'group' ? turn.chatId : '' }),
+          ),
+        });
+      }
       return {
         ok: true,
         changed: Boolean(r.changed),
