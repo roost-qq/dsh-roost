@@ -46,6 +46,12 @@ export async function loadDefineTool() {
 /** 只有这两档能由工具写入；critical 只能由用户在对话里明确要求 */
 const WRITABLE_LEVELS = ['normal', 'important'];
 /**
+ * F2 B2：后台任务的模型工具名（只读列表 / 取消）。
+ * 与 `subscription-tools` 一样导出，host 的 `restrictTurnTools` /
+ * `planByCapabilities` 据此在非 owner 或后台开关关闭时整批收走。
+ */
+export const BG_TOOLS = ['bg_list', 'bg_cancel'];
+/**
  * 扁平参数表 → 标准 JSON Schema。
  *
  * **为什么需要这一步**：DSH 的 `defineTool` 要的参数表是**扁平 map**，
@@ -503,7 +509,7 @@ export const PERSONA_REFS_HINT = '仅在需要核对自身外貌 / 对方发图�
  * @param {() => {bucket:string, chatId:string, aliases?:string[]}} o.callerOf  当前这一轮是谁在说
  * @param {() => object} o.cfgOf
  */
-export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null }) {
+export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null }) {
     /** 当前调用者的档位、所属会话、以及这个会话的别名键 */
     const caller = () => {
         const s = callerOf?.() || {};
@@ -1289,6 +1295,86 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
     if (extMemory && typeof extMemory.toolDefs === 'function' && allowMemory && cfg.memory?.tools !== false) {
         defs.push(...extMemory.toolDefs({ callerOf: caller, cfgOf }));
     }
+    /**
+     * F2 B2：后台任务工具（owner-only，只读列表 / 取消）。
+     *
+     * 与 `memory_note` 同门双保险：host 的逐轮工具收窄按 bucket 先收走一次，
+     * 这里 execute 再按当轮 caller 验一次（纵深防御）。不提供任意创建/执行工具。
+     * 注入缺省（老调用方/老测试夹具）时两个工具都不出现，行为与加之前一致。
+     */
+    const bg = (() => {
+        if (typeof bgList !== 'function' && typeof bgCancel !== 'function')
+            return [];
+        const out = [];
+        if (typeof bgList === 'function') {
+            out.push({
+                name: 'bg_list',
+                description: '查看后台任务列表（只读，仅主人可用）。只返回最近任务的编号/类型/状态/进度/摘要/通知状态。',
+                parameters: {
+                    status: {
+                        type: 'string',
+                        enum: ['queued', 'running', 'done', 'failed', 'cancelled'],
+                        description: '只列某种状态（可选）',
+                    },
+                    limit: {
+                        type: 'integer',
+                        minimum: 1,
+                        maximum: 50,
+                        description: '最多返回几条，1–50，默认 10',
+                    },
+                },
+                output: {
+                    schema: { type: 'object', additionalProperties: true },
+                    render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+                },
+                async execute(args = {}) {
+                    if (!canWrite())
+                        return { ok: false, message: '后台任务只对主人开放' };
+                    const rawLimit = Number(args?.limit);
+                    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.max(1, Math.trunc(rawLimit))) : 10;
+                    const st = String(args?.status ?? '');
+                    const status = ['queued', 'running', 'done', 'failed', 'cancelled'].includes(st) ? st : undefined;
+                    try {
+                        const r = await bgList({ ...(status ? { status } : {}), limit });
+                        return r && typeof r === 'object' ? r : { ok: true, tasks: [] };
+                    }
+                    catch {
+                        return { ok: false, message: '后台任务列表读不出来' };
+                    }
+                },
+            });
+        }
+        if (typeof bgCancel === 'function') {
+            out.push({
+                name: 'bg_cancel',
+                description: '取消一条后台任务（仅主人可用）。排队中的立即取消；运行中的发出中止请求并等待执行方确认。',
+                parameters: {
+                    id: { type: 'string', required: true, description: '要取消的任务 id（bg_list 里能看到）' },
+                },
+                output: {
+                    schema: { type: 'object', additionalProperties: true },
+                    render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+                },
+                async execute(args = {}) {
+                    if (!canWrite())
+                        return { ok: false, message: '后台任务只对主人开放' };
+                    const id = String(args?.id ?? '').trim().slice(0, 80);
+                    if (!id)
+                        return { ok: false, message: '要取消哪条任务？给个任务 id' };
+                    try {
+                        const r = await bgCancel({ id });
+                        return r && typeof r === 'object' ? r : { ok: false, message: '取消失败' };
+                    }
+                    catch {
+                        return { ok: false, message: '取消失败' };
+                    }
+                },
+            });
+        }
+        return out;
+    })();
+    for (const d of bg)
+        defs.push(d);
     return defs;
 }
 /**
@@ -1297,8 +1383,8 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
  * @returns {Promise<{ok:boolean, names:string[], reason?:string, off?:Function}>}
  *   失败**不抛错**——工具是增强，装不上不能让整轮对话挂掉；但必须把原因带出去。
  */
-export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, log = () => { }, }) {
-    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement, personaRefs, memeLookup });
+export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, log = () => { }, }) {
+    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement, personaRefs, memeLookup, bgList, bgCancel });
     const registry = agent?.ctx?.tools;
     if (!registry?.register) {
         /**

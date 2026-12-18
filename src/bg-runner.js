@@ -584,6 +584,8 @@ export function createBgRunner(opts = {}) {
         updateTask(next);
         auditEntry('bg.task.cancel', `id=${next.id} ok=true`);
         if (next.status === 'cancelled') {
+            /** 排队中取消立即落终态：补记 bg.task.finish（§3.8：失败/取消都要留痕） */
+            auditEntry('bg.task.finish', `id=${next.id} status=cancelled`);
             schedule();
             return { task: viewOf(next), changed: true };
         }

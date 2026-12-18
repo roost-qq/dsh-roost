@@ -154,7 +154,7 @@ import { createStickers } from './stickers.js';
 import { createGallery, GALLERY_HINT } from './gallery.js';
 import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
-import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT, shapeTool, loadDefineTool } from './tools.js';
+import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT, shapeTool, loadDefineTool, BG_TOOLS } from './tools.js';
 /** 167 工具定义折叠 B1（默认关）：开启后才创建 loader；关闭时零行为、零定时器 */
 import { createToolLoader } from './tool-loader.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
@@ -1001,7 +1001,12 @@ export function apply(ctx) {
        * 判定标准不同，但结果都落在 `PINNED_KEEP` 的输出通道硬保证上，
        * 不是权限放大。别把通配硬否决理解成能收走发言工具。
        */
-      const forced = [...new Set([...forcedDenyTools(cfg, capNow, pool), ...(capNow.forceDeny || []), ...subDefaultDeny])];
+      /**
+       * F2 B2：后台任务工具只给主人（且开关打开时）；非 owner 或默认关时
+       * 整批收走——即使能力页手改 allow 也绕不过这道 deny-first。
+       */
+      const bgDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
+      const forced = [...new Set([...forcedDenyTools(cfg, capNow, pool), ...(capNow.forceDeny || []), ...subDefaultDeny, ...bgDeny])];
 
       /**
        * 20:42「群友能否用 chat_look 做成能力页开关，默认关」：
@@ -1176,7 +1181,9 @@ export function apply(ctx) {
      */
     const subExtra = new Set((Array.isArray(extraAllow) ? extraAllow : []).filter((n) => (SUBSCRIPTION_TOOLS as readonly string[]).includes(n)));
     const subDefaultDeny = SUBSCRIPTION_TOOLS.filter((n) => !subExtra.has(n));
-    const extra = planDenyTools(t, [...denyExtra, ...forced, ...subDefaultDeny], extraNames);
+    /** F2 B2：非 owner 或后台开关关闭时，后台任务两工具整批收走 */
+    const bgDefaultDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
+    const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...subDefaultDeny], extraNames);
     /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
     const deny = protectOutputTools(
       [...new Set([...base, ...(extra.ok ? extra.deny : [])])],
@@ -11616,7 +11623,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * 外层条件因此是「或」——只关记忆不该把 `chat_look` 一起收走，
      * 具体挂哪几个由 `tools.js` 的 `buildToolDefs` 按 `cfgOf()` 再筛一次。
      */
-    if ((!memoryOff(chat?.chatId) && cfg.memory?.tools !== false) || cfg.chat?.tools !== false) {
+    if ((!memoryOff(chat?.chatId) && cfg.memory?.tools !== false) || cfg.chat?.tools !== false || cfg.background?.enabled === true) {
       const sidFor = () => agent?.session?.id;
       /**
        * U41 批 B：人格参考图工具（`persona_view_reference_images`）的宿主适配器。
@@ -11693,6 +11700,20 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         },
         /** U47 批 B2：挂上 lookup_meme（按需查全局梗库，内部走 lookupDetailed）。 */
         memeLookup: (q, opts) => memeStore.lookupDetailed(q, opts),
+        /**
+         * F2 B2：后台任务两工具（owner-only）宿主动作。列表复用 runner 的白名单
+         * 视图（无 params/dedupeKey/正文）；取消只调 runner，同样等确认/宽限语义。
+         */
+        bgList: (args) => ({
+          ok: true,
+          enabled: cfg.background?.enabled === true,
+          ...bgRunner.snapshot({ status: args?.status, limit: args?.limit }),
+        }),
+        bgCancel: (args) => {
+          const r = bgRunner.cancel(String(args?.id ?? ''));
+          if (!r) return { ok: false, message: '没找到这条后台任务' };
+          return { ok: true, changed: r.changed, task: r.task };
+        },
         log: (m) => log.warn(m),
       })
         .then((r) => {
@@ -16212,6 +16233,40 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       }),
 
       /**
+       * F2 B2：后台任务取消（`POST /background/tasks/cancel {id}`）。
+       *
+       * 同样在 `route()` 里注册 → 自动过 fence（非 owner 403）；仅 POST（其它 405）。
+       * 缺 id 400 / 未找到 404；`enabled=false` 也允许取消已有任务（止血操作）。
+       * runner 的取消语义：queued 立即 cancelled；running 只标 cancelRequested
+       * 并 abort，等生产方确认或 `cancelGraceSec` 后按 cancel-timeout 收尾。
+       * 审计沿用 runner 的 `bg.task.cancel`；这里补未找到/终态 no-op 的 ok=false。
+       */
+      route('/background/tasks/cancel', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+          return send(res, 405, { ok: false, message: '只支持 POST' });
+        }
+        const who = peerSummary(req[PEER]);
+        const body = await bodyOf(req);
+        const id = String(body?.id ?? '').trim();
+        if (!id) return send(res, 400, { ok: false, message: '缺任务 id' });
+        const r = bgRunner.cancel(id);
+        if (!r) {
+          audit({
+            op: 'bg.task.cancel', chatId: 'panel', peer: who.kind, peerId: who.id,
+            note: `id=${id.slice(0, 80)} ok=false`,
+          });
+          return send(res, 404, { ok: false, message: '没找到这条后台任务' });
+        }
+        if (!r.changed) {
+          audit({
+            op: 'bg.task.cancel', chatId: 'panel', peer: who.kind, peerId: who.id,
+            note: `id=${id.slice(0, 80)} ok=false`,
+          });
+        }
+        return send(res, 200, { ok: true, changed: r.changed, task: r.task });
+      }),
+
+      /**
        * 发送前审核的观测出口（B2a 数据层，052 面板直接消费）。
        *
        * 三条都在 `route()` 里注册 → 自动过 `fence()` 那道令牌栅栏，
@@ -18599,10 +18654,70 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                  * 默认关（config.js 无该字段即 false）：不勾选就纯机械投影、零模型调用。
                  */
                 const useModel = cfg.memory?.mindModel?.modelRefresh === true;
+                const mindId = String(arg?.id || 'default');
+                const mindMode = arg?.mode === 'delta' ? 'delta' : 'full';
+                /**
+                 * F2 B2：开了 background.enabled 且非 dry 时入队，立即回 202；
+                 * dry 与默认关继续走下面的同步旧路径（响应逐字不变）。
+                 */
+                if (cfg.background?.enabled === true && arg?.dry !== true) {
+                  const day = dayKey(Date.now());
+                  const dedupeKey = dedupeKeyOf({ kind: 'mind-refresh', day }) || `mind-refresh:${day}`;
+                  try {
+                    const submitted = bgRunner.submit({
+                      kind: 'mind-refresh',
+                      label: '刷新心智模型',
+                      origin: 'panel',
+                      owner: { peer: 'owner' },
+                      dedupeKey,
+                      params: { id: mindId, mode: mindMode, useModel },
+                      run: async (_task: any, { signal, progress }: any) => {
+                        if (progress) progress({ done: 0, total: 1, text: '刷新中' });
+                        try {
+                          const r = await refreshMindModel({
+                            full, entities, store: mindModelStore,
+                            id: mindId, mode: mindMode, dry: false, useModel,
+                            generate: useModel ? (p) => backgroundGenerate(p, {
+                              source: 'roost-mind-refresh',
+                              ...(signal ? { signal } : {}),
+                            }) : null,
+                          });
+                          if (signal?.aborted) {
+                            throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                          }
+                          if (!r?.ok) {
+                            throw Object.assign(new Error(String(r?.reason || '刷新失败')), { code: 'internal' });
+                          }
+                          if (progress) progress({ done: 1, total: 1, text: '已写入快照' });
+                          return { ok: true, summary: `已更新 ${Number(r.facts) || 0} 条（${Number(r.groups) || 0} 组）` };
+                        } catch (e: any) {
+                          if (signal?.aborted || e?.name === 'AbortError' || e?.code === 'aborted') {
+                            throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                          }
+                          const code = e?.name === 'ModelUnavailable' || e?.code === 'model' || /model/i.test(String(e?.code || ''))
+                            ? 'model' : (e?.code || 'internal');
+                          throw Object.assign(new Error(String(e?.message || e)), { code });
+                        }
+                      },
+                    });
+                    return send(res, 202, {
+                      ok: true,
+                      taskId: submitted.task.id,
+                      status: submitted.task.status,
+                      ...(submitted.deduped ? { deduped: true } : {}),
+                    });
+                  } catch (e: any) {
+                    const code = e?.code || 'internal';
+                    const message = code === 'queue_full' ? '后台任务队列已满，稍后再试'
+                      : code === 'disabled' ? '后台任务未开启'
+                      : '后台任务入队失败，稍后再试';
+                    return send(res, 409, { ok: false, message });
+                  }
+                }
                 const r = await refreshMindModel({
                   full, entities, store: mindModelStore,
-                  id: String(arg?.id || 'default'),
-                  mode: arg?.mode === 'delta' ? 'delta' : 'full',
+                  id: mindId,
+                  mode: mindMode,
                   dry: arg?.dry === true, useModel,
                   generate: useModel ? (p) => backgroundGenerate(p, { source: 'roost-mind-refresh' }) : null,
                 });
@@ -18688,34 +18803,100 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                   })),
                 });
               }
-              // backgroundGenerate 总存在；没配模型时 turns.run 会抛错，逐组 catch 报 ok:false，
-              // 不静默降级也不写盘（跟 mind.refresh 的失败口径一致）。
-              const results = [];
               const force = arg?.force === true;
-              for (const g of picked) {
-                /**
-                 * 默认跳过已压过的组（省模型调用）；但面板「生成印象」是显式动作，
-                 * 传 force=true 就重算——否则 done 一旦落盘就永远无法针对新摘要更新，
-                 * 只能先清空（连旧印象一起丢）。upsert 同 sourceKey 是覆盖，重算安全。
-                 */
-                if (!force && impressionStore.doneOf(g.sourceKey)) {
-                  results.push({ chatId: g.chatId, sourceKey: g.sourceKey, skipped: true, reason: 'already-done' });
-                  continue;
-                }
-                try {
-                  const prompt = buildImpressionPrompt(g.texts);
-                  const raw = await backgroundGenerate(prompt, { source: 'roost-gist-impression' });
-                  const text = cleanImpression(raw);
-                  if (!text) {
-                    results.push({ chatId: g.chatId, sourceKey: g.sourceKey, ok: false, reason: 'empty-output' });
+              /**
+               * 同步/后台共用的一次批量生成：返回逐组 results（形状与旧同步逐字一致）。
+               * 后台传 signal/progress 时 abort 立即向上抛（不吞）；progress 逐组推进。
+               */
+              const runGistBatch = async ({ signal = null, progress = null, errors = null }: any = {}) => {
+                const results = [];
+                const total = picked.length;
+                for (let i = 0; i < picked.length; i++) {
+                  const g = picked[i];
+                  if (progress) progress({ done: i, total, text: `第 ${i + 1}/${total} 组` });
+                  if (!force && impressionStore.doneOf(g.sourceKey)) {
+                    results.push({ chatId: g.chatId, sourceKey: g.sourceKey, skipped: true, reason: 'already-done' });
+                    if (progress) progress({ done: i + 1, total, text: `第 ${i + 1}/${total} 组已跳过` });
                     continue;
                   }
-                  const r = impressionStore.upsert({ sourceKey: g.sourceKey, text, at: Date.now(), chatId: g.chatId });
-                  results.push({ chatId: g.chatId, sourceKey: g.sourceKey, ok: r.ok, text, updated: r.updated });
-                } catch (e) {
-                  results.push({ chatId: g.chatId, sourceKey: g.sourceKey, ok: false, reason: e?.message || String(e) });
+                  try {
+                    const prompt = buildImpressionPrompt(g.texts);
+                    const raw = await backgroundGenerate(prompt, {
+                      source: 'roost-gist-impression',
+                      ...(signal ? { signal } : {}),
+                    });
+                    if (signal?.aborted) {
+                      throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                    }
+                    const text = cleanImpression(raw);
+                    if (!text) {
+                      results.push({ chatId: g.chatId, sourceKey: g.sourceKey, ok: false, reason: 'empty-output' });
+                      if (progress) progress({ done: i + 1, total, text: `第 ${i + 1}/${total} 组失败` });
+                      continue;
+                    }
+                    const r = impressionStore.upsert({ sourceKey: g.sourceKey, text, at: Date.now(), chatId: g.chatId });
+                    results.push({ chatId: g.chatId, sourceKey: g.sourceKey, ok: r.ok, text, updated: r.updated });
+                  } catch (e: any) {
+                    if (signal?.aborted || e?.name === 'AbortError' || e?.code === 'aborted' || e?.kind === 'aborted') {
+                      throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                    }
+                    if (errors) errors.push(e);
+                    results.push({ chatId: g.chatId, sourceKey: g.sourceKey, ok: false, reason: e?.message || String(e) });
+                  }
+                  if (progress) progress({ done: i + 1, total, text: `第 ${i + 1}/${total} 组已处理` });
+                }
+                return results;
+              };
+              /**
+               * F2 B2：开了 background.enabled 时整批入队（dedupeKey 全天整批唯一，
+               * 口径 gist-impression:all:<day>），立即回 202；默认关走下方同步旧路径。
+               */
+              if (cfg.background?.enabled === true) {
+                const gistDay = dayKey(Date.now());
+                const dedupeKey = dedupeKeyOf({ kind: 'gist-impression', sourceKey: 'all', day: gistDay })
+                  || `gist-impression:${gistDay}`;
+                try {
+                  const submitted = bgRunner.submit({
+                    kind: 'gist-impression',
+                    label: '整理旧摘要印象',
+                    origin: 'panel',
+                    owner: { peer: 'owner' },
+                    dedupeKey,
+                    params: { days, maxGroups, force, groups: picked.length },
+                    run: async (_task: any, { signal, progress }: any) => {
+                      const errors: any[] = [];
+                      const results = await runGistBatch({ signal, progress, errors });
+                      const okCount = results.filter((x: any) => x.ok === true).length;
+                      const skipped = results.filter((x: any) => x.skipped === true).length;
+                      const failRows = results.filter((x: any) => x.ok === false);
+                      if (!okCount && failRows.length) {
+                        const first = String(failRows[0]?.reason || '整理失败');
+                        const modelFail = failRows.some((x: any) => x.reason === 'empty-output')
+                          || errors.some((e: any) => e?.kind === 'empty' || e?.name === 'ModelUnavailable'
+                            || e?.code === 'model' || /model/i.test(String(e?.code || '')) || /模型/.test(String(e?.message || '')));
+                        throw Object.assign(new Error(`整理失败：${first}`), { code: modelFail ? 'model' : 'internal' });
+                      }
+                      const parts = [`已生成 ${okCount} 组印象`];
+                      if (skipped) parts.push(`跳过 ${skipped} 组`);
+                      if (failRows.length) parts.push(`${failRows.length} 组失败`);
+                      return { ok: true, summary: parts.join('，') };
+                    },
+                  });
+                  return send(res, 202, {
+                    ok: true,
+                    taskId: submitted.task.id,
+                    status: submitted.task.status,
+                    ...(submitted.deduped ? { deduped: true } : {}),
+                  });
+                } catch (e: any) {
+                  const code = e?.code || 'internal';
+                  const message = code === 'queue_full' ? '后台任务队列已满，稍后再试'
+                    : code === 'disabled' ? '后台任务未开启'
+                    : '后台任务入队失败，稍后再试';
+                  return send(res, 409, { ok: false, message });
                 }
               }
+              const results = await runGistBatch();
               return send(res, 200, { ok: true, results });
             }
 
