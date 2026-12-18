@@ -133,6 +133,17 @@ export function normalizeScopes(list) {
   return clean.length ? clean : [...EXT_DEFAULT_SCOPES];
 }
 
+/**
+ * 清单/索引条目声明的 scope 里，哪些不在当前宿主允许清单里。
+ *
+ * 单一出口：`validateManifest` 与市场运行时预检都调这里，避免两处白名单漂移。
+ * 非数组按空处理；非字符串项也视为未知（索引/清单校验里本来就会先拦形状）。
+ */
+export function unknownScopesOf(manifest) {
+  const want = Array.isArray(manifest?.scopes) ? manifest.scopes : [];
+  return want.filter((x) => !EXT_ALLOWED_SCOPES.includes(x));
+}
+
 /** 清单声明的 scope 里，哪些需要主人确认。 */
 export function sensitiveScopesOf(manifest) {
   const want = Array.isArray(manifest?.scopes) ? manifest.scopes : [];
@@ -228,7 +239,7 @@ export function validateManifest(raw, { expectedId }: any = {}) {
     if (!Array.isArray(m.scopes) || m.scopes.some((x) => typeof x !== 'string')) {
       errors.push('scopes 必须是字符串数组');
     } else {
-      const bad = m.scopes.filter((x) => !EXT_ALLOWED_SCOPES.includes(x));
+      const bad = unknownScopesOf(m);
       if (bad.length) errors.push(`scopes 含未知项：${bad.join('、')}（允许：${EXT_ALLOWED_SCOPES.join('、')}）`);
     }
   }
