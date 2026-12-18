@@ -136,9 +136,10 @@ export const AWAKE_DENY_TOOLS = ['qq_send', 'qq_close', 'qq_send_file'];
  *
  * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
  * @param {string[]} names 想收走的名字
+ * @param {string[]} [extraNames] 预知名集合（167 工具折叠：未注册但 manifest 里存在的 deferred 名）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
-export function planDenyTools(tools, names = AWAKE_DENY_TOOLS) {
+export function planDenyTools(tools, names = AWAKE_DENY_TOOLS, extraNames = []) {
   if (!tools || typeof tools.schemas !== 'function') {
     return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
   }
@@ -155,6 +156,8 @@ export function planDenyTools(tools, names = AWAKE_DENY_TOOLS) {
       .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
       .filter(Boolean),
   );
+  /** 167 B1：未传/空数组时与旧行为逐字节一致 */
+  if (Array.isArray(extraNames)) for (const n of extraNames) if (n) have.add(String(n));
   if (!have.size) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
 
   const deny = (Array.isArray(names) ? names : []).filter((n) => have.has(n));
@@ -175,9 +178,10 @@ export function planDenyTools(tools, names = AWAKE_DENY_TOOLS) {
  *
  * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
  * @param {string[]} keep 允许保留的工具名
+ * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名也纳入收紧）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
-export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS) {
+export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS, extraNames = []) {
   if (!tools || typeof tools.schemas !== 'function') {
     return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
   }
@@ -192,6 +196,7 @@ export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS) {
   const names = (Array.isArray(list) ? list : [])
     .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
     .filter(Boolean);
+  if (Array.isArray(extraNames)) for (const n of extraNames) if (n && !names.includes(String(n))) names.push(String(n));
 
   // 清单是空的就别硬来：宁可明说「没收成」，也不要假装收住了
   if (!names.length) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
@@ -235,9 +240,10 @@ export const NO_TOOLS_KEEP = ['qq_send', 'qq_close', 'qq_send_file'];
  * 做成纯函数是为了能测：给它一个假的 tools，看它算出来什么。
  *
  * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
-export function planNoToolsDeny(tools) {
+export function planNoToolsDeny(tools, extraNames = []) {
   if (!tools || typeof tools.schemas !== 'function') {
     return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
   }
@@ -254,6 +260,7 @@ export function planNoToolsDeny(tools) {
       .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
       .filter(Boolean),
   );
+  if (Array.isArray(extraNames)) for (const n of extraNames) if (n) have.add(String(n));
   if (!have.size) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
 
   const keep = new Set(NO_TOOLS_KEEP);
@@ -356,9 +363,10 @@ export function shouldHideOutputPrompt(denied) {
  * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
  * @param {string[]} personaTools 人格声明的允许名单（空数组 = 全禁）
  * @param {string[]|null} [keep] 档位还允许保留的白名单；null = 档位不额外限制
+ * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
-export function planPersonaTools(tools, personaTools, keep = null) {
+export function planPersonaTools(tools, personaTools, keep = null, extraNames = []) {
   if (!Array.isArray(personaTools)) return { ok: false, reason: '人格没有声明工具限制' };
 
   if (!tools || typeof tools.schemas !== 'function') {
@@ -375,6 +383,7 @@ export function planPersonaTools(tools, personaTools, keep = null) {
   const names = (Array.isArray(list) ? list : [])
     .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
     .filter(Boolean);
+  if (Array.isArray(extraNames)) for (const n of extraNames) if (n && !names.includes(String(n))) names.push(String(n));
   if (!names.length) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
 
   let allowed = new Set(personaTools);

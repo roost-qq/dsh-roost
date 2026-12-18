@@ -455,6 +455,19 @@ export const DEFAULTS = {
             sentContextWindowSec: 180,
         },
         /**
+         * 167 工具定义折叠 B1（默认关）：开启后只常驻 always 7 个核心 + `load_tools`，
+         * 其余宿主工具按组暂存、由 `load_tools({groups})` 按需注册；`maxGroups` 一次
+         * 最多加载组数，`ttlTurns` / `ttlMinutes` 是展开状态保留的轮数 / 分钟数。
+         * 默认 `false` 时注册集合与旧行为逐字节一致；手改配置由
+         * `normalizeChatToolLoader()` 在 load/save 两处归一（B1 不提供面板 UI）。
+         */
+        toolLoader: {
+            enabled: false,
+            maxGroups: 3,
+            ttlTurns: 3,
+            ttlMinutes: 5,
+        },
+        /**
          * 整轮一段正文都没吐、但思考里其实写了定稿时，从思考里把那段捞出来发。
          *
          * 默认关：捞取只认「定稿 / 最终回复 / 最后 N 行」这类标记，没有标记就
@@ -2853,6 +2866,43 @@ export function normalizeChatInterrupt(interrupt) {
     return box;
 }
 /**
+ * 167 工具定义折叠 B1：`chat.toolLoader` 的读盘 / 存盘兜底。
+ *
+ * `pruneTo` 只裁键不裁值：手写 `"enabled": "true"` / `maxGroups: 99` 会原样留在
+ * 内存里。这里统一口径：`enabled` 只认布尔 true 或 `'true'`（大小写/空白宽松），
+ * 认不出的值**一律回落 false**（这是放宽可见工具面的开关，fail-closed）；
+ * `maxGroups` 夹 1..8、`ttlTurns` 1..20、`ttlMinutes` 1..120，非数字/越界回落
+ * 默认值（越界数字夹到边界，非有限数字回默认）。就地改并返回同一个对象。
+ */
+export function normalizeChatToolLoader(loader) {
+    const box = loader && typeof loader === 'object' && !Array.isArray(loader) ? loader : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'true')
+            return true;
+        if (s === 'false')
+            return false;
+        return d;
+    };
+    const int = (v, d, min, max) => {
+        if (typeof v === 'boolean' || v === null || v === '' || typeof v === 'object')
+            return d;
+        const n = Number(v);
+        if (!Number.isFinite(n))
+            return d;
+        return Math.min(max, Math.max(min, Math.round(n)));
+    };
+    box.enabled = bool(box.enabled, false);
+    box.maxGroups = int(box.maxGroups, 3, 1, 8);
+    box.ttlTurns = int(box.ttlTurns, 3, 1, 20);
+    box.ttlMinutes = int(box.ttlMinutes, 5, 1, 120);
+    return box;
+}
+/**
  * U40 批 A：`persona.teach` 读盘/存盘归一化（与 normalizeReview 同一口径：
  * 缺省/认不出的值按默认开，只有显式 `false` / `'false'` 才算关）。
  */
@@ -3157,6 +3207,8 @@ export function loadConfig() {
     cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
     /** F1 批 1：子智能体委派配置读盘兜底（默认关；缺键归一出默认、不触发写盘） */
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
+    /** 167 B1：工具定义折叠配置读盘兜底（默认关；字符串/越界值归一） */
+    cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
     /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
     normalizeChatImpression(cfg.memory);
     /** U42：导入脱敏开关的读盘/写盘兜底（默认开；仅显式 false 关） */
@@ -3443,6 +3495,8 @@ export function saveConfig(next) {
     cfg.chat.interrupt = normalizeChatInterrupt(cfg.chat?.interrupt);
     /** F1 批 1：存盘也归一化子智能体委派配置（手改字符串/越界值不落盘） */
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
+    /** 167 B1：存盘也归一化工具折叠配置（与 loadConfig 出口同一口径） */
+    cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
     /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
     normalizeChatImpression(cfg.memory);
     /** U42：存盘也归一化导入脱敏开关（与 loadConfig 出口同一口径） */

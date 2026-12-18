@@ -1,0 +1,573 @@
+/**
+ * 167 · 工具定义折叠 B1（`tool-loader` 核心，默认关）
+ *
+ * 路线 B（160 §4.3）：宿主启动时只注册 always 核心与 `load_tools`，其余工具
+ * 按组暂存定义；模型调用 `load_tools({ groups })` 时，按当前轮的权限档位 /
+ * 人格 / 能力策略复核通过后，再用同一个注册器把该组工具动态注册进去。
+ * DSH 侧由 AgentLoop 比较相邻请求的工具集差异自动生成 `tool-addition`。
+ *
+ * 本模块是**纯逻辑 + 可注入注册器**：不 import host，不碰网络，不建定时器；
+ * `now` / `register` / 权限策略都从外面注入，单测可以直接把时间拨快、把注册
+ * 动作换成假 registry。B1 默认 `enabled:false`：`host.ts` 在关闭时走原注册
+ * 路径，行为逐字节不变。
+ *
+ * 状态保留（对齐 aura `chat-tools.ts` 的 3 轮 / 5 分钟语义，但按「会话 + 发言人」
+ * 隔离）：每个 (room, user) 记录已加载组、加载时的回合序号与时间；新回合由
+ * `bumpTurn` 推进并在 `pruneExpired` 中清掉超期项。**不主动卸载已加载工具**
+ * （addition-only 路由下移除会触发 rebase 重写基线，缓存代价大），会话结束 /
+ * agent 回收时由 `dispose()` 统一收回。
+ */
+import { matchPattern, resolvePolicy } from './capabilities.js';
+import {
+  NO_TOOLS_KEEP,
+  guestKeepTools,
+  planGuestTools,
+  planPersonaTools,
+} from './permissions.js';
+
+export const LOAD_TOOL_NAME = 'load_tools';
+
+/** 默认配置（enabled 必须默认 false；B1 不改变默认注册集合） */
+export const TOOL_LOADER_DEFAULTS = {
+  enabled: false,
+  maxGroups: 3,
+  ttlTurns: 3,
+  ttlMinutes: 5,
+};
+
+/**
+ * always 核心 7 个（160 §0.5 / §4.3）：发消息 / 退场 / 发文件 / 撤回 / 翻记录 /
+ * 记忆检索 / 记忆记事。这一组在开启折叠后仍无条件注册，保证「先说话、能记事」
+ * 不依赖额外一轮 load。
+ */
+export const TOOL_LOADER_ALWAYS = [
+  'qq_send',
+  'qq_close',
+  'qq_send_file',
+  'qq_retract',
+  'chat_look',
+  'memory_search',
+  'memory_note',
+];
+
+/**
+ * 可折叠分组（B1 只建 manifest 与加载机制；B2 才把默认注册集合切到 deferred）。
+ * 名称与 160 §2.4 的宿主 40 工具统计一一对应：7 always + 33 deferred。
+ * DSH 预设 6 个（read/read_image/write/edit/apply_patch/pwsh）与 `mcp__*` 扩展
+ * 工具不在本表内（160 §5.3 明确不做）。
+ */
+export const TOOL_LOADER_GROUPS = [
+  {
+    id: 'group',
+    title: '群管',
+    summary: '查群信息与成员、处理加群申请、禁言/解除/状态、全体禁言、撤回他人消息、群聊摘要',
+    tools: [
+      'qq_group_info', 'qq_mute', 'qq_group_members', 'qq_mute_status',
+      'qq_retract_other', 'qq_ban_all', 'qq_join_request', 'qq_group_brief',
+    ],
+  },
+  {
+    id: 'sticker-gallery',
+    title: '表情与图库',
+    summary: '按分类挑表情包；查看/展示/保存/编辑/删除图库里的编号表情图',
+    tools: ['sticker_pick', 'gallery_list', 'gallery_show', 'gallery_save', 'gallery_edit', 'gallery_remove'],
+  },
+  {
+    id: 'autotelic',
+    title: '自驱工具',
+    summary: '写提案与笔记、写用户模块、运行 Python、提议主动发言、列出自写模块',
+    tools: [
+      'autotelic_propose', 'autotelic_run_python', 'autotelic_write_module',
+      'autotelic_propose_say', 'autotelic_note', 'autotelic_modules',
+    ],
+  },
+  {
+    id: 'subscribe',
+    title: '订阅中心',
+    summary: '查询订阅播报记录、取消订阅、合并去重重复订阅',
+    tools: ['subscription_records', 'subscription_cancel', 'subscription_deduplicate'],
+  },
+  {
+    id: 'qq-extra',
+    title: 'QQ 扩展',
+    summary: '搜索历史聊天记录、设置/关闭周期性小闹钟、发帖子、查当前发送者身份',
+    tools: ['qq_who', 'qq_search', 'qq_set_reminder', 'qq_close_reminder', 'qq_post_thread'],
+  },
+  {
+    id: 'memory-extra',
+    title: '记忆扩展',
+    summary: '查梗库、人格现场补全与参考图、扩展记忆检索与记事',
+    tools: [
+      'lookup_meme', 'persona_supplement', 'persona_view_reference_images',
+      'ext_memory_search', 'ext_memory_note',
+    ],
+  },
+];
+
+/** 构造 manifest 副本（每次返回新数组，调用方不会污染常量） */
+export function buildToolLoaderManifest() {
+  const groups = TOOL_LOADER_GROUPS.map((g) => ({
+    id: g.id,
+    title: g.title,
+    summary: g.summary,
+    tools: [...g.tools],
+  }));
+  const groupOf: Record<string, string> = {};
+  for (const g of groups) for (const t of g.tools) groupOf[t] = g.id;
+  const deferred = groups.flatMap((g) => g.tools);
+  return {
+    always: [...TOOL_LOADER_ALWAYS],
+    groups,
+    groupIds: groups.map((g) => g.id),
+    groupOf,
+    deferred,
+  };
+}
+
+export const TOOL_LOADER_MANIFEST = buildToolLoaderManifest();
+
+/**
+ * 目录摘要：只给组名、短标题、一句摘要与工具短名，**不放任何完整定义 /
+ * 参数 schema**（否则折叠省下的 token 又原样塞回 `load_tools` 描述里）。
+ */
+export function buildCatalogText(manifest: any = TOOL_LOADER_MANIFEST) {
+  const lines = ['可用工具组（需要时调用 load_tools，传 groups 数组加载对应组）：'];
+  for (const g of manifest.groups || []) {
+    lines.push(`- ${g.id}（${g.title}）：${g.summary}［${(g.tools || []).join('、')}］`);
+  }
+  return lines.join('\n');
+}
+
+/** 校验 `groups` 入参；去重、拒绝非数组 / 空 / 非字符串 / 未知组 / 超上限 */
+export function validateLoaderGroups(groups: any, manifest: any = TOOL_LOADER_MANIFEST, maxGroups = 3) {
+  if (!Array.isArray(groups) || !groups.length) {
+    return { ok: false, message: 'groups 必须是非空数组（要加载的工具组名）' };
+  }
+  const ids = new Set(manifest.groupIds || []);
+  const out = [];
+  const unknown = [];
+  for (const raw of groups) {
+    if (typeof raw !== 'string' || !raw.trim()) {
+      return { ok: false, message: 'groups 里只能放工具组名字符串' };
+    }
+    const g = raw.trim();
+    if (!ids.has(g)) {
+      unknown.push(g);
+      continue;
+    }
+    if (!out.includes(g)) out.push(g);
+  }
+  if (unknown.length) return { ok: false, message: `未知工具组：${[...new Set(unknown)].join('、')}` };
+  const cap = Number.isFinite(Number(maxGroups)) ? Math.max(1, Math.floor(Number(maxGroups))) : 3;
+  if (out.length > cap) return { ok: false, message: `一次最多加载 ${cap} 个工具组（收到 ${out.length} 个）` };
+  return { ok: true, groups: out };
+}
+
+/**
+ * 构造 `load_tools` 工具定义（纯参数校验 + 调 onLoad）。
+ * onLoad 由宿主注入（通常是 `loader.loadGroups`），返回 `{ok, count, message}`。
+ */
+export function buildLoadToolDef({ manifest = TOOL_LOADER_MANIFEST, maxGroups = 3, onLoad }: any = {}) {
+  const def: any = {
+    name: LOAD_TOOL_NAME,
+    description:
+      '按组加载更多工具定义。先用一次 load_tools 指定马上要用的工具组，下一步即可按已加载的工具定义调用；'
+      + '不要一次加载用不上的组。\n' + buildCatalogText(manifest),
+    parameters: {
+      groups: {
+        type: 'array',
+        required: true,
+        items: { type: 'string', enum: [...(manifest.groupIds || [])] },
+        description: `要加载的工具组名（数组，去重后最多 ${maxGroups} 组）`,
+      },
+    },
+    async execute(args: any = {}, toolCtx: any = null) {
+      const v = validateLoaderGroups(args?.groups, manifest, maxGroups);
+      if (!v.ok) return { ok: false, message: v.message };
+      if (typeof onLoad !== 'function') return { ok: false, message: '加载器未接线（onLoad 缺失）' };
+      try {
+        const r = await onLoad(v.groups, toolCtx);
+        if (!r || r.ok !== true) return { ok: false, message: String(r?.message || r?.reason || '加载失败') };
+        return {
+          ok: true,
+          count: Number(r.count ?? 0),
+          groups: r.groups ?? v.groups,
+          tools: Array.isArray(r.tools) ? r.tools : [],
+          message: r.message || `已加载 ${Number(r.count ?? 0)} 个，下一步按工具定义调用`,
+        };
+      } catch (e) {
+        return { ok: false, message: `加载工具组失败：${e?.message || e}` };
+      }
+    },
+  };
+  return def;
+}
+
+/* ------------------------------------------------------------------ *
+ * 展开状态：按 (room, user) 保存；3 轮 / 5 分钟 / 最多 3 组
+ * ------------------------------------------------------------------ */
+
+export function createExpansionState(opts: any = {}) {
+  const maxGroups = Number.isFinite(Number(opts.maxGroups)) ? Math.max(1, Math.floor(Number(opts.maxGroups))) : TOOL_LOADER_DEFAULTS.maxGroups;
+  const ttlTurns = Number.isFinite(Number(opts.ttlTurns)) ? Math.max(1, Math.floor(Number(opts.ttlTurns))) : TOOL_LOADER_DEFAULTS.ttlTurns;
+  const ttlMinutes = Number.isFinite(Number(opts.ttlMinutes)) ? Math.max(1, Math.floor(Number(opts.ttlMinutes))) : TOOL_LOADER_DEFAULTS.ttlMinutes;
+  return {
+    rooms: new Map<string, { turn: number; users: Map<string, { groups: string[]; turn: number; at: number }> }>(),
+    maxGroups,
+    ttlTurns,
+    ttlMinutes,
+  };
+}
+
+function roomOf(state: any, room: any, create = true) {
+  const key = String(room ?? '');
+  let r = state.rooms.get(key);
+  if (!r && create) {
+    r = { turn: 0, users: new Map() };
+    state.rooms.set(key, r);
+  }
+  return r;
+}
+
+/**
+ * 新回合：推进该会话的回合序号并按当前 `now` 清理超期项。
+ * host 在收到新消息（入站）或主动发起轮（出站）时调用；每次调用 = 一轮。
+ */
+export function bumpTurn(state: any, room: any, user: any, { now = Date.now() }: any = {}) {
+  const r = roomOf(state, room, true);
+  r.turn += 1;
+  pruneExpired(state, { now });
+  void user;
+  return r.turn;
+}
+
+/** 清理：时间达到 ttlMinutes 或回合差超过 ttlTurns 的条目 */
+export function pruneExpired(state: any, { now = Date.now() }: any = {}) {
+  const ttlMinMs = Math.max(1, Number(state?.ttlMinutes) || TOOL_LOADER_DEFAULTS.ttlMinutes) * 60_000;
+  const ttlTurns = Math.max(1, Number(state?.ttlTurns) || TOOL_LOADER_DEFAULTS.ttlTurns);
+  let removed = 0;
+  if (!state?.rooms) return 0;
+  for (const room of state.rooms.values()) {
+    for (const [user, entry] of room.users) {
+      const timedOut = now - Number(entry.at || 0) >= ttlMinMs;
+      const turnedOut = room.turn - Number(entry.turn || 0) > ttlTurns;
+      if (timedOut || turnedOut) {
+        room.users.delete(user);
+        removed += 1;
+      }
+    }
+  }
+  return removed;
+}
+
+/** 标记某 (room,user) 已加载若干组；并集超过 maxGroups 时拒绝 */
+export function markLoaded(state: any, { room, user, groups, now = Date.now() }: any = {}) {
+  const incoming = (Array.isArray(groups) ? groups : [])
+    .map((g) => String(g || '').trim())
+    .filter(Boolean);
+  if (!incoming.length) return { ok: false, reason: '没有要标记的组' };
+  pruneExpired(state, { now });
+  const r = roomOf(state, room, true);
+  const uk = String(user ?? '');
+  const prev = r.users.get(uk);
+  const merged = [...(prev?.groups || [])];
+  for (const g of incoming) if (!merged.includes(g)) merged.push(g);
+  const cap = Math.max(1, Number(state?.maxGroups) || TOOL_LOADER_DEFAULTS.maxGroups);
+  if (merged.length > cap) {
+    return { ok: false, reason: `一次最多加载 ${cap} 个工具组（已有 ${(prev?.groups || []).length} 组，本次新增后 ${merged.length} 组）` };
+  }
+  const entry = { groups: merged, turn: Number(r.turn || 0), at: Number(now) };
+  r.users.set(uk, entry);
+  return { ok: true, entry };
+}
+
+export function isLoaded(state: any, { room, user, group, now = Date.now() }: any = {}) {
+  pruneExpired(state, { now });
+  const r = state?.rooms?.get(String(room ?? ''));
+  const entry = r?.users?.get(String(user ?? ''));
+  return Boolean(entry && entry.groups.includes(String(group ?? '')));
+}
+
+export function loadedGroups(state: any, { room, user, now = Date.now() }: any = {}) {
+  pruneExpired(state, { now });
+  const r = state?.rooms?.get(String(room ?? ''));
+  const entry = r?.users?.get(String(user ?? ''));
+  return entry ? [...entry.groups] : [];
+}
+
+/* ------------------------------------------------------------------ *
+ * 权限复核：与 host 的 restrictTurnTools / planByCapabilities 同判据
+ * ------------------------------------------------------------------ */
+
+/** 把策略对象转成允许集合；`store` 有值时走能力策略，否则走旧档位/人格路径 */
+export function loaderPolicyFor(opts: any = {}) {
+  const {
+    bucket = 'member',
+    chatId = '',
+    personaTools = null,
+    noTools = false,
+    forceDeny = [],
+    extraAllow = [],
+    mode = 'all',
+    cfg = {},
+    store = null,
+    names = null,
+  } = opts || {};
+  const list = Array.isArray(names) ? [...new Set(names.map(String))] : [...TOOL_LOADER_MANIFEST.deferred];
+  if (!list.length) return { ok: true, allowed: [] as string[], allow: new Set<string>(), deny: [] as string[] };
+
+  /** noTools 轮只准「说话」：deferred 里没有任何发言/收尾工具（都在 always），一律不许加载 */
+  if (noTools) {
+    const keep = new Set(NO_TOOLS_KEEP);
+    const allowed = list.filter((n) => keep.has(n));
+    const allowSet = new Set(allowed);
+    return { ok: true, allowed, allow: allowSet, deny: list.filter((n) => !allowSet.has(n)) };
+  }
+
+  const deny = new Set<string>();
+  if (store && typeof store === 'object') {
+    const r = resolvePolicy({
+      pool: list,
+      bucket: bucket || 'member',
+      chatId: chatId || '',
+      store,
+      personaTools: Array.isArray(personaTools) ? personaTools : null,
+      forceDeny: Array.isArray(forceDeny) ? forceDeny : [],
+      forceAllow: Array.isArray(extraAllow) ? extraAllow : [],
+    });
+    if (!r.ok) {
+      const all = new Set(list);
+      return { ok: false, allowed: [], allow: new Set<string>(), deny: list, reason: r.reason || '策略算不出来' };
+    }
+    for (const n of r.deny) deny.add(n);
+  } else {
+    const fake = { schemas: () => list.map((n) => ({ name: n })) };
+    let plan = null;
+    if (Array.isArray(personaTools)) {
+      const keep = mode === 'chat' ? guestKeepTools(cfg, bucket) : null;
+      plan = planPersonaTools(fake, personaTools, keep);
+    } else if (mode === 'chat') {
+      plan = planGuestTools(fake, guestKeepTools(cfg, bucket));
+    }
+    if (plan) {
+      if (plan.ok) for (const n of plan.deny) deny.add(n);
+      else if (!plan.nothing) {
+        return { ok: false, allowed: [], allow: new Set<string>(), deny: list, reason: plan.reason || '策略算不出来' };
+      }
+    }
+    for (const p of Array.isArray(forceDeny) ? forceDeny : []) {
+      if (typeof p !== 'string' || !p) continue;
+      for (const n of list) if (matchPattern(n, p)) deny.add(n);
+    }
+  }
+  const allowed = list.filter((n) => !deny.has(n));
+  const allow = new Set(allowed);
+  return { ok: true, allowed, allow, deny: [...deny], ...(extraAllow?.length ? { extraAllow: [...extraAllow] } : {}) };
+}
+
+/* ------------------------------------------------------------------ *
+ * 加载器实例：暂存定义、按权限复核、注册/收回
+ * ------------------------------------------------------------------ */
+
+export function createToolLoader(opts: any = {}) {
+  const manifest = opts.manifest || TOOL_LOADER_MANIFEST;
+  const maxGroups = Number.isFinite(Number(opts.maxGroups))
+    ? Math.min(8, Math.max(1, Math.floor(Number(opts.maxGroups))))
+    : TOOL_LOADER_DEFAULTS.maxGroups;
+  const ttlTurns = Number.isFinite(Number(opts.ttlTurns))
+    ? Math.min(20, Math.max(1, Math.floor(Number(opts.ttlTurns))))
+    : TOOL_LOADER_DEFAULTS.ttlTurns;
+  const ttlMinutes = Number.isFinite(Number(opts.ttlMinutes))
+    ? Math.min(120, Math.max(1, Math.floor(Number(opts.ttlMinutes))))
+    : TOOL_LOADER_DEFAULTS.ttlMinutes;
+  const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  const state = createExpansionState({ maxGroups, ttlTurns, ttlMinutes });
+  const stashed = new Map<string, any>();
+  const registrations = new Map<string, () => void>();
+  const deferredSet = new Set<string>(manifest.deferred || []);
+  let curRoom = '';
+  let curUser = '';
+
+  const loader: any = {
+    enabled: opts.enabled === true,
+    manifest,
+    state,
+    maxGroups,
+    ttlTurns,
+    ttlMinutes,
+    now: nowFn,
+    deferredNames: () => [...deferredSet],
+    isDeferred: (name: any) => deferredSet.has(String(name || '')),
+    owns: (name: any) => deferredSet.has(String(name || '')),
+    stash(name: any, tool: any, registerFn: any = null) {
+      const n = String(name || tool?.name || tool?.function?.name || '');
+      if (!n) return () => {};
+      stashed.set(n, { name: n, tool, register: typeof registerFn === 'function' ? registerFn : null });
+      return () => {};
+    },
+    stashCount: () => stashed.size,
+    hasStash: (name: any) => stashed.has(String(name || '')),
+    current() {
+      return { room: curRoom, user: curUser };
+    },
+    bumpTurn(room: any, user: any) {
+      curRoom = String(room ?? '');
+      curUser = String(user ?? '');
+      return bumpTurn(state, curRoom, curUser, { now: nowFn() });
+    },
+    isLoaded(room: any, user: any, group: any) {
+      return isLoaded(state, {
+        room: room ?? curRoom,
+        user: user ?? curUser,
+        group,
+        now: nowFn(),
+      });
+    },
+    loadedGroups(room: any, user: any) {
+      return loadedGroups(state, {
+        room: room ?? curRoom,
+        user: user ?? curUser,
+        now: nowFn(),
+      });
+    },
+    async loadGroups({ groups, ctx = null, room = null, user = null, policy = null }: any = {}) {
+      const v = validateLoaderGroups(groups, manifest, maxGroups);
+      if (!v.ok) return { ok: false, message: v.message };
+      const rk = room != null ? String(room) : curRoom;
+      const uk = user != null ? String(user) : curUser;
+      const now = nowFn();
+      const current = loadedGroups(state, { room: rk, user: uk, now });
+
+      // 并集上限预检（含已经加载过的组）
+      const nextAll = [...current];
+      for (const g of v.groups) if (!nextAll.includes(g)) nextAll.push(g);
+      if (nextAll.length > maxGroups) {
+        return {
+          ok: false,
+          message: `一次最多加载 ${maxGroups} 个工具组（已加载 ${current.length} 组，本次请求 ${v.groups.length} 组）`,
+        };
+      }
+
+      const pol = policy != null ? policy : (typeof opts.getPolicy === 'function' ? opts.getPolicy() : {});
+      const policyCache = (() => {
+        if (typeof pol === 'function') return null;
+        if (Array.isArray(pol?.allowed)) return new Set<string>(pol.allowed);
+        if (pol?.allow instanceof Set) return pol.allow as Set<string>;
+        const r = loaderPolicyFor(pol || {});
+        if (!r.ok) return new Set<string>(); // fail-closed：算不出策略就不加载
+        return new Set<string>(r.allowed);
+      })();
+      const isAllowed = (name: string) => {
+        try {
+          if (typeof opts.resolveAllowed === 'function') return Boolean(opts.resolveAllowed(name, pol));
+          if (typeof pol === 'function') return Boolean(pol(name));
+        } catch {
+          return false;
+        }
+        return policyCache ? policyCache.has(name) : false;
+      };
+
+      const newGroups: string[] = [];
+      const alreadyLoaded: string[] = [];
+      const deniedGroups: string[] = [];
+      const plan: Array<{ group: string; names: string[] }> = [];
+      for (const gid of v.groups) {
+        if (current.includes(gid)) {
+          alreadyLoaded.push(gid);
+          continue;
+        }
+        const g = manifest.groups.find((x: any) => x.id === gid);
+        const allowedNames = (g?.tools || []).filter((n: string) => isAllowed(n));
+        if (!allowedNames.length) {
+          deniedGroups.push(gid);
+          continue;
+        }
+        newGroups.push(gid);
+        plan.push({ group: gid, names: allowedNames });
+      }
+      if (deniedGroups.length) {
+        return {
+          ok: false,
+          message: `当前权限不允许加载工具组：${deniedGroups.join('、')}`,
+          denied: deniedGroups,
+          alreadyLoaded,
+        };
+      }
+
+      // 暂存定义缺失（宿主没把该名字交给 loader 拦截）——明说，不静默少加载
+      for (const p of plan) {
+        if (!p.names.length) continue;
+        for (const n of p.names) {
+          if (!stashed.has(n)) {
+            return { ok: false, message: `工具定义未暂存：${n}（不可用）`, groups: alreadyLoaded };
+          }
+        }
+      }
+
+      const registry = ctx || (typeof opts.getRegistry === 'function' ? opts.getRegistry() : null);
+      const made: Array<{ name: string; off: () => void }> = [];
+      try {
+        for (const p of plan) {
+          for (const n of p.names) {
+            if (registrations.has(n)) continue;
+            const item = stashed.get(n);
+            const regFn = registry && typeof registry.register === 'function'
+              ? (tool: any) => registry.register(tool)
+              : (item?.register ? (tool: any) => item.register(tool) : null);
+            if (typeof regFn !== 'function') {
+              throw new Error(`没有可用的注册器（${n}）`);
+            }
+            const off = regFn(item.tool);
+            const wrapped = typeof off === 'function' ? off : () => {};
+            made.push({ name: n, off: wrapped });
+            registrations.set(n, wrapped);
+          }
+        }
+      } catch (e) {
+        for (const m of made) {
+          try { m.off(); } catch {}
+          registrations.delete(m.name);
+        }
+        return { ok: false, message: `注册工具失败：${e?.message || e}` };
+      }
+
+      if (newGroups.length) {
+        const m = markLoaded(state, { room: rk, user: uk, groups: newGroups, now });
+        if (!m.ok) {
+          for (const m2 of made) {
+            try { m2.off(); } catch {}
+            registrations.delete(m2.name);
+          }
+          return { ok: false, message: m.reason || '记录展开状态失败' };
+        }
+      }
+      const tools = made.map((m) => m.name);
+      return {
+        ok: true,
+        groups: newGroups,
+        alreadyLoaded,
+        tools,
+        count: tools.length,
+        message: `已加载 ${tools.length} 个，下一步按工具定义调用`,
+      };
+    },
+    buildLoadToolDef() {
+      const def = buildLoadToolDef({ manifest, maxGroups, onLoad: (groups: string[], toolCtx: any = null) => {
+        const ctx = toolCtx?.tools || toolCtx?.ctx?.tools || (typeof opts.getRegistry === 'function' ? opts.getRegistry() : null);
+        return loader.loadGroups({ groups, ctx });
+      } });
+      // 描述里补上当前实际上限（buildLoadToolDef 的默认参数也可能来自外部 manifest）
+      def.parameters.groups.description = `要加载的工具组名（数组，去重后最多 ${maxGroups} 组）`;
+      return def;
+    },
+    dispose() {
+      for (const off of registrations.values()) {
+        try { off(); } catch {}
+      }
+      registrations.clear();
+      state.rooms.clear();
+    },
+    registrationCount: () => registrations.size,
+  };
+  return loader;
+}

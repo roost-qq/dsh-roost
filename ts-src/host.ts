@@ -154,7 +154,9 @@ import { createStickers } from './stickers.js';
 import { createGallery, GALLERY_HINT } from './gallery.js';
 import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
-import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT } from './tools.js';
+import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT, shapeTool, loadDefineTool } from './tools.js';
+/** 167 工具定义折叠 B1（默认关）：开启后才创建 loader；关闭时零行为、零定时器 */
+import { createToolLoader } from './tool-loader.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
@@ -967,7 +969,9 @@ export function apply(ctx) {
 
       // 顺手观察池子变化（新增/失效）。禁用时 observe 自己会跳过，这里不必再判。
       capStore.observe(pool);
-      const poolSet = new Set(pool);
+      /** 167：工具折叠开启时把未注册的 deferred 名字也纳入本轮策略（默认关为空数组，行为不变） */
+      const extraNames = loaderPreknown(agent);
+      const poolSet = new Set(extraNames.length ? [...pool, ...extraNames] : pool);
 
       /**
        * 订阅中心 S2b：三工具默认不在 allow 里（进 deny），只有本轮 `extraAllow`
@@ -1018,6 +1022,7 @@ export function apply(ctx) {
         personaTools,
         forceDeny: forced,
         forceAllow: [...(allowMemberLook ? ['chat_look'] : []), ...subExtra],
+        extraNames,
       });
       if (!r.ok) {
         log.warn(`能力页：${r.reason}，这一轮按旧规则收`);
@@ -1104,7 +1109,9 @@ export function apply(ctx) {
      * 不是「被动回话的输出保证」），混用会把发文件在别的路径上一并放行。
      */
     if (noTools) {
-      const plan = planNoToolsDeny(t);
+      /** 167：默认关时 `preNoTools` 为空，走原两参调用（既有切片断言 planNoToolsDeny(t) 保持不变） */
+      const preNoTools = loaderPreknown(agent);
+      const plan = preNoTools.length ? planNoToolsDeny(t, preNoTools) : planNoToolsDeny(t);
       /** 禁不掉就别跑：`fatal` 是给调用方的信号（放弃这一轮），与 `nothing`（可以跑）区分 */
       if (!plan.ok) return { ok: false, reason: plan.reason, fatal: true };
       if (!plan.deny.length) return { ok: true, off: () => {}, names: [], nothing: true };
@@ -1138,14 +1145,16 @@ export function apply(ctx) {
      * 老部署上开关会静默失效（页面显示开了、群友清单里仍然没有 chat_look）。
      */
     const keep = mode === 'chat' ? guestKeepTools(cfg, bucket) : null;
+    /** 167：预知 deferred 名集合（默认关为空，旧路逐字节不变） */
+    const extraNames = loaderPreknown(agent);
 
     let base = [];
     if (Array.isArray(personaTools)) {
-      const plan = planPersonaTools(t, personaTools, keep);
+      const plan = planPersonaTools(t, personaTools, keep, extraNames);
       if (plan.ok) base = plan.deny;
       else if (!plan.nothing) return plan;
     } else if (keep) {
-      const plan = planGuestTools(t, keep);
+      const plan = planGuestTools(t, keep, extraNames);
       if (plan.ok) base = plan.deny;
       else if (!plan.nothing) return plan;
     }
@@ -1167,7 +1176,7 @@ export function apply(ctx) {
      */
     const subExtra = new Set((Array.isArray(extraAllow) ? extraAllow : []).filter((n) => (SUBSCRIPTION_TOOLS as readonly string[]).includes(n)));
     const subDefaultDeny = SUBSCRIPTION_TOOLS.filter((n) => !subExtra.has(n));
-    const extra = planDenyTools(t, [...denyExtra, ...forced, ...subDefaultDeny]);
+    const extra = planDenyTools(t, [...denyExtra, ...forced, ...subDefaultDeny], extraNames);
     /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
     const deny = protectOutputTools(
       [...new Set([...base, ...(extra.ok ? extra.deny : [])])],
@@ -3216,6 +3225,64 @@ export function apply(ctx) {
   const mountedChat = new WeakMap();
   /** mount() 挂上去的取消函数。不能在 mount 里调 ctx.onTeardown，见下面注释 */
   const mountOffs = [];
+  /**
+   * 167 工具折叠 B1：agent → loader（默认关时永远为空，不注册 `load_tools`、
+   * 不改变任何工具注册路径）。`loaderPolicies` 存当前轮的权限快照供 `load_tools`
+   * 执行时复核（与 `restrictTurnTools` 同一判据）。
+   */
+  const toolLoaders = new WeakMap();
+  const loaderPolicies = new WeakMap();
+  const toolLoaderOf = (agent) => (agent ? toolLoaders.get(agent) || null : null);
+  const loaderPreknown = (agent) => {
+    const l = toolLoaderOf(agent);
+    return l ? l.deferredNames() : [];
+  };
+
+  /**
+   * 167：把 `agent` 的 `ctx.tools.register` 包一层代理。
+   *
+   * 默认关时 `regAgent === agent`（不建代理、零成本）；开启后只拦截 manifest 里
+   * 的 deferred 工具名——暂存完整定义（已是 `shapeTool` 过的可注册对象）并返回
+   * 空 disposer，其余（always / 菜单 / 资料 / roost / MCP）照常交给真实注册器。
+   * 这样各 `register*Tools` 模块无需改动，默认路径逐字节不变。
+   */
+  function deferringAgent(agent, loader) {
+    const realCtx = agent?.ctx;
+    const realTools = realCtx?.tools;
+    if (!realCtx || !realTools || typeof realTools.register !== 'function') return agent;
+    return new Proxy(agent, {
+      get(target, prop, receiver) {
+        if (prop !== 'ctx') {
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        }
+        return new Proxy(realCtx, {
+          get(cTarget, cProp, cReceiver) {
+            if (cProp !== 'tools') {
+              const v = Reflect.get(cTarget, cProp, cReceiver);
+              return typeof v === 'function' ? v.bind(cTarget) : v;
+            }
+            return new Proxy(realTools, {
+              get(tTarget, tProp, tReceiver) {
+                if (tProp === 'register') {
+                  return (tool) => {
+                    const name = String(tool?.name ?? tool?.function?.name ?? '');
+                    if (name && loader.isDeferred(name)) {
+                      loader.stash(name, tool, (t) => tTarget.register(t));
+                      return () => {};
+                    }
+                    return tTarget.register(tool);
+                  };
+                }
+                const v = Reflect.get(tTarget, tProp, tReceiver);
+                return typeof v === 'function' ? v.bind(tTarget) : v;
+              },
+            });
+          },
+        });
+      },
+    });
+  }
 
   /**
    * 扩展运行期（阶段 3）：一份实例贯穿插件生命周期。
@@ -11421,6 +11488,72 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
     const offs = [];
 
     /**
+     * 167 · 工具定义折叠 B1（默认关）。
+     *
+     * 只有 `chat.toolLoader.enabled === true` 才创建 loader、代理工具注册器并挂
+     * `load_tools`；默认 `false` 时 `toolLoader === null`、`regAgent === agent`，
+     * 后续全部注册调用与旧实现逐字节一致（不建定时器、不拦截任何工具）。
+     */
+    const toolLoaderOn = cfg.chat?.toolLoader?.enabled === true;
+    let toolLoader = null;
+    if (toolLoaderOn) {
+      const tl = cfg.chat.toolLoader || {};
+      toolLoader = createToolLoader({
+        enabled: true,
+        maxGroups: tl.maxGroups,
+        ttlTurns: tl.ttlTurns,
+        ttlMinutes: tl.ttlMinutes,
+        now: () => Date.now(),
+        getRegistry: () => agent?.ctx?.tools,
+        /** `load_tools` 执行时按当前轮权限复核（与 restrictTurnTools / planByCapabilities 同判据） */
+        getPolicy: () => {
+          const snap = loaderPolicies.get(agent) || null;
+          const sidNow = agent?.session?.id || '';
+          const spNow = sidNow ? speaker.get(sidNow) : null;
+          const bucket = String(snap?.bucket ?? spNow?.bucket ?? 'unknown');
+          const store = capStore.enabled() ? capStore.get() : null;
+          const extraAllow = Array.isArray(snap?.extraAllow) ? snap.extraAllow : [];
+          const subDefault = SUBSCRIPTION_TOOLS.filter((n) => !extraAllow.includes(n));
+          const forced = [...forcedDenyTools(cfg, store, null), ...(store?.forceDeny || []), ...subDefault];
+          let personaTools = snap?.personaTools;
+          if (personaTools === undefined) {
+            try { personaTools = personaToolsFor(chat); } catch { personaTools = null; }
+          }
+          return {
+            bucket,
+            mode: snap?.mode ?? modeFor(bucket, cfg.permissions),
+            chatId: String(chat.chatId || ''),
+            personaTools: Array.isArray(personaTools) ? personaTools : null,
+            noTools: snap?.noTools === true,
+            forceDeny: forced,
+            extraAllow,
+            cfg,
+            store,
+          };
+        },
+      });
+      toolLoaders.set(agent, toolLoader);
+    }
+    const regAgent = toolLoader ? deferringAgent(agent, toolLoader) : agent;
+    if (toolLoader) {
+      (async () => {
+        try {
+          const def = toolLoader.buildLoadToolDef();
+          const defineTool = await loadDefineTool();
+          const off = agent.ctx.tools.register(shapeTool(def, defineTool));
+          if (typeof off === 'function') offs.push(off);
+          log.info('工具折叠已启用：常驻核心与 load_tools，其余按组加载');
+        } catch (e) {
+          log.warn(`load_tools 没挂上：${e?.message ?? e}`);
+        }
+      })();
+      offs.push(() => {
+        try { toolLoader.dispose(); } catch {}
+        toolLoaders.delete(agent);
+      });
+    }
+
+    /**
      * 阶段 3.3：QQ 会话的 usage section 正向挂载（§3.5 ①）。
      * 独立 Agent 会话**不挂** usage（§9-#19），只在 `agent-v1.js` 里挂 B 过滤。
      * disposer 收进本轮的 offs，随 `mountOffs` 在插件 teardown 整组撤销。
@@ -11499,7 +11632,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         return String(p?.id || '');
       };
       registerMemoryTools({
-        agent,
+        agent: regAgent,
         journal,
         graphOf: () => graph,
         callerOf: () => {
@@ -11732,7 +11865,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       };
 
       qqToolRegistry.setReady(agent, registerQqTools({
-        agent,
+        agent: regAgent,
         /**
          * 群管工具（`qq_group_info` / `qq_mute` / `qq_join_request` / `qq_group_members` /
          * `qq_mute_status` / `qq_retract_other` / `qq_ban_all`）。
@@ -12399,7 +12532,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            */
           try {
             const sub = await registerSubscriptionTools({
-              agent,
+              agent: regAgent,
               deps: {
                 hub: subscriptionHub,
                 currentRoom: () => {
@@ -12445,7 +12578,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 挂不上不抛错：表情是增强，不能因为工具的版本差异让整轮对话挂掉。
        */
       registerStickerTools({
-        agent,
+        agent: regAgent,
         pickOf: ({ category, limit }) => {
           const c = cur();
           /**
@@ -12598,7 +12731,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 谁说的」每轮都变——写操作只在主人说话的那一轮放行。
        */
       registerGalleryTools({
-        agent,
+        agent: regAgent,
         listOf: ({ cat, n, fresh }) => gallery.list(cfg.stickers, {
           cat: String(cat ?? '').trim(),
           n: Number.parseInt(String(n ?? ''), 10) || undefined,
@@ -13491,6 +13624,15 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         turnMessages: Array.isArray((payload as any).turnMessages) ? (payload as any).turnMessages : [],
       });
       /**
+       * 167 工具折叠（默认关）：入站 / 主动出站轮都经 `handleTurn`，这里推进
+       * 展开状态的回合序号（每轮一次），并按 (room=chatId, user=senderId) 隔离。
+       * 默认关时 `toolLoaderOf(agent)` 为 null —— 零副作用。
+       */
+      try {
+        const tlNow = toolLoaderOf(agent);
+        if (tlNow) tlNow.bumpTurn(String(chat.chatId || chat.sessionKey || ''), String(payload?.sender?.id ?? ''));
+      } catch {}
+      /**
        * 出站那一层（`resolveImage`）拿不到会话，记一份最近的给它算发图额度。
        * 和 `speaker` 是同一条假设：同一时刻只有一轮在跑。
        */
@@ -13602,6 +13744,20 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 补进 allow（仍受 forceDeny / chatOnly / 人格 / 档位白名单约束）。
        */
       const subExtraAllow = subscriptionTurnExtraAllow(chat, payload);
+      /**
+       * 167 工具折叠：把本轮权限快照留给 `load_tools` 执行时复核（同判据双保险）。
+       * 默认关（无 loader）时不写、不读。
+       */
+      if (toolLoaderOf(agent)) {
+        loaderPolicies.set(agent, {
+          bucket: bucket || '',
+          mode,
+          chatId: chat.chatId,
+          personaTools: personaTools === undefined ? null : personaTools,
+          extraAllow: subExtraAllow,
+          noTools: false,
+        });
+      }
       /**
        * 三工具已注册到池子里时，即使旧路 `mode === 'all'` 也必须走一次
        * restrictTurnTools 把默认的订阅工具收走；没注册时保持原行为不变。

@@ -295,6 +295,11 @@ export function expandAllow(list, pool, groups: any = {}) {
  *   「这一档不许用」更根本。计算方式见 `features.js` 的 `forcedDenyTools()`。
  */
 /**
+ * @param {object} o
+ * @param {string[]} [o.extraNames] 预知名集合（167 工具折叠：未注册但 manifest 里的
+ *   deferred 工具名）。只在传值时并入本轮池子参与 allow/deny 计算；不传时与旧行为一致。
+ */
+/**
  * 把某一档的 `allow` 累加成实际白名单：**这一档 + 所有更低的档**。
  *
  * 五档（主人 / 管理员 / 群管 / 助手 / 群成员）如果各自独立配，用户给管理员加一个
@@ -354,15 +359,23 @@ export function accumulateAllow(store, bucket) {
   return { allow, deny, from };
 }
 
-export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, forceDeny = [], forceAllow = [] }) {
+export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, forceDeny = [], forceAllow = [], extraNames = [] }) {
   if (!Array.isArray(pool)) return { ok: false, reason: 'pool 不是数组' };
-  if (!pool.length) return { ok: false, reason: 'DSH 报不出工具清单（schemas 是空的）' };
+  /**
+   * 167 B1：预知名集合（deferred manifest）。只在调用方显式传入时并入池子；
+   * 不传/空数组时 `fullPool === pool`，后续每一步都与旧实现逐字节等价。
+   */
+  const extra = Array.isArray(extraNames)
+    ? extraNames.filter((n) => typeof n === 'string' && n && !pool.includes(n))
+    : [];
+  const fullPool = extra.length ? [...pool, ...extra] : pool;
+  if (!fullPool.length) return { ok: false, reason: 'DSH 报不出工具清单（schemas 是空的）' };
 
   const S = normalizeStore(store);
   const bk = BUCKETS.includes(bucket) ? bucket : 'unknown';
   const warnings = [];
 
-  const poolSet = new Set(pool);
+  const poolSet = new Set(fullPool);
 
   // ① 档位基线：**累加**这一档和所有更低的档（见 accumulateAllow）
   const acc = accumulateAllow(S, bk);
@@ -376,7 +389,7 @@ export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, 
    * `accumulateAllow()` 本身不动，它返回的 deny 仍供面板展示继承来源。
    */
   const rawAllow = acc.allow;
-  const exp = expandAllow(rawAllow, pool, S.groups);
+  const exp = expandAllow(rawAllow, fullPool, S.groups);
   let allow = exp.allow;
   warnings.push(...exp.warnings);
   const unknown = exp.unknown;
@@ -416,7 +429,7 @@ export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, 
     allow = new Set(CHAT_ONLY.filter((n) => poolSet.has(n)));
     warnings.push('这个群设成了「只能聊天」，默认档位对它无效');
   } else if (chat && !chat.chatOnly) {
-    const add = expandAllow(chat.allowAdd, pool, S.groups);
+    const add = expandAllow(chat.allowAdd, fullPool, S.groups);
     warnings.push(...add.warnings);
     unknown.push(...add.unknown);
     for (const n of add.allow) allow.add(n);
@@ -444,7 +457,7 @@ export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, 
   if (Array.isArray(personaTools)) {
     const keep = new Set();
     for (const p of personaTools) {
-      for (const n of pool) if (matchPattern(n, p)) keep.add(n);
+      for (const n of fullPool) if (matchPattern(n, p)) keep.add(n);
     }
     allow = new Set([...allow].filter((n) => keep.has(n)));
   }
@@ -490,9 +503,10 @@ export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, 
   );
   const finalAllow = [...allow].filter((n) => poolSet.has(n));
 
-  // ⑦ 差集。deny 必须全部来自 pool —— 这条是这个模块存在的理由
+  // ⑦ 差集。deny 必须全部来自本轮池子（含 `extraNames` 预知的 deferred 名）——
+  // 这条是这个模块存在的理由
   const allowSet = new Set(finalAllow);
-  const deny = pool.filter((n) => !allowSet.has(n));
+  const deny = fullPool.filter((n) => !allowSet.has(n));
 
   // ⑧ 「本轮新给出去的工具」：池里有、但上次没见过、且这轮给了
   const seenAt = S.seen?.tools || {};
