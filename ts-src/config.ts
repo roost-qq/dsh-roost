@@ -998,6 +998,9 @@ export const DEFAULTS = {
       minAutoAnchorSimilarity: 0.35,
       minAutoAnchorSimilarityPersona: 0.6,
       warnChangedLinesPerDay: 8,
+      /** U43 批 C：事实记忆信念单日正向净增上限（0=关掉限幅，仅在 facts:true 时生效） */
+      facts: false,
+      maxConfidenceUpPerDay: 0.5,
     },
     anchorAuto: true,
     maxEvents: 500,
@@ -2883,6 +2886,20 @@ export function normalizeStability(cfg) {
   guard.minAutoAnchorSimilarity = num(guard.minAutoAnchorSimilarity, 0.35, 0, 1);
   guard.minAutoAnchorSimilarityPersona = num(guard.minAutoAnchorSimilarityPersona, 0.6, 0, 1);
   guard.warnChangedLinesPerDay = num(guard.warnChangedLinesPerDay, 8, 0, 1000, true);
+  /**
+   * U43 批 C：事实信念日净增守卫。`facts` 只认布尔/字符串 true/false，
+   * 非法回落 false（默认关）；上限严格按 0..1 夹紧，空串/null/布尔/非数字回落 0.5。
+   * 不复用上面的 `num`：`Number('')`/`Number(null)` 都是 0，会把「没填」误判成 0。
+   */
+  guard.facts = bool(guard.facts, false);
+  const upRaw = guard.maxConfidenceUpPerDay;
+  const upNum = typeof upRaw === 'boolean' || upRaw === null || upRaw === undefined
+    || (typeof upRaw === 'string' && upRaw.trim() === '')
+    ? NaN
+    : Number(upRaw);
+  guard.maxConfidenceUpPerDay = Number.isFinite(upNum)
+    ? Math.min(1, Math.max(0, upNum))
+    : 0.5;
   box.guard = guard;
   box.maxEvents = num(box.maxEvents, 500, 1, 5000, true);
   root.stability = box;
