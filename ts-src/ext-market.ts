@@ -32,6 +32,7 @@ import {
   describePerms, normalizePerms, permNotice, resolveScriptRuntime, scriptRootOf, scriptsEnabled, sha256Of,
 } from './ext-script-perms.js';
 import { EXT_REPO, giteeRepoOf } from './repo.js';
+import { forgetInProcess } from './ext-inprocess.js';
 import { versionChoices, resolveVersionEntry } from './ext-versions.js';
 import { normalizePins, decideUpdate, pinnedRow, validPinVersion } from './ext-pins.js';
 import {
@@ -2301,6 +2302,11 @@ export function createExtMarket({
     if (!SCRIPT_ID_RE.test(key)) return { ok: false, reason: 'bad_id', message: '脚本 id 不合法' };
     if (!scriptInstalled(key)) return { ok: false, reason: 'not_found', message: `没有已安装的脚本 ${key}` };
     rmrfSync(scriptDirOf(key));
+    /**
+     * U68：卸载回收该脚本的 inprocess 模块缓存与资源作用域（计时器/请求/订阅等）。
+     * 只清运行态，不碰 `scripts-data/<id>/`（保留用户数据是既有承诺）。
+     */
+    try { forgetInProcess(key, 'uninstall'); } catch { /* 清缓存失败不影响卸载 */ }
     return {
       ok: true, id: key, kind: 'script',
       message: `已卸载脚本「${key}」（它的数据目录 scripts-data/${key}/ 保留，要清就自己删）`,
@@ -2373,6 +2379,11 @@ export function createExtMarket({
     try {
       const r = registry.remove(key, { force });
       if (!r.ok) return r;
+      /**
+       * U68：卸载回收 inprocess 模块缓存与资源作用域（漏项修复：原来只清受管块/订阅，
+       * 进程内模块与计时器会留到重启）。不删 `scripts-data/<id>/`。
+       */
+      try { forgetInProcess(key, 'uninstall'); } catch { /* 清缓存失败不影响卸载 */ }
       const warnings = [];
       if (extGroups) {
         try { extGroups.remove(key, { capStore }); }

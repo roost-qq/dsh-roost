@@ -16,6 +16,7 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { dataDir, loadConfig, longTaskSettings, formatSpan } from './config.js';
+import { shouldSuppressDuplicate } from './similar-text.js';
 /**
  * 把 base64 图片存到本地，返回路径。
  *
@@ -144,13 +145,28 @@ export function hasToolCall(message) {
  *   · 新段已包含旧段 → 用新段（模型重写了完整版，旧的是半截）
  *   · 否则换行拼接
  */
-export function mergeStepText(prev, next) {
+export function mergeStepText(prev, next, opts = null) {
     const a = String(prev || '').trim();
     const b = String(next || '').trim();
     if (!b)
         return a;
     if (!a)
         return b;
+    /**
+     * U63 可选第二落点（`chat.outboundDedup.segmentDedupe`，默认 false）：
+     * 相邻分段相似度 ≥ 阈值且无 conflict 时保留前段不拼（模型同轮复述改写）。
+     * 关闭时不进入此分支，下面逻辑与旧实现逐字节一致。
+     */
+    if (opts && opts.segmentDedupe === true) {
+        const r = shouldSuppressDuplicate(a, b, {
+            threshold: opts.threshold,
+            minLen: opts.minLen,
+            maxChars: opts.maxChars,
+            conflict: true,
+        });
+        if (r.suppress)
+            return a;
+    }
     if (a === b || a.endsWith(b))
         return a;
     if (b.includes(a))
@@ -198,7 +214,7 @@ export function classifyReason(reason) {
 export function statusOf(reason) {
     return classifyReason(reason).status || 0;
 }
-export function createTurnRunner({ ctx, log = () => { }, timeoutSec = 150, upstreamRetry = null, rescueEnabled = () => false, longTask = null }) {
+export function createTurnRunner({ ctx, log = () => { }, timeoutSec = 150, upstreamRetry = null, rescueEnabled = () => false, longTask = null, dedupeConfigOf = null }) {
     /**
      * 一轮时限允许传函数：host 传的是「现读 cfg 的箭头函数」。
      * 面板把 `chat.turnTimeoutSec` 露出来之后，只在插件启动时读一次的话，
@@ -212,6 +228,28 @@ export function createTurnRunner({ ctx, log = () => { }, timeoutSec = 150, upstr
     const longTaskOf = () => longTaskSettings(typeof longTask === 'function'
         ? longTask()
         : (longTask ?? loadConfig().chat?.longTask));
+    /**
+     * U63 第二落点：同轮多段正文合并时的可选复述去重。
+     * 只有 `chat.outboundDedup.segmentDedupe === true` 才返回选项；默认关返回 null
+     * → `mergeStepText` 走旧路径（逐字节不变）。
+     */
+    const segmentDedupeOpts = () => {
+        let dd = null;
+        try {
+            dd = typeof dedupeConfigOf === 'function' ? dedupeConfigOf() : dedupeConfigOf;
+        }
+        catch {
+            dd = null;
+        }
+        if (!dd || dd.segmentDedupe !== true)
+            return null;
+        return {
+            segmentDedupe: true,
+            threshold: dd.threshold,
+            minLen: dd.minLen,
+            maxChars: dd.maxChars,
+        };
+    };
     /**
      * 日志对象规整。
      *
@@ -434,14 +472,15 @@ export function createTurnRunner({ ctx, log = () => { }, timeoutSec = 150, upstr
                 if (!t)
                     return;
                 w.text = t;
-                w.merged = mergeStepText(w.merged, t);
+                const segOpts = segmentDedupeOpts();
+                w.merged = mergeStepText(w.merged, t, segOpts);
                 if (w.sawToolCall && !toolCall) {
                     /**
                      * 工具之后连着吐了几段正文（没走 qq_send）：这些才是最终答复，
                      * 只取最后一段又会丢前半截——与本轮修的纯对话轮丢段是同一类问题。
                      */
                     w.afterToolCount = (w.afterToolCount || 0) + 1;
-                    w.afterToolText = mergeStepText(w.afterToolText || '', t);
+                    w.afterToolText = mergeStepText(w.afterToolText || '', t, segOpts);
                 }
                 return;
             }

@@ -1,6 +1,6 @@
 /**
- * U66 P0 本地聊天沙盒 · 独立回环服务端
- * =====================================
+ * U66 P0/P1 本地聊天沙盒 · 独立回环服务端
+ * =========================================
  *
  * 这是给开发/联调用的**独立开发工具**，与生产默认彻底解耦：
  *   · 只监听 127.0.0.1，不提供 --host，不设任何 CORS 许可头；
@@ -9,7 +9,7 @@
  *   · 消息只在内存环形缓冲（≤300 条）里，临时目录只用于隔离验证，退出即删；
  *   · 假模型只按固定模板复述输入，不是 LLM，不读 API Key，不调工具。
  *
- * 安全模型（P0 全量）：
+ * 安全模型（P0 全量 + P1 扩展）：
  *   1. Host 必须是 127.0.0.1:<port> 或 localhost:<port>（端口一致），否则 403；
  *   2. 启动生成一次性 32 字节口令，POST /api/auth 用 timingSafeEqual 比对，
  *      首次消费立即失效；成功后发 HttpOnly + SameSite=Strict 会话 cookie；
@@ -17,7 +17,11 @@
  *      Sec-Fetch-Site: cross-site 一律 403；
  *   4. 所有响应 nosniff / no-store / no-referrer；静态页加严格 CSP；
  *   5. 假入站复用纯模块 src/simulate.js（buildFakeEvent / SIM_PERSONAS）与
- *      src/inbound.js（chatOf / renderInbound）整形，不触碰真实发送路径。
+ *      src/inbound.js（chatOf / renderInbound）整形，不触碰真实发送路径；
+ *   6. P1 图片附件：data URL 正则 + magic 双重校验（仅 PNG/JPEG/GIF/WebP），
+ *      单条 ≤5 个、合计 ≤5MB，只存内存；GET /api/assets/<id> 需 cookie、
+ *      id 白名单校验、资产 CSP default-src 'none'; sandbox + nosniff + no-store；
+ *   7. P1 SSE ?since=<seq> / Last-Event-ID 仅重放窗口内后续消息，非法/越界回落全量 snapshot。
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -38,9 +42,13 @@ export const SANDBOX_CSP =
 
 export const SANDBOX_LIMITS = Object.freeze({
   maxText: 4000,
-  maxBody: 64 * 1024,
+  maxBody: 8 * 1024 * 1024,
+  maxTextBody: 64 * 1024,
   maxMessages: 300,
   maxSse: 8,
+  maxUsers: 10,
+  maxAttachments: 5,
+  maxAttachmentBytes: 5 * 1024 * 1024,
   authPerSec: 5,
   heartbeatMs: 15000,
   deltaMs: 35,
@@ -49,20 +57,76 @@ export const SANDBOX_LIMITS = Object.freeze({
   authBody: 8 * 1024,
 });
 
+/** 资产响应 CSP（与页面 CSP 分离：只允许作为不透明图片/沙盒资源） */
+export const SANDBOX_ASSET_CSP = "default-src 'none'; sandbox";
+
+/** 允许的图片 MIME 子类型（白名单，明确排除 SVG/HTML） */
+export const SANDBOX_IMAGE_TYPES = Object.freeze(['png', 'jpeg', 'gif', 'webp']);
+
 export const SANDBOX_SCENES = Object.freeze(['private', 'group']);
 
 /**
- * 三个内置假身份。名字用于页面与回显文案，persona 对应 SIM_PERSONAS 的 id
- * （owner=私聊主人 / member=群聊 @ / stranger=群聊没 @）。
+ * 内置假用户（P1：保留 P0 的 owner/member/stranger，扩充至 8 个，上限 10）。
+ * 名字/头像占位/身份标签全部本地生成，无外呼；persona 只用于内部映射
+ * SIM_PERSONAS（owner=私聊主人 / member=群聊 @ / stranger=群聊没 @），
+ * 不通过 /api/state 暴露。
  */
+const AVATAR_TONES = 6;
+function avatarToneOf(id) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return h % AVATAR_TONES;
+}
+function rawUser(id, name, label, kind, persona, role) {
+  return Object.freeze({
+    id,
+    name,
+    label,
+    kind,
+    persona,
+    role,
+    avatar: Object.freeze({ text: [...name][0] || '?', tone: avatarToneOf(id) }),
+  });
+}
+
 export const SANDBOX_USERS = Object.freeze([
-  Object.freeze({ id: 'owner', name: '主人', label: '主人（私聊）', kind: 'private', persona: 'owner' }),
-  Object.freeze({ id: 'member', name: '小群友', label: '群友（@ 她）', kind: 'group', persona: 'member' }),
-  Object.freeze({ id: 'stranger', name: '路人', label: '群友（没 @）', kind: 'group', persona: 'stranger' }),
+  rawUser('owner', '主人', '主人（私聊）', 'private', 'owner', '主人'),
+  rawUser('member', '小群友', '群友（@ 她）', 'group', 'member', '群友'),
+  rawUser('stranger', '路人', '群友（没 @）', 'group', 'stranger', '路人'),
+  rawUser('alice', '阿狸', '测试员（私聊）', 'private', 'owner', '测试员'),
+  rawUser('bob', '老白', '群友（@ 她）', 'group', 'member', '群友'),
+  rawUser('carol', '小满', '群友（没 @）', 'group', 'stranger', '群友'),
+  rawUser('dave', '阿哲', '同事（私聊）', 'private', 'owner', '同事'),
+  rawUser('erin', '小鹿', '群友（@ 她）', 'group', 'member', '群友'),
 ]);
 
+/** 公开的假用户元数据（脱敏：不含 persona / token / cookie / 内部路径） */
 export function publicUsers() {
-  return SANDBOX_USERS.map((u) => ({ id: u.id, name: u.name, label: u.label, kind: u.kind }));
+  return SANDBOX_USERS.map((u) => ({
+    id: u.id,
+    name: u.name,
+    label: u.label,
+    kind: u.kind,
+    role: u.role,
+    avatar: { text: u.avatar.text, tone: u.avatar.tone },
+  }));
+}
+
+/** 会话标识：群聊共用 group，私聊按假用户独立分栏 */
+export function conversationIdOf(kind, userId) {
+  return kind === 'group' ? 'group' : `private:${userId}`;
+}
+
+/** 公开的会话列表（私聊按假用户分栏 + 测试群） */
+export function publicConversations() {
+  const list = SANDBOX_USERS.filter((u) => u.kind === 'private').map((u) => ({
+    id: conversationIdOf('private', u.id),
+    kind: 'private',
+    userId: u.id,
+    name: `${u.name} 私聊`,
+  }));
+  list.push({ id: 'group', kind: 'group', name: '测试群' });
+  return list;
 }
 
 function userOf(id) {
@@ -93,7 +157,15 @@ export function echoModel(text, meta = {}) {
   const excerpt = [...String(text ?? '')].slice(0, 80).join('');
   const scene = meta.kind === 'group' ? '群聊' : '私聊';
   const speaker = [...String(meta.userName ?? '未知')].slice(0, 40).join('');
-  return `（沙盒假模型回显）收到你这句话：「${excerpt}」。当前场景：${scene}，发言人：${speaker}。`;
+  let out = `（沙盒假模型回显）收到你这句话：「${excerpt}」。当前场景：${scene}，发言人：${speaker}。`;
+  const images = Number.isInteger(meta.images) && meta.images > 0 ? meta.images : 0;
+  if (images > 0) out += `（含 ${images} 张图片：[图片]）`;
+  if (meta.quote && typeof meta.quote === 'object') {
+    const qName = [...String(meta.quote.userName ?? '未知')].slice(0, 40).join('');
+    const qText = [...String(meta.quote.text ?? '')].slice(0, 80).join('');
+    out += `（引用 ${qName}：「${qText}」）`;
+  }
+  return out;
 }
 
 /** 按长度切成 12–24 段（按码点切，避免劈开代理对） */
@@ -127,7 +199,7 @@ export function ringPush(list, item, max = SANDBOX_LIMITS.maxMessages) {
 }
 
 /** 校验 /api/send 的 JSON 体；返回统一 { ok, status, error, message, value } */
-export function validateSendInput(body, limits = SANDBOX_LIMITS) {
+export function validateSendInput(body, limits = SANDBOX_LIMITS, options = {}) {
   const fail = (status, error, message) => ({ ok: false, status, error, message });
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return fail(400, 'bad_request', '请求体必须是 JSON 对象');
@@ -138,10 +210,11 @@ export function validateSendInput(body, limits = SANDBOX_LIMITS) {
   }
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
   const user = userOf(userId);
-  if (!user) return fail(400, 'unknown_user', '未知的假用户（仅支持内置 3 个身份）');
+  if (!user) return fail(400, 'unknown_user', '未知的假用户（仅支持内置假用户列表）');
   if (typeof body.text !== 'string') return fail(400, 'bad_text', 'text 必须是字符串');
   const text = body.text.trim();
-  if (!text) return fail(400, 'empty_text', '文本不能为空');
+  const allowEmptyText = !!(options && options.allowEmptyText === true);
+  if (!text && !allowEmptyText) return fail(400, 'empty_text', '文本不能为空');
   if ([...text].length > limits.maxText) {
     return fail(413, 'text_too_long', `文本不能超过 ${limits.maxText} 字`);
   }
@@ -151,6 +224,106 @@ export function validateSendInput(body, limits = SANDBOX_LIMITS) {
   }
   const mentioned = kind === 'group' ? body.mentioned === true : false;
   return { ok: true, value: { kind, userId, user, userName, text, mentioned } };
+}
+
+/** 从请求体提取附件原始项（支持 attachments / files 数组与 image 单张） */
+export function rawAttachmentItems(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, error: 'bad_request', message: '请求体必须是 JSON 对象' };
+  }
+  const items = [];
+  for (const key of ['attachments', 'files']) {
+    if (body[key] === undefined) continue;
+    if (!Array.isArray(body[key])) {
+      return { ok: false, error: 'bad_attachments', message: `${key} 必须是数组` };
+    }
+    for (const it of body[key]) items.push(it);
+  }
+  if (body.image !== undefined) items.push(body.image);
+  return { ok: true, items };
+}
+
+/** 图片 magic 字节检测（仅 PNG/JPEG/GIF/WebP；不信任 data URL 声明的 MIME） */
+export function detectImageMime(buf) {
+  if (!Buffer.isBuffer(buf)) return '';
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'png';
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
+  if (buf.length >= 6) {
+    const sig = buf.subarray(0, 6).toString('ascii');
+    if (sig === 'GIF87a' || sig === 'GIF89a') return 'gif';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return '';
+}
+
+/**
+ * 校验并解码附件（P1）：data URL 正则白名单 + magic 双重校验；
+ * 拒绝 SVG/HTML/伪造 magic/类型不符/空内容/超限；返回解码后的内存字节。
+ */
+export function validateAttachments(list, limits = SANDBOX_LIMITS) {
+  const fail = (status, error, message) => ({ ok: false, status, error, message });
+  if (!Array.isArray(list)) return fail(400, 'bad_attachments', 'attachments 必须是数组');
+  if (list.length > limits.maxAttachments) {
+    return fail(400, 'too_many_attachments', `单条消息最多 ${limits.maxAttachments} 个附件`);
+  }
+  const out = [];
+  let total = 0;
+  for (const item of list) {
+    const dataUrl =
+      typeof item === 'string'
+        ? item
+        : item && typeof item === 'object' && typeof item.dataUrl === 'string'
+          ? item.dataUrl
+          : null;
+    if (!dataUrl) return fail(400, 'bad_attachment', '附件缺少 dataUrl');
+    if (dataUrl.length > Math.ceil((limits.maxAttachmentBytes * 4) / 3) + 64) {
+      return fail(400, 'attachments_too_large', '附件过大');
+    }
+    const m = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+    if (!m) {
+      if (/^data:image\/svg\+xml/i.test(dataUrl)) {
+        return fail(400, 'unsupported_image_type', '不接受 SVG 图片');
+      }
+      return fail(400, 'bad_attachment', '附件仅支持 PNG/JPEG/GIF/WebP 的 base64 data URL');
+    }
+    const declared = m[1];
+    const b64 = m[2];
+    if (b64.length % 4 !== 0) return fail(400, 'bad_attachment', '附件 base64 不合法');
+    const buf = Buffer.from(b64, 'base64');
+    if (!buf.length) return fail(400, 'bad_attachment', '附件内容为空');
+    if (buf.toString('base64') !== b64) return fail(400, 'bad_attachment', '附件 base64 不合法');
+    const detected = detectImageMime(buf);
+    if (!detected) return fail(400, 'bad_magic', '附件内容不是受支持的图片（magic 校验失败）');
+    if (detected !== declared) return fail(400, 'mime_mismatch', '附件声明类型与实际内容不一致');
+    total += buf.length;
+    if (total > limits.maxAttachmentBytes) {
+      return fail(
+        400,
+        'attachments_too_large',
+        `附件合计不能超过 ${Math.floor(limits.maxAttachmentBytes / (1024 * 1024))}MB`
+      );
+    }
+    out.push({ mime: `image/${declared}`, buf, size: buf.length });
+  }
+  return { ok: true, value: out };
 }
 
 function baseHeaders() {
@@ -298,6 +471,9 @@ export async function createSandboxServer(options = {}) {
 
   /** @type {Array<object>} 消息环（≤maxMessages） */
   const messages = [];
+  /** @type {Map<string,{id:string,mime:string,buf:Buffer,size:number,at:number}>} 附件资产（仅内存） */
+  const assets = new Map();
+  let assetCounter = 0;
   let seqCounter = 0;
   let idCounter = 0;
   let replyCounter = 0;
@@ -310,7 +486,9 @@ export async function createSandboxServer(options = {}) {
   let activeJob = null;
 
   function broadcast(event, data) {
-    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const idLine =
+      event === 'message' && data && Number.isInteger(data.seq) ? `id: ${data.seq}\n` : '';
+    const frame = `${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const client of [...sseClients]) {
       try {
         if (!client.res.writableEnded && !client.res.destroyed) client.res.write(frame);
@@ -340,7 +518,12 @@ export async function createSandboxServer(options = {}) {
     if (activeJob || !queue.length) return;
     const job = queue.shift();
     activeJob = job;
-    const full = echoModel(job.text, { kind: job.kind, userName: job.userName });
+    const full = echoModel(job.text, {
+      kind: job.kind,
+      userName: job.userName,
+      images: job.images || 0,
+      quote: job.quote || null,
+    });
     const parts = splitSegments(full);
     let index = 0;
     const step = () => {
@@ -351,7 +534,7 @@ export async function createSandboxServer(options = {}) {
       if (job.cancelled) return;
       if (index < parts.length) {
         const delta = parts[index++];
-        broadcast('delta', { id: job.replyId, delta });
+        broadcast('delta', { id: job.replyId, delta, conversationId: job.convId });
         const timer = setTimeout(step, opts.deltaMs);
         replyTimers.add(timer);
         job.timer = timer;
@@ -362,15 +545,19 @@ export async function createSandboxServer(options = {}) {
         seq: ++seqCounter,
         direction: 'out',
         kind: job.kind,
+        conversationId: job.convId,
         userId: 'bot',
         userName: '沙盒机器人',
         text: full,
         mentioned: false,
+        replyTo: null,
+        quote: null,
+        attachments: [],
         at: Date.now(),
       };
       pushMessage(outMsg);
       broadcast('message', outMsg);
-      broadcast('done', { id: job.replyId });
+      broadcast('done', { id: job.replyId, conversationId: job.convId });
       if (activeJob === job) activeJob = null;
       pumpReplies();
     };
@@ -389,6 +576,8 @@ export async function createSandboxServer(options = {}) {
   function doReset() {
     cancelReplies();
     messages.length = 0;
+    assets.clear();
+    assetCounter = 0;
     seqCounter = 0;
     idCounter = 0;
     replyCounter = 0;
@@ -512,11 +701,46 @@ export async function createSandboxServer(options = {}) {
     }
 
     /* ---------- 需要会话 cookie 的 API ---------- */
-    if (pathname === '/api/state' || pathname === '/api/stream' || pathname === '/api/send' || pathname === '/api/reset') {
+    const needsSession =
+      pathname === '/api/state' ||
+      pathname === '/api/stream' ||
+      pathname === '/api/send' ||
+      pathname === '/api/reset' ||
+      pathname === '/api/assets' ||
+      pathname.startsWith('/api/assets/');
+    if (needsSession) {
       if (!sessionOf(req)) {
         sendError(res, 401, 'unauthorized', '需要有效会话（请先 POST /api/auth）');
         return;
       }
+    }
+
+    /* ---------- P1 资产端点：GET /api/assets/<id>（仅内存字节） ---------- */
+    if (pathname === '/api/assets' || pathname.startsWith('/api/assets/')) {
+      if (method !== 'GET') {
+        sendError(res, 405, 'method_not_allowed', '/api/assets/<id> 只支持 GET');
+        return;
+      }
+      const assetId = pathname.startsWith('/api/assets/') ? pathname.slice('/api/assets/'.length) : '';
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(assetId)) {
+        sendError(res, 404, 'not_found', '资产不存在');
+        return;
+      }
+      const asset = assets.get(assetId);
+      if (!asset) {
+        sendError(res, 404, 'not_found', '资产不存在');
+        return;
+      }
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, {
+        ...baseHeaders(),
+        'Content-Security-Policy': SANDBOX_ASSET_CSP,
+        'Content-Type': asset.mime,
+        'Content-Length': asset.buf.length,
+        'Content-Disposition': 'inline',
+      });
+      res.end(asset.buf);
+      return;
     }
 
     if (pathname === '/api/state') {
@@ -529,14 +753,20 @@ export async function createSandboxServer(options = {}) {
         self: { name: '沙盒机器人' },
         users: publicUsers(),
         scenes: [...SANDBOX_SCENES],
+        conversations: publicConversations(),
         messages: messages.map((m) => ({ ...m })),
         seq: seqCounter,
+        assets: assets.size,
         model: 'echo',
         limits: {
           maxText: SANDBOX_LIMITS.maxText,
           maxBody: SANDBOX_LIMITS.maxBody,
+          maxTextBody: SANDBOX_LIMITS.maxTextBody,
           maxMessages: opts.maxMessages,
           maxSse: opts.maxSse,
+          maxUsers: SANDBOX_LIMITS.maxUsers,
+          maxAttachments: SANDBOX_LIMITS.maxAttachments,
+          maxAttachmentBytes: SANDBOX_LIMITS.maxAttachmentBytes,
           deltaMs: opts.deltaMs,
           minSegments: SANDBOX_LIMITS.minSegments,
           maxSegments: SANDBOX_LIMITS.maxSegments,
@@ -553,6 +783,24 @@ export async function createSandboxServer(options = {}) {
       if (sseClients.size >= opts.maxSse) {
         sendError(res, 503, 'too_many_connections', `SSE 连接已达上限（${opts.maxSse}）`);
         return;
+      }
+      let sinceRaw = null;
+      try {
+        const u = new URL(req.url || '/', `http://${hostHeader}`);
+        sinceRaw = u.searchParams.get('since');
+      } catch {
+        sinceRaw = null;
+      }
+      if (sinceRaw === null || sinceRaw === '') {
+        const hdr = req.headers['last-event-id'];
+        if (hdr !== undefined && hdr !== null && String(hdr).trim() !== '') {
+          sinceRaw = String(hdr).trim();
+        }
+      }
+      let since = null;
+      if (sinceRaw !== null && /^\d{1,12}$/.test(String(sinceRaw).trim())) {
+        const n = Number(String(sinceRaw).trim());
+        if (Number.isSafeInteger(n) && n >= 0 && n <= seqCounter) since = n;
       }
       res.writeHead(200, {
         ...baseHeaders(),
@@ -574,15 +822,37 @@ export async function createSandboxServer(options = {}) {
       };
       client.cleanup = cleanup;
       sseClients.add(client);
-      const snapshot = {
-        self: { name: '沙盒机器人' },
-        users: publicUsers(),
-        scenes: [...SANDBOX_SCENES],
-        messages: messages.map((m) => ({ ...m })),
-        seq: seqCounter,
-        model: 'echo',
-      };
-      res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      if (since === null) {
+        const snapshot = {
+          self: { name: '沙盒机器人' },
+          users: publicUsers(),
+          scenes: [...SANDBOX_SCENES],
+          conversations: publicConversations(),
+          messages: messages.map((m) => ({ ...m })),
+          seq: seqCounter,
+          model: 'echo',
+        };
+        res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      } else {
+        const missed = messages
+          .filter((m) => m.seq > since)
+          .sort((a, b) => a.seq - b.seq);
+        const snapshot = {
+          self: { name: '沙盒机器人' },
+          users: publicUsers(),
+          scenes: [...SANDBOX_SCENES],
+          conversations: publicConversations(),
+          messages: [],
+          seq: seqCounter,
+          model: 'echo',
+          since,
+          replayed: missed.length,
+        };
+        res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+        for (const m of missed) {
+          res.write(`id: ${m.seq}\nevent: message\ndata: ${JSON.stringify(m)}\n\n`);
+        }
+      }
       const heartbeat = setInterval(() => {
         try {
           if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
@@ -613,12 +883,63 @@ export async function createSandboxServer(options = {}) {
         sendError(res, 400, parsed.error, parsed.message);
         return;
       }
-      const checked = validateSendInput(parsed.value, SANDBOX_LIMITS);
+      const rawAtt = rawAttachmentItems(parsed.value);
+      if (!rawAtt.ok) {
+        sendError(res, 400, rawAtt.error, rawAtt.message);
+        return;
+      }
+      if (
+        Buffer.byteLength(body.raw, 'utf8') > SANDBOX_LIMITS.maxTextBody &&
+        rawAtt.items.length === 0
+      ) {
+        sendError(res, 413, 'payload_too_large', '请求体过大', { Connection: 'close' });
+        return;
+      }
+      const checkedAtt = validateAttachments(rawAtt.items, SANDBOX_LIMITS);
+      if (!checkedAtt.ok) {
+        sendError(res, checkedAtt.status, checkedAtt.error, checkedAtt.message);
+        return;
+      }
+      const checked = validateSendInput(parsed.value, SANDBOX_LIMITS, {
+        allowEmptyText: checkedAtt.value.length > 0,
+      });
       if (!checked.ok) {
         sendError(res, checked.status, checked.error, checked.message);
         return;
       }
       const { kind, userId, user, userName, text, mentioned } = checked.value;
+      const convId = conversationIdOf(kind, userId);
+
+      let replyTo = null;
+      let quote = null;
+      const rawReply = parsed.value.replyTo;
+      if (rawReply !== undefined && rawReply !== null && rawReply !== '') {
+        if (typeof rawReply !== 'string' || rawReply.length > 64) {
+          sendError(res, 400, 'bad_reply', 'replyTo 必须是消息 id 字符串');
+          return;
+        }
+        const target = messages.find((m) => m.id === rawReply);
+        if (!target || target.conversationId !== convId) {
+          sendError(res, 400, 'unknown_reply', '引用的消息不存在或不在当前会话');
+          return;
+        }
+        replyTo = target.id;
+        quote = {
+          id: target.id,
+          direction: target.direction,
+          userId: target.userId,
+          userName: target.userName,
+          text: [...String(target.text ?? '')].slice(0, 120).join(''),
+        };
+      }
+
+      const attachments = checkedAtt.value.map((a) => {
+        const id = `a${(++assetCounter).toString(36)}_${crypto.randomBytes(8).toString('hex')}`;
+        assets.set(id, { id, mime: a.mime, buf: a.buf, size: a.size, at: Date.now() });
+        return { id, url: `/api/assets/${id}`, mime: a.mime, size: a.size };
+      });
+
+      const evtText = text || (attachments.length ? '[图片]' : text);
       const persona = personaOf(user);
       const evt = buildFakeEvent({
         kind: kind === 'private' ? 'c2c' : 'group',
@@ -626,7 +947,7 @@ export async function createSandboxServer(options = {}) {
         chatName: kind === 'private' ? '' : '测试群',
         name: userName,
         openid: `SBX_${persona.id.toUpperCase()}`,
-        text,
+        text: evtText,
         mentioned,
       });
       const chat = chatOf(evt);
@@ -636,17 +957,31 @@ export async function createSandboxServer(options = {}) {
         seq: ++seqCounter,
         direction: 'in',
         kind: chat.scene === 'c2c' ? 'private' : 'group',
+        conversationId: convId,
         userId: user.id,
         userName,
         text: rendered,
         mentioned,
+        replyTo,
+        quote,
+        attachments,
         at: Date.now(),
       };
       pushMessage(msg);
       broadcast('message', msg);
       const replyId = `r${++replyCounter}`;
-      enqueueReply({ replyId, kind: msg.kind, userName, text });
-      sendJson(res, 200, { ok: true, id: msg.id, msgId: msg.id, replyId });
+      enqueueReply({
+        replyId,
+        kind: msg.kind,
+        convId,
+        userId: user.id,
+        userName,
+        text: evtText,
+        images: attachments.length,
+        quote,
+        replyTo,
+      });
+      sendJson(res, 200, { ok: true, id: msg.id, msgId: msg.id, replyId, attachments });
       return;
     }
 
@@ -655,7 +990,7 @@ export async function createSandboxServer(options = {}) {
         sendError(res, 405, 'method_not_allowed', '/api/reset 只支持 POST');
         return;
       }
-      const body = await readBody(req, SANDBOX_LIMITS.maxBody);
+      const body = await readBody(req, SANDBOX_LIMITS.maxTextBody);
       if (!body.ok) {
         sendError(res, body.status, body.error, body.message, { Connection: 'close' });
         return;
@@ -741,6 +1076,7 @@ export async function createSandboxServer(options = {}) {
       heartbeats: heartbeatTimers.size,
       timers: replyTimers.size + heartbeatTimers.size,
       messages: messages.length,
+      assets: assets.size,
       seq: seqCounter,
       sessions: sessions.size,
       tokenConsumed,
@@ -763,6 +1099,7 @@ export async function createSandboxServer(options = {}) {
     _heartbeats: heartbeatTimers,
     _sessions: sessions,
     _messages: messages,
+    _assets: assets,
     _webDir: webDir,
   };
 }

@@ -9,8 +9,10 @@
  *                              在 QQ 里点确认按钮（`profile-confirm.js`）。
  *                              扩展是「别人写的代码 + 可能被模型驱动」，
  *                              改她的对外形象不该由它单方面决定。
- *   · `POST /v1/group/mute`    要 `confirm: true`（禁言是不可撤销的社交动作）
- *   · `POST /v1/group/kick`    要 `confirm: true`（踢人 + 可选拉黑）
+ *   · `POST /v1/group/mute`    U61 起 `confirm: true` 不再作为扩展自证批准：
+ *                              由宿主发主人私聊票据（202 `pending` + `approvalId`），
+ *                              主人批准后带 `approvalId` 重试兑换一次（禁言是不可撤销的社交动作）
+ *   · `POST /v1/group/kick`    同上（踢人 + 可选拉黑）
  *   · `POST /v1/tts`           只合成**不发送**：返回音频字节，发不发、发到哪
  *                              由调用方自己决定（它还要走 `/v1/send`）
  *
@@ -30,6 +32,7 @@ import {
   validateProfileText, validateAvatarSource, MAX_NAME_LEN, MAX_DESC_LEN,
 } from './profile-tool.js';
 import { runPreview, PREVIEW_TEXT_LIMIT } from './tts-preview.js';
+import { approvalDigest, approvalSettingsOf } from './approval-relay.js';
 
 /** 群管一次最多动几个人：再多应该分批，免得一口气把半个群踢了 */
 export const MAX_GROUP_TARGETS = 10;
@@ -42,8 +45,8 @@ export const MAX_GROUP_ID = 200;
 
 const SELF_KINDS = ['name', 'sign', 'avatar'];
 
-function bad(message, status = 400, error = 'bad_request') {
-  return { status, body: { ok: false, error, message } };
+function bad(message, status = 400, error = 'bad_request', extra = {}) {
+  return { status, body: { ok: false, error, message, ...extra } };
 }
 
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
@@ -83,16 +86,99 @@ function readTargets(raw) {
  * @param {()=>object} p.ttsOf
  * @param {()=>{rpc:Function}} p.roostOf
  * @param {()=>object} p.cfgOf
+ * @param {()=>object} [p.approvalOf] U61 授权中继实例（`createApprovalRelay` 返回值）；
+ *        宿主接线必传；不传时 `confirm:true` 只能退回失败关闭（不会假装批准）
  * @param {()=>object} [p.personaOf]  当前生效的人格。**2026-11-17 起不参与改昵称判定**
  *        （`selfName` 不再拦，平台昵称和她的自称是两件事）；形参保留，调用方不用改。
  * @param {(m:string)=>void} [p.log]
  */
 export function createExtAct({
-  ask, groupAdminOf, ttsOf, roostOf, cfgOf, personaOf = null, log = () => {},
+  ask, groupAdminOf, ttsOf, roostOf, cfgOf, approvalOf = null, personaOf = null, log = () => {},
 }: any = {}) {
   if (typeof ask !== 'function') throw new Error('动作接口需要 ask（主人确认通道）');
   if (typeof groupAdminOf !== 'function') throw new Error('动作接口需要 groupAdminOf');
   if (typeof ttsOf !== 'function') throw new Error('动作接口需要 ttsOf');
+
+  /**
+   * U61（P1）扩展群管的票据闸门：
+   *   · 带 `approvalId` → 兑换一次（`consume` 绑定 op/argsDigest）；失败 fail-closed；
+   *   · `enabled=true` + `legacyConfirmFlags=true`（默认）→ `confirm:true` 不再直接
+   *     执行，而是发起中继、返回 202 `{pending:true, approvalId, op}`，主人批准后带
+   *     `approvalId` 重试兑换一次；
+   *   · `enabled=true` + `legacyConfirmFlags=false` → 强制票据：`confirm:true` 也不再
+   *     自动建票，只认 `approvalId`（P1 不开放 `/v1/approvals/request`）；
+   *   · `enabled=false` → 退回旧行为（`legacyConfirmFlags=true` 时 `confirm:true`
+   *     直接放行；legacy=false 仍拒绝，不会因关中继而放宽）。
+   */
+  async function groupApprovalGate({ body, op, args, summary, client, needMsg }: any) {
+    const b = body && typeof body === 'object' ? body : {};
+    const approvalId = String(b.approvalId ?? '').trim();
+    const relay = typeof approvalOf === 'function' ? approvalOf() : null;
+    if (approvalId) {
+      if (!relay) return bad('授权中继未接线，无法兑换 approvalId', 400, 'approval_invalid', { code: 'E_APPROVAL_OFF' });
+      const v = relay.consume(approvalId, { op, argsDigest: approvalDigest(args), fingerprint: '' });
+      if (!v?.ok) {
+        return bad(v?.message || '授权票据无效或已过期', 400, 'approval_invalid', { code: v?.code || 'E_SETTLED' });
+      }
+      return null;
+    }
+    const cfg = (typeof cfgOf === 'function' ? cfgOf() : null) || {};
+    const settings = approvalSettingsOf(cfg);
+    const extId = String(client?.extId || b.extId || '').trim();
+    if (settings.enabled && !settings.legacyConfirmFlags) {
+      return bad(
+        `${needMsg}；旧 confirm:true 已停用，需主人批准后带 approvalId 重试`,
+        400,
+        'need_confirm',
+        { op, approvalRequired: true },
+      );
+    }
+    if (!settings.enabled) {
+      /** enabled=false 退回旧行为；legacyConfirmFlags 仍生效（false 不放宽） */
+      if (settings.legacyConfirmFlags && b.confirm === true) return null;
+      return bad(needMsg, 400, 'need_confirm');
+    }
+    /** enabled=true && legacyConfirmFlags=true */
+    if (b.confirm !== true) return bad(needMsg, 400, 'need_confirm');
+    if (!relay) return bad('授权中继未接线，无法发起主人批准', 500, 'approval_unavailable');
+    const r = await relay.create({
+      op,
+      args,
+      actor: { kind: 'ext', id: extId || 'ext', bucket: 'ext' },
+      chatId: '',
+      extId,
+      summary,
+      delivery: 'both',
+    });
+    if (!r?.ok) {
+      const code = String(r?.code || 'approval_failed');
+      const status = code === 'E_BUSY' ? 409
+        : code === 'E_TOO_MANY' ? 429
+          : code === 'E_DELIVER_FAILED' ? 502
+            : code === 'E_NO_OWNER' ? 400
+              : 400;
+      const err = code === 'E_BUSY' ? 'approval_busy'
+        : code === 'E_TOO_MANY' ? 'approval_too_many'
+          : code === 'E_DELIVER_FAILED' ? 'deliver_failed'
+            : code === 'E_NO_OWNER' ? 'no_owner'
+              : code.toLowerCase();
+      return bad(r?.message || '发起主人批准失败', status, err, { code });
+    }
+    const ticket = r.ticket;
+    log(`[ext-act] 扩展群管 ${op} 已请主人批准（票据 ${String(ticket?.id || '').slice(0, 8)}）`);
+    return {
+      status: 202,
+      body: {
+        ok: false,
+        pending: true,
+        error: 'need_confirm',
+        reason: 'need_confirm',
+        approvalId: ticket.id,
+        op,
+        message: '已发到主人私聊等批准；批准后带 approvalId 重试（5 分钟内有效，只放行一次）',
+      },
+    };
+  }
 
   return {
     /**
@@ -191,7 +277,7 @@ export function createExtAct({
      * `seconds: 0` = 解除禁言（这是恢复动作，仍然要 confirm，因为 targets
      * 写错就会把不该解除的人解了）。
      */
-    async 'group.mute'({ body }: any = {}) {
+    async 'group.mute'({ body, client }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const g = readGroupId(b.groupId);
       if (g.error) return bad(g.error);
@@ -207,7 +293,15 @@ export function createExtAct({
       if (!Number.isInteger(seconds) || seconds < 0 || seconds > MAX_MUTE_SECONDS) {
         return bad(`seconds 要是 0–${MAX_MUTE_SECONDS} 的整数（0 = 解除禁言）`);
       }
-      if (b.confirm !== true) return bad('禁言需要显式确认：传 confirm: true', 400, 'need_confirm');
+      const gate = await groupApprovalGate({
+        body: b,
+        client,
+        op: 'ext.group.mute',
+        args: { groupId, targets: targets.list, seconds },
+        summary: seconds === 0 ? `解除禁言 ${targets.list.length} 人` : `禁言 ${targets.list.length} 人 ${seconds} 秒`,
+        needMsg: '禁言需要显式确认：传 confirm: true',
+      });
+      if (gate) return gate;
 
       try {
         const r = await groupAdminOf().mute({ groupId, targets: targets.list, seconds });
@@ -225,7 +319,7 @@ export function createExtAct({
      * 主人自己被 `groupAdmin` 在本地就挡住了（`protectedTargets`），
      * 不用等官方回 protected。
      */
-    async 'group.kick'({ body }: any = {}) {
+    async 'group.kick'({ body, client }: any = {}) {
       const b = body && typeof body === 'object' ? body : {};
       const g = readGroupId(b.groupId);
       if (g.error) return bad(g.error);
@@ -237,11 +331,20 @@ export function createExtAct({
       if (targets.list.length > MAX_GROUP_TARGETS) {
         return bad(`一次最多 ${MAX_GROUP_TARGETS} 人，收到 ${targets.list.length} 个`);
       }
-      if (b.confirm !== true) return bad('踢人需要显式确认：传 confirm: true', 400, 'need_confirm');
+      const addToBlacklist = b.addToBlacklist === true;
+      const gate = await groupApprovalGate({
+        body: b,
+        client,
+        op: 'ext.group.kick',
+        args: { groupId, targets: targets.list, addToBlacklist },
+        summary: `移出群成员 ${targets.list.length} 人${addToBlacklist ? '（并拉黑）' : ''}`,
+        needMsg: '踢人需要显式确认：传 confirm: true',
+      });
+      if (gate) return gate;
 
       try {
         const r = await groupAdminOf().kick({
-          groupId, targets: targets.list, addToBlacklist: b.addToBlacklist === true,
+          groupId, targets: targets.list, addToBlacklist,
         });
         log(`[ext-act] 扩展移出 ${targets.list.length} 人：${r?.ok ? 'ok' : 'fail'}`);
         return { status: 200, body: { ...r, ok: r?.ok !== false } };

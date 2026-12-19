@@ -548,7 +548,7 @@ test('T9 backup 失败：错误码 internal、warn 原因；终态后同 key 可
 
 test('T10 backup 成功：入队参数、完成日志、回执只发主人 c2c 恰一次', async () => {
   const b = await boot({
-    background: { enabled: true, kinds: ['backup'] },
+    background: { enabled: true, kinds: ['backup'], notifyTimer: 'all' },
     backup: { schedule: { enabled: true, hour: 0, keep: 7 }, remote: { kind: '' } },
   });
   try {
@@ -575,6 +575,23 @@ test('T10 backup 成功：入队参数、完成日志、回执只发主人 c2c �
     assert.ok(sends[0].content.includes(t.id));
     await tick(60);
     assert.equal(b.sent().length, 1, '不重复发');
+  } finally { b.done(); }
+});
+
+test('T10b backup 成功（默认 notifyTimer）：定时任务成功终态不回执，notify skipped 且无发送', async () => {
+  const b = await boot({
+    background: { enabled: true, kinds: ['backup'] },
+    backup: { schedule: { enabled: true, hour: 0, keep: 7 }, remote: { kind: '' } },
+  });
+  try {
+    b.fireBackup();
+    await waitFor(() => b.ledgerTasks().some((t) => t.kind === 'backup' && t.status === 'done'), 8000, '备份任务完成');
+    const t = b.ledgerTasks().find((x) => x.kind === 'backup');
+    assert.equal(t.origin, 'timer');
+    await waitFor(() => b.ledgerTask(t.id)?.notify?.state === 'skipped', 6000, '默认成功回执静默');
+    await tick(60);
+    assert.equal(b.sent().length, 0, '定时成功不发主人 c2c');
+    assert.equal(b.ledgerTask(t.id).notify.attemptId, undefined, '未认领、未写 inflight');
   } finally { b.done(); }
 });
 
@@ -725,17 +742,17 @@ test('T14 文档补开关说明；版本仍 1.4.13、RELEASE_NOTES 未写 B3a �
 });
 
 /* ------------------------------------------------------------------ *
- * T15 无新路由：dry-run 仍 289
+ * T15 无新路由：dry-run 路由数基线（189 U61 新增 /approvals 与 /approvals/resolve → 291）
  * ------------------------------------------------------------------ */
 
-test('T15 无新路由：dry-run 注册路由数仍为 289', () => {
+test('T15 无新路由：dry-run 注册路由数仍为 291', () => {
   const r = spawnSync(process.execPath, [join('scripts', 'dry-run.mjs')], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     encoding: 'utf8',
     timeout: 60_000,
   });
   assert.equal(r.status, 0, `dry-run 应成功：${r.stderr || r.stdout}`);
-  assert.match(String(r.stdout), /注册了 289 条路由/);
+  assert.match(String(r.stdout), /注册了 291 条路由/);
 });
 
 /* ------------------------------------------------------------------ *

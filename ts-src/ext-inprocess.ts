@@ -60,6 +60,7 @@ import {
   SCRIPT_MAX_BYTES, buildScriptApi, hasPerm, normalizePerms, scriptsEnabled,
 } from './ext-script-perms.js';
 import { createWorkerHost } from './ext-worker-host.js';
+import { getScopeRegistry, resolveScopeConfig } from './ext-scope.js';
 
 /**
  * 单段上限从 `ext-prompt.js` 借过来，而不是在这儿写个 2000。
@@ -70,7 +71,7 @@ import { createWorkerHost } from './ext-worker-host.js';
  */
 import { MAX_CONTEXT_CHARS } from './ext-prompt.js';
 
-/** id -> { stamp, mod, actions, actionsStamp, permKey, perms, script, ctx } */
+/** id -> { stamp, mod, actions, actionsStamp, permKey, perms, script, ctx, scope, scopeGen } */
 const cache = new Map();
 
 /**
@@ -144,9 +145,13 @@ export function setWorkerCrashHandler(fn: any) {
   crashHandler = typeof fn === 'function' ? fn : null;
 }
 
-export function clearInProcessCache(id) {
+export function clearInProcessCache(id, reason = 'unload') {
   if (id) {
     const rec = cache.get(id);
+    /** U68：先释放该实例的资源作用域（幂等；dispose 同步置 disposing，后续动作被守卫拒绝） */
+    if (rec?.scope) {
+      try { void rec.scope.dispose(String(reason ?? 'unload')); } catch { /* 释放失败不阻塞清理 */ }
+    }
     if (rec?.worker) {
       /**
        * 同步签名不变，不等 terminate；但不会泄漏线程与 96 MB 上限：
@@ -155,11 +160,20 @@ export function clearInProcessCache(id) {
       void rec.worker.stop('clearInProcessCache');
     }
     cache.delete(id);
+    /** 预取时刻表按 id 清掉（LRU 顶掉之外，卸载后不再残留该脚本的 key） */
+    const prefix = `${String(id)}\x1f`;
+    for (const k of [...ctxSentAt.keys()]) {
+      if (k.startsWith(prefix)) ctxSentAt.delete(k);
+    }
   } else {
     for (const rec of cache.values()) {
+      if (rec?.scope) {
+        try { void rec.scope.dispose(String(reason ?? 'unload')); } catch { /* 同上 */ }
+      }
       if (rec?.worker) void rec.worker.stop('clearInProcessCache');
     }
     cache.clear();
+    ctxSentAt.clear();
   }
 }
 
@@ -174,10 +188,10 @@ export function clearInProcessCache(id) {
  *
  * 实现上直接复用 `clearInProcessCache`：只有一份删除逻辑，不复制。
  */
-export function forgetInProcess(id) {
+export function forgetInProcess(id, reason = 'unload') {
   /** 记下遗忘标记：之后 `runInProcessAction` 不再为它懒启动 worker，直到重新预热 */
   if (id) forgotten.add(String(id));
-  clearInProcessCache(id);
+  clearInProcessCache(id, reason);
 }
 
 /**
@@ -203,10 +217,37 @@ function ctxOf(id) {
       building: null,
       /** B2：worker 入口指纹（`entry|sha256前16`），用于「入口内容变了 → 先起新后停旧」 */
       workerStamp: '',
+      /** U68：该实例的资源作用域（enabled=false 时恒为 null，退回旧行为） */
+      scope: null,
+      /** U68：动作表是在哪一代 scope 上建的（代变 → 重建 actions，避免闭包拿着已释放的旧 scope） */
+      scopeGen: 0,
     };
     cache.set(id, c);
   }
   return c;
+}
+
+/**
+ * 取/建该实例当前活跃的资源作用域（U68）。
+ *
+ * `resourceScope.enabled=false` 时返回 null 并释放残留旧作用域（一键回退旧行为）；
+ * 已有活跃 scope 直接复用，否则新建一代（gen 由注册表递增）。
+ */
+function ensureRecScope(id, rec, cfg) {
+  const sc = resolveScopeConfig(cfg);
+  if (!sc.enabled) {
+    if (rec.scope) {
+      const old = rec.scope;
+      rec.scope = null;
+      rec.scopeGen = 0;
+      try { void old.dispose('disable'); } catch { /* 旁路 */ }
+    }
+    return null;
+  }
+  if (rec.scope && rec.scope.state === 'active') return rec.scope;
+  const made = getScopeRegistry().create(String(id), cfg);
+  rec.scope = made || null;
+  return rec.scope;
 }
 
 function safeJoin(root, entry) {
@@ -515,6 +556,8 @@ async function ensureActions({
   if (typeof factory !== 'function') return { ok: false, reason: '入口没有导出 createActions' };
 
   const rec = ctxOf(id);
+  /** U68：该实例当前代的资源作用域（warmInProcess 已先建新代；懒加载动作在这里补建） */
+  const scope = ensureRecScope(id, rec, cfg);
   /**
    * 权限指纹进缓存键（任务 032 的坑 4）：`actions` 只在「内容指纹没变」时复用，
    * 而 `api` 是**建动作表那一刻**按权限拼的。权限改了、内容没改的话，
@@ -543,8 +586,11 @@ async function ensureActions({
   for (const k of Object.keys(rec.ctx.env)) delete rec.ctx.env[k];
   Object.assign(rec.ctx.env, env || {});
 
-  /** actions 也按内容指纹缓存：每次点击都重建 api 客户端会重复握手 */
-  let actions = rec.actionsStamp === stamp && rec.permKey === permKey ? rec.actions : null;
+  /** actions 也按内容指纹缓存：每次点击都重建 api 客户端会重复握手（U68：scope 换代也重建） */
+  const scopeGen = scope ? scope.gen : 0;
+  let actions = rec.actionsStamp === stamp && rec.permKey === permKey && rec.scopeGen === scopeGen
+    ? rec.actions
+    : null;
   if (!actions) {
     /**
      * **并发去重**：预热（每轮上下文）和面板动作可能同时到达——第一轮对话
@@ -567,6 +613,8 @@ async function ensureActions({
           log: asLog(log),
           id,
           systemTurn,
+          /** U68：追加参数（旧工厂忽略多余实参）；enabled=false 时 scope 为空，不追加键 */
+          ...(scope ? { scope } : {}),
           /**
            * **声明过权限才给 `api`**（任务 032）。
            *
@@ -578,7 +626,7 @@ async function ensureActions({
            * 不是「能用但警告」）。见 `ext-script-perms.js` 的 `buildScriptApi`。
            */
           ...(Array.isArray(perms) ? {
-            api: buildScriptApi({ id, perms, dataDir, host }),
+            api: buildScriptApi({ id, perms, dataDir, host, scope }),
           } : {}),
         });
         if (!made || typeof made !== 'object') return { ok: false, reason: 'createActions 没返回对象' };
@@ -610,6 +658,7 @@ async function ensureActions({
   rec.permKey = permKey;
   rec.perms = perms === null || perms === undefined ? null : normalizePerms(perms).perms;
   rec.script = script === true;
+  rec.scopeGen = scopeGen;
   return { ok: true, actions };
 }
 
@@ -626,13 +675,46 @@ async function ensureActions({
  */
 export async function warmInProcess(opts: any = {}) {
   if (!opts?.id || !opts?.root || !opts?.entry) return { ok: false, reason: '缺参数' };
+  const id = String(opts.id);
   /** 重新预热 = 解除 forget 留下的停止标记（允许再次为它起 worker） */
-  forgotten.delete(String(opts.id));
+  forgotten.delete(id);
+  const cfg = opts.cfg || null;
+  const sc = resolveScopeConfig(cfg);
+  const rec = ctxOf(id);
+  /**
+   * U68 / D68-2：每次预热建新一代作用域（gen 自增）；新代 warm 成功后才 dispose 旧代，
+   * 失败则保留旧代（对齐 worker「先起新后停旧」）。enabled=false 时不建 scope。
+   */
+  const oldScope = rec.scope && rec.scope.state === 'active' ? rec.scope : null;
+  let newScope: any = null;
+  if (sc.enabled) {
+    try { newScope = getScopeRegistry().create(id, cfg); } catch { newScope = null; }
+    if (newScope) rec.scope = newScope;
+  } else if (rec.scope) {
+    const stale = rec.scope;
+    rec.scope = null;
+    rec.scopeGen = 0;
+    try { void stale.dispose('disable'); } catch { /* 旁路 */ }
+  }
   try {
     /** B2：预热 / 重载路径显式比较 worker 入口指纹（动作调用路径不传 checkStamp） */
     const r = await ensureActions({ ...opts, checkStamp: true });
-    return r.ok ? { ok: true } : r;
+    if (!r.ok) {
+      if (newScope) {
+        if (rec.scope === newScope) rec.scope = oldScope || null;
+        try { void newScope.dispose('reload'); } catch { /* 旁路 */ }
+      }
+      return r;
+    }
+    if (oldScope && oldScope !== newScope) {
+      try { void oldScope.dispose('reload'); } catch { /* 旧代释放失败不影响新代 */ }
+    }
+    return { ok: true };
   } catch (e) {
+    if (newScope) {
+      if (rec.scope === newScope) rec.scope = oldScope || null;
+      try { void newScope.dispose('reload'); } catch { /* 旁路 */ }
+    }
     return { ok: false, reason: String(e?.message ?? e) };
   }
 }
@@ -663,7 +745,7 @@ export async function reloadInProcess(opts: any = {}) {
   const disabledByGate = o.script === true && !scriptsEnabled(cfg);
   if (disabledByCfg || disabledByGate) {
     forgotten.delete(id);
-    clearInProcessCache(id);
+    clearInProcessCache(id, 'disable');
     return {
       ok: false,
       id,
@@ -675,16 +757,23 @@ export async function reloadInProcess(opts: any = {}) {
   const mode = String(o.runtime ?? 'inprocess') === 'worker' ? 'worker' : 'inprocess';
   if (mode === 'worker') {
     if (!o.root || !o.entry) {
-      clearInProcessCache(id);
+      clearInProcessCache(id, 'reload');
       forgotten.delete(id);
       return { ok: true, id, cleared: true, mode };
     }
     const r = await warmInProcess(o);
     return { ...r, id, mode };
   }
-  clearInProcessCache(id);
+  if (!o.root || !o.entry) {
+    clearInProcessCache(id, 'reload');
+    forgotten.delete(id);
+    return { ok: true, id, cleared: true, mode };
+  }
+  /**
+   * U68：inprocess 重载不再「先清缓存再预热」——`warmInProcess` 先建新代作用域并
+   * 重建动作表，成功后才 dispose 旧代（先起新后停旧）；失败时旧代仍可用。
+   */
   forgotten.delete(id);
-  if (!o.root || !o.entry) return { ok: true, id, cleared: true, mode };
   const r = await warmInProcess(o);
   return { ...r, id, mode };
 }
@@ -794,6 +883,11 @@ export async function runInProcessAction({
   if (cfg?.scripts?.perScript?.[String(id)]?.disabled === true) {
     return { handled: false, reason: '脚本已停用（面板可重试）' };
   }
+  /** U68：作用域已释放则拒绝（失败关闭，不悄悄重建） */
+  const before = cache.get(id);
+  if (before?.scope && before.scope.state !== 'active') {
+    return { handled: false, reason: '扩展资源作用域已释放（E_SCOPE_DISPOSED）' };
+  }
   if (runtime === 'worker') {
     const loaded = await ensureActions({
       id, root, entry, config, secrets, env, log, systemTurn,
@@ -820,6 +914,10 @@ export async function runInProcessAction({
     script, perms, dataDir, host, cfg,
   });
   if (!loaded.ok) return { handled: false, reason: loaded.reason };
+  const rec = cache.get(id);
+  if (rec?.scope && rec.scope.state !== 'active') {
+    return { handled: false, reason: '扩展资源作用域已释放（E_SCOPE_DISPOSED）' };
+  }
 
   const fn = loaded.actions[action];
   if (typeof fn !== 'function') return { handled: false };

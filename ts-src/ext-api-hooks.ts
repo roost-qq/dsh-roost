@@ -733,6 +733,8 @@ export function createExtApiHooks({
           text,
           hasGroupAuthz,
           requestId: str(body?.requestId, 80),
+          rawText: text,
+          dedupeExempt: body?.dedupeExempt === true,
         });
         return { status: r?.ok ? 200 : 400, body: r ?? { ok: false, message: '发送通道没有返回结果' } };
       } catch (e) {
@@ -831,7 +833,11 @@ export function createExtApiHooks({
 
         /** ① 文本：有 card 就不发正文（一条消息只能一种富文本） */
         if (text && !card) {
-          const r = await ch.send({ scene, target, text, hasGroupAuthz, requestId });
+          const r = await ch.send({
+            scene, target, text, hasGroupAuthz, requestId,
+            rawText: text,
+            dedupeExempt: body?.dedupeExempt === true,
+          });
           out.text = { ok: Boolean(r?.ok), id: String(r?.id ?? ''), message: r?.message ?? '' };
           if (!r?.ok) out.ok = false;
           /** B3a：扩展代发成功也记进已发短窗上下文（sendOut/qq_send/主动之外的 ext 路径） */
@@ -1124,6 +1130,8 @@ export function createExtApiHooks({
               hasGroupAuthz: authz,
               /** 转交框架投递账本的幂等键（`postReply` 传进来的 `extra.requestId`）。 */
               requestId: str(meta?.requestId, 80),
+              rawText: String(replyText ?? ''),
+              dedupeExempt: meta?.dedupeExempt === true,
             });
             /** B3a：扩展消息轮回复成功也记进已发短窗上下文 */
             if (sentReply?.ok && sentReply?.id) {

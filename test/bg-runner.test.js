@@ -62,6 +62,7 @@ function fresh(over = {}) {
     keepTerminalDays: 7,
     keepTerminalMax: 200,
     notifyOnDone: true,
+    notifyTimer: 'failures',
     notifyMaxChars: 180,
     notifyMaxPerHour: 6,
     kinds: ['profile-rebuild', 'gist-impression', 'mind-refresh'],
@@ -513,6 +514,85 @@ test('T16 回执开关/限流/无主人：notifyOnDone=false、无 owner、超 n
       await waitFor(() => f.ledgerTask(b.task.id)?.status === 'done');
       await waitFor(() => f.ledgerTask(b.task.id)?.notify?.state === 'skipped');
       assert.equal(calls, 1, '限流内只发一条');
+    } finally { f.cleanup(); }
+  }
+});
+
+test('T16b notifyTimer（195）：默认 timer done 跳过 / timer failed 仍发 / 非 timer done 照发 / none 静默 / notifyOnDone 优先', async () => {
+  const waitState = (f, id, st, label = 'notify 状态') =>
+    waitFor(() => f.ledgerTask(id)?.notify?.state === st, 2500, label);
+
+  // 默认（未设 notifyTimer → failures）：timer done skipped，不发不占频次
+  {
+    const f = fresh({ bg: { notifyTimer: undefined, notifyMaxPerHour: 1 } });
+    try {
+      let calls = 0;
+      const runner = f.make({ exec: async () => ({ summary: 'ok' }), notify: async () => { calls += 1; return { ok: true }; } });
+      const a = runner.submit({ kind: 'profile-rebuild', label: '定时成功', origin: 'timer' });
+      await waitState(f, a.task.id, 'skipped', 'timer done 默认 skipped');
+      await tick(20);
+      assert.equal(calls, 0, 'timer done 不发回执');
+      assert.equal(f.ledgerTask(a.task.id).notify.attemptId, undefined, '未认领 inflight');
+      // 不占频次：随后手动 done 仍能发
+      const b = runner.submit({ kind: 'gist-impression', label: '手动成功', origin: 'owner' });
+      await waitState(f, b.task.id, 'sent', 'owner done 照发');
+      assert.equal(calls, 1, '限流额度未被 timer skipped 消耗');
+    } finally { f.cleanup(); }
+  }
+
+  // 默认：timer failed 仍发送；非 timer done 照发；'none' 全静默；notifyOnDone:false 优先
+  {
+    const f = fresh({ bg: { notifyTimer: undefined } });
+    try {
+      let calls = 0;
+      const runner = f.make({
+        exec: async (task) => {
+          if (task.kind === 'mind-refresh') throw Object.assign(new Error('boom'), { code: 'internal' });
+          return { summary: 'ok' };
+        },
+        notify: async () => { calls += 1; return { ok: true }; },
+      });
+      const fail = runner.submit({ kind: 'mind-refresh', label: '定时失败', origin: 'timer' });
+      await waitState(f, fail.task.id, 'sent', 'timer failed 默认仍发');
+      const panel = runner.submit({ kind: 'profile-rebuild', label: '面板成功', origin: 'panel' });
+      await waitState(f, panel.task.id, 'sent', 'panel done 照发');
+      assert.equal(calls, 2);
+    } finally { f.cleanup(); }
+  }
+  {
+    const f = fresh({ bg: { notifyTimer: 'none' } });
+    try {
+      let calls = 0;
+      const runner = f.make({
+        exec: async (task) => {
+          if (task.kind === 'mind-refresh') throw Object.assign(new Error('boom'), { code: 'internal' });
+          return { summary: 'ok' };
+        },
+        notify: async () => { calls += 1; return { ok: true }; },
+      });
+      const done = runner.submit({ kind: 'profile-rebuild', label: '定时成功', origin: 'timer' });
+      await waitState(f, done.task.id, 'skipped', "none timer done");
+      const failed = runner.submit({ kind: 'mind-refresh', label: '定时失败', origin: 'timer' });
+      await waitState(f, failed.task.id, 'skipped', "none timer failed");
+      await tick(20);
+      assert.equal(calls, 0, "'none' 下 timer 全部静默");
+      const manual = runner.submit({ kind: 'gist-impression', label: '非定时成功', origin: 'panel' });
+      await waitState(f, manual.task.id, 'sent', "'none' 不影响非 timer");
+      assert.equal(calls, 1);
+    } finally { f.cleanup(); }
+  }
+  {
+    const f = fresh({ bg: { notifyOnDone: false, notifyTimer: 'all' } });
+    try {
+      let calls = 0;
+      const runner = f.make({
+        exec: async () => { throw Object.assign(new Error('boom'), { code: 'internal' }); },
+        notify: async () => { calls += 1; return { ok: true }; },
+      });
+      const sub = runner.submit({ kind: 'mind-refresh', label: '关闭回执', origin: 'timer' });
+      await waitState(f, sub.task.id, 'skipped', 'notifyOnDone:false 优先');
+      await tick(20);
+      assert.equal(calls, 0, 'notifyOnDone:false 时即使 notifyTimer=all 也不发');
     } finally { f.cleanup(); }
   }
 });

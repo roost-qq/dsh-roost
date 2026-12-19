@@ -383,6 +383,53 @@ window.__ModuleLoader__.load({
 .roost-pf-color{width:44px;height:30px;padding:2px;border:1px solid var(--line);border-radius:8px;
   background:var(--field);cursor:pointer}
 .roost-pf-alpha{width:150px;accent-color:var(--accent);cursor:pointer}
+/* 外观实时预览（U65-2）：未应用提示条 + 顶部样例卡；颜色全走令牌/变量，不写死 hex */
+.roost-appearance-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 10px;padding:10px 12px;
+  border:1px solid var(--line);border-radius:10px;background:var(--field)}
+.roost-appearance-bar.is-dirty{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--field))}
+.roost-appearance-state{font-weight:650;color:var(--dsw-alias-label-primary,inherit)}
+.roost-appearance-bar.is-dirty .roost-appearance-state{color:var(--accent)}
+.roost-appearance-tip{flex:1 1 220px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
+.roost-appearance-actions{display:flex;gap:8px;flex-wrap:wrap}
+.roost-appearance-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.roost-appearance-preview{--ap-accent:var(--roost-accent,var(--accent));margin:0 0 14px;padding:12px 14px;
+  border:1px solid var(--line);border-radius:12px;background:var(--roost-card-fill,var(--card-fill));
+  color:var(--dsw-alias-label-primary,inherit);box-shadow:var(--shadow-card)}
+@media (prefers-color-scheme: light){
+  .roost-appearance-preview{--ap-accent:var(--roost-accent-light,var(--roost-accent,var(--accent)))}
+}
+.roost-ap-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px;
+  font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
+.roost-ap-title{font-weight:650;color:var(--dsw-alias-label-primary,inherit)}
+.roost-ap-card{display:flex;flex-direction:column;gap:9px;padding:11px 12px;border:1px solid var(--line-soft);
+  border-radius:10px;background:color-mix(in srgb,var(--ap-accent) 6%,transparent)}
+.roost-ap-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.roost-ap-label{font-weight:650;font-size:12.5px}
+.roost-ap-pill{padding:2px 9px;border-radius:999px;font-size:11.5px;color:var(--ap-accent);
+  border:1px solid color-mix(in srgb,var(--ap-accent) 40%,transparent);
+  background:color-mix(in srgb,var(--ap-accent) 12%,transparent)}
+.roost-ap-text{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
+.roost-ap-actions{display:flex;gap:8px;flex-wrap:wrap}
+.roost-ap-btn{display:inline-flex;align-items:center;justify-content:center;padding:6px 12px;border-radius:8px;
+  border:1px solid var(--line);font-size:12.5px;white-space:nowrap;background:transparent;
+  transition:background .16s ease,transform .16s ease}
+.roost-ap-primary{border-color:transparent;background:var(--ap-accent);font-weight:600;
+  color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-bg-base,inherit))}
+.roost-ap-switch{position:relative;display:inline-flex;width:34px;height:18px;border-radius:999px;
+  background:color-mix(in srgb,var(--ap-accent) 28%,var(--field));border:1px solid var(--line)}
+.roost-ap-switch::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;
+  background:var(--ap-accent);transition:transform .16s ease}
+.roost-ap-switch[data-on="1"]::after{transform:translateX(16px)}
+@container (max-width: 420px){
+  .roost-appearance-bar{align-items:flex-start}
+  .roost-appearance-tip{flex-basis:100%}
+  .roost-appearance-actions{width:100%}
+  .roost-appearance-actions button{flex:1 1 auto}
+  .roost-ap-row{align-items:flex-start}
+}
+@media (prefers-reduced-motion:reduce){
+  .roost-ap-btn,.roost-ap-switch::after{transition:none}
+}
 /* 首次接入向导：全屏遮罩，窄侧栏里也要能滚、不能把按钮挤出屏幕 */
 /* 垂直也居中：卡片贴顶会在大屏上留下半屏空白，看着像没加载完 */
 .roost-wizard{display:flex;align-items:center;justify-content:center;width:100%;height:100%;overflow:auto;padding:20px;box-sizing:border-box}
@@ -1039,6 +1086,40 @@ window.__ModuleLoader__.load({
 .ov-rowline .t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ov-rowline .v{flex:0 0 auto;font-variant-numeric:tabular-nums;opacity:.8}
 .ov-empty{font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);padding:6px 0}
+/* 193 · U65-3 用量图形化：范围 chips / 趋势柱 / 横向条 / 命中率条 / 数据表回退 */
+.usage-figure{margin:0;min-width:0}
+.usage-figure-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.usage-figcap{font-size:10.5px;color:var(--dsw-alias-label-secondary,inherit);line-height:1.4}
+.usage-range{display:flex;gap:2px;padding:1px;border:1px solid var(--line-soft);border-radius:6px;background:var(--field,transparent);flex:none}
+.usage-range-btn{border:0;background:transparent;font:inherit;font-size:10.5px;line-height:1;padding:3px 7px;border-radius:5px;cursor:pointer;white-space:nowrap;color:var(--dsw-alias-label-secondary,inherit);transition:background-color .2s ease,color .2s ease}
+.usage-range-btn:hover{background:var(--hover);color:var(--dsw-alias-label-primary,inherit)}
+.usage-range-btn[data-on="1"]{background:var(--dsw-alias-button-primary-fill,var(--accent));color:var(--dsw-alias-label-primary-foreground,#fff)}
+.usage-range-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.usage-bars{display:grid;gap:2px;height:104px;align-items:end;border-bottom:1px solid var(--line-soft);margin-top:6px}
+.usage-bar{height:100%;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px}
+.usage-bar i{display:block;width:100%;max-width:10px;border-radius:3px 3px 0 0;background:#3b82f6;min-height:2px;transition:opacity .2s ease,filter .2s ease}
+.usage-bar:hover i{filter:brightness(1.15)}
+.usage-bar span{font-size:9px;line-height:1.2;color:var(--dsw-alias-label-secondary,inherit);white-space:nowrap;font-variant-numeric:tabular-nums}
+.usage-axis{display:flex;justify-content:space-between;gap:6px;font-size:9px;color:var(--dsw-alias-label-tertiary,inherit);margin-top:3px;font-variant-numeric:tabular-nums}
+.usage-table{margin-top:8px;font-size:11px}
+.usage-table summary{cursor:pointer;color:var(--dsw-alias-label-secondary,inherit);outline:none}
+.usage-table summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.usage-table table{width:100%;border-collapse:collapse;margin-top:6px;font-size:10.5px;font-variant-numeric:tabular-nums}
+.usage-table th,.usage-table td{padding:3px 6px;border-bottom:1px solid var(--line-soft);text-align:right;white-space:nowrap}
+.usage-table th:first-child,.usage-table td:first-child{text-align:left}
+.usage-table th{font-weight:600;color:var(--dsw-alias-label-secondary,inherit)}
+.usage-hit{margin-top:8px}
+.usage-hit-head{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--dsw-alias-label-secondary,inherit);margin-bottom:3px}
+.usage-hit-head b{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,inherit)}
+.usage-track{flex:1 1 auto;min-width:0;height:8px;border-radius:999px;overflow:hidden;background:color-mix(in srgb,var(--dsw-alias-label-secondary,inherit) 16%,transparent)}
+.usage-track i{display:block;height:100%;border-radius:999px;background:#3b82f6;transition:width .2s ease}
+.usage-hrow{display:flex;align-items:center;gap:8px;min-width:0;font-size:11px;padding:3px 0}
+.usage-hlabel{flex:0 0 96px;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.usage-hval,.usage-hpct,.usage-hyuan{flex:0 0 auto;font-variant-numeric:tabular-nums;opacity:.85;font-size:10.5px;white-space:nowrap}
+.usage-hval{min-width:44px;text-align:right}
+.usage-hpct{min-width:42px;text-align:right}
+.usage-hyuan{min-width:54px;text-align:right}
+.usage-priced-note{margin-top:0}
 /* 会话筛选与卡片：尺寸、字号、圆角、过渡对齐 dsh-context overview.css 的
    lc-ov-search / lc-ov-cover / lc-gran / lc-ov-chip / lc-ov-grid / lc-ov-session。
    卡内指标换成我们自己的四类 Token 与 DSH 会话号，不照搬费用或上下文占用。 */
@@ -1162,7 +1243,7 @@ window.__ModuleLoader__.load({
 @media (prefers-reduced-motion:reduce){
   .ov-first>*,.ov-stats>*,.ov-tiles>*,.ov-sessions>*{animation:none}
   .ov-panel,.ov-card,.ov-chip,.ov-bar i,.ov-heat i,.ov-gran button,
-  .ov-donut .ov-seg,.ovc-ring .ov-seg{transition:none}
+  .ov-donut .ov-seg,.ovc-ring .ov-seg,.usage-range-btn,.usage-bar i,.usage-track i{transition:none}
 }
 .roost-banner{display:flex;flex-direction:column;gap:3px;padding:12px 16px;margin-bottom:16px;
   border-radius:12px;border:1px solid var(--line-soft);background:var(--surface)}
@@ -2390,6 +2471,431 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /* ---------------- 用量图形化（193 · U65-3） ----------------
+       纯函数 + 无状态组件，全部 Node 可直测（不依赖 DOM）。
+       ContextTab 的 8 个来源标签也引用这里这一份，避免两处漂移。 */
+
+    const USAGE_SOURCE_LABELS: Record<string, string> = {
+      chat: '主对话',
+      review: '发送前审核',
+      system: '系统',
+      proactive: '主动',
+      background: '后台整理',
+      'ext-llm': '扩展直调',
+      other: '其它',
+      unknown: '未分来源（旧数据）',
+    }
+    const USAGE_RANGES = [7, 30, 90]
+    const USAGE_SLICE_DEFS = [
+      { key: 'uncached', label: '未缓存输入', color: '#3b82f6' },
+      { key: 'cacheRead', label: '缓存读取', color: '#14b8a6' },
+      { key: 'cacheWrite', label: '缓存写入', color: '#f59e0b' },
+      { key: 'output', label: '模型输出', color: '#8b5cf6' },
+    ]
+    /** 非负有限数；非法/缺失/负数一律按 0（与后端 normalizeBucket 同态度） */
+    const usageNum = (x: any) => {
+      const n = Number(x)
+      return Number.isFinite(n) && n > 0 ? n : 0
+    }
+    const usageFmtNum = (v: any) => {
+      const n = Number(v)
+      if (!Number.isFinite(n)) return '—'
+      return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M`
+        : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+    }
+    const usagePctText = (v: any, total: any) => {
+      if (!Number.isFinite(v) || !Number.isFinite(total)) return '—'
+      if (!(total > 0) || !(v > 0)) return '—'
+      const p = v / total * 100
+      return p < 0.1 ? '<0.1%' : `${p.toFixed(1)}%`
+    }
+    const usageBucketSums = (days: any) => {
+      const out = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, turns: 0 }
+      const list = Array.isArray(days) ? days : []
+      for (const d of list) {
+        if (!d || typeof d !== 'object' || Array.isArray(d)) continue
+        out.uncached += usageNum(d.uncached)
+        out.cacheRead += usageNum(d.cacheRead)
+        out.cacheWrite += usageNum(d.cacheWrite)
+        out.output += usageNum(d.output)
+        out.turns += usageNum(d.turns)
+      }
+      return out
+    }
+    /** 取末尾 range 天；非法范围回退 7；缺 days/非数组 → []；非对象天桶忽略 */
+    const usageSliceDays = (usage: any, range: any) => {
+      const r = Number(range)
+      const n = USAGE_RANGES.includes(r) ? r : 7
+      const raw = usage && typeof usage === 'object' && Array.isArray(usage.days) ? usage.days : []
+      return raw.filter((d: any) => d && typeof d === 'object' && !Array.isArray(d)).slice(-n)
+    }
+    /** 按天序列：{ day, total, turns, 四类 token, costYuan, costPriced }；空天为 0 */
+    const usageSeriesOf = (usage: any, range: any) => usageSliceDays(usage, range).map((d: any) => {
+      const uncached = usageNum(d.uncached)
+      const cacheRead = usageNum(d.cacheRead)
+      const cacheWrite = usageNum(d.cacheWrite)
+      const output = usageNum(d.output)
+      const cost = d.cost && typeof d.cost === 'object' && !Array.isArray(d.cost) ? d.cost : null
+      const costPriced = Boolean(cost && cost.priced === true)
+      return {
+        day: d.day == null ? '' : String(d.day),
+        total: uncached + cacheRead + cacheWrite + output,
+        turns: usageNum(d.turns),
+        uncached, cacheRead, cacheWrite, output,
+        costYuan: costPriced ? Number((Number(cost!.yuan) || 0).toFixed(2)) : null,
+        costPriced,
+      }
+    })
+    /** 区间合计：billed=cacheRead 分母三桶；命中率与后端 same 一位小数；分母 0 → null；无价不出 ¥ */
+    const usageTotalsOf = (days: any) => {
+      const s = usageBucketSums(days)
+      const list = Array.isArray(days) ? days : []
+      let costSum = 0
+      let costPriced = false
+      let unpricedTokens = 0
+      for (const d of list) {
+        if (!d || typeof d !== 'object' || Array.isArray(d)) continue
+        const c = d.cost && typeof d.cost === 'object' && !Array.isArray(d.cost) ? d.cost : null
+        if (!c) continue
+        if (c.priced === true) {
+          costPriced = true
+          costSum += Number(c.yuan) || 0
+        }
+        unpricedTokens += usageNum(c.unpricedTokens)
+      }
+      const total = s.uncached + s.cacheRead + s.cacheWrite + s.output
+      const billed = s.uncached + s.cacheRead + s.cacheWrite
+      return {
+        total,
+        turns: s.turns,
+        billed,
+        cacheHit: billed ? Number(((s.cacheRead / billed) * 100).toFixed(1)) : null,
+        costYuan: costPriced ? Number(costSum.toFixed(2)) : null,
+        costPriced,
+        unpricedTokens,
+      }
+    }
+    /** 四桶构成：{key,label,value,pct,color}；合计 0 时 pct 显 '—' */
+    const usageSlices = (days: any) => {
+      const s = usageBucketSums(days)
+      const total = s.uncached + s.cacheRead + s.cacheWrite + s.output
+      return USAGE_SLICE_DEFS.map((def) => {
+        const value = (s as any)[def.key] || 0
+        return { key: def.key, label: def.label, value, pct: usagePctText(value, total), color: def.color }
+      })
+    }
+    /** 来源份额：逐日 sources 累加 token（只有 token，无金额），降序；残差落 unknown；
+        缺失/旧数据（没有任何合法来源明细）→ []；非法键忽略 */
+    const usageSourceShares = (days: any) => {
+      const list = Array.isArray(days) ? days : []
+      const acc: Record<string, number> = Object.create(null)
+      const firstSeen: Record<string, number> = Object.create(null)
+      let hasSource = false
+      let seq = 0
+      let totalTokens = 0
+      let residual = 0
+      for (const d of list) {
+        if (!d || typeof d !== 'object' || Array.isArray(d)) continue
+        const daySum = usageBucketSums([d])
+        const dayTotal = daySum.uncached + daySum.cacheRead + daySum.cacheWrite + daySum.output
+        let daySrc = 0
+        const srcs = d.sources && typeof d.sources === 'object' && !Array.isArray(d.sources) ? d.sources : null
+        if (srcs) {
+          for (const [k, v] of Object.entries<any>(srcs)) {
+            if (!Object.prototype.hasOwnProperty.call(USAGE_SOURCE_LABELS, k)) continue
+            if (!v || typeof v !== 'object' || Array.isArray(v)) continue
+            hasSource = true
+            const sv = usageBucketSums([v])
+            const tk = sv.uncached + sv.cacheRead + sv.cacheWrite + sv.output
+            if (!(k in acc)) { acc[k] = 0; firstSeen[k] = seq++ }
+            acc[k] += tk
+            daySrc += tk
+          }
+        }
+        totalTokens += Math.max(dayTotal, daySrc)
+        const r = dayTotal - daySrc
+        if (r > 0) residual += r
+      }
+      if (!hasSource) return []
+      if (residual > 0) {
+        if (!('unknown' in acc)) firstSeen.unknown = seq++
+        acc.unknown = (acc.unknown || 0) + residual
+      }
+      return Object.keys(acc)
+        .filter((k) => acc[k] > 0)
+        .sort((a, b) => (acc[b] - acc[a]) || ((firstSeen[a] ?? 0) - (firstSeen[b] ?? 0)))
+        .map((k) => ({
+          key: k,
+          label: USAGE_SOURCE_LABELS[k] || k,
+          tokens: acc[k],
+          pct: usagePctText(acc[k], totalTokens),
+        }))
+    }
+    /** 占比条前 5 + 「其它」聚合（守恒：总和 === 全量） */
+    const usageTopWithOther = (items: any[], max = 5) => {
+      const list = Array.isArray(items) ? items : []
+      if (list.length <= max) return list.slice()
+      const head = list.slice(0, max)
+      const rest = list.slice(max)
+      const tokens = rest.reduce((a, x) => a + usageNum(x.tokens), 0)
+      const total = list.reduce((a, x) => a + usageNum(x.tokens), 0)
+      let yuan = 0
+      let hasYuan = false
+      for (const x of rest) {
+        if (x && x.yuan != null && Number.isFinite(Number(x.yuan))) {
+          hasYuan = true
+          yuan += Number(x.yuan)
+        }
+      }
+      return head.concat([{ key: '__other__', label: '其它', tokens, pct: usagePctText(tokens, total), yuan: hasYuan ? Number(yuan.toFixed(2)) : null }])
+    }
+    /** 模型份额：优先 usage.byModel（全量含未定价）；无则回退 usage.cost.byModel 并标 pricedOnly；
+        '' 显示「未记录模型」；top5 + 其它守恒 */
+    const usageModelShares = (usage: any) => {
+      const u = usage && typeof usage === 'object' ? usage : {}
+      const byModel = u.byModel && typeof u.byModel === 'object' && !Array.isArray(u.byModel) ? u.byModel : null
+      const cost = u.cost && typeof u.cost === 'object' && !Array.isArray(u.cost) ? u.cost : null
+      const costBy = cost && cost.byModel && typeof cost.byModel === 'object' && !Array.isArray(cost.byModel)
+        ? cost.byModel : null
+      let rows: any[] = []
+      let i = 0
+      if (byModel) {
+        for (const [mk, mv] of Object.entries<any>(byModel)) {
+          if (!mv || typeof mv !== 'object' || Array.isArray(mv)) continue
+          let tokens = Number(mv.tokens)
+          if (!Number.isFinite(tokens) || tokens <= 0) {
+            tokens = usageNum(mv.uncached) + usageNum(mv.cacheRead) + usageNum(mv.cacheWrite) + usageNum(mv.output)
+          }
+          if (!(tokens > 0)) continue
+          const c = costBy && Object.prototype.hasOwnProperty.call(costBy, mk) ? costBy[mk] : null
+          const cy = c && c.yuan != null && Number.isFinite(Number(c.yuan)) ? Number(c.yuan) : null
+          rows.push({ key: mk, label: mk === '' ? '未记录模型' : mk, tokens, yuan: cy, i: i++ })
+        }
+      }
+      let pricedOnly = false
+      if (!rows.length && costBy) {
+        pricedOnly = true
+        for (const [mk, mv] of Object.entries<any>(costBy)) {
+          if (!mv || typeof mv !== 'object' || Array.isArray(mv)) continue
+          const tokens = usageNum(mv.tokens)
+          if (!(tokens > 0)) continue
+          rows.push({
+            key: mk,
+            label: mk === '' ? '未记录模型' : mk,
+            tokens,
+            yuan: mv.yuan != null && Number.isFinite(Number(mv.yuan)) ? Number(mv.yuan) : 0,
+            i: i++,
+          })
+        }
+      }
+      if (!rows.length) pricedOnly = false
+      rows.sort((a, b) => (b.tokens - a.tokens) || (a.i - b.i))
+      const total = rows.reduce((a, x) => a + usageNum(x.tokens), 0)
+      const items = rows.map((x) => ({
+        key: x.key,
+        label: x.label,
+        tokens: x.tokens,
+        pct: usagePctText(x.tokens, total),
+        yuan: x.yuan,
+      }))
+      const out: any = usageTopWithOther(items, 5).map((x: any) => ({
+        key: x.key,
+        label: x.label,
+        tokens: x.tokens,
+        pct: x.pct,
+        yuan: x.yuan == null ? null : Number(x.yuan.toFixed(2)),
+      }))
+      out.pricedOnly = pricedOnly
+      return out
+    }
+    /** 表格回退行：日期 / 四类 token / 合计 / 轮次 / 可选金额（costYuan=null 不显示 ¥） */
+    const usageTableRows = (days: any) => {
+      const list = Array.isArray(days) ? days : []
+      return list.filter((d) => d && typeof d === 'object' && !Array.isArray(d)).map((d: any) => {
+        const uncached = usageNum(d.uncached)
+        const cacheRead = usageNum(d.cacheRead)
+        const cacheWrite = usageNum(d.cacheWrite)
+        const output = usageNum(d.output)
+        const cost = d.cost && typeof d.cost === 'object' && !Array.isArray(d.cost) ? d.cost : null
+        const costPriced = Boolean(cost && cost.priced === true)
+        return {
+          day: d.day == null ? '' : String(d.day),
+          uncached, cacheRead, cacheWrite, output,
+          total: uncached + cacheRead + cacheWrite + output,
+          turns: usageNum(d.turns),
+          costYuan: costPriced ? Number((Number(cost!.yuan) || 0).toFixed(2)) : null,
+        }
+      })
+    }
+
+    /** 可访问数据表回退：<details> 里每天一行，读屏/复制都能拿到完整数字 */
+    const UsageTableFallback = ({ rows, label }: any = {}) => {
+      const list = Array.isArray(rows) ? rows : []
+      const hasCost = list.some((r) => r && r.costYuan != null)
+      const th = (t: string) => h('th', { scope: 'col' }, t)
+      return h('details', { className: 'usage-table' },
+        h('summary', null, '查看数据表（可读屏/复制）'),
+        h('table', { 'aria-label': label || '用量数据表' },
+          h('thead', null,
+            h('tr', null,
+              th('日期'), th('未缓存输入'), th('缓存读取'), th('缓存写入'), th('模型输出'),
+              th('合计'), th('轮次'), hasCost ? th('金额') : null),
+          ),
+          h('tbody', null,
+            list.map((r, i) => h('tr', { key: r?.day || i },
+              h('td', null, r?.day || '—'),
+              h('td', null, usageFmtNum(r?.uncached || 0)),
+              h('td', null, usageFmtNum(r?.cacheRead || 0)),
+              h('td', null, usageFmtNum(r?.cacheWrite || 0)),
+              h('td', null, usageFmtNum(r?.output || 0)),
+              h('td', null, usageFmtNum(r?.total || 0)),
+              h('td', null, String(r?.turns || 0)),
+              hasCost ? h('td', null, r?.costYuan == null ? '—' : `¥${Number(r.costYuan).toFixed(2)}`) : null,
+            )),
+          ),
+        ),
+      )
+    }
+
+    /** 趋势图：范围按钮组 + CSS 柱图（role=img 每根柱可读）+ 数据表回退 */
+    const UsageTrendChart = ({ series, rows, range, onRange }: any = {}) => {
+      const list = Array.isArray(series) ? series : []
+      const active = USAGE_RANGES.includes(Number(range)) ? Number(range) : 7
+      const total = list.reduce((a, s) => a + usageNum(s?.total), 0)
+      const max = Math.max(1, ...list.map((s) => usageNum(s?.total)))
+      const buttons = h('div', { className: 'usage-range', role: 'group', 'aria-label': '用量时间范围' },
+        USAGE_RANGES.map((r) => h('button', {
+          key: r, type: 'button', className: 'usage-range-btn',
+          'aria-pressed': r === active ? 'true' : 'false',
+          'data-on': r === active ? '1' : '0',
+          onClick: () => { if (typeof onRange === 'function') onRange(r) },
+        }, `${r} 天`)),
+      )
+      const tableRows = Array.isArray(rows) ? rows : list.map((s: any) => ({
+        day: s?.day, uncached: s?.uncached, cacheRead: s?.cacheRead, cacheWrite: s?.cacheWrite,
+        output: s?.output, total: s?.total, turns: s?.turns, costYuan: s?.costPriced ? s?.costYuan : null,
+      }))
+      return h('figure', { className: 'usage-figure', role: 'group', 'aria-label': `用量趋势（近 ${active} 天）` },
+        h('div', { className: 'usage-figure-head' },
+          h('figcaption', { className: 'usage-figcap' }, `每天用掉的 Token 总量 · 近 ${active} 天`),
+          buttons,
+        ),
+        total > 0
+          ? h('div', { className: 'usage-bars', style: { gridTemplateColumns: `repeat(${Math.max(1, list.length)}, minmax(0,1fr))` } },
+              list.map((s: any, i: number) => {
+                const v = usageNum(s?.total)
+                const tip = `${s?.day || ''}：${usageFmtNum(v)} tokens，${Number(s?.turns) || 0} 轮`
+                  + (s?.costPriced && s?.costYuan != null ? `，¥${Number(s.costYuan).toFixed(2)}` : '')
+                return h('div', { key: s?.day || i, className: 'usage-bar', title: tip },
+                  h('i', {
+                    role: 'img', 'aria-label': tip,
+                    style: { height: `${Math.max(2, Math.round(v / max * 100))}%` },
+                  }),
+                  list.length <= 7 ? h('span', null, String(s?.day || '').slice(5)) : null,
+                )
+              }),
+            )
+          : h('div', { className: 'ov-empty' }, '这段时间还没有用量'),
+        total > 0 && list.length > 0
+          ? h('div', { className: 'usage-axis' },
+              h('span', null, String(list[0]?.day || '').slice(5)),
+              list.length > 2 ? h('span', null, String(list[Math.floor((list.length - 1) / 2)]?.day || '').slice(5)) : null,
+              list.length > 1 ? h('span', null, String(list[list.length - 1]?.day || '').slice(5)) : null,
+            )
+          : null,
+        h(UsageTableFallback, { rows: tableRows, label: '用量数据表' }),
+      )
+    }
+
+    /** 构成图：SVG 环形（role=img + title）+ 四桶图例 + 缓存命中率条 */
+    const UsageCompositionChart = ({ totals, slices }: any = {}) => {
+      const t = totals && typeof totals === 'object' ? totals : {}
+      const parts = Array.isArray(slices) ? slices : usageSlices([])
+      const total = usageNum(t.total)
+      const hit = t.cacheHit == null || !Number.isFinite(Number(t.cacheHit)) ? null : Number(t.cacheHit)
+      const aria = `Token 构成，共 ${usageFmtNum(total)} tokens`
+      const C = 2 * Math.PI * 38
+      let off = 0
+      const svg = h('svg', { className: 'ov-donut usage-donut', viewBox: '0 0 100 100', role: 'img', 'aria-label': aria },
+        h('title', null, aria),
+        h('circle', { cx: 50, cy: 50, r: 38, fill: 'none', stroke: 'var(--field)', 'stroke-width': 12 }),
+        total > 0 ? parts.filter((p: any) => usageNum(p?.value) > 0).map((p: any) => {
+          const v = usageNum(p.value)
+          const len = v / total * C
+          const el = h('circle', {
+            key: p.key, className: 'ov-seg', cx: 50, cy: 50, r: 38, fill: 'none', stroke: p.color,
+            'stroke-width': 12, 'stroke-dasharray': `${len} ${C - len}`,
+            'stroke-dashoffset': -off, transform: 'rotate(-90 50 50)',
+          }, h('title', null, `${p.label} · ${usageFmtNum(v)} tokens · ${p.pct}`))
+          off += len
+          return el
+        }) : null,
+        h('text', {
+          x: 50, y: 52, 'text-anchor': 'middle', 'font-size': 12,
+          fill: 'var(--dsw-alias-label-primary, inherit)',
+        }, usageFmtNum(total)),
+      )
+      return h('figure', { className: 'usage-figure usage-composition', role: 'group', 'aria-label': 'Token 构成' },
+        total > 0
+          ? h('div', { className: 'ov-donut-row' },
+              svg,
+              h('div', { className: 'ov-legend' },
+                parts.map((p: any) => h('div', { key: p.key, title: `${p.label} · ${usageFmtNum(p.value)} tokens` },
+                  h('i', { style: { background: p.color } }),
+                  h('span', { className: 't' }, p.label),
+                  h('span', { className: 'v' }, `${usageFmtNum(p.value)} · ${p.pct}`),
+                )),
+              ),
+            )
+          : h('div', { className: 'ov-empty' }, '这段时间还没有用量'),
+        h('div', { className: 'usage-hit' },
+          h('div', { className: 'usage-hit-head' },
+            h('span', null, '缓存命中率'),
+            h('b', null, hit == null ? '—' : `${hit}%`),
+          ),
+          h('div', {
+            className: 'usage-track', role: 'img',
+            'aria-label': `缓存命中率 ${hit == null ? '暂无数据' : `${hit}%`}`,
+            title: '缓存读取 ÷（未缓存输入 + 缓存读取 + 缓存写入）',
+          }, h('i', { style: { width: `${hit == null ? 0 : Math.max(0, Math.min(100, hit))}%` } })),
+        ),
+      )
+    }
+
+    /** 横向条：名称 / 轨道 / token / 占比（/ 可选金额） */
+    const usageHBarRows = (items: any[], showYuan = false) => {
+      const list = Array.isArray(items) ? items : []
+      const total = list.reduce((a, x) => a + usageNum(x?.tokens), 0)
+      return list.map((x: any) => {
+        const v = usageNum(x?.tokens)
+        const w = total > 0 ? Math.max(0, Math.min(100, v / total * 100)) : 0
+        return h('div', { key: x?.key, className: 'usage-hrow' },
+          h('span', { className: 'usage-hlabel', title: x?.label }, x?.label),
+          h('div', { className: 'usage-track' }, h('i', { style: { width: `${w}%` } })),
+          h('span', { className: 'usage-hval' }, usageFmtNum(v)),
+          h('span', { className: 'usage-hpct' }, x?.pct || '—'),
+          showYuan ? h('span', { className: 'usage-hyuan' }, x?.yuan == null ? '' : `¥${Number(x.yuan).toFixed(2)}`) : null,
+        )
+      })
+    }
+
+    const UsageSourceChart = ({ shares }: any = {}) => {
+      const rows = usageTopWithOther(Array.isArray(shares) ? shares : [], 5)
+      const has = rows.length > 0 && rows.some((x: any) => usageNum(x?.tokens) > 0)
+      return h('figure', { className: 'usage-figure usage-source', role: 'group', 'aria-label': '来源构成' },
+        has ? usageHBarRows(rows) : h('div', { className: 'ov-empty' }, '旧记录没有来源明细'),
+      )
+    }
+
+    const UsageModelChart = ({ shares, pricedOnly }: any = {}) => {
+      const list = Array.isArray(shares) ? shares : []
+      const has = list.some((x: any) => usageNum(x?.tokens) > 0)
+      return h('figure', { className: 'usage-figure usage-model', role: 'group', 'aria-label': '模型构成' },
+        pricedOnly ? h('div', { className: 'ov-cap usage-priced-note' }, '旧账本只含已定价模型') : null,
+        has ? usageHBarRows(list, true) : h('div', { className: 'ov-empty' }, '这段时间还没有模型用量'),
+      )
+    }
+
     function OverviewTab({ st, setupSt, statusErr = '', toast, reload, busy, onGo, logs }) {
       /** 「重新打开向导」按钮的忙碌态，和外面的 busy（自测）分开 */
       const [wizardBusy, setWizardBusy] = useState(false)
@@ -2406,16 +2912,29 @@ window.__ModuleLoader__.load({
        *  两份都只读 dsh-roost 的账本，不会把宿主 DSH 里手动开的会话算进来。
        *  只在挂载时拉一次，不加定时器；切回概览页会重拉，但两次请求都很轻。 */
       const [usage, setUsage] = useState(null)
+      const [usageErr, setUsageErr] = useState(false)
+      /** P4：一次拉 90 天，7/30/90 只是本地切片——切换范围不重新请求 */
+      const [usageRange, setUsageRange] = useState(7)
       const [myChats, setMyChats] = useState(null)
       useEffect(() => {
         let alive = true
-        Promise.all([get('/usage?days=56'), get('/chats')])
+        Promise.all([get('/usage?days=90'), get('/chats')])
           .then(([u, c]) => {
             if (!alive) return
-            setUsage(u.ok === false ? null : u)
-            setMyChats(c.ok === false ? null : (Array.isArray(c.chats) ? c.chats : []))
+            if (!u || u.ok === false) {
+              setUsage(null)
+              setUsageErr(true)
+            } else {
+              setUsage(u)
+              setUsageErr(false)
+            }
+            setMyChats(c && c.ok !== false && Array.isArray(c.chats) ? c.chats : null)
           })
-          .catch(() => {})
+          .catch(() => {
+            if (!alive) return
+            setUsage(null)
+            setUsageErr(true)
+          })
         return () => { alive = false }
       }, [])
       /** 会话筛选（对方洞察页下半部分）：搜索 / 群私聊 / 时间范围 / 排序 / 分页 */
@@ -2452,6 +2971,15 @@ window.__ModuleLoader__.load({
       const usageDays = Array.isArray(usage?.days) ? usage.days : []
       const last7 = usageDays.slice(-7)
       const heatDays = usageDays.slice(-56)
+      /** 193：范围切片与图形数据（全在前端算，切换范围不触发请求） */
+      const usageRangeDays = usageSliceDays(usage, usageRange)
+      const usageSeries = usageSeriesOf(usage, usageRange)
+      const usageTotals = usageTotalsOf(usageRangeDays)
+      const usageSliceList = usageSlices(usageRangeDays)
+      const usageSources = usageSourceShares(usageRangeDays)
+      const usageModels = usageModelShares(usage || {})
+      const usageModelPricedOnly = Boolean((usageModels as any).pricedOnly)
+      const usageTable = usageTableRows(usageRangeDays)
       /** 3.1：金额。后端已经按峰/谷分别折价；未定价的 token 如实报数量不猜价 */
       const costToday = usageDays.length ? usageDays[usageDays.length - 1]?.cost : null
       const cost7 = last7.reduce((a, d) => a + (Number(d?.cost?.yuan) || 0), 0)
@@ -2474,12 +3002,13 @@ window.__ModuleLoader__.load({
       }
 
       /** 环形图：SVG 描边拼接，不引图表库。parts = [{k, v, c}] */
-      const donut = (parts, center, cap) => {
+      const donut = (parts, center, cap, ariaLabel = '') => {
         const total = parts.reduce((a, p) => a + (Number(p.v) || 0), 0)
         const C = 2 * Math.PI * 38
         let off = 0
         return h('div', { className: 'ov-donut-row' },
-          h('svg', { className: 'ov-donut', viewBox: '0 0 100 100', 'aria-hidden': 'true' },
+          h('svg', { className: 'ov-donut', viewBox: '0 0 100 100', role: 'img', 'aria-label': ariaLabel || '构成图' },
+            h('title', null, ariaLabel || '构成图'),
             h('circle', { cx: 50, cy: 50, r: 38, fill: 'none', stroke: 'var(--field)', 'stroke-width': 12 }),
             total > 0 ? parts.filter((p) => p.v > 0).map((p) => {
               const len = p.v / total * C
@@ -2793,40 +3322,30 @@ window.__ModuleLoader__.load({
                 tone: tools && tools.sessionCount ? (tools.ok ? 'ok' : 'bad') : null,
               }),
             ),
-            h('div', { className: 'ov-panel ov-tipbox', 'data-tip': '按自然日补齐，没数据的天算 0' },
-              h('h4', null, '近 7 天用量'),
-              h('div', { className: 'ov-cap' }, '每天用掉的 Token 总量 · 只统计我们创建的会话'),
-              last7.length
-                ? h('div', { className: 'ov-bars' },
-                    last7.map((d, i) => {
-                      const v = sumDay(d)
-                      const max = Math.max(1, ...last7.map(sumDay))
-                      return h('div', {
-                        key: d?.day || i, className: 'ov-bar ov-tipbox',
-                        'data-tip': `${d?.day || ''} · ${fmtNum(v)} tokens · ${d?.turns ?? 0} 轮`,
-                        title: `${d?.day || ''} · ${fmtNum(v)} tokens`,
-                      },
-                        h('b', null, v ? fmtNum(v) : ''),
-                        h('i', { style: { height: `${Math.max(2, Math.round(v / max * 62))}px` } }),
-                        h('span', null, String(d?.day || '').slice(5)),
-                      )
+            h('div', { className: 'ov-panel' },
+              h('h4', null, `近 ${usageRange} 天用量`),
+              h('div', { className: 'ov-cap' }, '每天用掉的 Token 总量 · 只统计我们创建的会话 · 可切 7/30/90 天'),
+              usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                  ? h('div', { className: 'ov-empty' }, '读取中…')
+                  : h(UsageTrendChart, {
+                      series: usageSeries, rows: usageTable,
+                      range: usageRange, onRange: setUsageRange,
                     }),
-                  )
-                : h('div', { className: 'ov-empty' }, '读取中…'),
             ),
           ),
           // 第二行：两个环形图
           h('div', { className: 'ov-stats' },
-            h('div', { className: 'ov-panel ov-tipbox', 'data-tip': '按输入、缓存、输出拆开，不是 DSH 的上下文占用' },
+            h('div', { className: 'ov-panel' },
               h('h4', null, 'Token 构成'),
               h('div', { className: 'ov-cap' },
-                '近 7 天 · 悬停看具体数值 · 缓存写入这项上游没回报'),
-              donut([
-                { k: '未缓存输入', v: last7.reduce((a, d) => a + (Number(d?.uncached) || 0), 0), c: '#3b82f6' },
-                { k: '缓存读取', v: last7.reduce((a, d) => a + (Number(d?.cacheRead) || 0), 0), c: '#14b8a6' },
-                { k: '缓存写入', v: last7.reduce((a, d) => a + (Number(d?.cacheWrite) || 0), 0), c: '#f59e0b' },
-                { k: '模型输出', v: last7.reduce((a, d) => a + (Number(d?.output) || 0), 0), c: '#8b5cf6' },
-              ], fmtNum(last7.reduce((a, d) => a + sumDay(d), 0)), '中心是这四项加起来'),
+                `近 ${usageRange} 天 · 悬停看具体数值 · 缓存写入这项上游没回报`),
+              usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                  ? h('div', { className: 'ov-empty' }, '读取中…')
+                  : h(UsageCompositionChart, { totals: usageTotals, slices: usageSliceList }),
             ),
             h('div', { className: 'ov-panel ov-tipbox', 'data-tip': '最近一轮的排队 / 准备 / 生成耗时' },
               h('h4', null, '耗时拆分'),
@@ -2836,8 +3355,29 @@ window.__ModuleLoader__.load({
                     { k: '排队', v: Number(lt.seg.queue) || 0, c: '#3b82f6' },
                     { k: '准备', v: Number(lt.seg.prep) || 0, c: '#8b5cf6' },
                     { k: '生成', v: Number(lt.seg.gen) || 0, c: '#14b8a6' },
-                  ], lt.ms != null ? `${lt.ms}ms` : '—', lt.trace ? `本轮编号 ${lt.trace}` : '')
+                  ], lt.ms != null ? `${lt.ms}ms` : '—', lt.trace ? `本轮编号 ${lt.trace}` : '', '耗时拆分')
                 : h('div', { className: 'ov-empty' }, '最近一轮还没有耗时明细。'),
+            ),
+          ),
+          // 用量维度：来源构成 / 模型构成（窄屏容器查询自动单列）
+          h('div', { className: 'ov-stats ov-usage-grid' },
+            h('div', { className: 'ov-panel' },
+              h('h4', null, '来源构成'),
+              h('div', { className: 'ov-cap' }, `近 ${usageRange} 天 · 只统计 token，不折算金额`),
+              usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                  ? h('div', { className: 'ov-empty' }, '读取中…')
+                  : h(UsageSourceChart, { shares: usageSources }),
+            ),
+            h('div', { className: 'ov-panel' },
+              h('h4', null, '模型构成'),
+              h('div', { className: 'ov-cap' }, '按模型汇总 token（含未定价模型）'),
+              usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                  ? h('div', { className: 'ov-empty' }, '读取中…')
+                  : h(UsageModelChart, { shares: usageModels, pricedOnly: usageModelPricedOnly }),
             ),
           ),
           // 第三行：四张 280px 卡（对方 .lc-ov-tile）
@@ -2858,7 +3398,7 @@ window.__ModuleLoader__.load({
                       })
                     }),
                   )
-                : h('div', { className: 'ov-empty' }, '读取中…'),
+                : h('div', { className: 'ov-empty' }, usageErr ? '用量暂时读不到（刷新重试）' : '读取中…'),
             ),
             mini('会话构成', '只统计我们创建并持有的会话', [
               ['群会话', String((myChats || []).filter((c) => c.kind === 'group').length)],
@@ -13776,16 +14316,6 @@ window.__ModuleLoader__.load({
       const bySrc = usageInfo?.bySource && typeof usageInfo.bySource === 'object' && !Array.isArray(usageInfo.bySource)
         ? usageInfo.bySource as Record<string, any>
         : null
-      const SRC_LABELS: Record<string, string> = {
-        chat: '主对话',
-        review: '发送前审核',
-        system: '系统',
-        proactive: '主动',
-        background: '后台整理',
-        'ext-llm': '扩展直调',
-        other: '其它',
-        unknown: '未分来源（旧数据）',
-      }
       const srcEntries = bySrc
         ? Object.entries(bySrc)
             .map(([key, v]: [string, any], i) => ({ key, v, i, billed: billedOf(v) }))
@@ -13949,7 +14479,7 @@ window.__ModuleLoader__.load({
                           h('tbody', null,
                             srcEntries.map(({ key, v, billed }) =>
                               h('tr', { key },
-                                h('td', { style: srcTd }, SRC_LABELS[key] || key),
+                                h('td', { style: srcTd }, USAGE_SOURCE_LABELS[key] || key),
                                 h('td', { style: srcTd }, String(v?.turns || 0)),
                                 h('td', { style: srcTd }, Number(billed).toLocaleString()),
                                 h('td', { style: srcTd }, totalBilled > 0 ? `${(billed / totalBilled * 100).toFixed(1)}%` : '—'),
@@ -15118,7 +15648,7 @@ window.__ModuleLoader__.load({
        * 与撤回时限说明。这边再画一份就是两份 UI 写同一份 `config.qqTools`，
        * 谁也看不见对方改了什么——所以这里只留一行指路。
        */
-      const SAY = ['qqTools', 'closing', 'sendFile', 'chatDupSimilarity']
+      const SAY = ['qqTools', 'closing', 'sendFile', 'chatDupSimilarity', 'chatDupThreshold', 'chatDupWindowSec', 'chatDupMinLen']
       const QUEUE = ['steerInGroup', 'queueMax', 'queueMinBudgetSec']
       /**
        * 兜底：`FEATURE_HOME` 以后新增的 talk 开关如果没被上面两个清单点到名，
@@ -15151,6 +15681,113 @@ window.__ModuleLoader__.load({
                 { label: '收尾与附件', ids: ['closing', 'sendFile'] },
               ],
             }),
+            /**
+             * U63 出站去重（`chat.outboundDedup`）：独立卡片，保存只写新键。
+             * 旧 `chat.dupSimilarity` 由配置层迁移清理（保存后不再落盘）。
+             */
+            (() => {
+              const dd = config?.chat?.outboundDedup || {}
+              const numOr = (v, d) => {
+                const n = Number(v)
+                return Number.isFinite(n) ? n : d
+              }
+              const cur = {
+                enabled: dd.enabled === true,
+                threshold: numOr(dd.threshold, 0.45),
+                windowSec: numOr(dd.windowSec, 600),
+                minLen: numOr(dd.minLen, 8),
+                maxCompare: numOr(dd.maxCompare, 3),
+                maxChars: numOr(dd.maxChars, 2000),
+                segmentDedupe: dd.segmentDedupe === true,
+              }
+              const saveDd = (patch) => {
+                if (!saveCfg) { toast('配置还没读到，等一下再试'); return }
+                saveCfg({ chat: { outboundDedup: { ...cur, ...patch } } })
+              }
+              return h('div', {
+                className: 'roost-note',
+                style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' },
+              },
+                h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 6 } }, '出站去重（默认关）'),
+                h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                  h('input', {
+                    type: 'checkbox', checked: cur.enabled,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => saveDd({ enabled: Boolean(e.target.checked) }),
+                  }), '同一段别发两遍（长回合复述抑制）'),
+                h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, fontSize: 12 } },
+                  h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                    '阈值（0.2–0.9）',
+                    h('input', {
+                      className: 'roost-input', type: 'number', min: 0.2, max: 0.9, step: 0.05, style: { width: 70 },
+                      value: cur.threshold,
+                      disabled: !saveCfg || Boolean(busy),
+                      onChange: (e) => {
+                        const n = Number(e.target.value)
+                        if (!Number.isFinite(n)) return toast('阈值填 0.2–0.9')
+                        saveDd({ threshold: Math.min(0.9, Math.max(0.2, n)) })
+                      },
+                    }), '（推荐 0.45）')),
+                h('details', { style: { marginTop: 8 } },
+                  h('summary', { style: { fontSize: 12, cursor: 'pointer' } }, '高级：时间窗 / 最短长度 / 比较条数 / 同轮分段'),
+                  h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, fontSize: 12 } },
+                    h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                      '时间窗',
+                      h('input', {
+                        className: 'roost-input', type: 'number', min: 0, max: 3600, style: { width: 74 },
+                        value: cur.windowSec,
+                        disabled: !saveCfg || Boolean(busy),
+                        onChange: (e) => {
+                          const n = Number(e.target.value)
+                          if (!Number.isFinite(n)) return toast('时间窗填 0–3600 秒')
+                          saveDd({ windowSec: Math.min(3600, Math.max(0, Math.round(n))) })
+                        },
+                      }), '秒（0=关）'),
+                    h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                      '最短字数',
+                      h('input', {
+                        className: 'roost-input', type: 'number', min: 1, max: 20, style: { width: 58 },
+                        value: cur.minLen,
+                        disabled: !saveCfg || Boolean(busy),
+                        onChange: (e) => {
+                          const n = Number(e.target.value)
+                          if (!Number.isFinite(n)) return toast('最短字数填 1–20')
+                          saveDd({ minLen: Math.min(20, Math.max(1, Math.round(n))) })
+                        },
+                      })),
+                    h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                      '比较条数',
+                      h('input', {
+                        className: 'roost-input', type: 'number', min: 1, max: 5, style: { width: 52 },
+                        value: cur.maxCompare,
+                        disabled: !saveCfg || Boolean(busy),
+                        onChange: (e) => {
+                          const n = Number(e.target.value)
+                          if (!Number.isFinite(n)) return toast('比较条数填 1–5')
+                          saveDd({ maxCompare: Math.min(5, Math.max(1, Math.round(n))) })
+                        },
+                      })),
+                    h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                      '最长比较',
+                      h('input', {
+                        className: 'roost-input', type: 'number', min: 200, max: 4000, step: 100, style: { width: 66 },
+                        value: cur.maxChars,
+                        disabled: !saveCfg || Boolean(busy),
+                        onChange: (e) => {
+                          const n = Number(e.target.value)
+                          if (!Number.isFinite(n)) return toast('最长比较填 200–4000')
+                          saveDd({ maxChars: Math.min(4000, Math.max(200, Math.round(n))) })
+                        },
+                      }), '字'),
+                    h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+                      h('input', {
+                        type: 'checkbox', checked: cur.segmentDedupe,
+                        disabled: !saveCfg || Boolean(busy),
+                        onChange: (e) => saveDd({ segmentDedupe: Boolean(e.target.checked) }),
+                      }), '同轮分段也去重（默认关）')),
+                  h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 6 } },
+                    '短句、URL/代码、媒体/卡片、模型标记、引用、否定/数字改口一律放行；被拦不入已发记录。')))
+            })(),
             /** 私聊「正在输入」与上游重试：后端真读，原来只能改 config.json */
             h('div', {
               className: 'roost-note',
@@ -32965,6 +33602,101 @@ window.__ModuleLoader__.load({
       return { color, alpha }
     }
 
+    /**
+     * U65-2 外观预览：根节点自管的 3 个变量与 2 个类（`applyPreviewToRoot` 只碰这些）。
+     * `appearanceVarsOf` 的输出与改造前 RoostPage 的 rootStyle/rootClass 逐字节一致。
+     */
+    const APPEARANCE_VAR_KEYS = Object.freeze(['--roost-accent', '--roost-accent-light', '--roost-card-fill'])
+    const APPEARANCE_CLASS_KEYS = Object.freeze(['no-anim', 'card-transparent'])
+
+    /**
+     * 卡片底色公式（唯一一份）：透明度越高越透明，CSS 拼的是不透明度。
+     * 跟随主题时强调色以默认 50% 不透明度时的 4% 为基准按比例缩放；
+     * 全透明直接给 transparent，避免浮点残留。颜色已由 readCardBg 限定为 hex。
+     */
+    function cardFillOf(cardBg) {
+      const cardPref = readCardBg(cardBg)
+      const opacity = 100 - cardPref.alpha
+      const fill = cardPref.alpha === 100
+        ? 'transparent'
+        : cardPref.color
+          ? `color-mix(in srgb, ${cardPref.color} ${opacity}%, transparent)`
+          : `color-mix(in srgb,var(--accent) ${Math.round(8 * opacity) / 100}%,color-mix(in srgb,var(--dsw-alias-bg-l1, color-mix(in srgb,currentColor 5%,transparent)) ${opacity}%,transparent))`
+      return { cardPref, fill }
+    }
+
+    /** 预览卡/根节点共用的外观变量与类增量；不传 enabled 项，默认全空 */
+    function appearanceVarsOf(pref, opts: any = null) {
+      const p = pref && typeof pref === 'object' ? pref : {}
+      const accent = accentOf(p.accent)
+      const { cardPref, fill: cardFill } = cardFillOf(p.cardBg)
+      const style: any = {}
+      if (accent.dark) {
+        style['--roost-accent'] = accent.dark
+        style['--roost-accent-light'] = accent.light
+      }
+      /** 默认值（跟随主题 + 50%）不注入，让顶部 CSS 的 --card-fill 独自兜底 */
+      if (cardPref.color || cardPref.alpha !== 50) style['--roost-card-fill'] = cardFill
+      const classes: string[] = []
+      if (p.anim === false) classes.push('no-anim')
+      if (cardPref.alpha === 100) classes.push('card-transparent')
+      const base = opts && opts.baseStyle && typeof opts.baseStyle === 'object' ? opts.baseStyle : null
+      return { style: base ? { ...base, ...style } : style, classes }
+    }
+
+    /**
+     * 直接向根节点增删自己管理的 3 个变量与 2 个类：
+     * 不动宿主令牌/其他内联样式；无 DOM / rootEl 为空时静默跳过不抛。
+     */
+    function applyPreviewToRoot(rootEl, vars, classes) {
+      if (!rootEl) return
+      try {
+        const style = rootEl.style
+        if (style) {
+          const set = (k, v) => {
+            if (typeof style.setProperty === 'function') style.setProperty(k, v)
+            else style[k] = v
+          }
+          const del = (k) => {
+            if (typeof style.removeProperty === 'function') style.removeProperty(k)
+            else if (typeof style.setProperty === 'function') style.setProperty(k, '')
+            else { try { delete style[k] } catch { style[k] = '' } }
+          }
+          const next = vars && typeof vars === 'object' ? vars : {}
+          for (const k of APPEARANCE_VAR_KEYS) {
+            if (Object.prototype.hasOwnProperty.call(next, k) && next[k] != null && next[k] !== '') set(k, String(next[k]))
+            else del(k)
+          }
+        }
+        const want = new Set(
+          (Array.isArray(classes) ? classes : []).filter((c) => APPEARANCE_CLASS_KEYS.includes(c)),
+        )
+        const cl = rootEl.classList
+        if (cl && typeof cl.add === 'function' && typeof cl.remove === 'function') {
+          const add = APPEARANCE_CLASS_KEYS.filter((c) => want.has(c))
+          const remove = APPEARANCE_CLASS_KEYS.filter((c) => !want.has(c))
+          if (add.length) cl.add(...add)
+          if (remove.length) cl.remove(...remove)
+        } else if (typeof rootEl.className === 'string' || rootEl.className == null) {
+          const cur = String(rootEl.className || '').split(/\s+/).filter(Boolean)
+          const out = cur.filter((c) => !APPEARANCE_CLASS_KEYS.includes(c))
+          for (const c of APPEARANCE_CLASS_KEYS) if (want.has(c)) out.push(c)
+          rootEl.className = out.join(' ')
+        }
+      } catch { /* 无 DOM / 假 React 测试环境静默跳过 */ }
+    }
+
+    /** 卡片背景局部合并：与 readCardBg 同口径（hex 白名单、alpha 取整夹 0–100） */
+    function mergeCardBg(base, patch) {
+      const cur = readCardBg(base)
+      const p = patch && typeof patch === 'object' ? patch : {}
+      const has = (k) => Object.prototype.hasOwnProperty.call(p, k)
+      return readCardBg({
+        color: has('color') ? p.color : cur.color,
+        alpha: has('alpha') ? p.alpha : cur.alpha,
+      })
+    }
+
     /** 扩展自带页面是否跟随面板主题：默认关，存量页面样式一个不动 */
     const readExtTheme = (v) => v === true
 
@@ -32996,6 +33728,11 @@ window.__ModuleLoader__.load({
     function writeUiPref(p) {
       try { localStorage.setItem(UI_PREF_KEY, JSON.stringify(p)) } catch { /* 存不了就只活这一页 */ }
     }
+
+    /** 恢复默认用的全新 6 字段对象（与 readUiPref 的 empty 同形状，不改持久化口径） */
+    const defaultUiPrefs = () => ({
+      hidden: [], order: {}, accent: 'host', anim: true, cardBg: { color: '', alpha: 50 }, extTheme: false,
+    })
 
     /**
      * 要隐藏哪些页。**返回"要藏的"集合**，名字按语义取（旧方案曾叫
@@ -33568,7 +34305,7 @@ window.__ModuleLoader__.load({
      * 所有状态都在 `RoostPage`（`uiPref` / `setPrefs`），本组件只负责画和改——
      * 放自己 state 里会出现「本页变了、导航和颜色没变」。
      */
-    function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self' }) {
+    function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self', rootRef = null }) {
       const [editGroup, setEditGroup] = useState(() => (
         NAV_GROUPS.some((x) => x.id === initialGroup) ? initialGroup : 'self'
       ))
@@ -33576,10 +34313,32 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (initialGroup && NAV_GROUPS.some((x) => x.id === initialGroup)) setEditGroup(initialGroup)
       }, [initialGroup])
+      /**
+       * 外观草稿（U65-2）：`null`=未改动；只活在本组件里，不写盘也不让 RoostPage 重渲染。
+       * 控件值读 `draft ?? uiPref`；预览直接写 `.roost-root` 的变量/类。
+       */
       const [draft, setDraft] = useState(null)
+      /** 导出/导入 JSON 的文本草稿（原 `draft` 改名，语义不变） */
+      const [jsonDraft, setJsonDraft] = useState(null)
+      const eff = draft ?? uiPref
+      const dirty = draft !== null
+      const committedRef = useRef(uiPref)
+      committedRef.current = uiPref
+      /** 把根节点同步成给定偏好的外观（取消/卸载恢复已提交值，不是简单删键） */
+      const restoreRoot = (pref) => {
+        const v = appearanceVarsOf(pref)
+        applyPreviewToRoot(rootRef && rootRef.current, v.style, v.classes)
+      }
+      /** 外部（父级 setPrefs / 恢复默认 / 导入）改动 uiPref 后丢弃草稿并还原根节点 */
+      useEffect(() => {
+        setDraft(null)
+        restoreRoot(uiPref)
+      }, [uiPref])
+      /** 切页/卸载：还原已提交外观，避免未应用变量泄漏到其他页 */
+      useEffect(() => () => { restoreRoot(committedRef.current) }, [])
       const g = NAV_GROUPS.find((x) => x.id === editGroup) || NAV_GROUPS[1]
       const hidden = new Set(uiPref.hidden || [])
-      const cardBg = readCardBg(uiPref.cardBg)
+      const cardBg = readCardBg(eff.cardBg)
       /**
        * 当前的扩展页：按 `nav.group` 归到所属分组，和静态页一起排/一起藏。
        * 只认这一刻真实存在的扩展——偏好里卸载后残留的 `ext:*` 不会出现在列表里。
@@ -33595,13 +34354,49 @@ window.__ModuleLoader__.load({
       /** 本组全部页签：静态声明 + 扩展页；扩展页接在后面 */
       const groupIds = g.tabs.concat(groupExt.map(([id]) => id))
 
-      /** 每次改动都清掉 04 的草稿：否则先编辑过 textarea、再动 01/02/03，
+      /** 每次改动都清掉 04 的 JSON 草稿：否则先编辑过 textarea、再动 01/02/03，
        *  下面那段 JSON 会停在改之前的样子，用户以为没生效 */
-      const patch = (next) => { setDraft(null); setPrefs((prev) => ({ ...prev, ...next })) }
+      const clearJsonDraft = () => { setJsonDraft(null) }
+
+      /**
+       * 外观改动（U65-2）：只更新本地草稿 + 直接写根节点预览，
+       * 不调用 setPrefs、不写 localStorage、不触发 RoostPage 重渲染。
+       */
+      const patchAppearance = (next) => {
+        const base = draft ?? uiPref
+        const merged = { ...base, ...next }
+        if (next && Object.prototype.hasOwnProperty.call(next, 'cardBg')) {
+          merged.cardBg = mergeCardBg(base.cardBg, next.cardBg)
+        }
+        setJsonDraft(null)
+        setDraft(merged)
+        const v = appearanceVarsOf(merged)
+        applyPreviewToRoot(rootRef && rootRef.current, v.style, v.classes)
+      }
+
+      /** 应用：把完整草稿一次提交给 RoostPage（写盘由父级 uiPref effect 做一次） */
+      const applyDraft = () => {
+        if (draft === null) return
+        const next = draft
+        setJsonDraft(null)
+        setPrefs(next)
+        setDraft(null)
+        restoreRoot(next)
+        toast('已应用')
+      }
+
+      /** 取消：丢弃草稿并把根节点恢复为**已提交** uiPref 的外观（不写盘） */
+      const cancelDraft = () => {
+        if (draft === null) return
+        setDraft(null)
+        restoreRoot(uiPref)
+      }
 
       /** 上下移：以「当前可见顺序」为基准重写这一组的 order，隐藏页接在后面 */
       const move = (id, dir) => {
+        clearJsonDraft()
         setDraft(null)
+        restoreRoot(uiPref)
         setPrefs((prev) => moveTabInGroup(prev, g, groupIds, id, dir))
       }
 
@@ -33611,7 +34406,9 @@ window.__ModuleLoader__.load({
           return
         }
         const wasHidden = hidden.has(id)
+        clearJsonDraft()
         setDraft(null)
+        restoreRoot(uiPref)
         setPrefs((prev) => {
           const cur = prev.hidden || []
           return { ...prev, hidden: wasHidden ? cur.filter((x) => x !== id) : [...cur, id] }
@@ -33623,15 +34420,18 @@ window.__ModuleLoader__.load({
       }
 
       const resetAll = () => {
+        const defs = defaultUiPrefs()
+        setJsonDraft(null)
         setDraft(null)
-        setPrefs({ hidden: [], order: {}, accent: 'host', anim: true, cardBg: { color: '', alpha: 50 }, extTheme: false })
-        toast('已恢复默认（只重置这一页的五项）')
+        setPrefs(defs)
+        restoreRoot(defs)
+        toast('已恢复默认（只重置这一页的五项；外观改动已重置）')
       }
 
       /** 导入：**逐字段校验，坏字段丢字段**，不整份拒绝 */
       const importJson = () => {
         let raw = null
-        const text = draft === null ? JSON.stringify(uiPref) : draft
+        const text = jsonDraft === null ? JSON.stringify(uiPref) : jsonDraft
         try { raw = JSON.parse(text) } catch (e) { toast('这段不是合法 JSON：' + e.message); return }
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { toast('要一段对象 JSON'); return }
         const next = {
@@ -33651,14 +34451,62 @@ window.__ModuleLoader__.load({
         }
         setPrefs(next)
         setDraft(null)
+        setJsonDraft(null)
+        restoreRoot(next)
         toast('已导入（坏字段会被丢掉，不会整份失败）')
       }
 
       /* 组内列表：先按用户顺序排，再渲染每一行 */
       const ids = orderTabs(g, groupIds, uiPref)
       const visibleIds = orderTabs(g, groupIds.filter((x) => !hidden.has(x)), uiPref)
+      /** 样例卡自身 inline style 与根节点同源（都来自 appearanceVarsOf） */
+      const preview = appearanceVarsOf(eff)
 
       return h('div', null,
+        /**
+         * 外观实时预览（U65-2）：常驻状态条 + 应用/取消。
+         * 「预览中（未应用）」只在有草稿时高亮；未改动时两个按钮禁用。
+         */
+        h('div', {
+          className: 'roost-appearance-bar' + (dirty ? ' is-dirty' : ''),
+          role: 'status', 'aria-live': 'polite',
+        },
+          h('span', { className: 'roost-appearance-state' },
+            dirty ? '预览中（未应用）' : '当前外观已生效'),
+          h('span', { className: 'roost-appearance-tip' },
+            '强调色、卡片背景与动效会先即时预览；点「应用」才保存，取消恢复已应用外观；切页会丢弃未应用草稿。'),
+          h('div', { className: 'roost-appearance-actions' },
+            h('button', {
+              type: 'button', className: 'roost-btn roost-btn-primary',
+              disabled: !dirty, onClick: applyDraft,
+            }, '应用'),
+            h('button', {
+              type: 'button', className: 'roost-btn',
+              disabled: !dirty, onClick: cancelDraft,
+            }, '取消')),
+        ),
+        /** 小号样例卡：样式颜色全走令牌/变量，纯装饰不抢读屏 */
+        h('div', {
+          className: 'roost-appearance-preview',
+          'aria-hidden': 'true',
+          style: preview.style,
+        },
+          h('div', { className: 'roost-ap-head' },
+            h('span', { className: 'roost-ap-title' }, '外观预览样例'),
+            h('span', null, '强调色 · 卡片底 · 动效')),
+          h('div', { className: 'roost-ap-card' },
+            h('div', { className: 'roost-ap-row' },
+              h('span', { className: 'roost-ap-label' }, '分节标题'),
+              h('span', { className: 'roost-ap-pill' }, '药丸标签')),
+            h('p', { className: 'roost-ap-text' },
+              '这是一段说明文字：强调色会落在主按钮、药丸、开关与焦点环上，卡片底展示当前颜色与透明度。'),
+            h('div', { className: 'roost-ap-actions' },
+              h('span', { className: 'roost-ap-btn roost-ap-primary' }, '主操作'),
+              h('span', { className: 'roost-ap-btn' }, '次操作')),
+            h('div', { className: 'roost-ap-row' },
+              h('span', { className: 'roost-ap-label' }, '开关'),
+              h('span', { className: 'roost-ap-switch', 'data-on': eff.anim !== false ? '1' : '0' }))),
+        ),
         /* 01 菜单顺序与显示 */
         h(Sec, { n: '01', title: '菜单顺序与显示' },
           h('div', { className: 'roost-note' },
@@ -33710,14 +34558,14 @@ window.__ModuleLoader__.load({
             ACCENT_PRESETS.map((a) => h('button', {
               key: a.id, type: 'button',
               className: 'roost-swatch' + (a.id === 'host' ? ' host' : ''),
-              'data-on': uiPref.accent === a.id ? '1' : '0',
-              'aria-pressed': uiPref.accent === a.id ? 'true' : 'false',
+              'data-on': eff.accent === a.id ? '1' : '0',
+              'aria-pressed': eff.accent === a.id ? 'true' : 'false',
               title: a.label, 'aria-label': a.label,
-              onClick: () => patch({ accent: a.id }),
+              onClick: () => patchAppearance({ accent: a.id }),
             }, h('span', { style: a.dark ? { background: a.dark } : null })))),
           h('div', { className: 'roost-note' },
-            '当前：' + accentOf(uiPref.accent).label
-            + (uiPref.accent === 'host' ? '（跟随 DSH 主题）' : `（${accentOf(uiPref.accent).dark}）`)),
+            '当前：' + accentOf(eff.accent).label
+            + (eff.accent === 'host' ? '（跟随 DSH 主题）' : `（${accentOf(eff.accent).dark}）`)),
         ),
 
         /* 03 卡片背景 */
@@ -33727,17 +34575,17 @@ window.__ModuleLoader__.load({
             + '「跟随主题」沿用宿主底色 + 强调色淡混，默认透明度 50%。'),
           h(GRow, {
             label: '背景颜色',
-            hint: '只改卡片底，不动文字与主题；选完立刻生效',
+            hint: '只改卡片底，不动文字与主题；即时预览，点「应用」后保存',
           },
             h('input', {
               type: 'color', className: 'roost-pf-color',
               value: /^#[0-9a-f]{6}$/i.test(cardBg.color) ? cardBg.color : '#ffffff',
               'aria-label': '卡片背景颜色',
-              onChange: (e) => patch({ cardBg: { ...cardBg, color: e.target.value } }),
+              onChange: (e) => patchAppearance({ cardBg: { color: e.target.value } }),
             }),
             h('button', {
               type: 'button', className: 'roost-btn',
-              onClick: () => patch({ cardBg: { ...cardBg, color: '' } }),
+              onClick: () => patchAppearance({ cardBg: { color: '' } }),
             }, '跟随主题')),
           h(GRow, {
             label: '透明度',
@@ -33746,17 +34594,17 @@ window.__ModuleLoader__.load({
             h('input', {
               type: 'range', min: 0, max: 100, step: 5, className: 'roost-pf-alpha',
               value: cardBg.alpha, 'aria-label': '卡片背景透明度',
-              onChange: (e) => patch({ cardBg: { ...cardBg, alpha: Number(e.target.value) } }),
+              onChange: (e) => patchAppearance({ cardBg: { alpha: Number(e.target.value) } }),
             }),
             h('span', { className: 'roost-g-unit' }, `${cardBg.alpha}%`)),
           h(GRow, {
             label: '扩展页面跟随主题',
-            hint: '打开后，扩展自带的页面会收到面板的强调色与卡片底色；扩展自己的 CSS 要用这些变量才会变',
+            hint: '打开后，扩展自带的页面会收到面板的强调色与卡片底色（点「应用」后生效）；扩展自己的 CSS 要用这些变量才会变',
           },
             h(Switch, {
-              on: uiPref.extTheme === true, label: '扩展页面跟随主题',
-              title: uiPref.extTheme === true ? '已跟随' : '关闭（扩展用自己原来的样式）',
-              onToggle: () => patch({ extTheme: uiPref.extTheme !== true }),
+              on: eff.extTheme === true, label: '扩展页面跟随主题',
+              title: eff.extTheme === true ? '已跟随（应用后生效）' : '关闭（扩展用自己原来的样式）',
+              onToggle: () => patchAppearance({ extTheme: eff.extTheme !== true }),
             })),
         ),
 
@@ -33767,8 +34615,8 @@ window.__ModuleLoader__.load({
             hint: '分节入场、切页淡入、指示呼吸圈、按钮回弹；关掉之后全部静止',
           },
             h(Switch, {
-              on: uiPref.anim !== false, label: '界面动画',
-              onToggle: (v) => patch({ anim: v }),
+              on: eff.anim !== false, label: '界面动画',
+              onToggle: (v) => patchAppearance({ anim: v }),
             })),
         ),
 
@@ -33779,8 +34627,8 @@ window.__ModuleLoader__.load({
           h('textarea', {
             className: 'roost-g-area',
             style: { minHeight: 96, fontFamily: 'ui-monospace,Menlo,Consolas,monospace', fontSize: 11.5 },
-            value: draft === null ? JSON.stringify(uiPref, null, 2) : draft,
-            onChange: (e) => setDraft(e.target.value),
+            value: jsonDraft === null ? JSON.stringify(uiPref, null, 2) : jsonDraft,
+            onChange: (e) => setJsonDraft(e.target.value),
             spellCheck: false, 'aria-label': '偏好 JSON',
           }),
           h('div', { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
@@ -33789,7 +34637,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'roost-btn',
               onClick: () => {
                 const text = JSON.stringify(uiPref, null, 2)
-                setDraft(null)
+                setJsonDraft(null)
                 /** `typeof` 而不是 `navigator?.`：无 navigator 的环境里后者会抛 */
                 try {
                   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -33909,6 +34757,8 @@ window.__ModuleLoader__.load({
       const ctxItemRefs = useRef({})
       const ctxFocusedRef = useRef('')
       const scrollBodyRef = useRef(null)
+      /** 根节点 ref：个性化页外观预览直接改它的 3 个变量/2 个类（不触发整页重渲染） */
+      const rootRef = useRef(null)
       const setTab = useCallback((id) => {
         /** 切页时右键菜单自动关闭，避免菜单悬在已经换了的页上 */
         setCtxMenu(null)
@@ -35010,32 +35860,16 @@ window.__ModuleLoader__.load({
        *
        * 写在 `.roost-root` 的 inline style 上——CSS 里的 `--accent` 与
        * `--roost-card-fill` 读的就是这几个变量（见顶部 CSS）。
+       * 变量/类与个性化页实时预览共用 `appearanceVarsOf`（输出与旧值逐字节一致）。
        */
       const accent = accentOf(uiPref.accent)
-      const cardPref = readCardBg(uiPref.cardBg)
-      /** 偏好存的是「透明度」（越高越透明），CSS 拼色要的是「不透明度」 */
-      const opacity = 100 - cardPref.alpha
-      /**
-       * 颜色已在 readCardBg 里限定为 hex，这里只拼进 color-mix，不留注入口。
-       * 跟随主题时强调色以默认 50% 不透明度时的 4% 为基准按比例缩放：
-       * 不缩放则拉到透明仍留一层色，缩错基准又和默认值对不上。
-       * 全透明直接给 transparent，不走 color-mix，避免任何浮点残留。
-       */
-      const cardFill = cardPref.alpha === 100
-        ? 'transparent'
-        : cardPref.color
-          ? `color-mix(in srgb, ${cardPref.color} ${opacity}%, transparent)`
-          : `color-mix(in srgb,var(--accent) ${Math.round(8 * opacity) / 100}%,color-mix(in srgb,var(--dsw-alias-bg-l1, color-mix(in srgb,currentColor 5%,transparent)) ${opacity}%,transparent))`
-      /** 默认值（跟随主题 + 50%）不注入，让顶部 CSS 的 --card-fill 独自兜底 */
-      const rootStyle = {
-        ...(accent.dark ? { '--roost-accent': accent.dark, '--roost-accent-light': accent.light } : {}),
-        ...((cardPref.color || cardPref.alpha !== 50) ? { '--roost-card-fill': cardFill } : {}),
-      }
+      const appearance = appearanceVarsOf(uiPref)
+      const rootStyle = appearance.style
+      /** 扩展页主题快照还要原始 cardFill 串（与旧口径同源，单一公式在 cardFillOf） */
+      const cardFill = cardFillOf(uiPref.cardBg).fill
       const finalStyle = Object.keys(rootStyle).length ? rootStyle : undefined
       /** 全透明时连描边和投影也撤掉，否则只剩一圈边框，看着像没透明 */
-      const rootClass = 'roost-root'
-        + (uiPref.anim === false ? ' no-anim' : '')
-        + (cardPref.alpha === 100 ? ' card-transparent' : '')
+      const rootClass = ['roost-root', ...appearance.classes].join(' ')
 
       /**
        * 首次接入向导：新装 / 升级后 `needed=true`，整棵面板树都不挂，
@@ -35044,7 +35878,7 @@ window.__ModuleLoader__.load({
        * 跳过后后端仍返回 needed=false，但概览页会把未接入状态一直显示着。
        */
       if (st?.wizard?.needed) {
-        return h('div', { className: rootClass, style: finalStyle },
+        return h('div', { className: rootClass, style: finalStyle, ref: rootRef },
           h(SetupWizard, {
             st,
             toast,
@@ -35054,7 +35888,7 @@ window.__ModuleLoader__.load({
         )
       }
 
-      return h('div', { className: rootClass, style: finalStyle },
+      return h('div', { className: rootClass, style: finalStyle, ref: rootRef },
         h('div', { className: 'roost-head' },
           h('div', { className: 'roost-head-inner' },
           /**
@@ -35236,7 +36070,7 @@ window.__ModuleLoader__.load({
           }) : null,
           /** 个性化：偏好状态在 RoostPage（`uiPref`），这里只传下去 */
           tab === 'personalize' ? h(PersonalizeTab, {
-            uiPref, setPrefs, toast, extPages,
+            uiPref, setPrefs, toast, extPages, rootRef,
             initialGroup: tabHint && tabHint.tab === 'personalize' ? tabHint.sub : null,
           }) : null,
           tab === 'setup' ? h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }) : null,
@@ -35736,6 +36570,21 @@ window.__ModuleLoader__.load({
     exports.TalkTab = TalkTab
     exports.SummaryTab = SummaryTab
     exports.OverviewTab = OverviewTab
+    /** 193 U65-3：用量图形化纯函数/常量/组件，Node 直测 */
+    exports.USAGE_RANGES = USAGE_RANGES
+    exports.USAGE_SOURCE_LABELS = USAGE_SOURCE_LABELS
+    exports.usageSliceDays = usageSliceDays
+    exports.usageSeriesOf = usageSeriesOf
+    exports.usageTotalsOf = usageTotalsOf
+    exports.usageSlices = usageSlices
+    exports.usageSourceShares = usageSourceShares
+    exports.usageModelShares = usageModelShares
+    exports.usageTableRows = usageTableRows
+    exports.UsageTrendChart = UsageTrendChart
+    exports.UsageCompositionChart = UsageCompositionChart
+    exports.UsageSourceChart = UsageSourceChart
+    exports.UsageModelChart = UsageModelChart
+    exports.UsageTableFallback = UsageTableFallback
     exports.FeatureGroup = FeatureGroup
     exports.SecurityTab = SecurityTab
     exports.CapsTab = CapsTab
@@ -35796,6 +36645,11 @@ window.__ModuleLoader__.load({
     exports.readUiPref = readUiPref
     exports.PROTECTED_TABS = PROTECTED_TABS
     exports.ACCENT_PRESETS = ACCENT_PRESETS
+    /** U65-2 外观实时预览：纯函数 + 个性化页组件导出给单测 */
+    exports.appearanceVarsOf = appearanceVarsOf
+    exports.applyPreviewToRoot = applyPreviewToRoot
+    exports.mergeCardBg = mergeCardBg
+    exports.PersonalizeTab = PersonalizeTab
     /** 扩展页主题快照（D1/D2）纯函数 + 令牌清单，导出给单测 */
     exports.EXT_THEME_TOKENS = EXT_THEME_TOKENS
     exports.extThemeVarsOf = extThemeVarsOf

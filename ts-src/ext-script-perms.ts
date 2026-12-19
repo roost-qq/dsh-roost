@@ -251,12 +251,33 @@ function dataFs(dataDir, id) {
  * 只包一层 `assertSafeUrl`：协议 / 端口 / 字面 IP / DNS 逐 IP 全都过一遍，
  * 与市场下载同一条口径。**不**给 `allowLoopback` / `allowPrivate`——
  * 脚本不是供应链组件，没有「本机镜像」这种正当理由。
+ *
+ * U68：传入 `scope` 时请求走 `scope.fetch`（合并作用域 signal + 默认超时），
+ * 停用 / 卸载 / 重载时随作用域 abort；`assertSafeUrl` 校验一项不少。
+ * 没有 scope（`resourceScope.enabled=false`）时与旧行为逐字一致。
  */
-function httpApi() {
+function httpApi(scope?: any) {
   return {
     async fetch(url, opts = {}) {
       const safe = await assertSafeUrl(String(url ?? ''));
+      if (scope && typeof scope.fetch === 'function') return scope.fetch('http', safe, opts);
       return fetch(safe, opts);
+    },
+  };
+}
+
+/**
+ * 受控计时器门面（U68 / D68-4）：只给显式使用 `api.timer` 的脚本，
+ * 不劫持全局 `setTimeout/setInterval`；返回释放函数，随作用域 dispose 统一清理。
+ */
+function timerApi(scope) {
+  return {
+    setTimeout(fn, ms, label = 'timer') {
+      return scope.timer(String(label ?? 'timer'), fn, ms);
+    },
+    // timer-ok: 这里只是门面方法定义（转发到 scope.interval 统一登记与 clearInterval），不是裸调用
+    setInterval(fn, ms, label = 'interval') {
+      return scope.interval(String(label ?? 'interval'), fn, ms);
     },
   };
 }
@@ -271,15 +292,15 @@ function httpApi() {
  *   · 宿主侧只接受显式传入的窄接口，不接受「把整个 host 塞进来再挑」——
  *     挑漏一个就是全量泄漏。
  *
- * @param {{id:string, perms?:string[]|null, dataDir?:string, host?:object}} o
+ * @param {{id:string, perms?:string[]|null, dataDir?:string, host?:object, scope?:object|null}} o
  */
-export function buildScriptApi({ id, perms, dataDir = '', host = {} }: any = {}) {
+export function buildScriptApi({ id, perms, dataDir = '', host = {}, scope = null }: any = {}) {
   const list = normalizePerms(perms).perms;
   const api: any = {};
   const h = host && typeof host === 'object' ? host : {};
 
   if (list.includes('fs:data')) api.fs = dataFs(dataDir, id);
-  if (list.includes('http')) api.http = httpApi();
+  if (list.includes('http')) api.http = httpApi(scope);
   /**
    * 下面三个是宿主注入的**窄接口**，宿主没给就是 undefined。
    * 类型判断写在赋值前，是为了让「宿主传了个字符串」这种事当场变成
@@ -294,6 +315,14 @@ export function buildScriptApi({ id, perms, dataDir = '', host = {} }: any = {})
    * 不再在这一层做判定（判定需要当前会话，只有宿主知道）。
    */
   if (list.includes('history:read') && h.history && typeof h.history === 'object') api.history = h.history;
+  /**
+   * U68：`api.timer` 只在资源作用域开启（传入了 scope）时挂。
+   * 它不是新权限键——不扩大权限面，也不改变「未声明就不挂键」的其余规则；
+   * `enabled=false` 时 scope 为空，输出与旧行为逐字一致。
+   */
+  if (scope && typeof scope.timer === 'function' && typeof scope.interval === 'function') {
+    api.timer = timerApi(scope);
+  }
   return api;
 }
 

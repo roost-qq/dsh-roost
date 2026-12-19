@@ -32,6 +32,7 @@
  * PC QQ 会画成豆腐块，markdown 通道两端都会吞掉控制字符。既然不知道
  * 对方用什么设备看，发出去就是"要么空气、要么乱码"，索性整个不做。
  */
+import { createHash } from 'node:crypto';
 import { stripFaceMarks } from './face-table.js';
 /**
  * 出站两道清洗，都放在 `send()` 里——它是四条出站路唯一的汇合点
@@ -226,10 +227,12 @@ function fileTypeOfName(p) {
 export function createRoostHostChannel({
   host, log = () => {}, markdownEnabled = true,
   dryRunOf = () => false, masterOffOf = () => false,
-  /** 近似去重阈值（热读，0 = 关）；默认关，见 outbound-dup.js 的设计说明 */
+  /** 近似去重阈值（热读，0 = 关）：兼容旧入参，新配置优先走 dedupeConfigOf */
   dupSimilarityOf = () => 0,
+  /** 出站去重配置热读（`chat.outboundDedup`）；给了就优先于旧阈值回调 */
+  dedupeConfigOf = null,
 }: any = {}) {
-  const dedupe = createOutboundDedupe({ similarityOf: dupSimilarityOf });
+  const dedupe = createOutboundDedupe({ similarityOf: dupSimilarityOf, dedupeConfigOf });
   if (!host?.rpc) throw new Error('roost 通道需要 createRoostHost 实例');
   /** 旧 ai-chat 面板的 `markdown` 开关；热读，面板关掉下一轮就生效 */
   const wantMarkdown = () => (typeof markdownEnabled === 'function' ? markdownEnabled() : markdownEnabled);
@@ -288,6 +291,12 @@ export function createRoostHostChannel({
        * 有 card 就完全不发 markdown（`content` 也置空，照官方示例）。
        */
       card = null,
+      /** 出站动作层传来的媒体/标记元信息（带图/语音/卡片/标记整条豁免去重） */
+      hasMedia = false,
+      /** 原始正文（未清洗/未去标记），用于豁免判定（`<<...>>` 标记、URL、代码、引用） */
+      rawText = '',
+      /** 系统通知/模板回执/委派回执/同请求重试：放行且重置基准 */
+      dedupeExempt = false,
     }: any = {}) {
       const raw = String(text ?? '').trim();
       /**
@@ -353,16 +362,26 @@ export function createRoostHostChannel({
       const hasCard = Boolean(card && typeof card === 'object');
       if (!target) return { ok: false, message: '缺 target' };
       /**
-       * 近似去重（`chat.dupSimilarity`，默认 0 = 关）。
+       * 近似去重（`chat.outboundDedup`，默认关；旧 `chat.dupSimilarity` 由配置层迁移）。
        *
        * 放这里是因为**四条出站路最后都掉进这个 `send`**（主动消息 / 主回复 /
        * `qq_send` / 扩展 `/v1/message`）——只改其中一条等于没改。
+       * 判的是清洗/去标记后的纯文本 `t`；原始 `rawText` 与 `hasCard`/`hasMedia`
+       * 传给豁免判定（URL/代码/标记/引用/卡片/媒体不参与也不覆盖基准）。
        * 拦下时返回 `ok:true`：从"该不该发"的角度它已经处理完了；
        * 另带 `skipped:'duplicate'` 让日志和账本能分清"发了"与"按重复跳过"。
        */
-      const dup = dedupe.check(String(target), t, { hasCard });
+      const dup = dedupe.check(String(target), t, {
+        hasCard,
+        hasMedia: hasMedia === true,
+        rawText: rawText ? String(rawText) : raw,
+        requestId,
+        dedupeExempt: dedupeExempt === true,
+      });
       if (dup.skip) {
-        log(`出站去重：与上一条相似 ${Math.round(dup.score * 100)}%，已跳过`);
+        /** 日志目标用短 hash，不落 openid 明文 */
+        const tag = createHash('sha256').update(String(target)).digest('hex').slice(0, 8);
+        log(`出站去重：与最近发送相似 ${Math.round(dup.score * 100)}%，已跳过（目标=${tag}）`);
         return { ok: true, message: '内容与上一条重复，已跳过', skipped: 'duplicate' };
       }
       /**

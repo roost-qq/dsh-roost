@@ -78,6 +78,7 @@ export const INJECT_LINE = [
 export const NOT_CLEANED = {
     表情: '由 face-table.js 按名字换成表情消息，直接删会把消息内容删空',
     表情包: '面板上的说明文案（stickers.js），不进提示词',
+    要授权: 'U61 授权中继发给主人私聊的卡片标题（approval-relay），不是模型上下文注入，不归出站清洗',
     这次先冒出来的目标假设: 'purpose-prompt 的提问模板，不是注入数据',
     为什么是这件事: 'purpose-prompt 的提问模板，不是注入数据',
     目的: '她的回执备忘，由 purpose-run.js 解析并剔除',

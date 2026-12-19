@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import {
   createExtAct, MAX_GROUP_TARGETS, MAX_MUTE_SECONDS, MAX_GROUP_ID,
 } from '../src/ext-act.js';
+import { createApprovalRelay } from '../src/approval-relay.js';
 import { MAX_NAME_LEN, MAX_DESC_LEN } from '../src/profile-tool.js';
 
 function build({
@@ -24,6 +25,16 @@ function build({
   const asks = [];
   const groupCalls = [];
   const logs = [];
+  const sent = [];
+  const cfgBox = cfg;
+  const relay = createApprovalRelay({
+    ownerOf: () => 'OWNER-1',
+    cfgOf: () => cfgBox,
+    sendOut: async (p) => { sent.push(p); return { ok: true }; },
+    audit: () => {},
+    now: () => 1_000_000,
+    botIdOf: () => 'bot-A',
+  });
   const api = createExtAct({
     ask: async (req) => {
       asks.push(req);
@@ -39,11 +50,15 @@ function build({
       synthesize: synth ?? (async () => ({ audio: Buffer.from('abc'), contentType: 'audio/mpeg' })),
     }),
     roostOf: () => roost ?? { rpc: async () => ({ ok: true }) },
-    cfgOf: () => cfg,
+    cfgOf: () => cfgBox,
+    approvalOf: () => relay,
     personaOf: () => persona,
     log: (m) => logs.push(m),
   });
-  return { api, asks, groupCalls, logs };
+  /** 测试辅助：主人批准刚才发起的票据（走同一 settle） */
+  const approve = (approvalId, decision = 'approve') =>
+    relay.settle(approvalId, decision, { kind: 'panel' });
+  return { api, asks, groupCalls, logs, sent, relay, cfg: cfgBox, approve };
 }
 
 /* ── self.propose ────────────────────────────────────────────────────── */
@@ -130,38 +145,59 @@ test('A9 mute：缺 groupId / targets 空 / 超上限 / seconds 越界 都拒', 
   assert.deepEqual(groupCalls, []);
 });
 
-test('A10 mute：seconds:0 是解除禁言，也要 confirm', async () => {
-  const { api, groupCalls } = build();
+test('A10 mute：seconds:0 是解除禁言，confirm:true 只发起票据、批准后兑换一次', async () => {
+  const { api, groupCalls, approve } = build();
   assert.equal((await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 0 } })).status, 400);
-  const ok = await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 0, confirm: true } });
+  const pending = await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 0, confirm: true } });
+  assert.equal(pending.status, 202, 'U61：confirm:true 不再直接执行');
+  assert.equal(pending.body.pending, true);
+  assert.equal(pending.body.op, 'ext.group.mute');
+  assert.match(pending.body.approvalId, /^apr_[0-9a-f]{16}$/);
+  assert.deepEqual(groupCalls, [], '主人没批准前一次底层都不能调');
+  assert.equal(approve(pending.body.approvalId).ok, true);
+  const ok = await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 0, approvalId: pending.body.approvalId } });
   assert.equal(ok.status, 200);
   assert.equal(groupCalls[0][1].seconds, 0);
+  const again = await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 0, approvalId: pending.body.approvalId } });
+  assert.equal(again.status, 400);
+  assert.equal(again.body.error, 'approval_invalid');
+  assert.equal(groupCalls.length, 1, '单次兑换，不能重放');
 });
 
 test('A11 mute：底层 ok:false 原样透出，不粉饰成成功', async () => {
-  const { api } = build({ groupAdmin: { mute: async () => ({ ok: false, reason: 'not_admin', message: '她不是管理员' }) } });
-  const r = await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 60, confirm: true } });
+  const { api, approve } = build({ groupAdmin: { mute: async () => ({ ok: false, reason: 'not_admin', message: '她不是管理员' }) } });
+  const pending = await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 60, confirm: true } });
+  approve(pending.body.approvalId);
+  const r = await api['group.mute']({ body: { groupId: 'g1', targets: ['u1'], seconds: 60, approvalId: pending.body.approvalId } });
   assert.equal(r.body.ok, false);
   assert.equal(r.body.reason, 'not_admin');
 });
 
 /* ── group.kick ──────────────────────────────────────────────────────── */
 
-test('A12 kick：没有 confirm 不动手；成功时 addToBlacklist 透传', async () => {
-  const { api, groupCalls } = build();
+test('A12 kick：没有 confirm 不动手；批准后 approvalId 兑换一次，addToBlacklist 透传', async () => {
+  const { api, groupCalls, approve } = build();
   assert.equal((await api['group.kick']({ body: { groupId: 'g1', targets: ['u1'] } })).status, 400);
   assert.deepEqual(groupCalls, []);
 
-  const ok = await api['group.kick']({
+  const pending = await api['group.kick']({
     body: { groupId: 'g1', targets: ['u1'], addToBlacklist: true, confirm: true },
+  });
+  assert.equal(pending.status, 202);
+  assert.equal(pending.body.op, 'ext.group.kick');
+  approve(pending.body.approvalId);
+  const ok = await api['group.kick']({
+    body: { groupId: 'g1', targets: ['u1'], addToBlacklist: true, approvalId: pending.body.approvalId },
   });
   assert.equal(ok.status, 200);
   assert.equal(groupCalls[0][1].addToBlacklist, true);
 });
 
 test('A13 kick：addToBlacklist 只认 true，别的值一律当 false', async () => {
-  const { api, groupCalls } = build();
-  await api['group.kick']({ body: { groupId: 'g1', targets: ['u1'], addToBlacklist: 'yes', confirm: true } });
+  const { api, groupCalls, approve } = build();
+  const pending = await api['group.kick']({ body: { groupId: 'g1', targets: ['u1'], addToBlacklist: 'yes', confirm: true } });
+  approve(pending.body.approvalId);
+  await api['group.kick']({ body: { groupId: 'g1', targets: ['u1'], addToBlacklist: 'yes', approvalId: pending.body.approvalId } });
   assert.equal(groupCalls[0][1].addToBlacklist, false);
 });
 

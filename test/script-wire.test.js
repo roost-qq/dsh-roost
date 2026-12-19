@@ -683,8 +683,8 @@ export function createActions(args) {
     const viaModule = await runInProcessAction({ id: e.id, root: e.root, entry: e.entry, action: 'ping' });
     assert.deepEqual(
       viaModule.result.keys,
-      ['config', 'env', 'id', 'log', 'secrets', 'systemTurn'],
-      '存量扩展的工厂参数必须恰好这 6 个',
+      ['config', 'env', 'id', 'log', 'scope', 'secrets', 'systemTurn'],
+      'U68：resourceScope 默认开启只追加 scope 参数；存量扩展其余参数不变',
     );
 
     /** 注入：`perms` 不传（= 存量）时 `readInProcessContext` 不门控 */
@@ -749,8 +749,8 @@ export function createActions({ api }) {
       llm: 'function',
       action: 'function',
       memory: 'object',
-      keys: ['action', 'llm', 'memory'],
-    }, '声明了三个权限就该拿到三个窄接口，多一个键都是泄漏');
+      keys: ['action', 'llm', 'memory', 'timer'],
+    }, '声明了三个权限就该拿到三个窄接口 + U68 受控 timer，多一个键都是泄漏');
     /**
      * 模块侧仍然钉「不许兜底」：宿主什么都不给时，权限声明必须落空。
      * 这条**不能删**——它才是 032 那条设计的守卫。
@@ -766,8 +766,8 @@ export function createActions({ api }) {
     });
     assert.deepEqual(viaModule.result, {
       ok: true,
-      data: { llm: 'undefined', action: 'undefined', memory: 'undefined', keys: [] },
-    }, '宿主没给窄接口时权限声明必须落空（不许拿整个 host 兜底）');
+      data: { llm: 'undefined', action: 'undefined', memory: 'undefined', keys: ['timer'] },
+    }, '宿主没给窄接口时权限声明必须落空（不许拿整个 host 兜底）；U68 timer 只依赖作用域');
   } finally {
     h.done();
     clearInProcessCache(s.id);

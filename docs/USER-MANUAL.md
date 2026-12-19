@@ -8,6 +8,7 @@
 - [特性逐条说明](#特性逐条说明)
 - [记忆：混合式整理（默认开）](#记忆混合式整理默认开)
 - [权限：AI 知道是谁在说话](#权限ai-知道是谁在说话)
+- [敏感操作授权中继（U61 · P1）](#敏感操作授权中继u61--p1)
 - [工具定义折叠（默认关）](#工具定义折叠默认关)
 - [后台任务与子智能体](#后台任务与子智能体)
 - [新消息补充、纠正与撤回](#新消息补充纠正与撤回)
@@ -50,7 +51,7 @@
 - 📣 **能 @ 人**：`qq_send` 的 `at` 参数（填 `sender` 就是刚说话的人，也可以填 openid）。群里每条消息头带 `[昵称 (openid)]`，**标签由宿主拼**——模型不碰那串 id 的语法，抄错了也没机会发出去。私聊 / 非第一段 / markdown 关着时会自动降级并告诉模型为什么
 - 📝 **频道发帖**：`qq_post_thread`——往频道里的一个**论坛版块**发一篇有标题的帖子（一直留着，不是聊天消息）。每天几篇、时间窗内随机、两两隔开；**日记换日**可设 00:00–06:00（默认 00:00 = 自然日），跨零点窗口下 4 点前的发帖仍算前一天，额度不会在 0 点重置。发出去要过平台审核，所以面板上是「已提交 / 已上线 / 没看到」三态，「已提交」不等于「能看见」。**发到哪个版块只能你在面板里定**，模型改不了；`askFirst` 开着时她写好只落到面板待发，你点「发」才真发
 - 🗜️ **上下文压缩**：日常由引擎在约 30% 占用时把最旧那段换成摘要、**同一会话接着聊**（只从替换点起丢缓存，比换会话省得多）。需要整段重开时用面板「现在就压一次」——它开新会话 + 摘要开场，旧会话保留可回查。压之前那一刻的**缓存命中率**记在面板和日志里，是判断阈值该往哪调的依据
-- 📱 **侧栏面板**：七个一级分组（概览 / 人设 / 表达 / 群与频道 / 能力 / 扩展 / 系统），组内两行导航；菜单顺序与显隐（扩展页跟着它声明的分组一起排/一起藏）、强调色、卡片背景（颜色 / 透明度，默认 50%）、扩展页跟随主题、动效在「概览 → 个性化」里改，接入向导与账号迁移从按钮打开整页弹窗；二级页签右键：刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理（触屏走「个性化」页；不做重命名、新标签页、复制链接、固定与一级分组菜单）
+- 📱 **侧栏面板**：七个一级分组（概览 / 人设 / 表达 / 群与频道 / 能力 / 扩展 / 系统），组内两行导航；概览用量图支持 7/30/90 天范围（一次拉 90 天、本地切片）、来源/模型构成、缓存命中率条与数据表回退，旧账本仅已定价模型有明确提示；菜单顺序与显隐（扩展页跟着它声明的分组一起排/一起藏）、强调色、卡片背景（颜色 / 透明度，默认 50%）、扩展页跟随主题、动效在「概览 → 个性化」里改（强调色/卡片背景/动效改为即时预览 + 应用/取消，不点应用不保存；扩展页主题应用后生效；切页丢弃未应用草稿），接入向导与账号迁移从按钮打开整页弹窗；二级页签右键：刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理（触屏走「个性化」页；不做重命名、新标签页、复制链接、固定与一级分组菜单）
 - 🧬 **人格四段式**：人格文件分性格 / 开场白 / 说话示例 / 世界书四段。世界书一行一条 `触发词 | 内容`，**命中才注入**；开场白给主动搭话一个语气锚；近处指令贴在离历史最近的位置，聊到几十轮人设也不被冲淡
 - 📖 **梗库与回复体检**：全局梗库（面板「表达 → 用词」）命中才注入、换人格不丢；回复体检标出模板句式与套话位置，只提示不改写（详见「梗库与回复体检」）
 - 🔄 **人格库一键更新**：人格放在独立仓库 [dsh-roost-personas](https://github.com/roost-qq/dsh-roost-personas)，改完推一个 commit，面板点一下就拿到——**不用发版**。只覆盖没改过的，你改过和自建的一个不碰
@@ -165,6 +166,45 @@
 
 ---
 
+## 敏感操作授权中继（U61 · P1）
+
+危险操作此前只有「同请求自报 `confirm:true`」或两套专用闸门；U61 补上**主人在私聊里一次性批准某次具体操作**的通用票据（P1 覆盖扩展群管与面板群管高危路由；P2/P3 的面板卡片、渠道发帖、彻底遗忘、备份恢复、扩展模型调用只登记类型与注册表，暂未接线）。
+
+- **票据 5 分钟、只在内存**：一次授权对应一张 `apr_…` 票据，默认 300 秒有效（`security.approval.ttlMs` 可在 30s–1h 调整），只放行**一次**；不落盘、重启即失效、**永不发群**。同一会话同时只挂一条待批准（默认 1，命中返回 `E_BUSY` 且不覆盖旧票），全局默认最多 8 条（`E_TOO_MANY`）。
+- **只认主人私聊**：授权请求只发 `ownerId()` 的 c2c（按钮 + 文本兜底）。批准只认主人本人：按钮点击者必须是当前主人且来自 c2c；文本兜底只认「确认」「取消」两个词，且必须主人 c2c、发送者是主人、非扩展 `api-` 来源；群聊 / 非主人 / `api-` 一律不结算，也不吞正常聊天。按钮 data 只带 nonce 与票据前 8 位，不带完整票据 id。
+- **结算/消费前复核**：点批准或兑换前**重新读取磁盘配置**并核对当前主人、机器人实例与 `security.approval.enabled`；等待中关掉开关返回 `E_CONFIG_CHANGED`、换了主人返回 `E_OWNER_CHANGED`、配置损坏返回 `E_CONFIG_UNREADABLE`、跨机器人返回 `E_BOT_MISMATCH`，旧票据一律作废。参数摘要（`argsDigest`，sha256 规范化参数前 16 位）与可选 `fingerprint` 绑定本次操作，参数不符 / 指纹不符 / 过期 / 已结算全部失败关闭。
+- **面板待批准（`viaPanel`）**：
+  - `GET /approvals`：owner 会话只读列表，只回脱敏摘要 `{ id 前 8 位, op, summary, createdAt, expiresAt, state }`（不含参数原文 / URL / owner / chatId）；仅 GET。
+  - `POST /approvals/resolve { id, decision: 'approve'|'reject', nonce? }`：owner 会话结算，与 QQ 按钮**先到先赢**，后到返回 `E_SETTLED` 回执（不抛、不重复执行）；`id` 可用列表给的 8 位前缀。
+  - `security.approval.viaPanel=false` 时这两条路由一律 403；P1 面板不提供显式待批准卡片 UI（P2 再做）。
+- **面板群管高危路由**：`/group/mute`、`/group/kick`、`/group/retract`、`/group/ban_all`（仅 `mode:'always'`）、`/group/join`（非 `list`）接受 `approvalId`：提供时调用 `consume` 兑换一次并放行；未提供时按兼容矩阵处理（见下表）。
+- **扩展群管 `/v1/group/mute`、`/v1/group/kick`**：`confirm:true` 不再作为扩展自证批准。默认（`enabled=true`、`legacyConfirmFlags=true`）带 `confirm:true` 时宿主发起中继并返回 HTTP **202** `{ ok:false, pending:true, error:'need_confirm', approvalId, op, message }`，主人批准后调用方带 `approvalId` 重试，兑换一次后真正执行；拒绝 / 过期 / 参数不符 / 重放一律 `400 approval_invalid`（附 `code`）且不执行。
+- **配置表（`security.approval`，per-bot，旧盘缺段零迁移按默认合并）**：
+
+  | 键 | 默认 | 合法范围 / 归一 | 说明 |
+  |---|---|---|---|
+  | `enabled` | `true` | 布尔（认 `'true'`/`'false'`，其余回默认） | 中继总开关；`false` 时扩展群管退回旧行为（见兼容矩阵） |
+  | `ttlMs` | `300000` | 夹取 30000–3600000 | 票据有效期（默认 5 分钟） |
+  | `maxPendingPerChat` | `1` | 夹取 1–16 | 同 chat（无 chat 时同扩展 / 面板）待批准上限，命中 `E_BUSY` |
+  | `maxPendingGlobal` | `8` | 夹取 1–64 | 全局待批准上限，命中 `E_TOO_MANY` |
+  | `viaPanel` | `true` | 布尔 | 是否开放 `GET /approvals` 与 `POST /approvals/resolve` |
+  | `legacyConfirmFlags` | `true` | 布尔 | `true`=保留旧 `confirm:true` 过渡兼容；`false`=必须走票据 |
+
+- **旧 `confirm:true` 过渡兼容矩阵**：
+
+  | 生效配置 | 扩展 `/v1/group/mute\|kick`（无 `approvalId`） | 面板群管高危（无 `approvalId`） |
+  |---|---|---|
+  | `enabled=true` + `legacyConfirmFlags=true`（默认） | 带 `confirm:true` → **202 pending + `approvalId`**（不直接执行，批准后重试兑换）；不带 → `400 need_confirm` | 带 `confirm:true` → 保留旧行为直接放行（不额外挂票）；不带 → `200 need_confirm` |
+  | `enabled=true` + `legacyConfirmFlags=false` | `confirm:true` 不再自动建票：`400 need_confirm`；只认已批准的 `approvalId` | 带 `confirm:true` → 建票并返回 `200 { reason:'need_confirm', pending:true, approvalId, op }`，批准后带 `approvalId` 重试；不带 → `need_confirm` |
+  | `enabled=false` + `legacyConfirmFlags=true` | 退回旧行为：`confirm:true` 直接执行；不带 → `400 need_confirm` | 退回旧行为：`confirm:true` 直接放行 |
+  | `enabled=false` + `legacyConfirmFlags=false` | 仍拒绝：`400 need_confirm`（不会因关中继而放宽） | 仍拒绝：`200 need_confirm` |
+
+  带 `approvalId` 的请求在任何配置下都走同一兑换路径（`consume` 复核开关 / 主人 / 参数摘要），失败返回 `approval_invalid` 并附具体 `code`。旧标志计划在下个版本移除，新调用方请直接按「发起 → 主人批准 → 带 `approvalId` 重试」实现。
+- **审计**：`approval.request` / `approval.approve` / `approval.reject` / `approval.expire` / `approval.consume` / `approval.deny`；`note` 固定为 `op=<ApprovalOp> ticket=<前 8 位> digest=<16 hex> result=<ok|deny:CODE>`，**不记参数原文、URL、文本、群号或 owner 明文**。
+- **卸载/重载**：插件 teardown 调用 `relay.dispose()`，全部待批准票据置 `cancelled` 并清空，后续兑换一律拒绝（可重复调用）。
+
+---
+
 ## 工具定义折叠（默认关）
 
 工具定义折叠（路线 B：动态注册 + `load_tools` 目录）把「平时用不上的宿主工具定义」从每轮工具表里收起来，省下上下文 token。**默认关闭**（`chat.toolLoader.enabled: false`），关闭时注册集合与旧行为逐字节一致；开启后在面板「能力」页「工具清单」一节里配置，或手改 `config.json` 的 `chat.toolLoader`：
@@ -239,7 +279,7 @@
 
 **旧键迁移**：147/155 老配置里 `chat.subagent.timeoutSec` 自动迁到 `reviewTimeoutSec`（新键优先，夹 10–600）；`maxPerTurn` 读入即丢弃（异步模式由 round guard 保证每轮单次 `start`，不再按「每轮最多 N 次」限流）。**显式 `false` 保持**：盘上写死的 `enabled: false` / `forceDelegate: false`（含字符串 `"false"`）原样保留，升级不会替老用户偷偷打开——只有缺失的键才取 B3b 新默认 `true`。
 
-**后台任务台账（定时巩固 / 定时备份）**：后台任务台账总开关是配置里的 `background.enabled`（**默认 `false`**），`background.kinds` 默认只含 `profile-rebuild` / `gist-impression` / `mind-refresh`，所以升级后定时巩固与定时备份仍走原来的同步路径、行为不变。想让这两项也进后台台账：把 `background.enabled` 设为 `true`，并在 `background.kinds` 里加上 `'consolidate'`（每日记忆巩固，含做梦）和/或 `'backup'`（定时备份）。开启后到点不再直接同步执行，而是作为后台任务入队（来源 `timer`）：面板「后台任务」卡能看到排队 / 运行 / 进度 / 终态并可取消，`background.notifyOnDone` 开时终态向主人私聊发一条回执；同一时段（巩固按天、备份按上次备份时间）重复的 10 分钟检查会去重，不会重复入队；失败进入终态后下一次检查仍会重试。若入队失败（例如队列已满 `queueMax`），当次会自动回退为同步执行，不会丢掉当天的巩固或备份。注意：巩固的内部请求不接受中途打断，取消 / 超时在本次巩固（或备份）请求返回后生效，由任务终态兜底；取消不退已写入的内容。
+**后台任务台账（定时巩固 / 定时备份）**：后台任务台账总开关是配置里的 `background.enabled`（**默认 `false`**），`background.kinds` 默认只含 `profile-rebuild` / `gist-impression` / `mind-refresh`，所以升级后定时巩固与定时备份仍走原来的同步路径、行为不变。想让这两项也进后台台账：把 `background.enabled` 设为 `true`，并在 `background.kinds` 里加上 `'consolidate'`（每日记忆巩固，含做梦）和/或 `'backup'`（定时备份）。开启后到点不再直接同步执行，而是作为后台任务入队（来源 `timer`）：面板「后台任务」卡能看到排队 / 运行 / 进度 / 终态并可取消，`background.notifyOnDone` 开时终态向主人私聊发一条回执；同一时段（巩固按天、备份按上次备份时间）重复的 10 分钟检查会去重，不会重复入队；失败进入终态后下一次检查仍会重试。若入队失败（例如队列已满 `queueMax`），当次会自动回退为同步执行，不会丢掉当天的巩固或备份。注意：巩固的内部请求不接受中途打断，取消 / 超时在本次巩固（或备份）请求返回后生效，由任务终态兜底；取消不退已写入的内容。**定时回执静音 `background.notifyTimer`（默认 `'failures'`）**：仅对 `origin='timer'` 的定时任务生效，默认定时巩固/备份成功不再半夜发主人私聊回执（`notify.state` 落 `skipped`），失败仍按原路径通知；设为 `'all'` 恢复成功/失败都通知（旧行为），设为 `'none'` 则定时任务成功/失败都静默。手动/面板等非 `timer` 来源的任务不受该项影响；`background.notifyOnDone=false` 仍优先于本项（总闸关闭时全不发），无主人、限流规则照旧。
 
 ---
 
@@ -257,11 +297,49 @@
 
 ---
 
+## 出站近似去重（默认关）
+
+长回合里模型常把「我先看看」「我看了下」这类几乎一样的话分两条发出来。开启 `chat.outboundDedup.enabled` 后，通道层在四条出站路（主回复 / `qq_send` / 主动 `sendOut` / 扩展 `/v1/message`）唯一汇合点统一判重：同一目标短时间内与最近几条相似度达到阈值且没有改口冲突的，只留第一条，返回 `{ ok: true, skipped: 'duplicate' }` 并且**不记入已发记录**（`recentSent` / 已发短窗不会把没发出去的话当已发）。
+
+**默认关**（`enabled: false`），升级当天行为不变。开启后默认阈值 **0.45**（Jaccard，bigram 字符集合，大小写与标点/符号/空白归一化）。配置（面板「聊天 → 说话方式 → 出站去重」也能改）：
+
+| 键 | 默认 | 范围 | 说明 |
+|---|---|---|---|
+| `chat.outboundDedup.enabled` | `false` | 布尔 | 总开关；关着时发送路径与旧行为一致 |
+| `chat.outboundDedup.threshold` | `0.45` | `0.2–0.9` | 越大越严格（只挡几乎一字不差），非法/NaN 回 0.45 |
+| `chat.outboundDedup.windowSec` | `600` | `0–3600` | 只跟这段时间内发过的比；0 等价关 |
+| `chat.outboundDedup.minLen` | `8` | `1–20` | 归一化后短于这个字数不判重（「在的」「好」连发不拦） |
+| `chat.outboundDedup.maxCompare` | `3` | `1–5` | 每目标保留最近 K 条基准（A-B-A 也能命中 A） |
+| `chat.outboundDedup.maxChars` | `2000` | `200–4000` | 超长文本取头尾各半比较 |
+| `chat.outboundDedup.segmentDedupe` | `false` | 布尔 | 第二落点：同一轮相邻分段复述时保留前段不拼（默认关） |
+
+**豁免矩阵（命中任一项放行，且不参与比较、不覆盖既有基准）**：
+
+| 场景 | 原因 | 做法 |
+|---|---|---|
+| 短应答（「嗯」「好」「在的」「ok」） | `short` / `empty` | 归一化后 `< minLen` 或为空不判重；`minLen=1` 才参与 |
+| 纯表情/符号/空白 | `empty` | 归一化后为空直接放行 |
+| URL | `url` | 含 `http(s)://` / `qqbot-media://` / `file://` |
+| 代码 | `code` | 三连代码块或成对反引号 |
+| 模型标记 | `marker` | 含 `<<...>>`（`image` / `say` / `file` / `quote` / `at` / `face` 等） |
+| 引用/转发摘要 | `quote` | 以「（引用了这句：」等开头或 `<<quote:>>` |
+| 卡片/媒体 | `media` | `hasCard` / `hasMedia`（图/语音/文件/卡片整条豁免） |
+| 否定/数字改口 | `conflict` | 否定词个数不同或数字序列不同（「可以上 / 不可以上」「3 栋 / 4 栋」）一律不拦 |
+| 显式豁免（系统通知/模板回执/委派回执/同请求重试） | `exempt` | `dedupeExempt: true` / 同 `requestId` 重试：放行并**重置该目标基准** |
+
+**K 窗口与基准策略**：每目标最多保留最近 K=3 条窗口内基准（每目标 LRU 上限 512，防内存泄漏）；**被拦句不覆盖基准**，放行的正常句才滚动入基准；豁免句不覆盖既有基准（`dedupeExempt` 会重置）。`sendFile` / `sendVoice` 直打 `media.send`，不进入去重。
+
+**旧键迁移**：旧配置 `chat.dupSimilarity` 非 0 且未显式配置 `outboundDedup.enabled` 时，读盘解释为 `{ enabled: true, threshold: clamp(旧值, 0.2..0.9) }`；旧键 0 等价关；新键显式存在优先。归一/保存后新结构落盘，旧键清除（不再生效）。旧热读回调 `dupSimilarityOf` 在通道构造参数里保留兼容。
+
+**第二落点**：`turn.ts` 的 `mergeStepText` 在 `segmentDedupe: true` 时对相邻分段做同口径判重（复述保留前段不拼、真补充照常拼接），关闭路径逐字节不变；`awake.ts` / `memory.ts` 的相似度底层改为复用 `similar-text.ts`，各自阈值（0.55 / 0.75）与归一化预处理差异保持不变。
+
+---
+
 ## 面板
 
 | 标签 | 内容 |
 |---|---|
-| **概览** | 接入进度与一键启动、六格状态（托管会话 / 今日 Token / 排队并发 / 缓存命中 / 最近一轮 / 工具挂载）、近 7 天用量与 8 周活跃度、Token 构成与耗时拆分、会话卡片与筛选、快捷、端口、最近动态 |
+| **概览** | 接入进度与一键启动、六格状态（托管会话 / 今日 Token / 排队并发 / 缓存命中 / 最近一轮 / 工具挂载）、**7/30/90 天用量趋势**（概览一次拉 90 天、切换范围纯本地切片不重拉）、8 周活跃度、Token 构成（含**缓存命中率条**）与耗时拆分、**来源构成 / 模型构成**（旧账本只有已定价模型时提示「旧账本只含已定价模型」）、图表附 `details` **数据表回退**（可读屏/复制），以及会话卡片与筛选、快捷、端口、最近动态 |
 | **排障** | 日志（最近 200 条，服务端最多留 400）、上下文占用与压缩、会话清理，三块合在一页 |
 | **人格** | 人格列表与编辑、**从仓库更新**（带「几个可更新」角标）与仓库面板（预览 / 恢复官方版），「我的人格 / 人格仓库」分段切换；人格隔离之后的**记忆继承**（把旧人格的会话记忆复制给新人格，可逐条改字后再写） |
 | **记忆** | 会话选择器 + 三层：跨群/本群事实、日记（三级）、知识图谱；检索、手动记、从旧版导入、召回记录、对话收尾、她自己、清空；**混合式整理卡**（4 开关 + 每日批次/补漏冷却/候选阈值 + 状态 +「现在整理一次」）；事实详情可**显式复习**（把衰减起点拉回今天并小幅提高保留度，结果如实回报），「被引用天数」与「复习次数」分开显示 |
@@ -303,6 +381,28 @@
 > 扩展没有「自己的页面」：它是 MCP server，协议里没有界面这一层。设置表单由面板按声明代画，这也是为什么字段必须先声明。
 
 **自测**不经过 QQ，直接跑一轮 DSH 对话，验的是「会话建得起来、AI 回得来、回复取得回来」——链路里最容易坏的那段。QQ 那半边（收消息、发消息）它测不到，那部分出问题看「排障」页的日志。
+
+### 扩展资源作用域（停用 / 卸载 / 重载回收）
+
+宿主为每个扩展实例（`extId` + 递增代号 `gen`）维护一份**资源作用域**，把扩展显式登记的资源在生命周期结束时统一释放：
+
+- **什么时候回收**：扩展/脚本**停用**、**卸载**（市场卸载与宿主卸载路由都会清掉 inprocess 模块缓存与作用域）、**重载**（先建新代并预热成功，再释放旧代；旧代释放不影响新代）、**宿主 teardown**（全部作用域一并释放）。
+- **回收什么**：`api.timer` 起的 `setTimeout` / `setInterval`、带 `http` 权限脚本的 `api.http.fetch`（随作用域 `AbortSignal` 中止，未传超时时按宿主默认上限兜底）、通过 `scope.track('subscription', …)` 登记的订阅注销闭包等。
+- **脚本侧 API**：`api.timer.setTimeout(fn, ms, label?)` / `api.timer.setInterval(fn, ms, label?)` 返回**释放函数**；只提供受控门面，**不劫持**全局 `setTimeout/setInterval`，既有脚本计时器行为不变。`api.http.fetch` 仍先过 `assertSafeUrl` 全部校验，再走作用域包装。`api.timer` 不是新权限键、不扩大权限面；未声明 `http` 权限仍没有 `api.http`。
+- **审计**：每次释放写一条 `ext.scope.dispose`（只记 `ext / gen / closed / errors / reason`，不记 URL、路径或参数）。
+- **不删数据**：脚本数据目录 `scripts-data/<id>/` 始终保留（与卸载提示一致）。
+
+配置在 `config.extensions.resourceScope`（读盘/存盘都会归一化，旧盘缺段自动补默认，无需迁移）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | `false` = 不建作用域、不包 `fetch`/不挂 `api.timer`，退回 1.4.13 旧行为 |
+| `killGraceMs` | `2000` | 子进程 `SIGTERM` → 强杀宽限（P2 子进程回收预留，P1 未启用） |
+| `disposeTimeoutMs` | `1500` | 单个异步 disposer 超时；超时记 warn 并继续释放其余资源 |
+| `httpDefaultTimeoutMs` | `30000` | `scope.fetch` 未带 `timeoutMs` 时的默认超时上限 |
+| `keepTempOnUninstall` | `false` | 卸载时保留临时目录（P2 `ext-tmp` 预留，P1 不创建临时目录） |
+
+> **边界（别误解为沙箱）**：资源作用域只是**资源回收 + 显式 API**。inprocess 扩展/脚本仍跑在宿主进程里，能直接 `import('node:fs')`、拿到 `process` 或使用全局计时器；它不提供安全隔离。真隔离仍走 **worker** 形态（独立线程 + 资源上限 + 心跳）。
 
 ### 功能包：宿主自己的可选依赖
 
@@ -1280,12 +1380,17 @@ CI（GitHub Actions，Node 22 / 24 矩阵）跑同样这些，外加三件单测
 npm run sandbox -- --port 0          # 启动后按终端打印的 http://127.0.0.1:<端口>/#token=<一次性口令> 打开
 ```
 
-这是给消息格式 / SSE / 页面联调用的**独立开发工具**（不进 npm 包、不改生产默认、不新增路由或配置键）：
+这是给消息格式 / SSE / 页面联调用的**独立开发工具**（不发布 npm、不进包、不改生产默认、不新增路由或配置键）：
 
 - **假模型回显，不是 LLM**：只按固定模板复述你发的话（截前 80 字），分 12–24 段、约 35ms 一段流式返回；不读 API Key、不调模型、不调工具。
-- **不接 QQ / DSH / 扩展运行时**：假入站只复用纯模块整形（内置 3 个假身份、私聊 / 群聊、@ 点名），不跑宿主 `apply()`、不连框架、不加载扩展。
-- **不落盘、不联网**：消息只在内存环形缓冲（≤300 条），启动建一个 `mkdtemp` 临时目录仅作隔离，退出（`SIGINT`/`SIGTERM`）即删；不读写 `DSH_ROOST_DATA`、`~/.dsh`、仓库与生产 dataDir。`--keep-data` 可保留临时目录（stderr 打印路径），`--open` 才显式打开系统浏览器。
+- **不接 QQ / DSH / 扩展运行时**：假入站只复用纯模块整形，不跑宿主 `apply()`、不连框架、不加载扩展。**仍不跑真实 host 管线、真实模型与扩展运行时**（真实联调属 P2，不在本工具范围）。
+- **P1 假用户与私聊分栏**：内置 8 个假用户（保留 `owner`/`member`/`stranger`，上限 10），名字、头像占位与身份标签全部本地生成、无外呼；每个假用户有独立私聊会话，群聊单独一栏；`/api/state` 只暴露脱敏元数据（不含 token/cookie/persona），越界用户返回 400。
+- **P1 群聊 @ 与引用**：群聊消息支持 `mentioned` 点名标记与 `replyTo` 引用回复；入站消息带 `replyTo`/`quote` 字段与回显标记，跨会话/不存在的引用被拒（400）。
+- **P1 图片上传与资产安全**：仅允许 PNG/JPEG/GIF/WebP 的 base64 data URL，服务端做正则白名单 + magic 魔数双重校验（拒绝 SVG/HTML、伪造 magic、类型不符）；单条最多 5 个附件、合计不超过 5MB；附件只存内存，不落盘。`GET /api/assets/<id>` 必须携带有效会话 cookie，id 只接受 `[A-Za-z0-9_-]{1,64}`（非法/穿越/编码/超长/未知一律 404）；响应带 `Content-Security-Policy: default-src 'none'; sandbox`、`X-Content-Type-Options: nosniff`、`Cache-Control: no-store`；`POST /api/reset` 会清空全部资产。
+- **P1 SSE `since` 重放**：`GET /api/stream?since=<seq>`（或 `Last-Event-ID`）连接时只重放会话窗口（≤300 条环）内 `seq > since` 的后续消息，按序号递增、不重复；非法/越界 `since` 安全回落全量 snapshot；心跳、8 连接上限、reset 广播与旧流清理保持不变。
+- **P1 消息详情面板**：点击消息或「详情」打开详情面板，显示角色、假用户、时间、序号、会话、@ 标记、引用、文本与附件缩略图；页面全部用 `textContent` 安全渲染，无内联脚本/样式、无 `innerHTML`/`eval`、无外部资源，深色与窄屏自适应。
+- **不落盘、不联网**：消息与附件只在内存（消息环 ≤300 条），启动建一个 `mkdtemp` 临时目录仅作隔离，退出（`SIGINT`/`SIGTERM`）即删；不读写 `DSH_ROOST_DATA`、`~/.dsh`、仓库与生产 dataDir。`--keep-data` 可保留临时目录（stderr 打印路径），`--open` 才显式打开系统浏览器。
 - **只监听 127.0.0.1**（拒绝 `--host`）；一次性 32 字节口令只出现在 URL fragment，页面读取后 `POST /api/auth` 换取 `HttpOnly; SameSite=Strict` 会话 cookie，口令首次使用即失效；POST 校验同源 `Origin`、`X-Roost-Sandbox: 1` 与 `application/json`，响应带严格 CSP 且无 CORS 许可头。
-- 适用范围仅 P0：假用户管理、图片/资产、SSE 重放等属后续 P1；真实宿主 / 真实模型联调不在本工具范围。
+- 边界：本工具仍不跑真实宿主/模型/扩展运行时，不发布 npm、不进包；P2（真 DSH/真模型/宿主内嵌）不在本期范围。
 
 贡献流程见 [CONTRIBUTING.md](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md)。

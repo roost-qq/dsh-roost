@@ -164,6 +164,7 @@ import { normalizeSelfExpression, patchSelfExpression, createHistory, KIND_LABEL
 import { createSlotStore, registerMenuTool, buildMenuPrompt, restoreMenuSlot } from './menu-tool.js';
 import { registerProfileTools, buildProfilePrompt, restoreProfileValue, validateAvatarSource, } from './profile-tool.js';
 import { createProfileConfirm } from './profile-confirm.js';
+import { createApprovalRelay, approvalDigest, approvalSettingsOf } from './approval-relay.js';
 import { createAwake, readAgreements, groupCandidates } from './awake.js';
 import { wakeContext } from './wake-context.js';
 import { stripLeak } from './leak-guard.js';
@@ -375,6 +376,7 @@ import { buildFollowUpCandidates } from './followup-candidate.js';
 import { normalizeUiSpec, readUiData, UI_KINDS, UI_GROUPS } from './ext-ui.js';
 import { createUiActionQueue } from './ext-ui-actions.js';
 import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm, forgetInProcess, reloadInProcess, prefetchInProcessContext, scriptContextStats, setWorkerCrashHandler } from './ext-inprocess.js';
+import { configureScopeRegistry, getScopeRegistry } from './ext-scope.js';
 import { createScriptSupervisor } from './ext-script-supervise.js';
 import { createExtHealth, retryDecision } from './ext-health.js';
 import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_SOURCE_FILE, hasPerm, resolveScriptRuntime, scriptRootOf, scriptsEnabled } from './ext-script-perms.js';
@@ -1334,6 +1336,15 @@ export function apply(ctx) {
             return Array.isArray(p.tools) ? p.tools : null;
         }
         let cfg = loadConfig();
+        /**
+         * U68：扩展资源作用域接上宿主日志 / 审计 / 现读配置。
+         * `configOf` 让未显式传 cfg 的调用点（扩展动作/命令）也能遵守 `extensions.resourceScope`。
+         */
+        configureScopeRegistry({
+            log,
+            audit: (entry) => audit(entry),
+            configOf: () => cfg,
+        });
         /** 054：脚本崩溃 / 卡住的记账与停用（纯逻辑在 ext-script-supervise） */
         const scriptSupervisor = createScriptSupervisor({
             now: () => Date.now(),
@@ -1604,6 +1615,8 @@ export function apply(ctx) {
             rescueEnabled: () => cfg.chat?.rescueFromThinking === true,
             /** 长程任务活动窗口：同样热读，关着时完全走老的 150s 路径 */
             longTask: () => cfg.chat?.longTask,
+            /** U63 第二落点：同轮分段合并去重配置热读（`outboundDedup.segmentDedupe`，默认关） */
+            dedupeConfigOf: () => cfg.chat?.outboundDedup,
         });
         /**
          * 一轮/看门狗上限。长程任务开时按 hardCap 放宽——若还按 idleSec+60，
@@ -5019,6 +5032,23 @@ export function apply(ctx) {
             aliasesOf: (chatId) => aliasesOf(chatId),
         });
         /**
+         * U61（P1）通用敏感操作授权中继。
+         *
+         * 内存票据（不落盘、不发群、不阻塞当前轮）：主人 c2c 按钮/文本批准，
+         * 面板 `GET /approvals` 只读 + `POST /approvals/resolve` 结算（先到先赢）。
+         * `cfgOf` 直读盘（`loadConfigForRecheck`），结算/消费前现读复核，坏盘 fail-closed。
+         * 依赖 `sendOut`（闭包内引用，调用发生在 apply 完成之后）。
+         */
+        const approvalRelay = createApprovalRelay({
+            ownerOf: () => ownerId(),
+            cfgOf: () => loadConfigForRecheck(),
+            sendOut: (payload) => sendOut(payload),
+            audit: (entry) => audit(entry),
+            now: () => Date.now(),
+            botIdOf: () => currentBotId(),
+            log: (m) => log.warn(m),
+        });
+        /**
          * 会改变什么的一组：自我表达提议 / 群管 / 语音。
          *
          * `ask` 直接接 `profileConfirm.ask`：扩展只能**提议**，真正写下去要主人在
@@ -5031,6 +5061,8 @@ export function apply(ctx) {
             ttsOf: () => tts,
             roostOf: () => roost,
             cfgOf: () => cfg,
+            /** U61：扩展群管 `/v1/group/mute|kick` 走主人私聊票据（202 pending → approvalId 兑换） */
+            approvalOf: () => approvalRelay,
             /** 人格卡写了 selfName 时不该让扩展提议改昵称（写入时还有一道） */
             personaOf: () => personas.resolve('', cfg.persona),
             log: (m) => log.warn(m),
@@ -8240,7 +8272,8 @@ export function apply(ctx) {
             if (!target || !text)
                 return;
             try {
-                sendOut({ scene: 'c2c', kind: 'c2c', target, text })?.catch?.(() => { });
+                /** 固定模板回执：显式豁免出站去重并重置基准（U63） */
+                sendOut({ scene: 'c2c', kind: 'c2c', target, text, dedupeExempt: true })?.catch?.(() => { });
             }
             catch { /* 回执发不出去不影响已经改了这件事 */ }
         }
@@ -8263,6 +8296,16 @@ export function apply(ctx) {
             }
             replyToOwner({ text: `好，那就不改${r.kind === 'name' ? '名字' : ''}了。` });
             audit({ op: 'selfexpr.confirm', note: `${r.kind} cancel` });
+        }
+        /**
+         * U61：主人点了授权中继的按钮（`ap` 通道）。无论结果都回一句——
+         * 点下去没反应会让人以为没点上；非主人/群聊点击不结算（票据仍 pending）。
+         */
+        async function onApprovalButton(r) {
+            if (!r)
+                return;
+            const text = r.message || (r.ok ? '已处理。' : '这次不算数。');
+            replyToOwner({ text });
         }
         /**
          * U14 入站图片读缓存：目录按 `dataDir()` 懒解析（per-bot 对齐，不能写成
@@ -8366,8 +8409,11 @@ export function apply(ctx) {
                      * `/v1/message` 走 `postReply`——四条最后都掉进 `send`。
                      */
                     dryRunOf: () => dryRunOn(),
-                    /** 出站近似去重阈值（默认 0 = 关）：四条出站路在通道层统一拦 */
-                    dupSimilarityOf: () => Number(cfg.chat?.dupSimilarity) || 0,
+                    /**
+                     * U63 出站近似去重配置热读（`chat.outboundDedup`，默认关）：
+                     * 四条出站路在通道层统一拦；旧 `dupSimilarity` 由配置层迁移成新结构。
+                     */
+                    dedupeConfigOf: () => cfg.chat?.outboundDedup,
                     /**
                      * 总开关。`judge()` 与 `sendOut()` 之外的最后一道：盖住「模型在跑、
                      * 主人才关掉」那段在途窗口——那一轮不经过 `judge()`，也不一定经过
@@ -8464,10 +8510,11 @@ export function apply(ctx) {
         /**
          * 交互路由只有一个处理器，所以在这里按 `t` 分流：
          *   · `pick`（`<<pick:>>` 那套）→ pickChannel
+         *   · `ap`（U61 授权中继卡片）→ approvalRelay
          *   · `pf`（改资料的确认卡片）→ profileConfirm
          *
-         * 两边都返回「这条归不归我」，都不认就继续往下交给别的通道（目前没有）。
-         * 改资料的确认是**异步**的（要写平台、要回执），所以这里不 await——
+         * 各通道都返回「这条归不归我」，都不认就继续往下交给别的通道（目前没有）。
+         * 改资料/授权的确认是**异步**的（要写平台、要回执），所以这里不 await——
          * 交互事件链断在中间会让后面所有消息都收不到（见 roost-interaction.js）。
          */
         interactionRouter.register((parsed) => {
@@ -8491,6 +8538,12 @@ export function apply(ctx) {
              */
             if (masterOff()) {
                 log.debug('总开关关着，确认按钮不结算（请求仍挂着）');
+                return true;
+            }
+            /** U61：`ap` 通道只认自己的 tag，未命中返回 null 继续往下（不吞 pf/其它按钮） */
+            const ap = approvalRelay.handleInteraction(parsed);
+            if (ap) {
+                void onApprovalButton(ap).catch((e) => log.warn(`[approval] 按钮结算失败：${e?.message ?? e}`));
                 return true;
             }
             const r = profileConfirm.handleInteraction(parsed);
@@ -8916,6 +8969,7 @@ export function apply(ctx) {
                             const k = String(msgEvt?.chat?.kind ?? 'c2c');
                             void Promise.resolve(sendOut({
                                 scene: k === 'group' ? 'group' : 'c2c', kind: k, target: keyId, text: replyText,
+                                dedupeExempt: true,
                             })).catch(() => { });
                         }
                         catch { /* 回执发不出去不影响取消 */ }
@@ -10316,6 +10370,8 @@ export function apply(ctx) {
                 target: owner,
                 text,
                 requestId: attemptId,
+                /** 后台任务完成回执是系统固定模板：豁免出站去重并重置基准（U63） */
+                dedupeExempt: true,
             }),
         });
         /**
@@ -10362,6 +10418,8 @@ export function apply(ctx) {
                         target: targetId,
                         text,
                         ...(scene === 'group' ? { hasGroupAuthz } : {}),
+                        /** 订阅推送是系统定时内容：豁免出站去重并重置基准（U63） */
+                        dedupeExempt: true,
                     });
                     const mid = r?.id ?? r?.messageId;
                     return { ok: !r?.pending && !!r?.ok, ids: !r?.pending && r?.ok && mid ? [String(mid)] : [] };
@@ -12361,7 +12419,7 @@ export function apply(ctx) {
                     if (scriptListCache && scriptListCache.list.length) {
                         for (const s of scriptListCache.list) {
                             try {
-                                forgetInProcess(s.id);
+                                forgetInProcess(s.id, 'disable');
                             }
                             catch { /* 同上 */ }
                         }
@@ -12378,7 +12436,7 @@ export function apply(ctx) {
                     const off = cfg?.scripts?.perScript?.[String(s.id)]?.disabled === true;
                     if (off) {
                         try {
-                            forgetInProcess(s.id);
+                            forgetInProcess(s.id, 'disable');
                         }
                         catch { /* 同上 */ }
                         try {
@@ -13151,6 +13209,8 @@ export function apply(ctx) {
                 secrets: rc?.secrets || {},
                 /** 和面板动作同一份 env：共享依赖路径只有宿主知道 */
                 env,
+                /** U68：资源作用域按当前配置（开关 / 超时）建 */
+                cfg,
                 log: (m) => log.debug(`扩展 ${id} 预热：${m}`),
             })
                 .then((r) => {
@@ -15668,6 +15728,7 @@ export function apply(ctx) {
                             kind: 'c2c',
                             target: confirmOwner,
                             text: '好，下一条同类命令我执行。',
+                            dedupeExempt: true,
                         })?.catch?.(() => { });
                     }
                     catch { /* 回执发不出去也不影响批准 */ }
@@ -15718,6 +15779,27 @@ export function apply(ctx) {
                 if (cancelled) {
                     replyToOwner({ text: `好，那就不改${cancelled.kind === 'name' ? '名字' : ''}了。` });
                     audit({ op: 'selfexpr.confirm', note: `${cancelled.kind} cancel` });
+                    return;
+                }
+            }
+            /**
+             * U61：敏感操作授权中继的**文本兜底**。
+             *
+             * 只认主人 c2c 的「确认」「取消」两个词（按钮是主路径，卡片在 QQ 里显示
+             * 不出来时老客户端仍能批）；群聊 / 非主人 / 扩展 `api-` 来源一律返回 null，
+             * 不结算票据、也不吞这条正常聊天。没有 pending 票据时同样不拦截。
+             */
+            {
+                const apFromApi = /^api-/i.test(String(payload?.id ?? ''));
+                const apRes = approvalRelay.handleText({
+                    chatId: chat.chatId,
+                    text: String(payload?.text ?? ''),
+                    senderId: String(payload?.sender?.id ?? '').trim(),
+                    kind: String(chat.kind),
+                    fromApi: apFromApi,
+                });
+                if (apRes) {
+                    replyToOwner({ text: apRes.message || (apRes.ok ? '已处理。' : '这次不算数。') });
                     return;
                 }
             }
@@ -18601,6 +18683,71 @@ export function apply(ctx) {
             const REBUILD_COOLDOWN_MS = 30_000;
             const rebuildCooldown = new Map();
             const rebuildInFlight = new Set();
+            /**
+             * U61（P1）面板群管高危路由的授权闸门（`/group/mute|kick|retract|ban_all|join`）。
+             *
+             * 兼容矩阵（`security.approval.enabled` × `legacyConfirmFlags`）：
+             *   · 带 `approvalId` → `consume({op,argsDigest})` 兑换一次；失败 200 `approval_invalid`；
+             *   · enabled=true & legacy=true（默认）→ `confirm:true` 保留旧行为直接放行
+             *     （不额外建票，P1 面板无待批准卡片；严格模式才建票）；
+             *   · enabled=true & legacy=false → `confirm:true` 不再等同批准：建票并返回
+             *     `need_confirm + pending + approvalId + op`，主人批准后带 `approvalId` 重试；
+             *   · enabled=false & legacy=true → 退回旧行为；
+             *   · enabled=false & legacy=false → 仍按严格拒绝（不会因关中继而放宽）。
+             *
+             * 返回 `null` = 放行；返回 Promise<response> = 已发送拒绝/待批准响应。
+             */
+            const panelApprovalGate = async ({ res, body, op, args, summary, needMsg }) => {
+                /** 已发响应返回 true（`send` 本身返回 undefined，不能拿它当「已拦截」判据） */
+                const reject = (payload) => { send(res, 200, payload); return true; };
+                const approvalId = String(body?.approvalId ?? '').trim();
+                if (approvalId) {
+                    const v = approvalRelay.consume(approvalId, { op, argsDigest: approvalDigest(args), fingerprint: '' });
+                    if (!v?.ok) {
+                        return reject({
+                            ok: false,
+                            reason: 'approval_invalid',
+                            code: v?.code || 'E_SETTLED',
+                            message: v?.message || '授权票据无效或已过期',
+                        });
+                    }
+                    return null;
+                }
+                const settings = approvalSettingsOf(cfg);
+                if (settings.enabled && !settings.legacyConfirmFlags) {
+                    if (body?.confirm !== true)
+                        return reject({ ok: false, reason: 'need_confirm', message: needMsg });
+                    const r = await approvalRelay.create({
+                        op,
+                        args,
+                        actor: { kind: 'panel', id: 'panel', bucket: 'owner' },
+                        chatId: 'panel',
+                        extId: '',
+                        summary,
+                        delivery: 'both',
+                    });
+                    if (!r?.ok) {
+                        return reject({
+                            ok: false,
+                            reason: 'need_confirm',
+                            code: r?.code || 'E_DELIVER_FAILED',
+                            message: r?.message || '发起授权请求失败',
+                        });
+                    }
+                    return reject({
+                        ok: false,
+                        reason: 'need_confirm',
+                        pending: true,
+                        approvalId: r.ticket.id,
+                        op,
+                        message: `${needMsg}；已请主人批准（票据 ${String(r.ticket.id).slice(0, 8)}），批准后带 approvalId 重试`,
+                    });
+                }
+                /** 旧行为兼容（legacy=true 或中继关闭）：仍要显式 confirm:true */
+                if (body?.confirm !== true)
+                    return reject({ ok: false, reason: 'need_confirm', message: needMsg });
+                return null;
+            };
             const offs = [
                 /** 扩展作者引导那四条（在上面注册，见 authorOffs 的注释） */
                 ...authorOffs,
@@ -18698,6 +18845,63 @@ export function apply(ctx) {
                         // 台账读失败不把面板打挂，按空对待
                         return send(res, 200, { ok: true, active: 0, rows: [] });
                     }
+                }),
+                /**
+                 * U61（P1）待批准授权票据只读摘要（`GET /approvals`）。
+                 *
+                 * 走 `route()` 自动过 fence（非 owner 403）。响应只有脱敏白名单：
+                 * `{ id 前 8 位, op, summary, createdAt, expiresAt, state }`——**不含**
+                 * 参数原文 / URL / owner / chatId / digest；只列 pending。仅 GET（其它 405）。
+                 * `security.approval.viaPanel=false` 时整条路由 403（不暴露任何票据信息）。
+                 */
+                route('/approvals', (req, res) => {
+                    if ((req.method || 'GET').toUpperCase() !== 'GET') {
+                        return send(res, 405, { ok: false, message: '只读接口' });
+                    }
+                    if (cfg.security?.approval?.viaPanel === false) {
+                        return send(res, 403, { ok: false, message: '面板审批已关闭（security.approval.viaPanel=false）' });
+                    }
+                    return send(res, 200, { ok: true, rows: approvalRelay.list() });
+                }),
+                /**
+                 * U61（P1）面板结算授权票据（`POST /approvals/resolve {id, decision, nonce?}`）。
+                 *
+                 * 仅 owner 会话（`route()` 自动过 fence）；与 QQ 按钮**先到先赢**：后到
+                 * 返回 `{ ok:false, code:'E_SETTLED' }` 回执（不抛、不重复执行）。非法请求
+                 * 400；`viaPanel=false` 403；结算业务失败统一 200 + ok:false + code。
+                 */
+                route('/approvals/resolve', async (req, res) => {
+                    if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    }
+                    if (cfg.security?.approval?.viaPanel === false) {
+                        return send(res, 403, { ok: false, message: '面板审批已关闭（security.approval.viaPanel=false）' });
+                    }
+                    const body = await bodyOf(req).catch(() => ({}));
+                    const id = String(body?.id ?? '').trim();
+                    const decisionRaw = String(body?.decision ?? '').trim();
+                    const decision = decisionRaw === 'approve' || decisionRaw === 'reject' ? decisionRaw : '';
+                    if (!id || !decision) {
+                        return send(res, 400, { ok: false, message: '要传 id 与 decision（approve / reject）' });
+                    }
+                    const by = {
+                        kind: 'panel',
+                        actorId: String(req[PEER]?.id ?? '').trim(),
+                    };
+                    if (body?.nonce !== undefined && body?.nonce !== null && String(body.nonce).trim()) {
+                        by.nonce = String(body.nonce).trim();
+                    }
+                    const r = approvalRelay.settle(id, decision, by);
+                    if (!r?.ok) {
+                        return send(res, 200, { ok: false, code: r?.code || 'E_SETTLED', message: r?.message || '票据不存在或已结算' });
+                    }
+                    return send(res, 200, {
+                        ok: true,
+                        id: String(r.id || id).slice(0, 8),
+                        op: r.op,
+                        state: r.state,
+                        decision,
+                    });
                 }),
                 /**
                  * F2 B2：后台任务取消（`POST /background/tasks/cancel {id}`）。
@@ -19736,6 +19940,17 @@ export function apply(ctx) {
                                 /** 删掉之后「在那个扩展目录里找到过 jimp」的结论必须失效 */
                                 if (r.ok)
                                     syncSharedDepsDirs();
+                                /** U68：卸载回收 inprocess 缓存与资源作用域（漏项修复）；重复调用幂等 */
+                                if (r.ok) {
+                                    try {
+                                        forgetInProcess(String(arg?.id ?? ''), 'uninstall');
+                                    }
+                                    catch { /* 旁路 */ }
+                                    try {
+                                        void getScopeRegistry().dispose(String(arg?.id ?? ''), 'uninstall');
+                                    }
+                                    catch { /* 旁路 */ }
+                                }
                                 /** 订阅中心 S5：扩展卸载后注销它名下的全部订阅来源 */
                                 if (r.ok)
                                     subscriptionApi.cleanupExt(String(arg?.id ?? ''));
@@ -23999,10 +24214,23 @@ export function apply(ctx) {
                     if (req.method !== 'POST')
                         return send(res, 405, { ok: false, message: '只支持 POST' });
                     const body = await readBody(req);
-                    /** 破坏性动作要服务端强确认，光靠前端弹窗挡不住脚本 / 误触 */
-                    if (body?.confirm !== true) {
+                    const approvalId = String(body?.approvalId ?? '').trim();
+                    const gateArgs = {
+                        groupId: String(body?.groupId ?? '').trim(),
+                        targets: Array.isArray(body?.targets) ? body.targets.map((x) => String(x ?? '').trim()).filter(Boolean) : [],
+                        seconds: Number(body?.seconds) || 0,
+                    };
+                    /** 破坏性动作要服务端强确认 / 主人票据（U61），光靠前端弹窗挡不住脚本 / 误触 */
+                    if (!approvalId && body?.confirm !== true && !(approvalSettingsOf(cfg).enabled && !approvalSettingsOf(cfg).legacyConfirmFlags)) {
                         return send(res, 200, { ok: false, reason: 'need_confirm', message: '禁言需要显式确认' });
                     }
+                    const blocked = await panelApprovalGate({
+                        res, body, op: 'panel.group.mute', args: gateArgs,
+                        summary: `${gateArgs.seconds ? `禁言 ${gateArgs.targets.length} 人 ${gateArgs.seconds} 秒` : `解除禁言 ${gateArgs.targets.length} 人`}`,
+                        needMsg: '禁言需要显式确认',
+                    });
+                    if (blocked)
+                        return blocked;
                     return send(res, 200, await groupAdmin.mute({
                         groupId: body?.groupId,
                         targets: body?.targets,
@@ -24013,9 +24241,22 @@ export function apply(ctx) {
                     if (req.method !== 'POST')
                         return send(res, 405, { ok: false, message: '只支持 POST' });
                     const body = await readBody(req);
-                    if (body?.confirm !== true) {
+                    const approvalId = String(body?.approvalId ?? '').trim();
+                    const gateArgs = {
+                        groupId: String(body?.groupId ?? '').trim(),
+                        targets: Array.isArray(body?.targets) ? body.targets.map((x) => String(x ?? '').trim()).filter(Boolean) : [],
+                        addToBlacklist: body?.addToBlacklist === true,
+                    };
+                    if (!approvalId && body?.confirm !== true && !(approvalSettingsOf(cfg).enabled && !approvalSettingsOf(cfg).legacyConfirmFlags)) {
                         return send(res, 200, { ok: false, reason: 'need_confirm', message: '踢人需要显式确认' });
                     }
+                    const blocked = await panelApprovalGate({
+                        res, body, op: 'panel.group.kick', args: gateArgs,
+                        summary: `移出群成员 ${gateArgs.targets.length} 人${gateArgs.addToBlacklist ? '（并拉黑）' : ''}`,
+                        needMsg: '踢人需要显式确认',
+                    });
+                    if (blocked)
+                        return blocked;
                     return send(res, 200, await groupAdmin.kick({
                         groupId: body?.groupId,
                         targets: body?.targets,
@@ -24027,8 +24268,27 @@ export function apply(ctx) {
                         return send(res, 405, { ok: false, message: '只支持 POST' });
                     const body = await readBody(req);
                     /** `action:'list'`（也是 `groupAdmin.join()` 的默认值）是只读，别让它也要确认 */
-                    if (String(body?.action || 'list') !== 'list' && body?.confirm !== true) {
-                        return send(res, 200, { ok: false, reason: 'need_confirm', message: '审批入群申请需要显式确认' });
+                    if (String(body?.action || 'list') !== 'list') {
+                        const action = String(body?.action || 'list');
+                        const approvalId = String(body?.approvalId ?? '').trim();
+                        const gateArgs = {
+                            groupId: String(body?.groupId ?? '').trim(),
+                            action,
+                            memberOpenid: String(body?.memberOpenid ?? '').trim(),
+                            joinRequestId: String(body?.joinRequestId ?? '').trim(),
+                            reason: String(body?.reason ?? ''),
+                            addToBlacklist: body?.addToBlacklist === true,
+                        };
+                        if (!approvalId && body?.confirm !== true && !(approvalSettingsOf(cfg).enabled && !approvalSettingsOf(cfg).legacyConfirmFlags)) {
+                            return send(res, 200, { ok: false, reason: 'need_confirm', message: '审批入群申请需要显式确认' });
+                        }
+                        const blocked = await panelApprovalGate({
+                            res, body, op: 'panel.group.join', args: gateArgs,
+                            summary: action === 'approve' ? '通过入群申请' : '拒绝入群申请',
+                            needMsg: '审批入群申请需要显式确认',
+                        });
+                        if (blocked)
+                            return blocked;
                     }
                     return send(res, 200, await groupAdmin.join({
                         groupId: body?.groupId,
@@ -24077,10 +24337,23 @@ export function apply(ctx) {
                     if (req.method !== 'POST')
                         return send(res, 405, { ok: false, message: '只支持 POST' });
                     const body = await readBody(req);
-                    /** 撤回不可恢复，和其他写动作一样要服务端强确认 */
-                    if (body?.confirm !== true) {
+                    const approvalId = String(body?.approvalId ?? '').trim();
+                    const gateArgs = {
+                        groupId: String(body?.groupId ?? '').trim(),
+                        msgId: String(body?.msgId ?? '').trim(),
+                        note: String(body?.note ?? ''),
+                    };
+                    /** 撤回不可恢复，和其他写动作一样要服务端强确认 / 主人票据（U61） */
+                    if (!approvalId && body?.confirm !== true && !(approvalSettingsOf(cfg).enabled && !approvalSettingsOf(cfg).legacyConfirmFlags)) {
                         return send(res, 200, { ok: false, reason: 'need_confirm', message: '撤回消息需要显式确认' });
                     }
+                    const blocked = await panelApprovalGate({
+                        res, body, op: 'panel.group.retract', args: gateArgs,
+                        summary: '撤回群消息 1 条',
+                        needMsg: '撤回消息需要显式确认',
+                    });
+                    if (blocked)
+                        return blocked;
                     return send(res, 200, await groupAdmin.retract({
                         groupId: body?.groupId,
                         msgId: body?.msgId,
@@ -24091,14 +24364,32 @@ export function apply(ctx) {
                     if (req.method !== 'POST')
                         return send(res, 405, { ok: false, message: '只支持 POST' });
                     const body = await readBody(req);
-                    /** 一次压住全群发言：确认交给服务端，前端弹窗挡不住脚本 */
-                    if (String(body?.mode || '') === 'always' && body?.confirm !== true) {
-                        return send(res, 200, { ok: false, reason: 'need_confirm', message: '开启全员禁言需要显式确认' });
+                    const mode = String(body?.mode || '');
+                    let confirm = body?.confirm === true;
+                    if (mode === 'always') {
+                        const approvalId = String(body?.approvalId ?? '').trim();
+                        const gateArgs = {
+                            groupId: String(body?.groupId ?? '').trim(),
+                            mode,
+                        };
+                        /** 一次压住全群发言：确认交给服务端，前端弹窗挡不住脚本 */
+                        if (!approvalId && body?.confirm !== true && !(approvalSettingsOf(cfg).enabled && !approvalSettingsOf(cfg).legacyConfirmFlags)) {
+                            return send(res, 200, { ok: false, reason: 'need_confirm', message: '开启全员禁言需要显式确认' });
+                        }
+                        const blocked = await panelApprovalGate({
+                            res, body, op: 'panel.group.ban_all', args: gateArgs,
+                            summary: '开启全员禁言',
+                            needMsg: '开启全员禁言需要显式确认',
+                        });
+                        if (blocked)
+                            return blocked;
+                        /** 票据兑换 / 旧 confirm 兼容放行后，底层仍需 confirm:true */
+                        confirm = true;
                     }
                     return send(res, 200, await groupAdmin.banAll({
                         groupId: body?.groupId,
                         mode: body?.mode,
-                        confirm: body?.confirm === true,
+                        confirm,
                     }));
                 }),
                 route('/group/blacklist', async (req, res) => {
@@ -29709,6 +30000,11 @@ export function apply(ctx) {
                 }
                 catch { }
                 timers.clearAll();
+                /** U68：宿主 teardown 释放全部扩展资源作用域（计时器 / 请求 / 订阅） */
+                try {
+                    void getScopeRegistry().disposeAll('teardown');
+                }
+                catch { /* 旁路 */ }
                 /** 表情补标签是任务级定时器，重载发生在任务中途时也要清掉 */
                 if (stickerTagTimer) {
                     clearInterval(stickerTagTimer);
@@ -29748,6 +30044,11 @@ export function apply(ctx) {
                 /** 170：停服清理委派运行时（活跃任务置 interrupted、清定时器、中止子会话） */
                 try {
                     delegationRuntime?.dispose();
+                }
+                catch { }
+                /** U61：卸载/重载时取消全部待批准授权票据（可重复调用） */
+                try {
+                    approvalRelay.dispose();
                 }
                 catch { }
                 try {
