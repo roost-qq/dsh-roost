@@ -242,14 +242,16 @@ async function boot({
 /* W1 默认关零行为                                                       */
 /* ------------------------------------------------------------------ */
 
-test('W1 默认关：不建 delegation 目录/台账、不探测 subagents、不注册任务工具、无新路由', async () => {
-  const b = await boot();
+test('W1 显式关：不建 delegation 目录/台账、不探测 subagents、不注册任务工具、无委派路由', async () => {
+  // B3b 默认已翻正；这里显式关，保留「关闭时零行为」的测试价值
+  const b = await boot({ config: { chat: { subagent: { enabled: false } } } });
   try {
-    assert.equal(existsSync(join(b.data, 'delegation')), false, '默认关不建目录');
-    assert.equal(existsSync(b.tasksFile), false, '默认关不建台账');
-    assert.equal(b.getCalls.includes('subagents'), false, '默认关不访问 ctx.get("subagents")');
-    assert.equal(b.registeredTools.includes('roost_task'), false, '默认关不注册任务工具');
-    assert.equal([...b.routes.keys()].some((p) => /\/tasks(?:\/|$)/.test(p) && !p.includes('/background/tasks')), false, '无新任务路由');
+    assert.equal(existsSync(join(b.data, 'delegation')), false, '关闭时不建目录');
+    assert.equal(existsSync(b.tasksFile), false, '关闭时不建台账');
+    assert.equal(b.getCalls.includes('subagents'), false, '关闭时不访问 ctx.get("subagents")');
+    assert.equal(b.registeredTools.includes('roost_task'), false, '关闭时不注册任务工具');
+    // /tasks 是静态注册的只读摘要路由（关时返回空，见 delegation-b3b.test.js），不算委派副作用
+    assert.ok([...b.routes.keys()].includes('/roost/api/tasks'), '/tasks 只读路由静态存在');
     assert.equal([...b.routes.keys()].some((p) => /delegation/i.test(p)), false, '无委派路由');
   } finally { b.cleanup(); }
 });
