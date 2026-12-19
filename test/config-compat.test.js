@@ -9,10 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-<<<<<<< HEAD
-import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice, normalizeSecurityApproval } from '../src/config.js';
-=======
-import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice, normalizeResourceScope } from '../src/config.js';
+import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice, normalizeSecurityApproval, normalizeResourceScope } from '../src/config.js';
 import { createDecider } from '../src/roost-decide.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
@@ -91,7 +88,6 @@ test('U68：extensions.resourceScope 默认段在 DEFAULTS 里，归一化夹取
     else process.env.DSH_ROOST_DATA = prevEnv;
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
   }
->>>>>>> dd98883 (feat(ext-scope): U68 扩展资源作用域 P1 — ext-scope 内核、inprocess/卸载/teardown 回收与审计)
 });
 
 test('U80：火山复刻两键在 DEFAULTS 里，归一截断 120 / 白名单回落 / 幂等', () => {
