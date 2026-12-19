@@ -654,21 +654,22 @@ export const FEATURES = [
   },
   {
     /**
-     * 166 B1：统一异步任务与子智能体委派（默认关，B1/B2 灰度；B3b 才翻 default:true）。
+     * 166 B1 / 174 B3b：统一异步任务与子智能体委派（B3b 起 default:true，默认开）。
      *
-     * **必须显式写 `default: false`**：`readFeatures` 把 `undefined` 当开；
-     * 不写这一行，空配置下会把工具名收走/放开的判定弄反。`affects` 指向
+     * 显式写 `default: true`：`readFeatures` 把 `undefined` 当开，这里写清楚免得
+     * 空配置下判定含混；盘上写死 `enabled:false` 仍由 readFeatures 判为关
+     * （`isOff` 认 false 与 `'false'`），老用户不受影响。`affects` 指向
      * 任务工具 `roost_task`（B2 才注册），工具未注册时 `planDenyTools` 会按实际挂载过滤。
      */
     id: 'chatSubagent',
-    label: '后台任务委派',
-    desc: '把多步/本机任务交给独立子会话在后台执行，主会话只负责聊天、派活与验收',
+    label: '后台任务委派（默认开）',
+    desc: '把多步/本机任务交给后台子会话执行，主会话只聊天、派活与验收',
     source: 'config',
     path: ['chat', 'subagent', 'enabled'],
-    default: false,
+    default: true,
     requires: NONE,
     affects: ['roost_task'],
-    offHint: '关闭后主会话恢复本机工具，不能使用 roost_task 后台任务；已运行的任务仍会完成并回报。',
+    offHint: '关闭后主会话恢复本机工具，不能再使用后台任务；已运行的任务会完成并按通知回报。',
     advanced: true,
   },
 ];

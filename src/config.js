@@ -426,10 +426,13 @@ export const DEFAULTS = {
             hard: true,
         },
         /**
-         * 166 B1：统一异步任务与子智能体委派（16 键，默认关，B1/B2 灰度）。
+         * 166 B1 / 174 B3b：统一异步任务与子智能体委派（16 键，B3b 默认翻常开）。
          *
-         * `enabled` 总开关（`features.chatSubagent` 同源）；`forceDelegate` 强制主会话
-         * 只用任务工具（默认关）；`agentPreset`/`workspacePreset` 只接受安全 id；
+         * `enabled` 总开关（`features.chatSubagent` 同源，B3b 起默认 true）；
+         * `forceDelegate` 强制主会话只用任务工具（B3b 起默认 true）。
+         * **显式 false 保持**：盘上写死的 `false`/`'false'` 由 `normalizeChatSubagent()`
+         * 原样保留，只有缺失键才取新默认——老用户不会因升级被偷偷打开。
+         * `agentPreset`/`workspacePreset` 只接受安全 id；
          * `taskTimeoutMin` 1..180、`maxActive` 1..12、`maxActivePerUser` 1..4、
          * `reviewTimeoutSec` 10..600（旧 `timeoutSec` 别名迁移，新键优先）、
          * `dedupeWindowSec` 0..600、`noticeRetries` 0..10、`sentContextWindowSec` 0..600。
@@ -437,8 +440,8 @@ export const DEFAULTS = {
          * 在 load/save 两处归一。
          */
         subagent: {
-            enabled: false,
-            forceDelegate: false,
+            enabled: true,
+            forceDelegate: true,
             agentPreset: 'roost-subagent',
             workspacePreset: 'roost-subagent-workspace',
             taskTimeoutMin: 30,
