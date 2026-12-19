@@ -184,7 +184,7 @@ import { createCapabilityClient } from './roost-capabilities.js';
 import { registerRoostTools } from './roost-tools.js';
 /** 170：统一异步任务与子智能体委派 B2（默认关，opt-in；独立台账 delegation/tasks.json） */
 import { createDelegationStore } from './delegation-store.js';
-import { createDelegationRuntime, buildReviewPrompt } from './delegation-runtime.js';
+import { createDelegationRuntime, buildReviewPrompt as buildDelegationReviewPrompt } from './delegation-runtime.js';
 import { registerTaskTool, resolveTaskActor, isForcedDelegationActive, planForcedMainDeny, rankOfBucket, TASK_TURN_HINT, } from './delegation-tool.js';
 import { createRoundGuard, roundStep, TASK_TOOL_NAME } from './delegation-model.js';
 import { RAW_SUBAGENT_DENY } from './subagent-bridge.js';
@@ -12848,7 +12848,7 @@ export function apply(ctx) {
                     store: delegationStore,
                     log,
                     now: () => Date.now(),
-                    generate: (task) => buildReviewPrompt(task),
+                    generate: (task) => buildDelegationReviewPrompt(task),
                     wake: (req) => wakeTaskReview(req),
                     eligible: (task) => taskEligible(task),
                     hostCaps: {
@@ -13061,7 +13061,7 @@ export function apply(ctx) {
                 cut = restrictTurnTools(agent, { mode: 'all', bucket: 'owner', chatId: chat.chatId, reviewOnly: true });
                 if (!cut?.ok)
                     return { ok: false, reason: 'error', message: 'review 轮工具限制未落地' };
-                const reviewPrompt = String(prompt || buildReviewPrompt(task));
+                const reviewPrompt = String(prompt || buildDelegationReviewPrompt(task));
                 let raw = '';
                 try {
                     raw = await turns.run(agent, reviewPrompt, {
