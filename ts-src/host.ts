@@ -9775,17 +9775,17 @@ export function apply(ctx) {
      */
     if (r?.network) noteNetFail();
     else if (r?.ok) noteNetOk();
-      if (r?.ok && r.id && !r.pending && r.dryRun !== true) {
-        try {
-          outActions.noteSent?.(String(payload?.target || ''), {
-            id: String(r.id),
-            kind: String(payload?.kind || payload?.scene || 'c2c'),
-            at: Date.now(),
-            text: String(payload?.text || ''),
-            source: String(payload?.sentSource || 'proactive'),
-          });
-        } catch { /* 记账失败不影响投递 */ }
-      }
+    if (r?.ok && r.id && !r.pending && r.dryRun !== true) {
+      try {
+        outActions.noteSent?.(String(payload?.target || ''), {
+          id: String(r.id),
+          kind: String(payload?.kind || payload?.scene || 'c2c'),
+          at: Date.now(),
+          text: String(payload?.text || ''),
+          source: String(payload?.sentSource || 'proactive'),
+        });
+      } catch { /* 记账失败不影响投递 */ }
+    }
     if (r?.ok && r.pending && r.requestId) {
       deliveryTrack.note({
         requestId: r.requestId,

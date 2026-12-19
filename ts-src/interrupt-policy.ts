@@ -5,7 +5,7 @@
  * B3a（159 §7）：interruptible 标签的教学 / 解析 / 锁轮语义已**退役**；本模块不再
  * 导出 `parseInterruptibleTag`，也不读取任何模型标签。只保留 `stripInterruptibleTags`
  * 作出站防泄漏的兼容剥离（旧模型 / 旧会话仍可能输出该标签；**仅兼容剥离，语义已退役，
- * 1.6 再移除**），代码块里的示例原样保留。
+ * 后续版本再移除**），代码块里的示例原样保留。
  *
  * 新语义全部来自入站消息本身（纯函数、零 IO）：
  *   · `isCorrectionText`：中文纠正词判定（剥离开头 @/空白，大小写不敏感）；
@@ -54,7 +54,7 @@ function fragmentEnd(s: string, start: number): number {
  * 出站兼容剥离：删掉代码块之外所有 `<interruptible>` 标签（开/闭/自闭合/大小写混写），
  * 其余内容逐字保留（不 trim、不改换行与空白结构）。
  *
- * **仅兼容剥离，语义已退役**：不解析取值、不影响打断/补充判定；1.6 再移除。
+ * **仅兼容剥离，语义已退役**：不解析取值、不影响打断/补充判定；后续版本再移除。
  * 围栏 / 行内代码里的标签原样保留；不误伤 `<voice>` / `<say>` / `<<skip>>` 等现有标签。
  */
 export function stripInterruptibleTags(raw: string): string {
