@@ -849,6 +849,14 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                     out.text = { ok: Boolean(r?.ok), id: String(r?.id ?? ''), message: r?.message ?? '' };
                     if (!r?.ok)
                         out.ok = false;
+                    /** B3a：扩展代发成功也记进已发短窗上下文（sendOut/qq_send/主动之外的 ext 路径） */
+                    if (r?.ok && r?.id) {
+                        try {
+                            const run = typeof outActionsOf === 'function' ? outActionsOf() : null;
+                            run?.noteSent?.(target, { id: String(r.id), kind: scene === 'group' ? 'group' : 'c2c', at: Date.now(), text, source: 'ext' });
+                        }
+                        catch { /* 记账失败不影响发送 */ }
+                    }
                 }
                 /** ② 文件：走 outActions，它管着去重、冷却记录和账本 requestId */
                 if (checked.length) {
@@ -1138,7 +1146,7 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                                 authz = false;
                             }
                         }
-                        return await ch.send({
+                        const sentReply = await ch.send({
                             scene,
                             target,
                             text: replyText,
@@ -1146,6 +1154,15 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                             /** 转交框架投递账本的幂等键（`postReply` 传进来的 `extra.requestId`）。 */
                             requestId: str(meta?.requestId, 80),
                         });
+                        /** B3a：扩展消息轮回复成功也记进已发短窗上下文 */
+                        if (sentReply?.ok && sentReply?.id) {
+                            try {
+                                const run = typeof outActionsOf === 'function' ? outActionsOf() : null;
+                                run?.noteSent?.(target, { id: String(sentReply.id), kind: scene === 'group' ? 'group' : 'c2c', at: Date.now(), text: replyText, source: 'ext' });
+                            }
+                            catch { /* 记账失败不影响发送 */ }
+                        }
+                        return sentReply;
                     },
                 },
                 __fromApi: { extId: client?.extId ?? null },

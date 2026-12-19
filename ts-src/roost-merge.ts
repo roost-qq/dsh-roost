@@ -18,6 +18,13 @@
 import { decodeFaceTags } from './face-table.js';
 import { looksComplete } from './completeness.js';
 
+/** B3a（159 §7.2）：忙时补充合并窗口 —— 最后一条后 1.5s 合并 */
+export const SUPPLEMENT_WAIT_MS = 1500;
+/** 同一补充链从第一条算最长 10s，超过不再无限延长本轮 */
+export const SUPPLEMENT_MAX_MS = 10000;
+/** 撤回 / 纠正后的重打窗口 2s（同用户继续发的修正合并进同一批） */
+export const RETYPE_MS = 2000;
+
 /** 一批消息里，附件要跨条合并——用户先发图、再补一句话，图不能凭空消失 */
 function batchOf(items) {
   const last = items[items.length - 1];
@@ -128,6 +135,10 @@ function lineOf(evt) {
  * @param {number|(()=>number)} [o.maxSec]
  * @param {number|(()=>number)} [o.groupWaitSec]  群聊停顿窗口（缺省同 waitSec）
  * @param {number|(()=>number)} [o.groupMaxSec]   群聊最长窗口（缺省同 maxSec）
+ * @param {number|(()=>number)} [o.supplementWaitMs] 忙时补充：最后一条后等多久（ms，默认 1500）
+ * @param {number|(()=>number)} [o.supplementMaxMs]  忙时补充：从第一条算最长多久（ms，默认 10000）
+ * @param {number|(()=>number)} [o.retypeMs]         撤回/纠正重打窗口（ms，默认 2000）
+ * @param {boolean|(()=>boolean)} [o.supplementMode] 忙时是否启用补充合并窗口（默认 false = 旧行为）
  * @param {boolean} [o.trackBusy]                 是否启用 busy 攒批（host 打开）
  * @param {boolean|(()=>boolean)} [o.steerInGroup] 群聊忙时是否也 steer（默认 false，host 打开）
  * @param {number|(()=>number)} [o.steerMaxPerTurn] 一轮最多插话几次，防吊死（默认 8）
@@ -142,12 +153,16 @@ function lineOf(evt) {
  */
 export function createMerger({
   waitSec = 1.5,
-  maxSec = 6,
+  maxSec = 10,
   groupWaitSec = null,
   groupMaxSec = null,
   /** 去抖：明显没说完的话头/碎片，force 也多等一小会儿（默认关，老调用方行为不变） */
   checkCompleteness = false,
   incompleteWaitSec = 0.8,
+  supplementWaitMs = SUPPLEMENT_WAIT_MS,
+  supplementMaxMs = SUPPLEMENT_MAX_MS,
+  retypeMs = RETYPE_MS,
+  supplementMode = false,
   trackBusy = false,
   steerInGroup = false,
   steerMaxPerTurn = 8,
@@ -163,6 +178,8 @@ export function createMerger({
   const pending = new Map();
   /** chatId → { at, timer, steers }：flush 置上、release 清掉的一轮锁 */
   const busy = new Map();
+  /** chatId → 重打窗口截止时间（撤回/纠正后 2s 内继续发的消息合并等待取 RETYPE_MS） */
+  const retypeHold = new Map();
 
   const busyMax = () => {
     const n = Number(typeof busyMaxMs === 'function' ? busyMaxMs() : busyMaxMs);
@@ -173,9 +190,21 @@ export function createMerger({
     const n = Number(typeof v === 'function' ? v() : v);
     return Number.isFinite(n) && n > 0 ? n : dflt;
   };
+  /** 毫秒配置：允许 0（测试用短窗口 / 关闭），只拒绝非数字 */
+  const msVal = (v, dflt) => {
+    const n = Number(typeof v === 'function' ? v() : v);
+    return Number.isFinite(n) && n >= 0 ? n : dflt;
+  };
   const steerCap = () => cfgVal(steerMaxPerTurn, 8);
   const steerWindow = () => cfgVal(steerMaxMs, 60_000);
   const allowGroupSteer = () => typeof steerInGroup === 'function' ? steerInGroup() === true : steerInGroup === true;
+  const supplementOn = () => typeof supplementMode === 'function' ? supplementMode() === true : supplementMode === true;
+  const retypeActive = (chatId) => {
+    const until = Number(retypeHold.get(chatId) || 0);
+    if (!until) return false;
+    if (until <= now()) { retypeHold.delete(chatId); return false; }
+    return true;
+  };
   const isBusy = (chatId) => busy.has(chatId) || (trackBusy && busyOf(chatId));
 
   /**
@@ -237,7 +266,10 @@ export function createMerger({
     return Number.isFinite(n) && n > 0 ? n : dflt;
   };
   const waitMs = (isGroup) => secOf(isGroup && groupWaitSec != null ? groupWaitSec : waitSec, 1.5) * 1000;
-  const maxMs = (isGroup) => secOf(isGroup && groupMaxSec != null ? groupMaxSec : maxSec, 6) * 1000;
+  const maxMs = (isGroup) => secOf(isGroup && groupMaxSec != null ? groupMaxSec : maxSec, 10) * 1000;
+  const suppWaitMs = () => msVal(supplementWaitMs, SUPPLEMENT_WAIT_MS);
+  const suppMaxMs = () => msVal(supplementMaxMs, SUPPLEMENT_MAX_MS);
+  const retypeWindow = () => msVal(retypeMs, RETYPE_MS);
 
   /**
    * 把这条会话攒着的消息交出去（合成一批）。
@@ -378,6 +410,32 @@ export function createMerger({
       if (b.waiting) return;
 
       /**
+       * B3a（159 §7.2）：忙时补充合并窗口。
+       *
+       * 当前会话有 active turn 且 `supplementMode()` 开时，**所有新消息**
+       * （含私聊 / 被 @ / 命令这类 force）都不再立即 flush 到 `onSteer`，
+       * 而是进补充窗口：最后一条后等 1.5s 合并、从首条算最长 10s；
+       * 到期一次 `onSteer` 合并文本（群带名字）。期间当前轮结束由
+       * `release()` 直接 flush 成新轮。撤回/纠正 2s 窗口内等待取 RETYPE_MS。
+       */
+      if (trackBusy && isBusy(chatId) && supplementOn()) {
+        const wait = retypeActive(chatId) ? retypeWindow() : suppWaitMs();
+        clearTimeout(b.waitTimer);
+        b.waitTimer = setTimeout(() => flush(chatId), Math.max(0, wait));
+        b.waitTimer.unref?.();
+        if (!b.maxTimer) {
+          const left = Math.max(0, suppMaxMs() - (now() - b.firstAt));
+          b.maxTimer = setTimeout(() => {
+            if (pending.get(chatId) !== b) return;
+            b.overflow = true;
+            flush(chatId);
+          }, left);
+          b.maxTimer.unref?.();
+        }
+        return;
+      }
+
+      /**
        * force（私聊 / 被 @ / 命令）：**无论忙闲都走 flush**——
        *   · 空闲 → 立刻放行，保持被 @ 的即时性；顺便 markBusy，
        *     紧随其后的几条才会被判为忙、进入攒批（这是不刷屏的关键）
@@ -441,13 +499,62 @@ export function createMerger({
      * 这一轮结束了——把期间攒着的消息合成一批交出去。
      * host 在 `handleTurn` 的 finally 里调它（aurabot 的 `release()`）。
      * 没有攒批就是空操作，多调无害。
+     *
+     * B3a：撤回/纠正后的 2s 重打窗口未到点时，先挂定时器到窗口结束再放行，
+     * 让同用户的修正合并进同一批新轮输入（避免模型拿半截纠正重跑）。
      */
     release(chatId) {
       if (trackBusy) clearBusy(chatId);
       const b = pending.get(chatId);
-      if (!b || !b.waiting) return false;
+      if (!b) return false;
+      if (!b.waiting && !(trackBusy && supplementOn())) return false;
       b.waiting = false;
+      const holdUntil = Number(retypeHold.get(chatId) || 0);
+      if (holdUntil > now()) {
+        b.waiting = true;
+        clearTimeout(b.waitTimer);
+        clearTimeout(b.maxTimer);
+        b.waitTimer = setTimeout(() => {
+          if (pending.get(chatId) !== b) return;
+          retypeHold.delete(chatId);
+          b.waiting = false;
+          flush(chatId, true);
+        }, Math.max(0, holdUntil - now()));
+        b.waitTimer.unref?.();
+        return false;
+      }
       return flush(chatId, true);
+    },
+
+    /**
+     * 撤回/纠正后设置重打窗口（ms，默认 RETYPE_MS=2000）。
+     * 窗口内同一会话新消息的合并等待取 retypeMs；release 也等到窗口结束。
+     */
+    holdForRetype(chatId, ms = retypeWindow()) {
+      const k = String(chatId ?? '');
+      if (!k) return 0;
+      const d = Math.max(0, Number.isFinite(Number(ms)) ? Number(ms) : RETYPE_MS);
+      retypeHold.set(k, now() + d);
+      return d;
+    },
+
+    /** 撤回：从待合并批里移除匹配的消息（连同其附件/引用），返回移除条数 */
+    removePending(chatId, match) {
+      const k = String(chatId ?? '');
+      const b = k ? pending.get(k) : null;
+      if (!b || !Array.isArray(b.items)) return 0;
+      const fn = typeof match === 'function' ? match : () => false;
+      const kept = b.items.filter((it) => !fn(it));
+      const removed = b.items.length - kept.length;
+      if (!removed) return 0;
+      if (!kept.length) {
+        clearTimeout(b.waitTimer);
+        clearTimeout(b.maxTimer);
+        pending.delete(k);
+        return removed;
+      }
+      b.items = kept;
+      return removed;
     },
 
     /** 卸载时用：**只清定时器，不触发发送**——插件都卸了，不该再往外说话 */
@@ -457,6 +564,7 @@ export function createMerger({
         clearTimeout(b.maxTimer);
       }
       pending.clear();
+      retypeHold.clear();
       for (const [, e] of busy) if (e.timer) clearTimeout(e.timer);
       busy.clear();
     },

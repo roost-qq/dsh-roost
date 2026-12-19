@@ -510,7 +510,7 @@ export const PERSONA_REFS_HINT = '仅在需要核对自身外貌 / 对方发图�
  * @param {() => {bucket:string, chatId:string, aliases?:string[]}} o.callerOf  当前这一轮是谁在说
  * @param {() => object} o.cfgOf
  */
-export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, memoryReview = null }) {
+export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, memoryReview = null, recalledOf = null }) {
     /** 当前调用者的档位、所属会话、以及这个会话的别名键 */
     const caller = () => {
         const s = callerOf?.() || {};
@@ -1022,7 +1022,11 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
                 const before = Number(String(cursor || '').replace(/[^\d]/g, '')) || 0;
                 if (source === 'journal') {
                     const rows = journal.recentTimeline(want, { limit: lim, before, aliases: me.aliases });
-                    const items = rows.reverse().map((r) => ({
+                    /** B3a：撤回的消息不再被 chat_look 翻出来（id / eventIds 任一命中即过滤） */
+                    const visible = typeof recalledOf === 'function'
+                        ? rows.filter((r) => !recalledOf(want, [r?.id, ...(Array.isArray(r?.eventIds) ? r.eventIds : [])]))
+                        : rows;
+                    const items = visible.reverse().map((r) => ({
                         at: r.at,
                         time: new Date(r.at).toISOString().slice(11, 16),
                         who: r.role === 'bot' ? '我' : r.sender || '（未知）',
@@ -1044,7 +1048,11 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
                     refund?.();
                     return { ok: false, message: '账本没开（或没找到库）' };
                 }
-                const items = src.recent({ chatId: want, limit: lim, beforeSeq: before });
+                const rawItems = src.recent({ chatId: want, limit: lim, beforeSeq: before });
+                /** B3a：撤回的消息不再被 chat_look 翻出来（msgId 命中即过滤） */
+                const items = typeof recalledOf === 'function'
+                    ? rawItems.filter((x) => !recalledOf(want, [x?.msgId, x?.eventId, x?.id]))
+                    : rawItems;
                 return {
                     ok: true,
                     what: 'recent',
@@ -1442,8 +1450,8 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
  * @returns {Promise<{ok:boolean, names:string[], reason?:string, off?:Function}>}
  *   失败**不抛错**——工具是增强，装不上不能让整轮对话挂掉；但必须把原因带出去。
  */
-export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, memoryReview = null, log = () => { }, }) {
-    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement, personaRefs, memeLookup, bgList, bgCancel, memoryReview });
+export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, memoryReview = null, recalledOf = null, log = () => { }, }) {
+    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement, personaRefs, memeLookup, bgList, bgCancel, memoryReview, recalledOf });
     const registry = agent?.ctx?.tools;
     if (!registry?.register) {
         /**

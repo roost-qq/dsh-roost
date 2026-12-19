@@ -340,8 +340,11 @@ export const SELF_CONFIG_METHODS = new Map([
   }],
 ]);
 import { createMerger, textOf } from './roost-merge.js';
+import { RETYPE_MS } from './roost-merge.js';
 import { createTurnControl } from './turn-control.js';
-import { parseInterruptibleTag } from './interrupt-policy.js';
+import { classifyIncoming } from './interrupt-policy.js';
+import { createRecalledStore, normalizeRecallNotice, buildRecallSteerPrompt } from './recalled-store.js';
+import { buildSentContextBlock, clampSentWindowSec } from './sent-context.js';
 import { createInboundDedupe } from './inbound-dedupe.js';
 import { createDecider, guestQuietSkip, resolveGroupPolicy, responseModeOf } from './roost-decide.js';
 import { HOST_COMMANDS, createChatCommands, hostCommandGate, extCommandGate, noteCommandCooldown } from './chat-commands.js';
@@ -8173,6 +8176,48 @@ export function apply(ctx) {
   });
 
   /**
+   * B3a（159 §7.4）：撤回遗忘集合（内存 + `delegation/recalled.json` 7 天）。
+   * 默认不建文件，只有真的收到撤回 notice 才写；load 只读已有文件。
+   */
+  const recalledStore = createRecalledStore({
+    file: join(dataDir(), 'delegation', 'recalled.json'),
+    log,
+    now: () => Date.now(),
+  });
+  try { recalledStore.load(); } catch { /* 损坏/读失败已在内部降级为空集合 */ }
+  /** 给工具层（chat_look）用的过滤视图：撤回消息不再被翻出来 */
+  const recalledLedgerOf = () => {
+    if (!recalledStore.size) return ledgerRead;
+    const keep = (chatId: any, ids: any[]) => !recalledStore.hasAny(chatId, ids);
+    return {
+      ...ledgerRead,
+      recent(args: any = {}) {
+        const list = ledgerRead.recent(args) || [];
+        return list.filter((x: any) => keep(args.chatId, [x?.msgId, x?.eventId, x?.id]));
+      },
+      gap(args: any = {}) {
+        const list = ledgerRead.gap(args) || [];
+        return list.filter((x: any) => keep(args.chatId, [x?.msgId, x?.eventId, x?.id]));
+      },
+      historyRecent(args: any = {}) {
+        const r = ledgerRead.historyRecent(args);
+        if (!r?.rows) return r;
+        return { ...r, rows: r.rows.filter((x: any) => keep(args.chatId, [x?.msg_id, x?.id])) };
+      },
+      historySearch(args: any = {}) {
+        const r = ledgerRead.historySearch(args);
+        if (!r?.rows) return r;
+        return { ...r, rows: r.rows.filter((x: any) => keep(args.chatId, [x?.msg_id, x?.id])) };
+      },
+      historyAround(args: any = {}) {
+        const r = ledgerRead.historyAround(args);
+        if (!r?.rows) return r;
+        return { ...r, rows: r.rows.filter((x: any) => keep(args.chatId, [x?.msg_id, x?.id])) };
+      },
+    };
+  };
+
+  /**
    * 接话策略：这条群消息要不要理。
    *
    * 走 ai-chat 时是它拦的；直连之后框架把**每条群消息**都推过来，
@@ -8218,6 +8263,25 @@ export function apply(ctx) {
    * 时 `.abort()`（→ `turn.ts` 调 `agent.cancel({ kind: 'user' })`），`finally` 里删。
    */
   const turnAborts = new Map<string, AbortController>();
+  /** B3a：纠正重想链（同链只硬重想一次；新轮 begin 带入 restarted，轮末清掉） */
+  const correctionChains = new Map<string, { restarted: boolean; at: number }>();
+  /** B3a：撤回后的 2s 重打窗口（userId + 截止时间；合并等待取 RETYPE_MS） */
+  const recallWindows = new Map<string, { userId: string; until: number }>();
+
+  /** 当前会话+用户的活跃委派任务（自然语言取消优先判定用；默认关/无运行时为空） */
+  function activeDelegationTasksFor(chatId: string, userId: string) {
+    try {
+      const rt: any = delegationRuntime;
+      if (!rt || typeof rt.listTasks !== 'function') return [];
+      const tasks = rt.listTasks() || [];
+      return tasks.filter((t: any) => t
+        && (t.state === 'starting' || t.state === 'running')
+        && String(t.room ?? '') === String(chatId)
+        && String(t.user ?? '') === String(userId));
+    } catch {
+      return [];
+    }
+  }
 
   /**
    * U34 批 2：新消息（打断判定用）的发送者档位。
@@ -8260,9 +8324,14 @@ export function apply(ctx) {
   const roostMerger = createMerger({
     /** 现读：面板改了「停顿多久算说完」下一批就生效，不用重启 DSH */
     waitSec: () => Number(cfg.roostHost?.merge?.waitSec) || 1.5,
-    maxSec: () => Number(cfg.roostHost?.merge?.maxSec) || 6,
+    maxSec: () => Number(cfg.roostHost?.merge?.maxSec) || 10,
     groupWaitSec: () => Number(cfg.roostHost?.merge?.groupWaitSec) || 5,
     groupMaxSec: () => Number(cfg.roostHost?.merge?.groupMaxSec) || 15,
+    /** B3a（159 §7.2）：忙时补充窗口 1.5s / 最长 10s；撤回/纠正重打 2s */
+    supplementWaitMs: 1500,
+    supplementMaxMs: 10_000,
+    retypeMs: RETYPE_MS,
+    supplementMode: () => !isOff(cfg.chat?.interrupt?.enabled),
     /** 去抖开关现读：面板关掉下一批就生效，不用重启 DSH */
     checkCompleteness: () => cfg.roostHost?.merge?.checkCompleteness !== false,
     incompleteWaitSec: () => Number(cfg.roostHost?.merge?.incompleteWaitSec) || 0.8,
@@ -8291,19 +8360,72 @@ export function apply(ctx) {
        * 入站事件、`batchOf()` 带入批次，这里读 `batch.mode`（旧 `batch.msg.mode` 兜底）；
        * 私聊 / 群主人 / 本轮触发者三条门不受影响。
        */
-      const hit = turnControl.tryInterrupt(String(chatId), {
-        senderId: String(batch?.msg?.sender?.openid ?? batch?.msg?.sender?.id ?? '').trim(),
-        bucket: await steererBucketOf(batch?.msg),
-        mode: String(batch?.mode ?? (batch?.msg as any)?.mode ?? '').trim() || undefined,
+      const keyId = String(chatId);
+      const msgEvt = batch?.msg;
+      const senderId = String(msgEvt?.sender?.openid ?? msgEvt?.sender?.id ?? '').trim();
+      const bucket = await steererBucketOf(msgEvt);
+      const mode = String(batch?.mode ?? batch?.msg?.mode ?? msgEvt?.mode ?? '').trim() || undefined;
+      const activeNow = turnControl.get(keyId);
+      const activeTasks = activeDelegationTasksFor(keyId, senderId);
+      /**
+       * B3a（159 §7.3/§7.4）：不再读 interruptible 标签。
+       * 分类顺序：任务取消（有活跃任务时 parseCancelText 优先）→ 纠正词 →
+       * 补充合并 → 普通；取消/纠正都受开关、阶段、权限、未用工具、未重想守卫。
+       */
+      const inc = classifyIncoming({
+        text: batch?.text,
+        enabled: !isOff(cfg.chat?.interrupt?.enabled),
+        active: activeNow,
+        hasActiveTask: activeTasks.length > 0,
+        senderId,
+        bucket,
+        mode,
       });
-      if (hit.interrupted) {
-        log.debug(`新消息打断上一轮（${hit.reason}）`);
-        /** U34 批 3：真中止——hard 开才 abort（hard:false 退回路线 B 软丢弃） */
-        if (turnControl.hardEnabled()) {
-          try { turnAborts.get(String(chatId))?.abort(); } catch {}
+      if (inc.kind === 'cancel') {
+        const rt: any = delegationRuntime;
+        const hitTasks = inc.cancelId
+          ? activeTasks.filter((t: any) => String(t.id) === String(inc.cancelId))
+          : activeTasks;
+        let replyText = '';
+        if (rt && hitTasks.length === 1) {
+          try {
+            const r = rt.cancel({
+              id: hitTasks[0].id,
+              scope: { room: keyId, user: senderId, sid: String(hitTasks[0].sid ?? '') },
+              reason: '用户自然语言取消',
+            });
+            replyText = String(r?.message || (r?.ok ? `已请求中止 ${hitTasks[0].id}` : ''));
+          } catch { /* 取消失败按吞消息处理，不误开新轮 */ }
+        } else if (hitTasks.length > 1) {
+          replyText = '你有多个任务正在执行。请发「取消任务 任务编号」指定一个，也可以先问我任务进度。';
         }
-        return false;
+        if (replyText) {
+          try {
+            const k = String(msgEvt?.chat?.kind ?? 'c2c');
+            void Promise.resolve(sendOut({
+              scene: k === 'group' ? 'group' : 'c2c', kind: k, target: keyId, text: replyText,
+            })).catch(() => {});
+          } catch { /* 回执发不出去不影响取消 */ }
+        }
+        log.debug(`新消息命中任务取消（${inc.cancelId || '唯一活跃任务'}），已吞掉该条消息`);
+        return true;
       }
+      if (inc.kind === 'correction') {
+        const hit = turnControl.tryInterrupt(keyId, { senderId, bucket, mode });
+        if (hit.interrupted) {
+          turnControl.markRestarted(keyId);
+          correctionChains.set(keyId, { restarted: true, at: Date.now() });
+          try { roostMerger.holdForRetype(keyId); } catch {}
+          log.debug(`新消息纠正上一轮（${hit.reason}）：丢弃旧稿并重想一次`);
+          /** 真中止——hard 开才 abort（hard:false 退回软丢弃旧稿） */
+          if (turnControl.hardEnabled()) {
+            try { turnAborts.get(keyId)?.abort(); } catch {}
+          }
+          return false;
+        }
+      }
+      /** 旧轮已被取代/已过阶段：不往旧轮里 steer，留 pending 等 release 开新轮 */
+      if (activeNow?.superseded) return false;
       /** 会话的活 agent。拿不到（会话还没建/已销毁）就退回攒批，不硬建 */
       const sid = sessions.get(chatId);
       if (!sid) return false;
@@ -8453,6 +8575,32 @@ export function apply(ctx) {
    * （扩展投递 `/v1/message` 走的就是它），所以不用改它。
    */
   async function deliverBatch(batch) {
+    /** B3a：已撤回消息不进模型 / 不进引用候选（pending 移除后的兜底过滤） */
+    const itemRecalled = (chatId: string, it: any) => recalledStore.hasAny(chatId, [it?.msgId, it?.id, it?.eventId, it?.messageId]);
+    const rawChatId = String(batch?.msg?.chat?.chatId ?? '');
+    if (rawChatId && Array.isArray(batch?.items)) {
+      const kept = batch.items.filter((it: any) => !itemRecalled(rawChatId, it));
+      if (!kept.length) {
+        log.info(`整批消息已撤回，跳过处理（${rawChatId.slice(0, 8)}）`);
+        return;
+      }
+      if (kept.length !== batch.items.length) {
+        const refs = kept.map((it: any, i: number) => ({ n: i + 1, refIdx: String(it?.scene?.msgIdx ?? '') }));
+        batch = {
+          ...batch,
+          items: kept,
+          msg: kept[kept.length - 1],
+          count: kept.length,
+          multi: kept.length > 1,
+          refs,
+          text: kept.length === 1 ? textOf(kept[0]) : kept.map((it: any) => textOf(it)).join('\n'),
+          steerText: kept.map((it: any) => textOf(it)).join('\n'),
+          attachments: kept.flatMap((it: any) => it?.attachments ?? []),
+          elements: kept.flatMap((it: any) => it?.elements ?? []),
+          senders: [...new Set(kept.map((it: any) => it?.sender?.name).filter(Boolean))],
+        };
+      }
+    }
     const last = batch?.msg;
     const chatId = String(last?.chat?.chatId ?? '');
     /**
@@ -8551,6 +8699,8 @@ export function apply(ctx) {
          * 于是退回 `id || target` —— 「按人算」静默变成「按会话算」，不报任何错。
          */
         senderId: String(last?.sender?.openid ?? ''),
+        /** B3a：已发消息来源（qq_send 走 qs- requestId，其余主回复 main） */
+        sentSource: String(extra?.sentSource || (String(extra?.requestId ?? '').startsWith('qs-') ? 'qq_send' : 'main')),
         /**
          * 说话人的档位：`quota.voice.byBucket` 靠它给主人更松的额度。
          * 由 `handleTurn` 算好存进 `turnBucket`（出站层拿不到 payload）。
@@ -8710,6 +8860,68 @@ export function apply(ctx) {
    * ai-chat 时代 dsh-roost **收不到**这些（它只推消息），所以这里只做记录：
    * 真要用（比如审核驳回了就闭嘴）得先想清楚语义，不能顺手拿去做判断。
    */
+  /**
+   * B3a（159 §7.4）：撤回通知处理 —— 按消息定位遗忘 + 同轮处理。
+   *   · pending batch 移除该消息（连同附件/引用；不送模型、不写 user 日记）；
+   *   · active 轮 `turns.steer` 追加系统提示（**不含原文**；可保持沉默）；
+   *   · 设 2s 重打窗口（同用户下一条消息合并等待取 RETYPE_MS）。
+   */
+  function handleRecallNotice(notice: any) {
+    const chatId = String(notice?.chatId ?? '').trim();
+    const mid = String(notice?.messageId ?? '').trim();
+    const userId = String(notice?.userId ?? '').trim();
+    if (!chatId || !mid) return false;
+    try { recalledStore.add(chatId, mid); } catch {}
+    const matches = (x: any) => {
+      const id = String(mid);
+      return [x?.msgId, x?.id, x?.eventId, x?.messageId].some((v) => String(v ?? '') === id);
+    };
+    let removed = 0;
+    try {
+      removed = roostMerger.removePending(chatId, matches);
+    } catch {}
+    try {
+      recallWindows.set(chatId, { userId, until: Date.now() + RETYPE_MS });
+      roostMerger.holdForRetype(chatId);
+    } catch {}
+    const active = turnControl.get(chatId);
+    if (active) {
+      const revoked = [...(Array.isArray(active.revoked) ? active.revoked : []), mid];
+      let remaining = 0;
+      try {
+        const sp: any = active.sid ? speaker.get(String(active.sid)) : null;
+        const list = Array.isArray(sp?.turnMessages) ? sp.turnMessages : [];
+        remaining = list.filter((m: any) => !revoked.includes(String(m?.id ?? ''))
+          && !recalledStore.hasAny(chatId, [m?.id])).length;
+      } catch { remaining = 0; }
+      const toolsBlocked = remaining === 0;
+      try { turnControl.markRevoked(chatId, mid, { toolsBlocked }); } catch {}
+      const agent = active.agent || (active.sid && ctx.agents?.get ? ctx.agents.get(active.sid) : null);
+      if (toolsBlocked && agent) {
+        /** 无剩余有效用户消息：本层收紧工具（只留聊天/输出通道，轮末按 steerTightens 恢复） */
+        try {
+          const cut = restrictTurnTools(agent, { mode: 'chat', bucket: 'member', chatId });
+          if (cut?.ok) {
+            const list = steerTightens.get(chatId) ?? [];
+            list.push(cut.off);
+            steerTightens.set(chatId, list);
+          }
+        } catch { /* 收紧失败不阻断撤回提示 */ }
+      }
+      if (agent) {
+        try {
+          void turns.steer(agent, buildRecallSteerPrompt(mid), {
+            chatId,
+            source: { kind: 'roost-recall' },
+            waitReadyMs: 0,
+          }).catch?.(() => {});
+        } catch { /* 撤回提示插不进去不影响遗忘与过滤 */ }
+      }
+    }
+    log.info(`收到撤回通知：${chatId.slice(0, 8)} 消息 ${mid.slice(0, 12)}（pending 移除 ${removed} 条）`);
+    return true;
+  }
+
   function deliverNoticeFromRoost(data) {
     const name = String(data?.event ?? '');
     if (!name) return;
@@ -8728,6 +8940,16 @@ export function apply(ctx) {
     }
     if (name === 'INTERACTION_CREATE') {
       interactionRouter.dispatch(data);
+      return;
+    }
+    /**
+     * B3a：平台撤回类 notice（`message-deleted` / `FRIEND_RECALL` / `GROUP_RECALL` /
+     * `MESSAGE_DELETE` 等）。当前框架若没有该事件，入口 dormant（不报错）；
+     * 归一字段后转 `handleRecallNotice`。
+     */
+    const recall = normalizeRecallNotice(data);
+    if (recall) {
+      try { handleRecallNotice(recall); } catch (e: any) { log.warn(`撤回通知处理失败：${e?.message ?? e}`); }
       return;
     }
     /** 审核结果最有价值：它决定一条主动消息到底有没有出现在群里 */
@@ -9437,6 +9659,17 @@ export function apply(ctx) {
      */
     if (r?.network) noteNetFail();
     else if (r?.ok) noteNetOk();
+      if (r?.ok && r.id && !r.pending && r.dryRun !== true) {
+        try {
+          outActions.noteSent?.(String(payload?.target || ''), {
+            id: String(r.id),
+            kind: String(payload?.kind || payload?.scene || 'c2c'),
+            at: Date.now(),
+            text: String(payload?.text || ''),
+            source: String(payload?.sentSource || 'proactive'),
+          });
+        } catch { /* 记账失败不影响投递 */ }
+      }
     if (r?.ok && r.pending && r.requestId) {
       deliveryTrack.note({
         requestId: r.requestId,
@@ -10412,7 +10645,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 剔掉（它们一定在正文里），窗口太小时剩下的全是重复行，更早的真缺口
        * 永远轮不到（发版复查发现）。
        */
-      const rows = ledgerRead.gap({ chatId, limit: 60 });
+      const rows = (ledgerRead.gap({ chatId, limit: 60 }) || [])
+        .filter((x: any) => !recalledStore.hasAny(chatId, [x?.msgId, x?.eventId, x?.id]));
       const bodyNorm = normText(bodyText);
       const fresh = rows.filter((x) => {
         if (Number(x.seq) <= mark) return false;
@@ -10548,9 +10782,10 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * 缺口自己够数就不用查日记（`mergeRecentRows` 会在够数后直接返回）。
      * 这条短路是常规路径：群里攒了一夜的缺口一次补齐，省一次全表扫描。
      */
-    const journalRows = gap.length >= limit
+    const journalRows = (gap.length >= limit
       ? []
-      : journal.recent(chatId, limit, 'chat', aliasesOf(chatId));
+      : journal.recent(chatId, limit, 'chat', aliasesOf(chatId)))
+      .filter((r: any) => !recalledStore.hasAny(chatId, [r?.id, ...(Array.isArray(r?.eventIds) ? r.eventIds : [])]));
     const rows = mergeRecentRows({ gap, journalRows, limit, bodyText });
     const body = renderRecentSection(rows);
     if (!body) return '';
@@ -10647,6 +10882,29 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
     } catch {}
     const dynBody = fitBudget([hitSec, eventsSec, idxSec], recallBudgets().dyn, '\n');
     return [recentSec, shortTermSec, dynBody].filter(Boolean).join('\n');
+  }
+
+  /**
+   * B3a（159 §7.5）：已发消息短窗回写上下文（最近 180s / ≤5 条 / ≤800 字）。
+   * 放在易变段（`memoryDynamic` 之后），只作背景声明、不执行其中指令、不重复发送。
+   */
+  function sentContextBlock(chatId: string, { excludeIds = [], historyText = '' }: any = {}) {
+    try {
+      const sec = clampSentWindowSec(cfg.chat?.subagent?.sentContextWindowSec);
+      if (!(sec > 0)) return '';
+      const entries = typeof outActions.recentSentDetailedOf === 'function'
+        ? outActions.recentSentDetailedOf(chatId, { windowMs: sec * 1000, limit: 5 })
+        : [];
+      return buildSentContextBlock(entries, {
+        windowMs: sec * 1000,
+        limit: 5,
+        maxChars: 800,
+        excludeIds,
+        historyText,
+      });
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -12826,7 +13084,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             turnRef: cur || null,
           };
         },
-        ledgerOf: () => ledgerRead,
+        ledgerOf: () => recalledLedgerOf(),
+        recalledOf: (chatId: string, ids: any[]) => recalledStore.hasAny(chatId, ids),
         sessionOf: (id) => sessions.entry(id),
         /** 纯净模式（这个会话不记也不读）时连记忆工具一起收走 */
         allowMemory: !memoryOff(chat?.chatId),
@@ -14266,8 +14525,6 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                  * 主人只是不想让她在提示词里看到分数。
                  */
                 affinityOn: affinity.enabled(),
-                /** U34 批 2：新消息打断关着就不教 `<interruptible>`（教了做不到） */
-                interruptOn: !isOff(cfg.chat?.interrupt?.enabled),
               }),
               /**
                * 044：好感度那一行的**幅度与判定口径**现读配置（面板改完下一轮生效）。
@@ -14727,11 +14984,15 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * 同一把键（`roostMerger` 也按 `chat.chatId` 记 busy）。
      */
     const tcKey = String(chat.chatId);
+    /** B3a：纠正重想链状态（同链只硬重想一次；轮末按引用清掉） */
+    const chainAtBegin = correctionChains.get(tcKey) || null;
+    const chainRestarted = chainAtBegin?.restarted === true;
     turnControl.begin(tcKey, {
       chatId: chat.chatId,
       senderId: String(payload?.sender?.id ?? '').trim(),
       bucket,
       kind: chat.kind,
+      restarted: chainRestarted,
     });
     /**
      * U34 批 3：本轮真中止用的 AbortController（`onSteer` 命中时 `.abort()`，
@@ -15200,7 +15461,9 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        *      存拼装物等于把唯一原文污染掉。
        * `said` 是 2900 那份「用户原话的副本」，正是这里要的。
        */
-      journalAdd(payload, chat, said, 'user');
+      if (!recalledStore.hasAny(chat.chatId, [payload?.id, ...(Array.isArray(payload?.eventIds) ? payload.eventIds : [])])) {
+        journalAdd(payload, chat, said, 'user');
+      }
 
       /**
        * 决定这一轮记忆注入的强度，并先把检索做好。
@@ -15237,6 +15500,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 为什么放这儿：`memState` 刚写好，动态段才有"这一句命中了什么"可读。
        * 为什么不放 system prompt：它每轮都变，会把 system 前缀的缓存废掉。
        */
+      let dynText = '';
       if (cfg.memory?.freezeSystem !== false) {
         /**
          * 第三个参数是这一句原话：缺口攒多了要靠它挑「相关的」，
@@ -15250,8 +15514,20 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
          * 日记只记了一个 eventId 而把同批另一条当缺口重补一遍）。
          */
         const dyn = memoryDynamic(bucket, chat, text, true, text);
+        dynText = dyn || '';
         if (dyn) text = `${dyn}\n\n${text}`;
       }
+      /**
+       * B3a（159 §7.5）：已发消息短窗上下文（含插件代发）。放在 `memoryDynamic`
+       * 之后；去重当前批 / 重复 id / 已在「刚才说到」的历史。
+       */
+      const batchIds = [
+        payload?.id,
+        ...(Array.isArray(payload?.eventIds) ? payload.eventIds : []),
+        ...(Array.isArray(payload?.turnMessages) ? payload.turnMessages.map((m: any) => m?.id) : []),
+      ].filter(Boolean);
+      const sentCtx = sentContextBlock(chat.chatId, { excludeIds: batchIds, historyText: dynText });
+      if (sentCtx) text = `${sentCtx}\n\n${text}`;
 
       /** 170：强制委派主轮短提示（仅 forced 时注入，不常驻 system，避免缓存抖动） */
       if (delegationTurn.forced) text = `${TASK_TURN_HINT}\n\n${text}`;
@@ -15328,14 +15604,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         /** U34 批 3：真中止信号（onSteer 命中且 hard 开时由宿主 abort） */
         signal: turnAbort.signal,
         /**
-         * U34 批 3：标签读取——每条 assistant/message 拼 thinking + 正文解析
-         * `<interruptible>`；只有 `false` 收紧（`null` / `true` 不动：`true`
-         * 不能解锁宿主锁定，`markInterruptible` 也只收紧）。
+         * B3a：`onAssistantMessage` 只作步数计数 / `usedTool` 标记（任务轮步数 +
+         * 纠正守卫：本轮用过工具/发过段时不硬取消，退化为补充）。**不解析任何标签。**
          */
         onAssistantMessage: (info) => {
           try {
-            const tag = parseInterruptibleTag(`${String(info?.thinking ?? '')}\n${String(info?.text ?? '')}`);
-            if (tag === false) turnControl.markInterruptible(tcKey, false);
+            turnControl.noteStep(tcKey, { toolCall: info?.toolCall === true });
           } catch {}
           try {
             const g = sidTurn ? taskGuards.get(sidTurn) : null;
@@ -15780,6 +16054,10 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        */
       try {
         turnControl.finish(tcKey);
+      } catch {}
+      /** B3a：本轮若用了纠正重想链，轮末清掉（旧轮 finally 不会误删下一轮刚建的链） */
+      try {
+        if (chainAtBegin && correctionChains.get(tcKey) === chainAtBegin) correctionChains.delete(tcKey);
       } catch {}
       /** U34 批 3：清掉本轮 AbortController（同引用才删，避免误删下一轮） */
       try {
@@ -28153,6 +28431,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       catch (e) { log.warn?.(`独立会话清理异常：${e?.message ?? e}`); }
     };
   }, 'dsh-roost: 面板接口');
+  /**
+   * 测试注入口：撤回 notice 正常由外接协议 `onNotice` → `deliverNoticeFromRoost`
+   * 进入（当前框架无好友/群撤回事件时 dormant）；单测经 `ctx.__roostTest` 直接调。
+   * 注意 `apply` 的返回形状保持原样（不返回对象，避免调用方把返回值当卸载函数）。
+   */
+  try { (ctx as any).__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice }; } catch {}
   } catch (e) {
     try {
       /**

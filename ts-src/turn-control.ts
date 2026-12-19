@@ -1,29 +1,26 @@
 /**
- * U34 批 2：软打断的「每会话活跃轮」状态机（零 IO、纯逻辑）
+ * 每会话活跃轮状态机（零 IO、纯逻辑）
  * ===================================================================
  *
  * 一次主对话轮（`host.ts` 的 `handleTurn`）在跑时登记一条活跃轮记录；新消息
- * 到达时由 `onSteer` 先问 `tryInterrupt()`，命中就把旧轮标成 `superseded`
- * （路线 B 软打断：不 abort 在途模型，等它自己结束后丢弃结果）。
+ * 到达时由 `onSteer` / 召回处理查询状态：
+ *   · `tryInterrupt()`：纠正/取消时把旧轮标成 `superseded` + `interrupted`（丢弃旧稿）；
+ *   · `noteStep()`：`onAssistantMessage` 步数回调（记步数 / 是否用过工具）；
+ *   · `markRestarted()`：同一条链只硬重想一次；
+ *   · `markRevoked()`：撤回事件把 mid 记进 `revoked`（无剩余有效消息时 `toolsBlocked`）。
+ *
+ * B3a 起 interruptible 语义已退役：**不再有 `interruptible` 字段 / 锁定方法**，
+ * 判定只看开关 / 阶段 / 权限 / superseded，不读任何标签。
  *
  * 状态与判定口径：
  *   · 每个实例一份 `Map`（**无模块级单例**），键由调用方给（host 用 `chat.chatId`）；
- *     两个 `createTurnControl()` 实例的状态互不影响，单测可直接建两份。
- *   · 阶段：`preparing → model → review → sending → done`；只有 `model` 阶段可被打断
- *     （审核 / 发送窗口不打断——发出去的回不来）。
- *   · `interruptible` 默认 `true`（默认可打断）；`markInterruptible(key, false)`
- *     只能**收紧**，`true` 不能解锁已锁定的轮（对齐批 1 `interrupt-policy.ts` 的方向性）。
- *   · 判定本身全部复用批 1 的 `decideInterrupt()`（开关 / 阶段 / 锁定 / 幂等 /
- *     权限门：私聊、群聊主人、本轮触发者、mode==='must'），本模块只负责状态迁移。
+ *   · 阶段：`preparing → model → review → sending → done`；只有 `model` 阶段可被取代；
  *   · 入参 getter（`enabled` / `hard`）抛错按「开 / true」处理，不崩；
- *     非字符串 key 归一 `String(key ?? '')`；空 key 所有操作 no-op。
+ *   · 非字符串 key 归一 `String(key ?? '')`；空 key 所有操作 no-op。
  */
-
-import { decideInterrupt } from './interrupt-policy.js';
 
 export type TurnStage = 'preparing' | 'model' | 'review' | 'sending' | 'done';
 
-/** 允许的阶段值（运行时校验，防脏值写进状态机） */
 const STAGES: TurnStage[] = ['preparing', 'model', 'review', 'sending', 'done'];
 
 export type BeginTurnInput = {
@@ -31,6 +28,8 @@ export type BeginTurnInput = {
   bucket?: string;
   kind?: string;
   chatId?: string;
+  /** 纠正重想链已用掉一次（由调用方跨轮带入；同链只硬重想一次） */
+  restarted?: boolean;
 };
 
 export type BindTurnInput = {
@@ -59,9 +58,18 @@ export type ActiveTurn = {
   agent?: any;
   sid?: string;
   stage: TurnStage;
-  interruptible: boolean;
   superseded: boolean;
   interrupted: boolean;
+  /** 本轮/链已硬重想一次（同链不再二次纠正） */
+  restarted: boolean;
+  /** 本轮已调用过工具 / 已用 qq_send 发过段（不硬取消，退化为补充） */
+  usedTool: boolean;
+  /** onAssistantMessage 步数计数 */
+  steps: number;
+  /** 本轮被撤回的消息 id（系统提示用；不含原文） */
+  revoked: string[];
+  /** 撤回后没有剩余有效用户消息时禁止继续调工具 */
+  toolsBlocked: boolean;
   startedAt: number;
   boundAt?: number;
 };
@@ -69,7 +77,7 @@ export type ActiveTurn = {
 export type TurnControlOptions = {
   /** 总开关；缺省开。返回 `false` 才算关，抛错按开 */
   enabled?: () => boolean;
-  /** 真中止开关（批 3 用；本批行为等价软打断）；缺省 true，抛错按 true */
+  /** 真中止开关；缺省 true，抛错按 true */
   hard?: () => boolean;
   /** 时钟（单测注入）；缺省 Date.now */
   now?: () => number;
@@ -79,7 +87,10 @@ export type TurnControl = {
   begin(key: any, init?: BeginTurnInput): ActiveTurn | null;
   bind(key: any, info?: BindTurnInput): boolean;
   setStage(key: any, stage: TurnStage): boolean;
-  markInterruptible(key: any, value: any): boolean;
+  noteStep(key: any, info?: { toolCall?: boolean }): boolean;
+  markUsedTool(key: any): boolean;
+  markRestarted(key: any): boolean;
+  markRevoked(key: any, mid: any, opts?: { toolsBlocked?: boolean }): boolean;
   tryInterrupt(key: any, input?: TryInterruptInput): TryInterruptResult;
   shouldDiscard(key: any): boolean;
   get(key: any): ActiveTurn | null;
@@ -89,7 +100,6 @@ export type TurnControl = {
   hardEnabled(): boolean;
 };
 
-/** key 归一：非字符串一律 `String(key ?? '')`；空串表示「没有这个键」 */
 function normKey(key: any): string {
   return String(key ?? '');
 }
@@ -103,6 +113,34 @@ function flagOf(fn: any, fallback: boolean): boolean {
   } catch {
     return fallback;
   }
+}
+
+/** 阶段 / 权限 / 开关 / superseded 判定（不读任何标签，不看 usedTool/restarted） */
+function gateInterrupt(input: {
+  enabled: boolean;
+  active: ActiveTurn | null | undefined;
+  senderId?: string;
+  bucket?: string;
+  mode?: string;
+}): { allow: boolean; reason: string } {
+  const { enabled, active, senderId, bucket, mode } = input || ({} as any);
+  if (enabled === false) return { allow: false, reason: 'disabled' };
+  if (!active || typeof active !== 'object') return { allow: false, reason: 'no_active' };
+  if (active.stage !== 'model') return { allow: false, reason: 'stage' };
+  if (active.superseded === true) return { allow: false, reason: 'superseded' };
+
+  const kind = String(active.kind ?? '').trim().toLowerCase();
+  const isPrivate = kind === 'private' || kind === 'c2c' || kind === 'dm';
+  if (isPrivate) return { allow: true, reason: 'allow' };
+
+  const who = String(senderId ?? '').trim();
+  const bucketName = String(bucket ?? '').trim();
+  const activeSender = String(active.senderId ?? '').trim();
+  const must = String(mode ?? '').trim() === 'must';
+  if (bucketName === 'owner') return { allow: true, reason: 'allow' };
+  if (who !== '' && activeSender !== '' && who === activeSender) return { allow: true, reason: 'allow' };
+  if (must) return { allow: true, reason: 'allow' };
+  return { allow: false, reason: 'permission' };
 }
 
 export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
@@ -119,9 +157,10 @@ export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
   };
 
   const hardEnabled = (): boolean => flagOf(hard, true);
+  const copy = (cur: ActiveTurn): ActiveTurn => ({ ...cur, revoked: [...cur.revoked] });
 
   return {
-    /** 新建（或覆盖）一条活跃轮：`preparing` / 可打断 / 未过期 / 未打断 */
+    /** 新建（或覆盖）一条活跃轮：`preparing` / 未取代 / 未打断 */
     begin(key: any, init: BeginTurnInput = {}): ActiveTurn | null {
       const k = normKey(key);
       if (!k) return null;
@@ -133,16 +172,19 @@ export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
         bucket: String(input.bucket ?? ''),
         kind: String(input.kind ?? ''),
         stage: 'preparing',
-        interruptible: true,
         superseded: false,
         interrupted: false,
+        restarted: input.restarted === true,
+        usedTool: false,
+        steps: 0,
+        revoked: [],
+        toolsBlocked: false,
         startedAt: stamp(),
       };
       turns.set(k, entry);
-      return { ...entry };
+      return copy(entry);
     },
 
-    /** 记下这条轮用的 agent / 会话 id（不推进阶段）；条目不存在返 false */
     bind(key: any, info: BindTurnInput = {}): boolean {
       const k = normKey(key);
       const cur = k ? turns.get(k) : undefined;
@@ -154,10 +196,7 @@ export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
       return true;
     },
 
-    /**
-     * 阶段迁移：只对存在的条目生效；`done` 是终态，迟到的迁移不得覆盖它。
-     * 非法阶段值 / 空 key / 找不到条目一律返 false。
-     */
+    /** 阶段迁移：只对存在的条目生效；`done` 是终态，迟到的迁移不得覆盖它。 */
     setStage(key: any, stage: TurnStage): boolean {
       const k = normKey(key);
       const cur = k ? turns.get(k) : undefined;
@@ -168,26 +207,51 @@ export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
       return true;
     },
 
-    /**
-     * 只允许收紧：`value === false` 才把 `interruptible` 置 false；
-     * `true`（或别的值）**不能**把已锁定的轮解锁——返回是否发生了收紧之外的失败？
-     * 统一返回「调用后该轮是否可打断」的现状之外更直白：返回是否真的改动了状态。
-     */
-    markInterruptible(key: any, value: any): boolean {
+    /** onAssistantMessage 步数回调：累计步数；`toolCall===true` 记 usedTool */
+    noteStep(key: any, info: { toolCall?: boolean } = {}): boolean {
       const k = normKey(key);
       const cur = k ? turns.get(k) : undefined;
       if (!cur) return false;
-      if (value !== false) return false;
-      if (cur.interruptible === false) return false;
-      cur.interruptible = false;
+      cur.steps += 1;
+      if (info && info.toolCall === true) cur.usedTool = true;
+      return true;
+    },
+
+    markUsedTool(key: any): boolean {
+      const k = normKey(key);
+      const cur = k ? turns.get(k) : undefined;
+      if (!cur) return false;
+      cur.usedTool = true;
+      return true;
+    },
+
+    /** 标记本条链已硬重想一次（同链只允许一次） */
+    markRestarted(key: any): boolean {
+      const k = normKey(key);
+      const cur = k ? turns.get(k) : undefined;
+      if (!cur) return false;
+      if (cur.restarted === true) return false;
+      cur.restarted = true;
+      return true;
+    },
+
+    /** 撤回事件：记录被撤回消息 id；`toolsBlocked` 由调用方按剩余有效消息判定 */
+    markRevoked(key: any, mid: any, opts: { toolsBlocked?: boolean } = {}): boolean {
+      const k = normKey(key);
+      const cur = k ? turns.get(k) : undefined;
+      if (!cur) return false;
+      const id = String(mid ?? '').trim();
+      if (!id) return false;
+      if (!cur.revoked.includes(id)) cur.revoked.push(id);
+      if (opts && opts.toolsBlocked === true) cur.toolsBlocked = true;
       return true;
     },
 
     /**
-     * 尝试用一条新消息打断这一轮。
+     * 尝试用一条新消息取代这一轮（纠正/取消用）。
      * 命中：置 `superseded` + `interrupted`，返回 `{ interrupted:true, reason:'allow' }`；
-     * 未命中：原样返回 `decideInterrupt` 的 `reason`（无条目 → `no_active`；
-     * 已 superseded → `superseded`，幂等）。
+     * 未命中：原样返回拒因（无条目 → `no_active`；已 superseded → `superseded`，幂等）。
+     * 只按开关 / 阶段 / 权限 / superseded 判定，不看 usedTool / restarted / 任何标签。
      */
     tryInterrupt(key: any, input: TryInterruptInput = {}): TryInterruptResult {
       const k = normKey(key);
@@ -195,7 +259,7 @@ export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
       const cur = turns.get(k);
       if (!cur) return { interrupted: false, reason: 'no_active' };
       const args = input && typeof input === 'object' ? input : ({} as TryInterruptInput);
-      const decision = decideInterrupt({
+      const decision = gateInterrupt({
         enabled: flagOf(enabled, true),
         active: cur,
         senderId: args.senderId,
@@ -203,28 +267,24 @@ export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
         mode: args.mode,
       });
       if (!decision?.allow) return { interrupted: false, reason: String(decision?.reason ?? 'deny') };
-      /** 幂等兜底：decideInterrupt 已经对 superseded 返回拒，这里再守一道 */
       if (cur.superseded) return { interrupted: false, reason: 'superseded' };
       cur.superseded = true;
       cur.interrupted = true;
       return { interrupted: true, reason: 'allow' };
     },
 
-    /** 这条轮是否已被新消息取代（结果应丢弃） */
     shouldDiscard(key: any): boolean {
       const k = normKey(key);
       const cur = k ? turns.get(k) : undefined;
       return Boolean(cur && cur.superseded === true);
     },
 
-    /** 读条目：浅拷贝，外部改返回值不影响内部状态；不存在返 null */
     get(key: any): ActiveTurn | null {
       const k = normKey(key);
       const cur = k ? turns.get(k) : undefined;
-      return cur ? { ...cur } : null;
+      return cur ? copy(cur) : null;
     },
 
-    /** 删除条目（轮次收尾）；返回是否确实删掉了一条 */
     finish(key: any): boolean {
       const k = normKey(key);
       if (!k) return false;
@@ -240,7 +300,6 @@ export function createTurnControl(opts: TurnControlOptions = {}): TurnControl {
       return k ? turns.has(k) : false;
     },
 
-    /** 真中止开关（批 3 用）：读 getter，缺省 / 抛错按 true */
     hardEnabled,
   };
 }

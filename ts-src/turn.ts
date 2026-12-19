@@ -420,9 +420,8 @@ export function createTurnRunner({ ctx, log = () => {}, timeoutSec = 150, upstre
         }
         const t = textOf(d.message);
         /**
-         * U34 批 3：每条 assistant/message（含只有工具调用、没有正文的那条）
-         * 都通知宿主——模型可能把 `<interruptible value="false"/>` 写在工具调用
-         * 前那段思考/正文里，所以必须在 `if (!t) return;` 之前调用。
+         * 通用 assistant/message 回调：任务轮步数计数 / `usedTool` 标记
+         * （含只有工具调用、没有正文的那条）。不解析任何模型标签。
          * 回调抛错必须吞掉：这个 observer 抛出去会变成 DSH fatal。
          */
         try {

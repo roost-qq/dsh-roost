@@ -281,20 +281,18 @@ export const FEATURES = [
   },
   {
     /**
-     * U34 批 2：新消息打断正在说的这轮（默认开）。
-     *
-     * 关了退回旧行为：她正忙时新消息只按插话（steer）或攒批排队，等上一轮
-     * 说完再回。`hard`（真中止 / 软丢弃）只留 JSON 高级回退，不进面板。
+     * B3a：新消息补充与纠正（默认开）。`enabled` 控补充合并 / 纠正重想 / 撤回同轮提示；
+     * `hard`（真中止 / 软丢弃）只留 JSON 高级回退，不进面板。
      */
     id: 'chatInterrupt',
-    label: '新消息打断正在说的这轮',
-    desc: '她正忙着回上一轮时，新消息可以直接打断这轮（长任务自标不可打断）',
+    label: '新消息补充与纠正',
+    desc: '她正在回时新消息合并成补充；说错了立刻纠正会丢弃旧稿重想一次；撤回的消息不再引用；可保持沉默',
     source: 'config',
     path: ['chat', 'interrupt', 'enabled'],
     default: true,
     requires: NONE,
     affects: NONE,
-    offHint: '关掉后退回旧行为：新消息只按插话（steer）或攒批排队，等上一轮说完再回。',
+    offHint: '关掉后新消息只按旧方式插话/排队，不做补充合并和纠正重想。',
   },
   {
     id: 'closing',

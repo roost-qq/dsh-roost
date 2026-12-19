@@ -632,7 +632,7 @@ ensureQuota = null, } = {}) {
     /** chatId → { id, kind, at } */
     const lastSent = new Map();
     /**
-     * chatId → `[{ id, kind, at }]`，**最新在末尾**。
+     * chatId → `[{ id, kind, at, text, source }]`，**最新在末尾**。
      *
      * `lastSent` 只留一条，够 `<<retract>>`（它撤的就是「上一条」）用；但
      * `qq_retract` 工具要能挑「倒数第二条」（模型一轮分段说了三句，想撤中间
@@ -643,6 +643,7 @@ ensureQuota = null, } = {}) {
      */
     const recentSent = new Map();
     const RECENT_KEEP = 8;
+    const excerpt = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
     const rememberSent = (chatId, rec) => {
         const k = String(chatId);
         const list = recentSent.get(k) ?? [];
@@ -722,6 +723,8 @@ ensureQuota = null, } = {}) {
      * 没有真人（主动搭话 / 事件轮）时留空，配额退回按会话算。
      */
     requestId = '', senderId = '', bucket = '', onSent = () => { }, 
+    /** B3a：已发消息记录来源（main / qq_send / proactive / ext）；缺省按 requestId 推断 */
+    sentSource = '', 
     /**
      * 剩下没解构的键。**别删**：这个函数是「宿主传一个对象、这边解构」的
      * 形状，漏收一个键的后果是**静默失效**（传了等于没传，不报错不写日志）。
@@ -963,7 +966,11 @@ ensureQuota = null, } = {}) {
                 r.sent = true;
                 /** 存四态 kind：撤回频道消息要带 guild/dm，否则会打到群/单聊撤回端点 */
                 if (r.id) {
-                    const rec = { id: String(r.id), kind: kind || scene, at: Date.now() };
+                    const src = String(sentSource || (String(requestId || '').startsWith('qs-') ? 'qq_send' : 'main'));
+                    const rec = {
+                        id: String(r.id), kind: kind || scene, at: Date.now(),
+                        text: excerpt(body), source: src,
+                    };
                     lastSent.set(target, rec);
                     rememberSent(target, rec);
                 }
@@ -1253,7 +1260,48 @@ ensureQuota = null, } = {}) {
      */
     run.recentSentOf = (chatId) => {
         const list = recentSent.get(String(chatId ?? '')) ?? [];
-        return list.slice().reverse().map((x) => ({ ...x }));
+        /** 旧返回形状/顺序保持不变（`qq_retract` 依赖 `{id,kind,at}` 最新在前） */
+        return list.slice().reverse().map((x) => ({ id: x.id, kind: x.kind, at: x.at }));
+    };
+    /**
+     * B3a：已发消息明细（带正文节选与来源），最新在前；用于易变段短窗回写上下文。
+     * `windowMs` 默认 180s（<=0 返回空），`limit` 默认 5。
+     */
+    run.recentSentDetailedOf = (chatId, { windowMs = 180_000, limit = 5, now = Date.now() } = {}) => {
+        const w = Number(windowMs);
+        if (!Number.isFinite(w) || w <= 0)
+            return [];
+        const lim = Math.max(1, Math.min(RECENT_KEEP, Math.floor(Number(limit) || 5)));
+        const t = Number(now) || Date.now();
+        const list = recentSent.get(String(chatId ?? '')) ?? [];
+        return list
+            .slice()
+            .reverse()
+            .filter((x) => x && t - Number(x.at || 0) <= w && t - Number(x.at || 0) >= 0)
+            .slice(0, lim)
+            .map((x) => ({
+            id: String(x.id), kind: String(x.kind || ''), at: Number(x.at) || 0,
+            text: String(x.text ?? ''), source: String(x.source || ''),
+        }));
+    };
+    /**
+     * B3a：统一记录一条成功发出的消息（`sendOut` 主动消息 / 扩展代发等不走 `run` 的路径）。
+     * 没有消息 id（试运行 / 审核待定）不记。
+     */
+    run.noteSent = (chatId, rec = {}) => {
+        const id = String(rec?.id ?? '').trim();
+        const k = String(chatId ?? '').trim();
+        if (!id || !k)
+            return false;
+        const item = {
+            id,
+            kind: String(rec?.kind || rec?.scene || 'c2c'),
+            at: Number(rec?.at) || Date.now(),
+            text: excerpt(rec?.text),
+            source: String(rec?.source || 'proactive'),
+        };
+        rememberSent(k, item);
+        return true;
     };
     return run;
 }
