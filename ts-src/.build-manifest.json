@@ -51,7 +51,7 @@
     "compact.ts": "35fc572ceea79047d32e6ab9a2caef05b21d8e92b18de5f1c6b5d93cdf7a03c7",
     "completeness.ts": "76bb3fc28d00bc3ba015b7457deeda4e563bc6c71316fb5a13c8b3b52f1e04bb",
     "config.ts": "beb8f263948945a4b5fcc4d379fe94fc7fc444d97c5c3b75a532fd23edf45970",
-    "consolidate.ts": "52536e4a022cda3b616624f29d07fbe1de018d8e407caf63cfc2389c9e61f457",
+    "consolidate.ts": "b31a6c3b93318e00152318095442549f5d22a3a4b43e698a578e6e7e6bc204f7",
     "db-readonly.ts": "af2a5151e22b3627696237bf4330fef0295373825121b5cad2e02baf735ec4c4",
     "delegation-model.ts": "1d32e2cc0b7e5c23353565bfcf5276b1eb492e0ad0730ee8d8f9ec7e7b474ff0",
     "delegation-runtime.ts": "9670f67a4fb538d5d438a3f92e8fa15a1974e8abed41d5ab7be396a4ca538c6a",

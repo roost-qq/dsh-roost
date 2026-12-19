@@ -1243,11 +1243,11 @@ test('对齐：后端每条路由在前端都有入口', async () => {
    * 从豁免表移除。
    */
   /**
-   * 169 B2（记忆整理混合式重做）：`/memory/review` 后端先落地（手动整理一次），
-   * 面板按钮按任务书留到 B3；B3 接入后必须从这张表移除（同上面 rules）。
+   * 169 B2（记忆整理混合式重做）：`/memory/review` 后端落地后暂列豁免；
+   * 172 B3 面板「混合式整理」卡已接入「现在整理一次」按钮，从这张表移除。
    */
   const NO_PANEL_ENTRY = [
-    '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file', '/memory/review',
+    '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file',
   ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);

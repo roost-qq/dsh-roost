@@ -6699,6 +6699,133 @@ window.__ModuleLoader__.load({
         return [...pick('global', '跨群'), ...pick('chat', '本会话')]
       })()
 
+      /**
+       * 172 B3（158 §9.3）：混合式整理（memory.review）卡片状态。
+       *
+       * 状态读既有 `GET /consolidate` 的 `review` 字段（169 B2 additive，不新增路由）；
+       * 开关/数字走既有 `saveCfg({ memory: { review: ... } })`（`/config?mode=patch`
+       * 服务端深合并：只写 review，不覆盖其他 review 字段与其他 memory 键）。
+       * 「现在整理一次」只打一次 `POST /memory/review`：不自动带 dry、失败不重试。
+       */
+      const RV_DFT = {
+        enabled: true, tool: true, catchUp: true, dailyBatches: 12,
+        maxLines: 80, maxChars: 6000,
+        catchUpMinLines: 50, catchUpCooldownHours: 6,
+        shortTerm: { enabled: true, inject: true, hours: 2, chars: 150 },
+      }
+      const rvCfg = (() => {
+        const raw = config?.memory?.review
+        const cur = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+        const stRaw = cur.shortTerm
+        const st = stRaw && typeof stRaw === 'object' && !Array.isArray(stRaw) ? stRaw : {}
+        return { ...RV_DFT, ...cur, shortTerm: { ...RV_DFT.shortTerm, ...st } }
+      })()
+      const [rvState, setRvState] = useState(null)
+      const [rvErr, setRvErr] = useState('')
+      const [rvLoading, setRvLoading] = useState(false)
+      const [rvRunning, setRvRunning] = useState(false)
+      const rvRunRef = useRef(false)
+      const loadRv = async () => {
+        setRvLoading(true)
+        try {
+          const r = await get('/consolidate')
+          if (r?.ok === false) {
+            setRvErr(r.message || '整理状态读取失败')
+          } else {
+            setRvErr('')
+            setRvState(r?.review && typeof r.review === 'object' ? r.review : null)
+          }
+        } catch (e) {
+          setRvErr(e?.message || '整理状态读取失败')
+        } finally {
+          setRvLoading(false)
+        }
+      }
+      useEffect(() => { loadRv() }, [])
+      const saveRv = async (patch) => {
+        if (!saveCfg) { toast('配置还没读到，等一下再试'); return { ok: false } }
+        const next = { ...rvCfg, ...patch }
+        if (patch && patch.shortTerm) next.shortTerm = { ...rvCfg.shortTerm, ...patch.shortTerm }
+        const r = await saveCfg({ memory: { review: next } })
+        toast(r?.ok === false ? (r.message || '没存上') : '已保存')
+        return r
+      }
+      const saveRvNum = async (key, raw, min, max, int = true) => {
+        const s = String(raw ?? '').trim()
+        const n = Number(s)
+        if (s === '' || !Number.isFinite(n)) { toast(`填 ${min}–${max} 的数字`); return }
+        const v = Math.min(max, Math.max(min, int ? Math.round(n) : Math.round(n * 10) / 10))
+        await saveRv({ [key]: v })
+      }
+      const rvCanRun = rvCfg.enabled !== false && rvCfg.tool !== false && config?.memory?.enabled !== false
+      const runRvNow = async () => {
+        if (rvRunRef.current) return
+        rvRunRef.current = true
+        setRvRunning(true)
+        try {
+          const r = await post('/memory/review', {})
+          if (r?.ok === false) {
+            toast(r?.message || '整理失败，稍后再试')
+          } else {
+            const added = Number(r?.added || 0)
+            const updated = Number(r?.updated || 0)
+            const profiles = Number(r?.profiles || 0)
+            const chat = Boolean(r?.chat)
+            const shortTerm = Boolean(r?.shortTerm)
+            const relations = Number(r?.relations || 0)
+            if (!added && !updated && !profiles && !chat && !shortTerm && !relations) {
+              toast(r?.message || '没有需要整理的新发言')
+            } else {
+              toast(`整理好了：新增 ${added} 条事实、更新 ${updated} 条、档案 ${profiles} 条`
+                + (chat ? ' · 群印象已更新' : '')
+                + (shortTerm ? ' · 短期印象已更新' : '')
+                + (relations ? ` · 关系 ${relations} 条` : ''))
+            }
+          }
+          await loadRv()
+        } catch (e) {
+          toast(e?.message || '整理失败，稍后再试')
+        } finally {
+          rvRunRef.current = false
+          setRvRunning(false)
+        }
+      }
+      const rvStatusText = (() => {
+        if (!rvState) {
+          return rvErr
+            ? `读不到整理状态：${rvErr}（不影响开关与手动整理）`
+            : '还没读到整理状态（点右上「刷新状态」；不影响开关与手动整理）'
+        }
+        const used = Number(rvState.usedToday || 0)
+        const daily = Number.isFinite(Number(rvState.dailyBatches)) ? Number(rvState.dailyBatches) : Number(rvCfg.dailyBatches)
+        const last = rvState.last && typeof rvState.last === 'object' ? rvState.last : null
+        const srcMap = { tool: '工具', catchUp: '补漏', manual: '手动' }
+        const lastTxt = last && Number(last.at) > 0
+          ? `${ago(last.at)}（${new Date(Number(last.at)).toLocaleString('zh-CN', { hour12: false })}）`
+            + ` · 来源 ${srcMap[String(last.source || '')] || String(last.source || '未知')}`
+            + ` · ${last.ok === false ? '失败' : `成功，新增/更新 ${Number(last.added || 0)} 条`}`
+          : '还没有整理记录'
+        const catchUpAt = Number(rvState.catchUpAt || 0)
+        const cdMs = Number(rvCfg.catchUpCooldownHours || 6) * 3600_000
+        let catchTxt
+        if (rvCfg.catchUp === false) catchTxt = '后台补漏已关闭'
+        else if (daily > 0 && used >= daily) catchTxt = `今日批次已用完（${used}/${daily}），补漏暂停`
+        else if (catchUpAt > 0) {
+          const nextAt = catchUpAt + cdMs
+          catchTxt = nextAt > Date.now()
+            ? `上次整理尝试 ${ago(catchUpAt)}；下次可补漏约 ${Math.max(1, Math.ceil((nextAt - Date.now()) / 60000))} 分钟后`
+            : `上次整理尝试 ${ago(catchUpAt)}；冷却已过，有积压时自动补`
+        } else catchTxt = '暂无补漏记录（有积压且达到阈值时自动补）'
+        const bad = Number(rvState.badBatches || 0)
+        const st = rvState.shortTerm && typeof rvState.shortTerm === 'object' ? rvState.shortTerm : rvCfg.shortTerm
+        return `整理状态：${rvState.enabled === false ? '已关闭（走旧版凌晨巩固）' : '已开启'}`
+          + ` · 今日已用 ${used} / ${daily} 批${daily === 0 ? '（自动批次关闭，仅手动）' : ''}`
+          + ` · 最近一次：${lastTxt}`
+          + ` · 补漏：${catchTxt}${bad > 0 ? ` · 坏批跳过 ${bad} 次` : ''}`
+          + ` · 短期印象：${st.enabled === false ? '关' : '开'} / 注入：${st.inject === false ? '关' : '开'}`
+          + (rvErr ? ` · 状态刷新失败：${rvErr}` : '')
+      })()
+
       const doSearch = async () => {
         const term = q.trim()
         if (!term) return
@@ -6930,7 +7057,89 @@ window.__ModuleLoader__.load({
                 noUsers: e.target.value.split(/\\r?\\n/).map((x) => x.trim()).filter(Boolean),
               },
             }),
-          })),
+          }),
+
+          /**
+           * 172 B3（158 §9.3）：混合式整理卡。
+           * 嵌在「按人不记与巩固」里（不新增分节/页签、不抢 01–07 编号）；
+           * 状态来自 GET /consolidate.review，开关/数字走 saveCfg 只写 memory.review。
+           */
+          h(Sec, { title: '混合式整理', right: h('button', {
+            type: 'button', className: 'roost-btn', disabled: rvLoading, onClick: loadRv,
+          }, rvLoading ? '读…' : '刷新状态') },
+            h('div', { className: 'roost-note', style: { marginBottom: 6 } },
+              '默认开启。对话告一段落时由模型整理新事实/人物印象/群印象（memory_review 仅主人可用）；',
+              '后台每 15 分钟检查积压并补漏（6 小时冷却、候选 ≥50 行），与工具共享每日 12 批预算且先落盘；',
+              '关闭后回到旧版凌晨巩固（关闭期间旧路径不会自动补写）。'),
+            h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 } },
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                h('input', {
+                  type: 'checkbox', checked: rvCfg.enabled !== false,
+                  disabled: !saveCfg || Boolean(busy),
+                  onChange: (e) => saveRv({ enabled: Boolean(e.target.checked) }),
+                }), '对话中整理（主开关）'),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                h('input', {
+                  type: 'checkbox', checked: rvCfg.tool !== false,
+                  disabled: !saveCfg || Boolean(busy),
+                  onChange: (e) => saveRv({ tool: Boolean(e.target.checked) }),
+                }), '允许 memory_review 工具（仅主人）'),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                h('input', {
+                  type: 'checkbox', checked: rvCfg.catchUp !== false,
+                  disabled: !saveCfg || Boolean(busy),
+                  onChange: (e) => saveRv({ catchUp: Boolean(e.target.checked) }),
+                }), '后台补漏'),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                h('input', {
+                  type: 'checkbox', checked: rvCfg.shortTerm.inject !== false,
+                  disabled: !saveCfg || Boolean(busy),
+                  onChange: (e) => saveRv({ shortTerm: { inject: Boolean(e.target.checked) } }),
+                }), '注入短期印象（仅私聊）'),
+            ),
+            h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 } },
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                '每日批次上限',
+                h('input', {
+                  type: 'number', className: 'roost-input', style: { width: 72 },
+                  min: '0', max: '100', defaultValue: String(rvCfg.dailyBatches ?? 12),
+                  title: '0–100，默认 12；0 = 关自动批次、仍可手动整理',
+                  disabled: !saveCfg || Boolean(busy),
+                  onBlur: (e) => saveRvNum('dailyBatches', e.target.value, 0, 100),
+                })),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                '补漏冷却（小时）',
+                h('input', {
+                  type: 'number', className: 'roost-input', style: { width: 72 },
+                  min: '1', max: '48', defaultValue: String(rvCfg.catchUpCooldownHours ?? 6),
+                  title: '1–48，默认 6',
+                  disabled: !saveCfg || Boolean(busy),
+                  onBlur: (e) => saveRvNum('catchUpCooldownHours', e.target.value, 1, 48, false),
+                })),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+                '补漏候选阈值（行）',
+                h('input', {
+                  type: 'number', className: 'roost-input', style: { width: 72 },
+                  min: '5', max: '160', defaultValue: String(rvCfg.catchUpMinLines ?? 50),
+                  title: '5–160，默认 50',
+                  disabled: !saveCfg || Boolean(busy),
+                  onBlur: (e) => saveRvNum('catchUpMinLines', e.target.value, 5, 160),
+                })),
+            ),
+            h('div', { className: 'roost-note', style: { marginBottom: 6 } }, rvStatusText),
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button', className: 'roost-btn',
+                disabled: rvRunning || Boolean(busy) || !rvCanRun,
+                title: rvCanRun ? '按当前会话立即整理一轮（只写记忆，不改外发）' : '需要「对话中整理」「允许 memory_review 工具」开着且总记忆开关未关',
+                onClick: runRvNow,
+              }, rvRunning ? '整理中…' : '现在整理一次'),
+              !rvCanRun
+                ? h('span', { className: 'roost-note', style: { margin: 0 } },
+                    '需要「对话中整理」「允许 memory_review 工具」开着且总记忆开关未关')
+                : null,
+            ),
+          )),
 
         /**
          * 记忆星图：原位置只留一个入口按钮，点了才在弹窗里渲染星图。

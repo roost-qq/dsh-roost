@@ -681,8 +681,10 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
   stabilityGuard = null,
   /**
    * 169 B2（158 §6.2）：瘦身开关。缺省 `true` 保旧行为/旧单测；
-   * host 传 `() => !reviewEnabled()`（面板切换不用重启）。每次 `run` 开头取一次快照，
-   * 整轮按快照执行——避免面板切换瞬间同一轮里一半写一半不写。
+   * host 传 `() => !reviewEnabled()`（面板切换不用重启）——混合式整理默认开启时
+   * 实际走 `legacyWrites=false`（单写者，不重复写 facts/档案/群印象/agreements/closed）；
+   * 旧写路径完整保留，供 `memory.review.enabled=false` 回退旧版凌晨巩固。
+   * 每次 `run` 开头取一次快照，整轮按快照执行——避免面板切换瞬间同一轮里一半写一半不写。
    */
   legacyWrites = true }: any = {}) {
   /**
