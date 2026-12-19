@@ -376,6 +376,7 @@ import { buildFollowUpCandidates } from './followup-candidate.js';
 import { normalizeUiSpec, readUiData, UI_KINDS, UI_GROUPS } from './ext-ui.js';
 import { createUiActionQueue } from './ext-ui-actions.js';
 import { runInProcessAction, warmInProcess, readInProcessContext, isInProcessWarm, forgetInProcess, reloadInProcess, prefetchInProcessContext, scriptContextStats, setWorkerCrashHandler } from './ext-inprocess.js';
+import { configureScopeRegistry, getScopeRegistry } from './ext-scope.js';
 import { createScriptSupervisor } from './ext-script-supervise.js';
 import { createExtHealth, retryDecision } from './ext-health.js';
 import { SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_SOURCE_FILE, hasPerm, resolveScriptRuntime, scriptRootOf, scriptsEnabled } from './ext-script-perms.js';
@@ -1335,6 +1336,15 @@ export function apply(ctx) {
             return Array.isArray(p.tools) ? p.tools : null;
         }
         let cfg = loadConfig();
+        /**
+         * U68：扩展资源作用域接上宿主日志 / 审计 / 现读配置。
+         * `configOf` 让未显式传 cfg 的调用点（扩展动作/命令）也能遵守 `extensions.resourceScope`。
+         */
+        configureScopeRegistry({
+            log,
+            audit: (entry) => audit(entry),
+            configOf: () => cfg,
+        });
         /** 054：脚本崩溃 / 卡住的记账与停用（纯逻辑在 ext-script-supervise） */
         const scriptSupervisor = createScriptSupervisor({
             now: () => Date.now(),
@@ -12398,7 +12408,7 @@ export function apply(ctx) {
                     if (scriptListCache && scriptListCache.list.length) {
                         for (const s of scriptListCache.list) {
                             try {
-                                forgetInProcess(s.id);
+                                forgetInProcess(s.id, 'disable');
                             }
                             catch { /* 同上 */ }
                         }
@@ -12415,7 +12425,7 @@ export function apply(ctx) {
                     const off = cfg?.scripts?.perScript?.[String(s.id)]?.disabled === true;
                     if (off) {
                         try {
-                            forgetInProcess(s.id);
+                            forgetInProcess(s.id, 'disable');
                         }
                         catch { /* 同上 */ }
                         try {
@@ -13188,6 +13198,8 @@ export function apply(ctx) {
                 secrets: rc?.secrets || {},
                 /** 和面板动作同一份 env：共享依赖路径只有宿主知道 */
                 env,
+                /** U68：资源作用域按当前配置（开关 / 超时）建 */
+                cfg,
                 log: (m) => log.debug(`扩展 ${id} 预热：${m}`),
             })
                 .then((r) => {
@@ -19916,6 +19928,17 @@ export function apply(ctx) {
                                 /** 删掉之后「在那个扩展目录里找到过 jimp」的结论必须失效 */
                                 if (r.ok)
                                     syncSharedDepsDirs();
+                                /** U68：卸载回收 inprocess 缓存与资源作用域（漏项修复）；重复调用幂等 */
+                                if (r.ok) {
+                                    try {
+                                        forgetInProcess(String(arg?.id ?? ''), 'uninstall');
+                                    }
+                                    catch { /* 旁路 */ }
+                                    try {
+                                        void getScopeRegistry().dispose(String(arg?.id ?? ''), 'uninstall');
+                                    }
+                                    catch { /* 旁路 */ }
+                                }
                                 /** 订阅中心 S5：扩展卸载后注销它名下的全部订阅来源 */
                                 if (r.ok)
                                     subscriptionApi.cleanupExt(String(arg?.id ?? ''));
@@ -29965,6 +29988,11 @@ export function apply(ctx) {
                 }
                 catch { }
                 timers.clearAll();
+                /** U68：宿主 teardown 释放全部扩展资源作用域（计时器 / 请求 / 订阅） */
+                try {
+                    void getScopeRegistry().disposeAll('teardown');
+                }
+                catch { /* 旁路 */ }
                 /** 表情补标签是任务级定时器，重载发生在任务中途时也要清掉 */
                 if (stickerTagTimer) {
                     clearInterval(stickerTagTimer);

@@ -9,7 +9,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+<<<<<<< HEAD
 import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice, normalizeSecurityApproval } from '../src/config.js';
+=======
+import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice, normalizeResourceScope } from '../src/config.js';
 import { createDecider } from '../src/roost-decide.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
@@ -51,6 +54,44 @@ test('U61：security.approval 段进 DEFAULTS，归一化夹取/回默认且幂�
   const snap = JSON.stringify(hi);
   normalizeSecurityApproval(hi);
   assert.equal(JSON.stringify(hi), snap, '幂等');
+});
+
+test('U68：extensions.resourceScope 默认段在 DEFAULTS 里，归一化夹取非法值且旧盘零迁移', () => {
+  assert.equal(DEFAULTS.extensions.resourceScope.enabled, true, '资源作用域默认开启');
+  assert.equal(DEFAULTS.extensions.resourceScope.killGraceMs, 2000);
+  assert.equal(DEFAULTS.extensions.resourceScope.disposeTimeoutMs, 1500);
+  assert.equal(DEFAULTS.extensions.resourceScope.httpDefaultTimeoutMs, 30000);
+  assert.equal(DEFAULTS.extensions.resourceScope.keepTempOnUninstall, false);
+
+  const box = normalizeResourceScope({
+    enabled: ' FALSE ', killGraceMs: 999999, disposeTimeoutMs: '1', httpDefaultTimeoutMs: -5, keepTempOnUninstall: 'true',
+  });
+  assert.equal(box.enabled, false, '字符串 false 归一为关');
+  assert.equal(box.killGraceMs, 60000, '越界夹取');
+  assert.equal(box.disposeTimeoutMs, 10, '低于下限夹取');
+  assert.equal(box.httpDefaultTimeoutMs, 10, '负数夹取到下限');
+  assert.equal(box.keepTempOnUninstall, true, '字符串 true 归一为开');
+
+  const bad = normalizeResourceScope({ enabled: 'maybe', killGraceMs: 'abc', disposeTimeoutMs: null, httpDefaultTimeoutMs: '', keepTempOnUninstall: 0 });
+  assert.deepEqual(bad, {
+    enabled: true, killGraceMs: 2000, disposeTimeoutMs: 1500, httpDefaultTimeoutMs: 30000, keepTempOnUninstall: false,
+  }, '非法值回默认');
+
+  /** 旧盘没有该段：loadConfig 合并 DEFAULTS 后自动补齐，无需迁移 */
+  const dir = mkdtempSync(join(tmpdir(), 'roost-cfg-u68-'));
+  const prevEnv = process.env.DSH_ROOST_DATA;
+  try {
+    process.env.DSH_ROOST_DATA = dir;
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ scripts: { enabled: true } }), 'utf8');
+    const cfg = loadConfig();
+    assert.equal(cfg.extensions.resourceScope.enabled, true);
+    assert.equal(cfg.extensions.resourceScope.disposeTimeoutMs, 1500);
+  } finally {
+    if (prevEnv === undefined) delete process.env.DSH_ROOST_DATA;
+    else process.env.DSH_ROOST_DATA = prevEnv;
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  }
+>>>>>>> dd98883 (feat(ext-scope): U68 扩展资源作用域 P1 — ext-scope 内核、inprocess/卸载/teardown 回收与审计)
 });
 
 test('U80：火山复刻两键在 DEFAULTS 里，归一截断 120 / 白名单回落 / 幂等', () => {

@@ -78,7 +78,8 @@ export function createActions({ api, id }) {
   try {
     const r = await runInProcessAction({ ...s, action: 'ping', script: true });
     assert.equal(r.handled, true, '默认配置下脚本必须能跑');
-    assert.equal(r.result.message, `pong:${s.id}:`);
+    /** U68：resourceScope 默认开启 → 声明了权限的脚本会多一个受控 `api.timer` 键 */
+    assert.equal(r.result.message, `pong:${s.id}:timer`);
   } finally { cleanupScript(s); }
 });
 
@@ -357,8 +358,8 @@ export function createActions(args) {
     /** 不传 perms（= 清单里没有 permissions 字段） */
     const r = await runInProcessAction({ id, root, entry: 'main.mjs', action: 'keys' });
     assert.equal(r.handled, true);
-    assert.equal(r.result.message, 'config,env,id,log,secrets,systemTurn',
-      '存量扩展一个参数都不该多（也不该多一个 api）');
+    assert.equal(r.result.message, 'config,env,id,log,scope,secrets,systemTurn',
+      'U68：resourceScope 默认开启只追加 scope 参数；其余参数与改动前一致');
     assert.equal(readInProcessContext(id, {}), 'legacy-ctx', '存量扩展的 __context 必须照常调用');
   } finally {
     clearInProcessCache(id);

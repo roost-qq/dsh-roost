@@ -92,6 +92,12 @@ QQ ⇄ Roost 框架 ⇄ 外接协议事件流 / RPC ⇄ dsh-roost ⇄ DSH 会话
 
 26 条特性的完整说明、配置全文、十二种声音来源的字段、表情包侧车语法、账号改写备份路径、面板明细等，全部在 **[使用手册](docs/USER-MANUAL.md)**（[特性逐条说明](docs/USER-MANUAL.md#特性逐条说明)）。
 
+### 扩展资源作用域
+
+扩展（含 inprocess 脚本）由宿主按实例维护一份**资源作用域**：脚本用受控 `api.timer` 起的计时器、带 `http` 权限的 `api.http.fetch` 请求，以及登记的订阅，会在扩展**停用 / 卸载 / 重载 / 宿主 teardown** 时统一释放；重载先建新代再停旧代，旧代释放不影响新代。开关与参数在 `config.extensions.resourceScope`（默认开启；`enabled:false` 一键退回旧行为，不建作用域、不挂 `api.timer`）。配置表与边界见 [使用手册](docs/USER-MANUAL.md#扩展资源作用域停用--卸载--重载回收)。
+
+> 边界：这只是**资源回收 + 显式 API**，不是安全沙箱——inprocess 仍与宿主同进程，能直接 `import('node:fs')` / 用全局计时器；真隔离仍走 worker 形态。
+
 ---
 
 ## 快速开始

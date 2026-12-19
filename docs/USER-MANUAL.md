@@ -344,6 +344,28 @@
 
 **自测**不经过 QQ，直接跑一轮 DSH 对话，验的是「会话建得起来、AI 回得来、回复取得回来」——链路里最容易坏的那段。QQ 那半边（收消息、发消息）它测不到，那部分出问题看「排障」页的日志。
 
+### 扩展资源作用域（停用 / 卸载 / 重载回收）
+
+宿主为每个扩展实例（`extId` + 递增代号 `gen`）维护一份**资源作用域**，把扩展显式登记的资源在生命周期结束时统一释放：
+
+- **什么时候回收**：扩展/脚本**停用**、**卸载**（市场卸载与宿主卸载路由都会清掉 inprocess 模块缓存与作用域）、**重载**（先建新代并预热成功，再释放旧代；旧代释放不影响新代）、**宿主 teardown**（全部作用域一并释放）。
+- **回收什么**：`api.timer` 起的 `setTimeout` / `setInterval`、带 `http` 权限脚本的 `api.http.fetch`（随作用域 `AbortSignal` 中止，未传超时时按宿主默认上限兜底）、通过 `scope.track('subscription', …)` 登记的订阅注销闭包等。
+- **脚本侧 API**：`api.timer.setTimeout(fn, ms, label?)` / `api.timer.setInterval(fn, ms, label?)` 返回**释放函数**；只提供受控门面，**不劫持**全局 `setTimeout/setInterval`，既有脚本计时器行为不变。`api.http.fetch` 仍先过 `assertSafeUrl` 全部校验，再走作用域包装。`api.timer` 不是新权限键、不扩大权限面；未声明 `http` 权限仍没有 `api.http`。
+- **审计**：每次释放写一条 `ext.scope.dispose`（只记 `ext / gen / closed / errors / reason`，不记 URL、路径或参数）。
+- **不删数据**：脚本数据目录 `scripts-data/<id>/` 始终保留（与卸载提示一致）。
+
+配置在 `config.extensions.resourceScope`（读盘/存盘都会归一化，旧盘缺段自动补默认，无需迁移）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | `false` = 不建作用域、不包 `fetch`/不挂 `api.timer`，退回 1.4.13 旧行为 |
+| `killGraceMs` | `2000` | 子进程 `SIGTERM` → 强杀宽限（P2 子进程回收预留，P1 未启用） |
+| `disposeTimeoutMs` | `1500` | 单个异步 disposer 超时；超时记 warn 并继续释放其余资源 |
+| `httpDefaultTimeoutMs` | `30000` | `scope.fetch` 未带 `timeoutMs` 时的默认超时上限 |
+| `keepTempOnUninstall` | `false` | 卸载时保留临时目录（P2 `ext-tmp` 预留，P1 不创建临时目录） |
+
+> **边界（别误解为沙箱）**：资源作用域只是**资源回收 + 显式 API**。inprocess 扩展/脚本仍跑在宿主进程里，能直接 `import('node:fs')`、拿到 `process` 或使用全局计时器；它不提供安全隔离。真隔离仍走 **worker** 形态（独立线程 + 资源上限 + 心跳）。
+
 ### 功能包：宿主自己的可选依赖
 
 「能力 → 功能包」。这里列的是**宿主和所有扩展共用的大件依赖**，不是扩展本身——

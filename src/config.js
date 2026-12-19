@@ -1289,6 +1289,22 @@ export const DEFAULTS = {
              */
             searchAttachments: false,
         },
+        /**
+         * U68（任务 190）扩展资源作用域：停用 / 卸载 / 重载 / teardown 时统一回收
+         * 扩展显式登记的资源（`api.timer` / `scope.fetch` / 订阅等）。
+         *
+         * **这些键必须全列在这里**：`saveConfig` 用 `pruneTo(DEFAULTS)` 裁键，
+         * 漏一个就是「面板上改了、存盘就没了」。默认 `enabled:true`（只对显式
+         * 调用新 API 的脚本生效，旧扩展零变化）；`enabled:false` 一键退回 1.4.13 行为。
+         * `keepTempOnUninstall` 进默认值供 P2 使用（P1 不建 `ext-tmp`）。
+         */
+        resourceScope: {
+            enabled: true,
+            killGraceMs: 2000,
+            disposeTimeoutMs: 1500,
+            httpDefaultTimeoutMs: 30000,
+            keepTempOnUninstall: false,
+        },
     },
     /**
      * 单文件脚本（任务 032）：一个 `index.mjs`，宿主 `import()` 进来直接调。
@@ -3229,6 +3245,7 @@ export function normalizeVolcanoVoice(tts) {
     return tts;
 }
 /**
+<<<<<<< HEAD
  * U61：`security.approval` 段的读盘 / 写盘归一化（`pruneTo` 只裁键不裁值）。
  *
  * 布尔值折成真布尔（认 `'true'`/`'false'`，其余回默认），数值夹取到合法范围
@@ -3239,6 +3256,42 @@ export function normalizeSecurityApproval(security) {
         return security;
     security.approval = approvalSettingsOf({ security });
     return security;
+=======
+ * U68（任务 190）：`extensions.resourceScope` 段的读盘 / 写盘归一化。
+ *
+ * `pruneTo` 只裁键不裁值：手写 `"enabled": "false"` 字符串、越界毫秒数都会
+ * 原样留在内存里。这里统一收成合法值，非法 / 缺失回落默认（默认开启）。
+ * 就地修改并返回归一化后的段对象（非对象则新建一份返回）。
+ */
+export function normalizeResourceScope(raw) {
+    const box = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'true' || s === '1' || s === 'on')
+            return true;
+        if (s === 'false' || s === '0' || s === 'off')
+            return false;
+        return d;
+    };
+    const num = (v, d, lo, hi) => {
+        if (v === null || v === undefined || typeof v === 'boolean')
+            return d;
+        if (typeof v === 'string' && !v.trim())
+            return d;
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d;
+    };
+    box.enabled = bool(box.enabled, true);
+    box.killGraceMs = num(box.killGraceMs, 2000, 0, 60000);
+    box.disposeTimeoutMs = num(box.disposeTimeoutMs, 1500, 10, 60000);
+    box.httpDefaultTimeoutMs = num(box.httpDefaultTimeoutMs, 30000, 10, 600000);
+    box.keepTempOnUninstall = bool(box.keepTempOnUninstall, false);
+    return box;
+>>>>>>> dd98883 (feat(ext-scope): U68 扩展资源作用域 P1 — ext-scope 内核、inprocess/卸载/teardown 回收与审计)
 }
 /**
  * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
@@ -3265,6 +3318,8 @@ export function normalizeExtensionsCfg(extensions) {
     box.devMode = bool(box.devMode);
     box.toolDebug = bool(box.toolDebug);
     box.toolDebugAllowRun = bool(box.toolDebugAllowRun);
+    /** U68：扩展资源作用域段（默认开启；字符串布尔 / 越界数值归一，缺段补默认） */
+    box.resourceScope = normalizeResourceScope(box.resourceScope);
     return box;
 }
 /**
