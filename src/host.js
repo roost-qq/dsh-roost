@@ -182,6 +182,12 @@ import { createRoostHostChannel, createChannelRegistry } from './channel.js';
 import { createActionRunner } from './outbound-actions.js';
 import { createCapabilityClient } from './roost-capabilities.js';
 import { registerRoostTools } from './roost-tools.js';
+/** 170：统一异步任务与子智能体委派 B2（默认关，opt-in；独立台账 delegation/tasks.json） */
+import { createDelegationStore } from './delegation-store.js';
+import { createDelegationRuntime, buildReviewPrompt } from './delegation-runtime.js';
+import { registerTaskTool, resolveTaskActor, isForcedDelegationActive, planForcedMainDeny, rankOfBucket, TASK_TURN_HINT, } from './delegation-tool.js';
+import { createRoundGuard, roundStep, TASK_TOOL_NAME } from './delegation-model.js';
+import { RAW_SUBAGENT_DENY } from './subagent-bridge.js';
 import { createRoostHost, protocolAlive } from './roost-host.js';
 import { createPayloadBuilder, buildRendered, skipInboundImagePrepare } from './roost-payload.js';
 import { observeFieldsOf } from './roost-observe.js';
@@ -900,7 +906,7 @@ export function apply(ctx) {
          *
          * @returns {{ok:true, off:Function, names:string[]}|{ok:false, nothing?:boolean, reason:string}|null}
          */
-        function planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra = [], extraAllow = [] }) {
+        function planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra = [], forceMain = false, keepReadOnly = false, extraAllow = [] }) {
             try {
                 if (!capStore.enabled())
                     return null;
@@ -955,7 +961,11 @@ export function apply(ctx) {
                  * 整批收走——即使能力页手改 allow 也绕不过这道 deny-first。
                  */
                 const bgDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
-                const forced = [...new Set([...forcedDenyTools(cfg, capNow, pool), ...(capNow.forceDeny || []), ...subDefaultDeny, ...bgDeny])];
+                /** 170：强制委派主会话收走本机/MCP/执行/原始子代理（按实际 schema 算，不列未知名） */
+                const mainDeny = forceMain
+                    ? [...new Set([...planForcedMainDeny(pool, { keepReadOnly }), ...RAW_SUBAGENT_DENY.filter((n) => pool.includes(n))])]
+                    : [];
+                const forced = [...new Set([...forcedDenyTools(cfg, capNow, pool), ...(capNow.forceDeny || []), ...subDefaultDeny, ...bgDeny, ...mainDeny])];
                 /**
                  * 20:42「群友能否用 chat_look 做成能力页开关，默认关」：
                  * 打开时把 chat_look 补进**非 owner 档位**的白名单。放在策略层而不是
@@ -1047,7 +1057,7 @@ export function apply(ctx) {
                 return null;
             }
         }
-        function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, extraAllow = [] }) {
+        function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }) {
             const t = agent?.ctx?.tools;
             if (!t || typeof t.restrict !== 'function') {
                 return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
@@ -1085,12 +1095,33 @@ export function apply(ctx) {
                 }
             }
             /**
+             * 170：review 验收轮只保留任务工具 `roost_task`（模型最终文本由 host 走正常审核/回话）。
+             * 放在 noTools 之后、能力策略之前；任何其它工具（含 qq_send/本机工具）一律 deny。
+             */
+            if (reviewOnly) {
+                try {
+                    const list = typeof t.schemas === 'function' ? t.schemas() : [];
+                    const names = (Array.isArray(list) ? list : [])
+                        .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
+                        .filter(Boolean);
+                    if (!names.length)
+                        return { ok: false, reason: 'review 轮读不到工具清单（schema 为空）' };
+                    const deny = names.filter((n) => n !== TASK_TOOL_NAME);
+                    const off = deny.length ? t.restrict({ deny }) : () => { };
+                    qqToolRegistry.setDenied(agent, deny);
+                    return { ok: true, off: qqToolRegistry.wrapRestore(agent, off), names: deny };
+                }
+                catch (e) {
+                    return { ok: false, reason: `${e?.message || e}（review 工具限制失败）` };
+                }
+            }
+            /**
              * 先试能力策略。没启用 / 算不出来 → `null` → 继续走下面的旧逻辑。
              *
              * 位置放在这里而不是调用方，是因为四个调用点（普通回话 / 主动搭话 ×2 /
              * 凌晨巩固）都需要同一套语义，漏一个就是"某条路上权限静默失效"。
              */
-            const capPlan = planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra, extraAllow });
+            const capPlan = planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra, forceMain, keepReadOnly, extraAllow });
             if (capPlan)
                 return capPlan;
             /**
@@ -1137,7 +1168,22 @@ export function apply(ctx) {
             const subDefaultDeny = SUBSCRIPTION_TOOLS.filter((n) => !subExtra.has(n));
             /** F2 B2：非 owner 或后台开关关闭时，后台任务两工具整批收走 */
             const bgDefaultDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
-            const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...subDefaultDeny], extraNames);
+            /** 170：旧路（未启用能力策略）同样按实际 schema 收走主会话本机/MCP/执行/原始子代理 */
+            const mainDeny = (() => {
+                if (!forceMain)
+                    return [];
+                try {
+                    const list = typeof t.schemas === 'function' ? t.schemas() : [];
+                    const names = (Array.isArray(list) ? list : [])
+                        .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
+                        .filter(Boolean);
+                    return [...new Set([...planForcedMainDeny(names, { keepReadOnly }), ...RAW_SUBAGENT_DENY.filter((n) => names.includes(n))])];
+                }
+                catch {
+                    return [];
+                }
+            })();
+            const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...mainDeny, ...subDefaultDeny], extraNames);
             /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
             const deny = protectOutputTools([...new Set([...base, ...(extra.ok ? extra.deny : [])])], { denyExtra, forceDeny: forced });
             if (!deny.length)
@@ -1567,6 +1613,18 @@ export function apply(ctx) {
          * 但它们要等 apply() 跑完才可能触发，那时这里已经赋好值了。
          */
         let turnQueue = null;
+        /**
+         * 170：统一异步任务运行时（默认关不创建；首次 enabled 时惰性建）。
+         * 独立台账 `dataDir()/delegation/tasks.json`，不复用 bg-*；review token/round guard 按会话 id 索引。
+         */
+        let delegationRuntime = null;
+        let delegationStore = null;
+        let delegationResetArmed = false;
+        const taskReviewTokens = new Map();
+        const taskGuards = new Map();
+        const taskReviewGuards = new Map();
+        const taskToolMounts = new WeakMap();
+        const taskToolOffs = [];
         /**
          * 能力策略（面板「能力」页）。
          *
@@ -8965,6 +9023,14 @@ export function apply(ctx) {
              * pending 都在那一侧；**没注册处理器时它只记一条 debug，不产生行为**，
              * 所以这一步是纯加法，现有链路一点不变。
              */
+            /** 170：可选任务通知事件交给委派运行时按 notice 状态机调度（默认无此事件） */
+            if (name === 'ROOST_TASK_NOTICE') {
+                try {
+                    ensureDelegation()?.deliverNotice?.(data);
+                }
+                catch { }
+                return;
+            }
             if (name === 'INTERACTION_CREATE') {
                 interactionRouter.dispatch(data);
                 return;
@@ -12652,6 +12718,379 @@ export function apply(ctx) {
         /**
          * 挂人格 + 权限上下文（每个 agent 只挂一次，内容每轮现读）
          */
+        /* ---------------- 170 统一异步任务与子智能体委派 B2（默认关，opt-in） ---------------- */
+        /**
+         * 本轮受到委派的 actor 快照（必须来自本轮经核验的文字消息；不信任模型参数）。
+         */
+        function taskActorForTurn(agent, payload, chat, bucket, sid) {
+            const user = String(payload?.sender?.id ?? '').trim();
+            const text = String(payload?.text ?? '');
+            const sidStr = String(sid ?? agent?.session?.id ?? '');
+            if (!sidStr || !user || !text.trim())
+                return null;
+            const kind = String(chat?.kind ?? '');
+            return {
+                sid: sidStr,
+                room: String(chat?.chatId ?? ''),
+                sessionKey: String(chat?.sessionKey ?? chat?.chatId ?? ''),
+                kind,
+                chatKind: kind,
+                user,
+                bucket: String(bucket ?? ''),
+                rank: rankOfBucket(bucket),
+                fromVerifiedTextMessage: true,
+                agent,
+                review: null,
+            };
+        }
+        /** 工具执行时的 actor：review token 优先，否则 speaker 里本轮可核验来源 */
+        function taskActorForTool(agent, chat) {
+            try {
+                return resolveTaskActor({ agent, speaker, reviewTokens: taskReviewTokens, fallbackChat: chat });
+            }
+            catch {
+                return null;
+            }
+        }
+        /** 当前 agent 对应的 round guard（review 轮优先，其次普通回合） */
+        function taskGuardOfAgent(agent) {
+            const sid = String(agent?.session?.id ?? '');
+            if (!sid)
+                return null;
+            return taskReviewGuards.get(sid) || taskGuards.get(sid) || null;
+        }
+        /** 降级一次性提示：经 sendOut 发给主人（群/其他人不广播；日志只记原因码） */
+        function delegationNotifyDegrade(info) {
+            const reason = String(info?.reason ?? '').slice(0, 80);
+            log.warn(`子智能体服务不可用，已降级为直接工具：${reason || 'unavailable'}`);
+            try {
+                const target = String(ownerId() || '').trim();
+                if (!target)
+                    return;
+                const payload = {
+                    scene: 'c2c',
+                    kind: 'c2c',
+                    target,
+                    text: '当前宿主不支持后台子任务，已退回当前会话直接工具处理。',
+                    requestId: `delegation-degrade:${Date.now()}`,
+                };
+                void Promise.resolve(sendOut(payload)).catch(() => { });
+            }
+            catch { /* 提示发不出去也不影响主链路 */ }
+        }
+        /**
+         * 委派运行时懒初始化（仅 `cfg.chat.subagent.enabled === true` 时创建并 load）。
+         * 默认关：不建目录/台账、不探测宿主、不起定时器；台账按 bot 目录隔离。
+         */
+        function ensureDelegation() {
+            if (cfg.chat?.subagent?.enabled !== true) {
+                if (delegationRuntime) {
+                    try {
+                        delegationRuntime.resetDegradation();
+                    }
+                    catch { }
+                }
+                return null;
+            }
+            if (delegationRuntime)
+                return delegationRuntime;
+            try {
+                delegationStore = createDelegationStore({
+                    file: join(dataDir(), 'delegation', 'tasks.json'),
+                    scope: subscriptionIdentityOf(),
+                    log,
+                    now: () => Date.now(),
+                });
+                delegationRuntime = createDelegationRuntime({
+                    cfg: () => cfg,
+                    store: delegationStore,
+                    log,
+                    now: () => Date.now(),
+                    generate: (task) => buildReviewPrompt(task),
+                    wake: (req) => wakeTaskReview(req),
+                    eligible: (task) => taskEligible(task),
+                    hostCaps: {
+                        getSubagents: () => {
+                            try {
+                                return ctx.get?.('subagents') ?? ctx.subagents ?? null;
+                            }
+                            catch {
+                                return null;
+                            }
+                        },
+                        parentOf: () => null,
+                        workRoot: () => join(dataDir(), 'delegation'),
+                        interruptChild: (child, why) => {
+                            try {
+                                const sub = ctx.get?.('subagents') ?? ctx.subagents;
+                                sub?.interrupt?.(child, { kind: 'user' });
+                                sub?.cancel?.(child, { kind: 'user' });
+                                const ag = ctx.get?.('agents')?.get?.(child);
+                                ag?.cancel?.({ kind: 'user' });
+                            }
+                            catch { /* 尽力而为 */ }
+                        },
+                        recordUsage: (u) => { void Promise.resolve(recordSessionTurn(u)).catch(() => { }); },
+                        audit: (entry) => audit(entry),
+                        degradeNotice: (info) => delegationNotifyDegrade(info),
+                    },
+                });
+                const loaded = delegationRuntime.load();
+                log.info(`任务委派已初始化（台账 ${loaded?.tasks?.length ?? 0} 条，未自动重跑）`);
+            }
+            catch (e) {
+                log.warn(`任务委派初始化失败：${e?.message ?? e}`);
+                delegationRuntime = null;
+            }
+            return delegationRuntime;
+        }
+        /** 挂 `roost_task`（仅 enabled；幂等，每 agent 只挂一次；挂失败下一轮可重试） */
+        function ensureTaskTool(agent, chat) {
+            if (!agent || cfg.chat?.subagent?.enabled !== true)
+                return Promise.resolve({ ok: false, skipped: true });
+            const existing = taskToolMounts.get(agent);
+            if (existing)
+                return existing;
+            const p = (async () => {
+                try {
+                    const rt = ensureDelegation();
+                    if (!rt)
+                        return { ok: false, reason: 'runtime-unavailable' };
+                    const r = await registerTaskTool({
+                        agent,
+                        runtime: rt,
+                        runtimeOf: () => delegationRuntime,
+                        cfgOf: () => cfg,
+                        actorOf: () => taskActorForTool(agent, chat),
+                        guardOf: () => taskGuardOfAgent(agent),
+                        log: (m) => log.warn(m),
+                    });
+                    if (r?.ok) {
+                        log.info(`任务工具已挂上：${(r.names || []).join('、')}`);
+                        if (typeof r.off === 'function')
+                            taskToolOffs.push(r.off);
+                    }
+                    else {
+                        log.warn(`任务工具没挂上：${r?.reason || '未知原因'}`);
+                        taskToolMounts.delete(agent);
+                    }
+                    return r;
+                }
+                catch (e) {
+                    taskToolMounts.delete(agent);
+                    log.warn(`任务工具挂载异常：${e?.message ?? e}`);
+                    return { ok: false, reason: e?.message ?? String(e) };
+                }
+            })();
+            taskToolMounts.set(agent, p);
+            return p;
+        }
+        /** 每轮委派策略（默认关零副作用；enabled 才初始化/探测） */
+        function delegationTurnPolicy(agent, payload, chat, bucket, sid) {
+            const base = { forced: false, keepReadOnly: false, supported: false, degraded: false, actor: null };
+            if (cfg.chat?.subagent?.enabled !== true) {
+                /** 170：关开关时解除降级，重新开启后重新探测（不自动在运行中反复重试） */
+                if (delegationRuntime && !delegationResetArmed) {
+                    delegationResetArmed = true;
+                    try {
+                        delegationRuntime.resetDegradation();
+                    }
+                    catch { }
+                }
+                return base;
+            }
+            delegationResetArmed = false;
+            try {
+                const rt = ensureDelegation();
+                if (!rt)
+                    return base;
+                const info = typeof rt.checkSupport === 'function' ? rt.checkSupport() : (rt.supportInfo?.() || rt.supportInfo);
+                const supported = Boolean(info?.supported);
+                const actor = taskActorForTurn(agent, payload, chat, bucket, sid);
+                const keepReadOnly = cfg.chat?.subagent?.keepReadOnly === true;
+                const forced = supported && isForcedDelegationActive({ cfg, actor, supported, kind: chat?.kind });
+                return { forced, keepReadOnly, supported, degraded: !supported, actor };
+            }
+            catch (e) {
+                log.warn(`委派判定失败（按未启用处理）：${e?.message ?? e}`);
+                return base;
+            }
+        }
+        /** 通知失格判定（review 唤醒前/claim 前复验） */
+        function taskEligible(task) {
+            try {
+                if (cfg.chat?.subagent?.enabled !== true)
+                    return { ok: false, reason: 'disabled' };
+                if (!task || !task.room || !task.sid)
+                    return { ok: false, reason: 'stale' };
+                const curSid = String(sessions.get(String(task.room)) || '');
+                if (!curSid || curSid !== String(task.sid))
+                    return { ok: false, reason: 'stale' };
+                const sub = cfg.chat?.subagent || {};
+                const bucket = String(task.bucket ?? '');
+                const allowedBucket = bucket === 'owner' || (sub.allowAdmin === true && bucket === 'admin');
+                if (!allowedBucket)
+                    return { ok: false, reason: 'stale' };
+                const kind = String(task.chatKind || 'c2c');
+                if (kind === 'group' && sub.allowInGroup !== true)
+                    return { ok: false, reason: 'stale' };
+                const owner = String(ownerId() || '');
+                if (kind === 'c2c' && bucket === 'owner' && owner && String(task.user ?? '') && String(task.user) !== owner) {
+                    return { ok: false, reason: 'stale' };
+                }
+                return { ok: true };
+            }
+            catch {
+                return { ok: false, reason: 'stale' };
+            }
+        }
+        /** runtime 唤醒回调：同 lane 排队，review 轮只留 roost_task；busy/disabled 返回给状态机 */
+        async function wakeTaskReview(req) {
+            const task = req?.task || {};
+            const el = taskEligible(task);
+            if (!el.ok)
+                return el;
+            if (!turnQueue || typeof turnQueue.push !== 'function')
+                return { ok: false, reason: 'busy' };
+            if (turnQueue.isBusy(task.room))
+                return { ok: false, reason: 'busy' };
+            let outcome = null;
+            const pushed = turnQueue.push(String(task.room), async () => {
+                try {
+                    outcome = await runTaskReviewTurn(task, String(req?.prompt ?? ''));
+                }
+                catch (e) {
+                    outcome = { ok: false, reason: 'error', message: String(e?.message ?? e).slice(0, 120) };
+                }
+            }, { label: `task-review:${task.id}`, deadline: Date.now() + 180_000 });
+            if (!pushed?.accepted)
+                return { ok: false, reason: pushed?.reason === 'disposed' ? 'disabled' : 'busy' };
+            try {
+                await pushed.promise;
+            }
+            catch {
+                return { ok: false, reason: 'error' };
+            }
+            if (outcome?.ok)
+                return { ok: true };
+            return {
+                ok: false,
+                reason: outcome?.reason || 'error',
+                message: String(outcome?.message || '').slice(0, 120),
+            };
+        }
+        /**
+         * review 轮：复用真实会话/同一排队 lane，只给 `roost_task`（token 只允许当前 taskId 的
+         * accept/rework），模型最终文本走 applyMemoryMarkers → 审核 → postReply；沉默不发、不写用户日记。
+         */
+        async function runTaskReviewTurn(task, prompt) {
+            const el = taskEligible(task);
+            if (!el.ok)
+                return el;
+            const kind = String(task.chatKind || 'c2c');
+            const chat = {
+                chatId: String(task.room),
+                sessionKey: String(task.sessionKey || task.room),
+                kind,
+                name: '',
+                preset: kind === 'group' ? 'roost-social' : 'roost-private',
+                aliases: [],
+            };
+            let reviewSid = '';
+            let cut = null;
+            try {
+                const { agent, sessionId } = await agentFor(chat);
+                reviewSid = String(sessionId || agent?.session?.id || '');
+                await ensureTaskTool(agent, chat);
+                if (reviewSid) {
+                    taskReviewGuards.set(reviewSid, createRoundGuard());
+                    taskReviewTokens.set(reviewSid, {
+                        taskId: String(task.id),
+                        room: chat.chatId,
+                        sessionKey: chat.sessionKey,
+                        kind,
+                        chatKind: kind,
+                        user: String(task.user ?? ''),
+                        bucket: String(task.bucket || 'owner'),
+                        rank: Number.isFinite(Number(task.rank)) ? Number(task.rank) : 0,
+                        login: String(task.login ?? ''),
+                    });
+                }
+                cut = restrictTurnTools(agent, { mode: 'all', bucket: 'owner', chatId: chat.chatId, reviewOnly: true });
+                if (!cut?.ok)
+                    return { ok: false, reason: 'error', message: 'review 轮工具限制未落地' };
+                const reviewPrompt = String(prompt || buildReviewPrompt(task));
+                let raw = '';
+                try {
+                    raw = await turns.run(agent, reviewPrompt, {
+                        source: { kind: 'roost-task-review', taskId: String(task.id) },
+                        timeoutMs: Math.max(10, Number(cfg.chat?.subagent?.reviewTimeoutSec) || 120) * 1000,
+                        retryEmptyThinking: false,
+                    });
+                }
+                catch (e) {
+                    return { ok: false, reason: 'error', message: String(e?.message ?? e).slice(0, 120) };
+                }
+                const rawText = String(raw ?? '');
+                if (!rawText.trim())
+                    return { ok: true, silent: true };
+                let reply = rawText;
+                try {
+                    const applied = applyMemoryMarkers(rawText, chat.chatId, '', chat.kind, 'task-review', () => ({ bucket: 'owner', chatId: chat.chatId, kind: chat.kind, aliases: aliasesOf(chat.chatId) }));
+                    if (applied && typeof applied.text === 'string')
+                        reply = applied.text;
+                }
+                catch { /* 标记处理失败不吞掉回复 */ }
+                if (!reply.trim() || /^<<\s*skip\s*>>\s*$/i.test(reply.trim()))
+                    return { ok: true, silent: true };
+                const reviewed = await reviewer.review({
+                    text: guardOutbound(reply, chat),
+                    scene: sceneOfChat(chat),
+                    chatId: chat.chatId,
+                });
+                if (reviewed?.decision === 'blocked')
+                    return { ok: true, blocked: true };
+                const outText = String(reviewed?.after ?? reply);
+                const channelPayload = {
+                    id: `task-review:${task.id}`,
+                    target: chat.chatId,
+                    chat: { chatId: chat.chatId, kind: chat.kind },
+                    sender: { id: String(task.user ?? '') },
+                    __channel: {
+                        send: async (text, extra = {}) => {
+                            const ch = channels.active();
+                            if (!ch || typeof ch.send !== 'function')
+                                return { ok: false, message: '发送通道不可用' };
+                            return await ch.send({
+                                scene: chat.kind === 'group' ? 'group' : 'c2c',
+                                kind: chat.kind,
+                                target: chat.chatId,
+                                text: String(text ?? ''),
+                                requestId: String(extra?.requestId || `task-review:${task.id}`),
+                                senderId: String(task.user ?? ''),
+                                bucket: 'owner',
+                            });
+                        },
+                    },
+                };
+                await postReply(channelPayload, outText, true, { requestId: `task-review:${task.id}:main` });
+                return { ok: true };
+            }
+            catch (e) {
+                log.warn(`任务验收轮失败：${String(e?.message ?? e).slice(0, 120)}`);
+                return { ok: false, reason: 'error', message: String(e?.message ?? e).slice(0, 120) };
+            }
+            finally {
+                try {
+                    cut?.off?.();
+                }
+                catch { }
+                if (reviewSid) {
+                    taskReviewTokens.delete(reviewSid);
+                    taskReviewGuards.delete(reviewSid);
+                }
+            }
+        }
         function mount(agent, chat) {
             /**
              * 已挂载过的 agent：把最新的 chat **原地**灌进首挂时捕获的那个对象，
@@ -14593,6 +15032,15 @@ export function apply(ctx) {
              * 开头 —— 提前登记会让「首挂半路抛错」的 agent 永久停半挂状态（工具、人格、
              * 权限上下文都缺一块），而且日志里看不出来。
              */
+            /**
+             * 170：enabled 时挂 `roost_task`（默认关不注册；异步挂载由 handleTurn 再 await 一次）。
+             */
+            try {
+                void ensureTaskTool(agent, chat);
+            }
+            catch (e) {
+                log.warn(`任务工具挂载触发失败：${e?.message ?? e}`);
+            }
             mountedChat.set(agent, chat);
             /**
              * **不能在这里调 `ctx.onTeardown`。**
@@ -14826,6 +15274,18 @@ export function apply(ctx) {
                 mount(agent, chat);
                 /** 工具是异步挂的：等挂完再开这一轮，否则第一轮拿到的工具清单是空的 */
                 await qqToolRegistry.waitFor(agent);
+                /**
+                 * 170：每轮委派策略（默认关零副作用）；enabled 时惰性初始化运行时并确保任务工具已挂。
+                 */
+                let delegationTurn = { forced: false, keepReadOnly: false, supported: false, degraded: false, actor: null };
+                try {
+                    delegationTurn = delegationTurnPolicy(agent, payload, chat, bucket, sid);
+                    if (cfg.chat?.subagent?.enabled === true)
+                        await ensureTaskTool(agent, chat);
+                }
+                catch (e) {
+                    log.warn(`委派接线失败（按未启用处理）：${e?.message ?? e}`);
+                }
                 // 主人自己说话了 → 主动搭话重新排期
                 if (isPrivateKind(chat.kind))
                     speakUp.noteOwner(chat.chatId);
@@ -14850,6 +15310,9 @@ export function apply(ctx) {
                     payload,
                     bucket,
                     system: payload.system || '',
+                    chatId: chat.chatId,
+                    chatKind: chat.kind,
+                    sessionKey: chat.sessionKey,
                     lookCalls: 0,
                     /** 这一轮 `lookup_meme` 已经查了几次（上限固定 3，轮末随 speaker 清） */
                     memeCalls: 0,
@@ -15001,7 +15464,34 @@ export function apply(ctx) {
                         return false;
                     }
                 })();
-                if (capStore.enabled() || mode === 'chat' || personaTools || subExtraAllow.length > 0 || subToolsRegistered) {
+                /** 170：已挂过 roost_task 后即使热关开关也把它收走（默认关不出现新工具） */
+                const taskToolsRegistered = (() => {
+                    try {
+                        const names = registeredToolNames(agent);
+                        return Boolean(names && names.has(TASK_TOOL_NAME));
+                    }
+                    catch {
+                        return false;
+                    }
+                })();
+                if (delegationTurn.forced) {
+                    /**
+                     * 170：强制委派生效——主会话收走本机/网络/MCP/本机执行/原始子代理工具，
+                     * 只留 QQ 沟通/记忆/图库/只读框架查询 + roost_task（keepReadOnly 才留只读探索）。
+                     */
+                    try {
+                        const r = restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow, forceMain: true, keepReadOnly: delegationTurn.keepReadOnly });
+                        if (r.ok)
+                            restore = r.off;
+                        else if (!r.nothing) {
+                            log.warn(`强制委派收工具失败：${r.reason}。这一轮会拿到比预期更多的工具`);
+                        }
+                    }
+                    catch (e) {
+                        log.warn(`强制委派收工具失败：${e?.message || e}。这一轮会拿到比预期更多的工具`);
+                    }
+                }
+                else if (capStore.enabled() || mode === 'chat' || personaTools || subExtraAllow.length > 0 || subToolsRegistered || taskToolsRegistered) {
                     try {
                         const r = restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow });
                         if (r.ok)
@@ -15252,6 +15742,9 @@ export function apply(ctx) {
                     if (dyn)
                         text = `${dyn}\n\n${text}`;
                 }
+                /** 170：强制委派主轮短提示（仅 forced 时注入，不常驻 system，避免缓存抖动） */
+                if (delegationTurn.forced)
+                    text = `${TASK_TURN_HINT}\n\n${text}`;
                 /**
                  * 上次收在哪（第 1 条：对话收尾）。
                  *
@@ -15304,6 +15797,9 @@ export function apply(ctx) {
                         /** 结构化回执：本轮各类型成功/失败段计数（只给最后一段的 qq_send 汇总用） */
                         sentTypes: [], failedTypes: [],
                     });
+                    /** 170：每轮独立任务 round guard（默认关不建） */
+                    if (cfg.chat?.subagent?.enabled === true)
+                        taskGuards.set(sidTurn, createRoundGuard());
                 }
                 /**
                  * U34 批 2：模型/工具阶段——只有这个阶段允许新消息打断（见判定矩阵）。
@@ -15330,6 +15826,15 @@ export function apply(ctx) {
                             const tag = parseInterruptibleTag(`${String(info?.thinking ?? '')}\n${String(info?.text ?? '')}`);
                             if (tag === false)
                                 turnControl.markInterruptible(tcKey, false);
+                        }
+                        catch { }
+                        try {
+                            const g = sidTurn ? taskGuards.get(sidTurn) : null;
+                            if (g) {
+                                roundStep(g);
+                                if (g.stopped)
+                                    turnAbort.abort();
+                            }
                         }
                         catch { }
                     },
@@ -15757,6 +16262,11 @@ export function apply(ctx) {
                 }
                 if (sid)
                     speaker.delete(sid);
+                try {
+                    if (sid)
+                        taskGuards.delete(sid);
+                }
+                catch { }
                 /** 切人格提示只活一轮：下一句普通聊天不能再带着它 */
                 keywordNote.delete(chat.chatId);
                 /** 换人格提示每个会话只消费一次；5 分钟后整体过期 */
@@ -15819,6 +16329,11 @@ export function apply(ctx) {
             resolveKey: (chatId) => sessions.get(chatId) || chatId,
             log: (m) => log.info(m),
         });
+        /**
+         * 170：enabled 时在插件激活阶段初始化委派运行时并 load 恢复（不重跑；默认关不创建、不读写）。
+         */
+        if (cfg.chat?.subagent?.enabled === true)
+            ensureDelegation();
         /** 人格按 chatId 查表，排队壳直接用原入口，不需要再包一层全局开关 */
         const inboundShell = createInboundShell({
             q: turnQueue,
@@ -28588,6 +29103,22 @@ export function apply(ctx) {
                  *   `webserver: duplicate exact route "/roost/api/status"`
                  * `mountOffs` 是 mount() 挂上去的权限上下文，也要一起清。
                  */
+                /** 170：停服清理委派运行时（活跃任务置 interrupted、清定时器、中止子会话） */
+                try {
+                    delegationRuntime?.dispose();
+                }
+                catch { }
+                try {
+                    for (const off of taskToolOffs.splice(0))
+                        off?.();
+                }
+                catch { }
+                try {
+                    taskGuards.clear();
+                    taskReviewGuards.clear();
+                    taskReviewTokens.clear();
+                }
+                catch { }
                 for (const off of [toolGuardOff, ...offs, ...mountOffs]) {
                     try {
                         off?.();
