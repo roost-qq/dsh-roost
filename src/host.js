@@ -16,7 +16,7 @@ import { basename, dirname, join, resolve, extname, relative, sep } from 'node:p
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
-import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, formatSpan, currentBotId } from './config.js';
+import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, backgroundSettings, formatSpan, currentBotId } from './config.js';
 import { callStatus } from './provider-health.js';
 import { redactText, redactValue, addSecretProvider } from './redact.js';
 import { configBundleNote } from './support-config.js';
@@ -7639,6 +7639,92 @@ export function apply(ctx) {
                 catch (e) {
                     log.warn(`记忆淡出没跑成（不影响巩固）：${e?.message ?? e}`);
                 }
+                /**
+                 * F2 B3a：开了后台任务且 kinds 含 consolidate 时改为入队（默认 kinds 不含
+                 * → 下方原同步路径逐字不变）。去重键 `consolidate:<day>`：同一天活跃任务
+                 * 存在时重复 tick 返回 deduped 不重复执行；失败进入终态后下个 tick 可重试。
+                 * 入队失败（queue_full/disabled 等）回退同步路径，不丢当日巩固。
+                 */
+                if (cfg.background?.enabled === true && backgroundSettings(cfg.background).kinds.includes('consolidate')) {
+                    const dedupeKey = dedupeKeyOf({ kind: 'consolidate', day }) || `consolidate:${day}`;
+                    try {
+                        const submitted = bgRunner.submit({
+                            kind: 'consolidate',
+                            label: '每日记忆巩固',
+                            origin: 'timer',
+                            owner: { peer: 'owner' },
+                            dedupeKey,
+                            params: { day },
+                            run: async (_task, { signal, progress }) => {
+                                if (signal?.aborted)
+                                    throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                                if (progress)
+                                    progress({ done: 0, total: 1, text: '巩固中' });
+                                const r = await consolidate.run({ day });
+                                if (signal?.aborted)
+                                    throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                                if (r.ok) {
+                                    log.info(`巩固 ${day} 完成：${r.chats} 个会话、评级 ${r.ranked}、压缩 ${r.compressed}、` +
+                                        `三元组 ${r.triples}、约定 ${r.agreements}、撤销 ${r.revoked || 0}、` +
+                                        `摘要 ${r.digests}（${r.mode}）` +
+                                        (r.self ? '、写了自述' : r.selfSkip ? `、自述没写（${r.selfSkip}）` : ''));
+                                    /** 169 B2：记最近巩固时刻到 review 状态，catchUp 冷却与刚跑完的巩固互不重复（158 §5.3） */
+                                    try {
+                                        if (reviewOn()) {
+                                            const rs = reviewStore.load();
+                                            reviewStore.save({
+                                                ...rs,
+                                                lastConsolidate: { day, at: Date.now(), added: Number(r.agreements || 0) },
+                                            });
+                                        }
+                                    }
+                                    catch { }
+                                }
+                                else {
+                                    log.warn(`巩固 ${day} 没跑成：${r.reason}`);
+                                }
+                                /**
+                                 * 做梦（默认关）：巩固整理完之后再自省一次。
+                                 * 独立 try：梦失败不该影响巩固的结果（巩固已经落盘了）。
+                                 * 顺序也不能反——梦读的是巩固刚写好的当天摘要。
+                                 */
+                                if (cfg.memory?.dream?.enabled === true) {
+                                    try {
+                                        const dm = await dream.run({ day });
+                                        if (dm.ok) {
+                                            log.info(`做梦 ${day} 完成：${dm.reflection} 条反思、${dm.tomorrow} 条明天想做的事（${dm.mode}）`);
+                                        }
+                                        else {
+                                            log.info(`做梦 ${day} 跳过：${dm.reason}`);
+                                        }
+                                    }
+                                    catch (e) {
+                                        log.warn(`做梦出错：${e?.message ?? e}`);
+                                    }
+                                }
+                                if (!r.ok) {
+                                    const reason = String(r.reason || '巩固失败');
+                                    const code = /model|模型|unavailable/i.test(reason) ? 'model'
+                                        : /abort|中止|超时|timeout/i.test(reason) ? 'aborted'
+                                            : 'internal';
+                                    throw Object.assign(new Error(reason), { code });
+                                }
+                                if (progress)
+                                    progress({ done: 1, total: 1, text: '已完成' });
+                                return {
+                                    ok: true,
+                                    summary: `巩固 ${day} 完成：${r.chats} 个会话、评级 ${r.ranked}、压缩 ${r.compressed}、三元组 ${r.triples}、约定 ${r.agreements}、摘要 ${r.digests}`,
+                                };
+                            },
+                        });
+                        if (submitted.deduped)
+                            return;
+                        return;
+                    }
+                    catch (e) {
+                        log.warn(`巩固定时任务入队失败，回退同步执行：${e?.message ?? e}`);
+                    }
+                }
                 log.info(`巩固定时器：开始处理 ${day}`);
                 const r = await consolidate.run({ day });
                 if (r.ok) {
@@ -7789,6 +7875,48 @@ export function apply(ctx) {
             if (!scheduleDue({ lastAt: lastFullBackupAt(), hour: s.hour }))
                 return;
             log.info('到点了，开始定时备份');
+            /**
+             * F2 B3a：开了后台任务且 kinds 含 backup 时改为入队（默认 kinds 不含 → 下方原同步路径逐字不变）。
+             * 去重键 `backup:<lastFullBackupAt()||0>`：上次备份时间未变（排队/运行中/刚失败）
+             * 时同键去重，避免 10 分钟 tick 重复入队；成功后 mtime 变且 scheduleDue 不再触发；
+             * 失败进入终态后下个 tick 同键可重试。入队失败回退同步路径。
+             */
+            if (cfg.background?.enabled === true && backgroundSettings(cfg.background).kinds.includes('backup')) {
+                const backupKey = String(lastFullBackupAt() || 0);
+                const dedupeKey = dedupeKeyOf({ kind: 'backup', key: backupKey }) || `backup:${backupKey}`;
+                try {
+                    const submitted = bgRunner.submit({
+                        kind: 'backup',
+                        label: '定时备份',
+                        origin: 'timer',
+                        owner: { peer: 'owner' },
+                        dedupeKey,
+                        params: { push: true },
+                        run: async (_task, { signal }) => {
+                            if (signal?.aborted)
+                                throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                            const r = await runBackup({ push: true }).catch((e) => ({ ok: false, message: e?.message ?? String(e) }));
+                            if (signal?.aborted)
+                                throw Object.assign(new Error('已中止'), { name: 'AbortError', code: 'aborted' });
+                            if (r.ok) {
+                                log.info(`定时备份完成：${r.name}${r.remote ? (r.remote.ok ? '，云备份已推' : `，但云备份没推成（${r.remote.reason}: ${r.remote.message}）`) : ''}`);
+                                return {
+                                    ok: true,
+                                    summary: `定时备份完成：${r.name}${r.remote ? (r.remote.ok ? '，云备份已推' : `，云备份没推成（${r.remote.reason}）`) : ''}`,
+                                };
+                            }
+                            log.warn(`定时备份失败：${r.message}`);
+                            throw Object.assign(new Error(String(r.message || '定时备份失败')), { code: 'internal' });
+                        },
+                    });
+                    if (submitted.deduped)
+                        return;
+                    return;
+                }
+                catch (e) {
+                    log.warn(`定时备份入队失败，回退同步执行：${e?.message ?? e}`);
+                }
+            }
             const r = await runBackup({ push: true }).catch((e) => ({ ok: false, message: e?.message ?? String(e) }));
             if (r.ok) {
                 log.info(`定时备份完成：${r.name}${r.remote ? (r.remote.ok ? '，云备份已推' : `，但云备份没推成（${r.remote.reason}: ${r.remote.message}）`) : ''}`);
