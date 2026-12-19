@@ -16800,18 +16800,18 @@ window.__ModuleLoader__.load({
       /** 翻聊天记录设置弹窗：和「记忆星图」同范式，关掉就卸载 */
       const [lookOpen, setLookOpen] = useState(false)
       /**
-       * 174 B3b 卡 10b：最近任务摘要（只读，来自 GET /tasks）。null = 还没读到；
-       * 读失败静默落到 []，面板不因为这条可选接口崩掉。只在「所有群默认」页签可见时拉。
+       * 174 B3b 卡 12：最近任务摘要（只读，来自 GET /tasks）。初始 [] = 还没读到；
+       * 读失败静默落到 []，面板不因为这条可选接口崩掉。卡 12 独立于页签始终渲染，
+       * 所以组件挂载即拉一次（不跟页签切换重复请求）。
        */
       const [taskRows, setTaskRows] = useState([])
       useEffect(() => {
-        if (pageTab !== 'all') return
         let alive = true
         get('/tasks').then((r) => {
           if (alive) setTaskRows(Array.isArray(r?.rows) ? r.rows.slice(0, 5) : [])
         }).catch(() => { if (alive) setTaskRows([]) })
         return () => { alive = false }
-      }, [pageTab])
+      }, [])
       /**
        * 选中的群。**提到 hooks 之前**：下面的「临时安静」要按这个群拉状态，
        * 而 hooks 不能写在 `if (!config) return` 之后。
