@@ -1248,6 +1248,12 @@ test('对齐：后端每条路由在前端都有入口', async () => {
    */
   const NO_PANEL_ENTRY = [
     '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file',
+    /**
+     * U61（P1）：`GET /approvals` 与 `POST /approvals/resolve` 是给脚本 / 面板
+     * 待批准卡片（P2 才做显式卡片 UI）用的接口，本批前端故意不接入口；
+     * 路由层有独立测试（`test/approval-relay.test.js` T61-18/19）。
+     */
+    '/approvals', '/approvals/resolve',
   ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);

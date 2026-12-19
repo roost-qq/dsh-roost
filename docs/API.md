@@ -149,8 +149,8 @@
 | POST | `/v1/ext.data.read` | `state:read` | ✅ 可用 | 读自己数据目录里的一个文件（`{ path }`，相对路径）；超过 512KB 截断并标 `truncated` |
 | POST | `/v1/ext.data.write` | `state:write` | ✅ 可用 | 写自己数据目录里的一个文件（`{ path, text }` 或 `{ path, base64 }`）；后缀限数据类（json/md/txt/sqlite 等）、单文件 ≤512KB（受 `/v1` 的 1MB 请求体上限约束，大文件请用 `ext.data.path` 拿到的路径自己写）、原子替换 |
 | GET | `/v1/group/info` | `state:read` | ✅ 可用 | 群基本信息（人数、管理员、机器人权限）：`?groupId=` |
-| POST | `/v1/group/kick` | `group:write` | ✅ 可用 | 移出群成员：`{ groupId, targets:[openid], addToBlacklist?, confirm:true }`；主人自己在本地就被挡住 |
-| POST | `/v1/group/mute` | `group:write` | ✅ 可用 | 禁言：`{ groupId, targets:[openid], seconds, confirm:true }`；`seconds:0` 是解除 |
+| POST | `/v1/group/kick` | `group:write` | ✅ 可用 | 移出群成员：`{ groupId, targets:[openid], addToBlacklist?, confirm?, approvalId? }`；主人自己在本地就被挡住。U61 票据流程同 `/v1/group/mute`（202 pending + `approvalId`，批准后重试兑换一次；拒绝/过期/参数不符失败关闭） |
+| POST | `/v1/group/mute` | `group:write` | ✅ 可用 | 禁言：`{ groupId, targets:[openid], seconds, confirm?, approvalId? }`；`seconds:0` 是解除。U61 起 `confirm:true` 不再直接执行：宿主发主人私聊票据并回 202 `{ ok:false, pending:true, approvalId, op }`，主人批准后带 `approvalId` 重试兑换一次（`security.approval.legacyConfirmFlags=false` 时只认 `approvalId`；`enabled=false` 退回旧 `confirm:true` 行为） |
 | POST | `/v1/history` | `history:read（scopeRequired:false 时 memory:read 也可）` | ✅ 可用 | 只读历史消息（账本原文）：`{ op: recent / chats / search / around, chatId?, limit?, cursor?, from?, to?, q?, uid?, messageId?, include?, before?, after? }`。要 `history:read`（`config.extensions.history.scopeRequired=false` 时 `memory:read` 也行）；跨会话默认关、别人的私聊永不开放；附件只给类型与描述（不含 base64、不含本地路径）。失败一律非 200 并带 `reason`：`history_disabled` / `scope_denied` / `cross_chat_denied` / `no_chat` / `not_found` / `retention_expired` / `query_failed` |
 | GET | `/v1/journal` | `memory:read` | ✅ 可用 | 她的日记：`?chatId=&q=&limit=&digests=1`；有 `q` 走全文检索，否则给最近的。正文按 500 字截断 |
 | POST | `/v1/llm.text` | `agent:write` | ✅ 可用 | 纯文本单轮生成：`{ prompt, system?, maxTokens?, temperature?, sel? }` → `{ text, model, ms }`。不挂工具、不走附件服务、单轮；`prompt` ≤2000 字、`system` ≤1000 字、`maxTokens` 夹 16..400（默认 120）、`temperature` 夹 0..1（默认 0.7）；scope 复用 `agent:write`（同样是让模型跑一次、消耗额度） |

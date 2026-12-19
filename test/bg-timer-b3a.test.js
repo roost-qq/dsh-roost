@@ -725,17 +725,17 @@ test('T14 文档补开关说明；版本仍 1.4.13、RELEASE_NOTES 未写 B3a �
 });
 
 /* ------------------------------------------------------------------ *
- * T15 无新路由：dry-run 仍 289
+ * T15 无新路由：dry-run 路由数基线（189 U61 新增 /approvals 与 /approvals/resolve → 291）
  * ------------------------------------------------------------------ */
 
-test('T15 无新路由：dry-run 注册路由数仍为 289', () => {
+test('T15 无新路由：dry-run 注册路由数仍为 291', () => {
   const r = spawnSync(process.execPath, [join('scripts', 'dry-run.mjs')], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     encoding: 'utf8',
     timeout: 60_000,
   });
   assert.equal(r.status, 0, `dry-run 应成功：${r.stderr || r.stdout}`);
-  assert.match(String(r.stdout), /注册了 289 条路由/);
+  assert.match(String(r.stdout), /注册了 291 条路由/);
 });
 
 /* ------------------------------------------------------------------ *

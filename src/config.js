@@ -32,6 +32,8 @@ import { normalizeChatSubagent } from './subagent-bridge.js';
 export { normalizeChatSubagent };
 /** F2 B0：后台任务 kind 白名单的唯一来源（bg-tasks.ts 不依赖 config，不成环） */
 import { BG_DEFAULT_KINDS, BG_KINDS } from './bg-tasks.js';
+/** U61：`security.approval` 段的默认值与夹取规则唯一来源（纯逻辑，不依赖本文件） */
+import { approvalSettingsOf } from './approval-relay.js';
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
 function dataRoot() {
     return process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
@@ -387,6 +389,25 @@ export const DEFAULTS = {
         ssrf: {
             allowPrivate: false,
             allowHosts: [],
+        },
+        /**
+         * U61（P1）敏感操作授权中继。
+         *
+         * - `enabled`：中继总开关；关掉后扩展群管退回旧 `confirm:true` 行为；
+         * - `ttlMs`：票据有效期（30s–1h，默认 5 分钟）；
+         * - `maxPendingPerChat` / `maxPendingGlobal`：同会话 / 全局待批准上限；
+         * - `viaPanel`：面板 `GET /approvals` 与 `POST /approvals/resolve` 开关；
+         * - `legacyConfirmFlags`：true=保留同请求 `confirm:true` 过渡兼容，
+         *   false=必须走票据（扩展群管与面板群管高危路由不再认旧标志）。
+         * 旧盘缺这段时按默认合并（零迁移）；归一化在 `normalizeSecurityApproval`。
+         */
+        approval: {
+            enabled: true,
+            ttlMs: 300_000,
+            maxPendingPerChat: 1,
+            maxPendingGlobal: 8,
+            viaPanel: true,
+            legacyConfirmFlags: true,
         },
     },
     chat: {
@@ -3208,6 +3229,18 @@ export function normalizeVolcanoVoice(tts) {
     return tts;
 }
 /**
+ * U61：`security.approval` 段的读盘 / 写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * 布尔值折成真布尔（认 `'true'`/`'false'`，其余回默认），数值夹取到合法范围
+ * （ttlMs 30s–1h、上限 1–16 / 1–64），非法回默认。就地修改 `security` 并返回它。
+ */
+export function normalizeSecurityApproval(security) {
+    if (!security || typeof security !== 'object' || Array.isArray(security))
+        return security;
+    security.approval = approvalSettingsOf({ security });
+    return security;
+}
+/**
  * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
  *
  * `pruneTo` 只裁键不裁值：手写 `"devMode": "false"` 时字符串不等于 `false`，
@@ -3362,6 +3395,8 @@ export function loadConfig() {
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
     /** U80：火山自定义复刻音色两键归一（截断 / 白名单；缺键回默认） */
     normalizeVolcanoVoice(cfg.tts);
+    /** U61：敏感操作授权中继配置读盘兜底（缺键归一出默认、布尔/数值夹取） */
+    normalizeSecurityApproval(cfg.security);
     /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：记忆整理（memory.review）读盘兜底（缺键归一出默认、夹紧越界值） */
@@ -3654,6 +3689,8 @@ export function saveConfig(next) {
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
     /** U80：存盘也归一化火山自定义复刻音色（与 loadConfig 出口同一口径） */
     normalizeVolcanoVoice(cfg.tts);
+    /** U61：存盘也归一化敏感操作授权中继配置（与 loadConfig 出口同一口径） */
+    normalizeSecurityApproval(cfg.security);
     /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：存盘也归一化 memory.review（与 loadConfig 出口同一口径） */

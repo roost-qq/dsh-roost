@@ -69,6 +69,45 @@ export function isConfirmWord(said) {
     return APPROVE_RE.test(String(said ?? ''));
 }
 /**
+ * 通用回调按钮卡片（U61 授权中继复用同一结构，不改 `pf` 通道语义）。
+ *
+ * `action.type: 1` 是回调型；`click_limit: 1` 点过变灰。`style` 只允许
+ * 0/1（写 2 会被平台拒发整条消息）。`extra` 的键会并进按钮 data，
+ * 供 `ap` 通道带票据 id 前 8 位（不写 nonce 之外的敏感值）。
+ */
+export function buildActionKeyboard({ tag, nonce, approveLabel = '确认', denyLabel = '拒绝', approveVisited = '✓ 已确认', denyVisited = '✓ 已取消', extra = {}, } = {}) {
+    const t = String(tag || '');
+    const n = String(nonce || '');
+    if (!t || !n)
+        return null;
+    const groupId = `${t}-${n}`;
+    const btn = (id, label, value, visited) => ({
+        id,
+        render_data: {
+            label,
+            style: value === APPROVE ? 1 : 0,
+            visited_label: visited,
+        },
+        action: {
+            type: 1,
+            permission: { type: 2 },
+            click_limit: 1,
+            data: encodeButtonData({ t, n, v: value, ...(extra && typeof extra === 'object' ? extra : {}) }),
+        },
+        group_id: groupId,
+    });
+    return {
+        content: {
+            rows: [{
+                    buttons: [
+                        btn('1', approveLabel, APPROVE, approveVisited),
+                        btn('2', denyLabel, DENY, denyVisited),
+                    ],
+                }],
+        },
+    };
+}
+/**
  * 确认卡片的两颗按钮。
  *
  * `action.type: 1` 是**回调型**：点击产生 `INTERACTION_CREATE`，不会变成一条
@@ -78,42 +117,14 @@ export function isConfirmWord(said) {
  * @param {{approveLabel?:string, denyLabel?:string}} [labels]
  */
 export function buildConfirmKeyboard(nonce, labels = {}) {
-    const n = String(nonce || '');
-    if (!n)
-        return null;
-    const groupId = `pf-${n}`;
-    const btn = (id, label, value) => ({
-        id,
-        render_data: {
-            label,
-            /**
-             * `style` 只有两个合法值：**0 = 灰色线框、1 = 蓝色线框**。
-             * 这里踩过一次：写成 `2` 想区分「危险操作」的红色，平台不认这个值，
-             * 整条消息被拒 —— 表现是「点了改资料，主人什么都没收到」，而不是
-             * 「按钮颜色不对」。宁可两颗都普通，也不要整条发不出去。
-             */
-            style: value === APPROVE ? 1 : 0,
-            /** 点过之后的文案：`click_limit: 1` 会让它变灰，这里把状态说清楚 */
-            visited_label: value === APPROVE ? '✓ 已确认' : '✓ 已取消',
-        },
-        action: {
-            type: 1,
-            permission: { type: 2 },
-            click_limit: 1,
-            data: encodeButtonData({ t: CONFIRM_BUTTON_TAG, n, v: value }),
-        },
-        group_id: groupId,
+    return buildActionKeyboard({
+        tag: CONFIRM_BUTTON_TAG,
+        nonce,
+        approveLabel: labels.approveLabel || '确认改',
+        denyLabel: labels.denyLabel || '不用了',
+        approveVisited: '✓ 已确认',
+        denyVisited: '✓ 已取消',
     });
-    return {
-        content: {
-            rows: [{
-                    buttons: [
-                        btn('1', labels.approveLabel || '确认改', APPROVE),
-                        btn('2', labels.denyLabel || '不用了', DENY),
-                    ],
-                }],
-        },
-    };
 }
 /**
  * U62（D62-3）：结算前复核当前主人与 `selfExpression[kind].confirm`——

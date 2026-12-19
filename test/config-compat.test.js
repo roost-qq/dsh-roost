@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice } from '../src/config.js';
+import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice, normalizeSecurityApproval } from '../src/config.js';
 import { createDecider } from '../src/roost-decide.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
@@ -24,6 +24,33 @@ test('配置形状：三个旧设置项都在 DEFAULTS 里（否则面板保存�
   assert.equal(DEFAULTS.roostHost.markdown, true, '旧 ai-chat markdown 默认开');
   assert.equal(DEFAULTS.roostHost.merge.waitSec, 1.5);
   assert.equal(DEFAULTS.roostHost.merge.maxSec, 10);
+});
+
+test('U61：security.approval 段进 DEFAULTS，归一化夹取/回默认且幂等', () => {
+  assert.deepEqual(DEFAULTS.security.approval, {
+    enabled: true,
+    ttlMs: 300_000,
+    maxPendingPerChat: 1,
+    maxPendingGlobal: 8,
+    viaPanel: true,
+    legacyConfirmFlags: true,
+  });
+  const sec = { approval: { enabled: 'false', ttlMs: 1, maxPendingPerChat: 0, maxPendingGlobal: 'bad', viaPanel: 'false', legacyConfirmFlags: 'false' } };
+  normalizeSecurityApproval(sec);
+  assert.equal(sec.approval.enabled, false);
+  assert.equal(sec.approval.ttlMs, 30_000, '低于下限夹到 30s');
+  assert.equal(sec.approval.maxPendingPerChat, 1);
+  assert.equal(sec.approval.maxPendingGlobal, 8, '非法回默认');
+  assert.equal(sec.approval.viaPanel, false);
+  assert.equal(sec.approval.legacyConfirmFlags, false);
+  const hi = { approval: { ttlMs: 99_999_999, maxPendingPerChat: 999, maxPendingGlobal: -1 } };
+  normalizeSecurityApproval(hi);
+  assert.equal(hi.approval.ttlMs, 3_600_000, '超过上限夹到 1h');
+  assert.equal(hi.approval.maxPendingPerChat, 16);
+  assert.equal(hi.approval.maxPendingGlobal, 1);
+  const snap = JSON.stringify(hi);
+  normalizeSecurityApproval(hi);
+  assert.equal(JSON.stringify(hi), snap, '幂等');
 });
 
 test('U80：火山复刻两键在 DEFAULTS 里，归一截断 120 / 白名单回落 / 幂等', () => {

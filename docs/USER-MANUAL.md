@@ -8,6 +8,7 @@
 - [特性逐条说明](#特性逐条说明)
 - [记忆：混合式整理（默认开）](#记忆混合式整理默认开)
 - [权限：AI 知道是谁在说话](#权限ai-知道是谁在说话)
+- [敏感操作授权中继（U61 · P1）](#敏感操作授权中继u61--p1)
 - [工具定义折叠（默认关）](#工具定义折叠默认关)
 - [后台任务与子智能体](#后台任务与子智能体)
 - [新消息补充、纠正与撤回](#新消息补充纠正与撤回)
@@ -162,6 +163,45 @@
 - **确认只在主人私聊生效**：危险命令的一次性确认（`security.dangerousConfirm`）只接受**主人私聊（c2c）**里主人本人回的「确认」，确认提示也固定私聊 `ownerId()`；群聊里触发的危险命令直接拒绝并提示「需主人在私聊里重新发起」，不会建待确认；群聊/非主人/扩展 `/v1/message`（`api-` 来源）代回的「确认」一律不算，正常聊天也不会被吞。改资料的确认（`selfExpression.<kind>.confirm`）同样是主人 c2c（按钮要求点击者是主人，文本只认主人 c2c 的「确认」「不用」）。
 - **放行/结算前复核**：危险命令放行前会**重新读取磁盘上的 `config.json`**（读失败/损坏按失败关闭 `E_CONFIG_UNREADABLE` 拒绝，不回落默认值、不改名也不写回配置），并核对当前主人与机器人实例。确认后如果关掉了安全开关/改资料确认开关、主人被清空或更换、票据跨机器人（`E_BOT_MISMATCH`）、命令指纹不一致或票据已结算，旧确认一律失效（审计记 `approval.deny`，提示重新发起；失败一次即作废，防重放）。等待期间配置与主人未变则正常放行一次。
 - **作用域**：`security`（含 `dangerousConfirm` / `ssrf`）与 `selfExpression.*.confirm` 是 **per-bot** 配置——`<数据根>/bots/<DSH_ROOST_BOT>/config.json`（未设 `DSH_ROOST_BOT` 时为根目录那份）。层级为进程默认值 `DEFAULTS` < per-bot 磁盘配置；v1 不支持按群/按会话/按扩展覆盖安全开关，扩展 `POST /v1/config` 仍禁止改 `security`。
+
+---
+
+## 敏感操作授权中继（U61 · P1）
+
+危险操作此前只有「同请求自报 `confirm:true`」或两套专用闸门；U61 补上**主人在私聊里一次性批准某次具体操作**的通用票据（P1 覆盖扩展群管与面板群管高危路由；P2/P3 的面板卡片、渠道发帖、彻底遗忘、备份恢复、扩展模型调用只登记类型与注册表，暂未接线）。
+
+- **票据 5 分钟、只在内存**：一次授权对应一张 `apr_…` 票据，默认 300 秒有效（`security.approval.ttlMs` 可在 30s–1h 调整），只放行**一次**；不落盘、重启即失效、**永不发群**。同一会话同时只挂一条待批准（默认 1，命中返回 `E_BUSY` 且不覆盖旧票），全局默认最多 8 条（`E_TOO_MANY`）。
+- **只认主人私聊**：授权请求只发 `ownerId()` 的 c2c（按钮 + 文本兜底）。批准只认主人本人：按钮点击者必须是当前主人且来自 c2c；文本兜底只认「确认」「取消」两个词，且必须主人 c2c、发送者是主人、非扩展 `api-` 来源；群聊 / 非主人 / `api-` 一律不结算，也不吞正常聊天。按钮 data 只带 nonce 与票据前 8 位，不带完整票据 id。
+- **结算/消费前复核**：点批准或兑换前**重新读取磁盘配置**并核对当前主人、机器人实例与 `security.approval.enabled`；等待中关掉开关返回 `E_CONFIG_CHANGED`、换了主人返回 `E_OWNER_CHANGED`、配置损坏返回 `E_CONFIG_UNREADABLE`、跨机器人返回 `E_BOT_MISMATCH`，旧票据一律作废。参数摘要（`argsDigest`，sha256 规范化参数前 16 位）与可选 `fingerprint` 绑定本次操作，参数不符 / 指纹不符 / 过期 / 已结算全部失败关闭。
+- **面板待批准（`viaPanel`）**：
+  - `GET /approvals`：owner 会话只读列表，只回脱敏摘要 `{ id 前 8 位, op, summary, createdAt, expiresAt, state }`（不含参数原文 / URL / owner / chatId）；仅 GET。
+  - `POST /approvals/resolve { id, decision: 'approve'|'reject', nonce? }`：owner 会话结算，与 QQ 按钮**先到先赢**，后到返回 `E_SETTLED` 回执（不抛、不重复执行）；`id` 可用列表给的 8 位前缀。
+  - `security.approval.viaPanel=false` 时这两条路由一律 403；P1 面板不提供显式待批准卡片 UI（P2 再做）。
+- **面板群管高危路由**：`/group/mute`、`/group/kick`、`/group/retract`、`/group/ban_all`（仅 `mode:'always'`）、`/group/join`（非 `list`）接受 `approvalId`：提供时调用 `consume` 兑换一次并放行；未提供时按兼容矩阵处理（见下表）。
+- **扩展群管 `/v1/group/mute`、`/v1/group/kick`**：`confirm:true` 不再作为扩展自证批准。默认（`enabled=true`、`legacyConfirmFlags=true`）带 `confirm:true` 时宿主发起中继并返回 HTTP **202** `{ ok:false, pending:true, error:'need_confirm', approvalId, op, message }`，主人批准后调用方带 `approvalId` 重试，兑换一次后真正执行；拒绝 / 过期 / 参数不符 / 重放一律 `400 approval_invalid`（附 `code`）且不执行。
+- **配置表（`security.approval`，per-bot，旧盘缺段零迁移按默认合并）**：
+
+  | 键 | 默认 | 合法范围 / 归一 | 说明 |
+  |---|---|---|---|
+  | `enabled` | `true` | 布尔（认 `'true'`/`'false'`，其余回默认） | 中继总开关；`false` 时扩展群管退回旧行为（见兼容矩阵） |
+  | `ttlMs` | `300000` | 夹取 30000–3600000 | 票据有效期（默认 5 分钟） |
+  | `maxPendingPerChat` | `1` | 夹取 1–16 | 同 chat（无 chat 时同扩展 / 面板）待批准上限，命中 `E_BUSY` |
+  | `maxPendingGlobal` | `8` | 夹取 1–64 | 全局待批准上限，命中 `E_TOO_MANY` |
+  | `viaPanel` | `true` | 布尔 | 是否开放 `GET /approvals` 与 `POST /approvals/resolve` |
+  | `legacyConfirmFlags` | `true` | 布尔 | `true`=保留旧 `confirm:true` 过渡兼容；`false`=必须走票据 |
+
+- **旧 `confirm:true` 过渡兼容矩阵**：
+
+  | 生效配置 | 扩展 `/v1/group/mute\|kick`（无 `approvalId`） | 面板群管高危（无 `approvalId`） |
+  |---|---|---|
+  | `enabled=true` + `legacyConfirmFlags=true`（默认） | 带 `confirm:true` → **202 pending + `approvalId`**（不直接执行，批准后重试兑换）；不带 → `400 need_confirm` | 带 `confirm:true` → 保留旧行为直接放行（不额外挂票）；不带 → `200 need_confirm` |
+  | `enabled=true` + `legacyConfirmFlags=false` | `confirm:true` 不再自动建票：`400 need_confirm`；只认已批准的 `approvalId` | 带 `confirm:true` → 建票并返回 `200 { reason:'need_confirm', pending:true, approvalId, op }`，批准后带 `approvalId` 重试；不带 → `need_confirm` |
+  | `enabled=false` + `legacyConfirmFlags=true` | 退回旧行为：`confirm:true` 直接执行；不带 → `400 need_confirm` | 退回旧行为：`confirm:true` 直接放行 |
+  | `enabled=false` + `legacyConfirmFlags=false` | 仍拒绝：`400 need_confirm`（不会因关中继而放宽） | 仍拒绝：`200 need_confirm` |
+
+  带 `approvalId` 的请求在任何配置下都走同一兑换路径（`consume` 复核开关 / 主人 / 参数摘要），失败返回 `approval_invalid` 并附具体 `code`。旧标志计划在下个版本移除，新调用方请直接按「发起 → 主人批准 → 带 `approvalId` 重试」实现。
+- **审计**：`approval.request` / `approval.approve` / `approval.reject` / `approval.expire` / `approval.consume` / `approval.deny`；`note` 固定为 `op=<ApprovalOp> ticket=<前 8 位> digest=<16 hex> result=<ok|deny:CODE>`，**不记参数原文、URL、文本、群号或 owner 明文**。
+- **卸载/重载**：插件 teardown 调用 `relay.dispose()`，全部待批准票据置 `cancelled` 并清空，后续兑换一律拒绝（可重复调用）。
 
 ---
 
