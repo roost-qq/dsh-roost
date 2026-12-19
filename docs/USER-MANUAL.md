@@ -166,8 +166,8 @@
 { "chat": { "toolLoader": { "enabled": true, "maxGroups": 3, "ttlTurns": 3, "ttlMinutes": 5 } } }
 ```
 
-- **常驻 7 个核心工具**（永远注册，不用先加载）：`qq_send`、`qq_close`、`qq_send_file`、`qq_retract`、`chat_look`、`memory_search`、`memory_note`；另加一个 `load_tools` 用来按组加载。开启后模型默认可见宿主工具从 46 个降到 8 个（常驻 7 + `load_tools`）。
-- **按组延迟加载的 8 组 39 个**：`group`（群管 8 个）、`sticker-gallery`（表情与图库 6 个）、`autotelic`（自驱工具 6 个）、`subscribe`（订阅中心 3 个）、`qq-extra`（QQ 扩展 5 个）、`memory-extra`（记忆扩展 5 个）、`background`（后台任务 2 个：`bg_list` / `bg_cancel`，仅主人且后台任务开关打开时可用）、`self-expression`（自我表达 4 个：`qq_menu` 菜单文案 / `qq_sign` 简介 / `qq_name` 昵称 / `qq_avatar` 头像，执行时按配置开关与主人身份现判）。
+- **常驻 8 个**（开启折叠后始终注册，不用先加载）：7 个核心工具 `qq_send`、`qq_close`、`qq_send_file`、`qq_retract`、`chat_look`、`memory_search`、`memory_note`，加上 `roost_task`（后台任务委派；仅 `chat.subagent.enabled` 打开时注册，默认开，见「后台任务与子智能体」）；另加一个 `load_tools` 用来按组加载。开启后模型默认可见宿主工具从 48 个降到 9 个（常驻 8 + `load_tools`）。
+- **按组延迟加载的 8 组 40 个**：`group`（群管 8 个）、`sticker-gallery`（表情与图库 6 个）、`autotelic`（自驱工具 6 个）、`subscribe`（订阅中心 3 个）、`qq-extra`（QQ 扩展 5 个）、`memory-extra`（记忆扩展 6 个：新增 `memory_review` 按需整理记忆，仅主人且记忆整理开关开时可用）、`background`（后台任务 2 个：`bg_list` / `bg_cancel`，仅主人且后台任务开关打开时可用）、`self-expression`（自我表达 4 个：`qq_menu` 菜单文案 / `qq_sign` 简介 / `qq_name` 昵称 / `qq_avatar` 头像，执行时按配置开关与主人身份现判）。
 - **何时自动加载**：模型需要某组工具时调用 `load_tools({ groups: [...] })`，宿主按当前轮的权限档位 / 人格 `tools` / 能力策略复核后动态注册；下一步即可按加载到的工具定义调用（模型响应期间新注册的工具下一步生效）。
 - **保留上限**：展开状态按「会话 + 发言人」隔离，**3 轮 / 5 分钟**后过期（新消息推进轮次），同一会话最多 3 组（即最多同时保留 **3 组**；`maxGroups` 可调 1–8，`ttlTurns` 1–20，`ttlMinutes` 1–120）；轮末不主动卸载已加载工具，会话结束 / agent 回收时统一 `dispose()` 收回。
 - **模型兼容性**：默认 DeepSeek `deepseek-flash` 在 DSH 中声明 `toolUpdate: 'addition-only'`，可走增量工具声明；若当前模型未声明 `toolUpdate`（例如 `deepseek-v4-pro` 或未配置对应 compat 的第三方模型），DSH 会**退回全量工具表**（工具定义仍全部下发，`deferLoading` 被剥掉），模型仍可正常使用工具只是省不到 token。开启前请确认模型支持延迟工具。

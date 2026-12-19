@@ -468,8 +468,8 @@ export const DEFAULTS = {
       sentContextWindowSec: 180,
     },
     /**
-     * 167 工具定义折叠 B1（默认关）：开启后只常驻 always 7 个核心 + `load_tools`，
-     * 其余宿主工具按组暂存、由 `load_tools({groups})` 按需注册；`maxGroups` 一次
+     * 167 工具定义折叠 B1（默认关）：开启后只常驻 always 8 个（7 核心 + `roost_task`）
+     * + `load_tools`，其余宿主工具按组暂存、由 `load_tools({groups})` 按需注册；`maxGroups` 一次
      * 最多加载组数，`ttlTurns` / `ttlMinutes` 是展开状态保留的轮数 / 分钟数。
      * 默认 `false` 时注册集合与旧行为逐字节一致；手改配置由
      * `normalizeChatToolLoader()` 在 load/save 两处归一（B1 不提供面板 UI）。

@@ -64,21 +64,25 @@ function freshLoader(opts = {}) {
   return { loader, advance: (ms) => { now += ms; } };
 }
 
-test('M1 manifest：always 恰好 7 个核心，八个折叠组齐全，总计 46 个宿主工具且无重名', () => {
+test('M1 manifest：always 恰好 8 个（7 核心 + roost_task），八个折叠组齐全，总计 48 个宿主工具且无重名', () => {
   assert.deepEqual(TOOL_LOADER_ALWAYS, [
     'qq_send', 'qq_close', 'qq_send_file', 'qq_retract',
-    'chat_look', 'memory_search', 'memory_note',
+    'chat_look', 'memory_search', 'memory_note', 'roost_task',
   ]);
-  assert.equal(TOOL_LOADER_ALWAYS.length, 7);
+  assert.equal(TOOL_LOADER_ALWAYS.length, 8);
   assert.deepEqual(
     TOOL_LOADER_GROUPS.map((g) => g.id),
     ['group', 'sticker-gallery', 'autotelic', 'subscribe', 'qq-extra', 'memory-extra', 'background', 'self-expression'],
   );
   const all = [...TOOL_LOADER_MANIFEST.always, ...TOOL_LOADER_MANIFEST.deferred];
-  assert.equal(TOOL_LOADER_MANIFEST.always.length, 7);
-  assert.equal(TOOL_LOADER_MANIFEST.deferred.length, 39);
-  assert.equal(new Set(all).size, 46);
-  assert.equal(all.length, 46);
+  assert.equal(TOOL_LOADER_MANIFEST.always.length, 8);
+  assert.equal(TOOL_LOADER_MANIFEST.deferred.length, 40);
+  assert.equal(new Set(all).size, 48);
+  assert.equal(all.length, 48);
+  assert.equal(TOOL_LOADER_MANIFEST.groupOf.memory_review, 'memory-extra');
+  assert.equal(TOOL_LOADER_GROUPS.find((g) => g.id === 'memory-extra').tools.length, 6);
+  assert.ok(TOOL_LOADER_MANIFEST.deferred.includes('memory_review'));
+  assert.ok(!TOOL_LOADER_MANIFEST.deferred.includes('roost_task'));
   for (const n of TOOL_LOADER_ALWAYS) assert.ok(!TOOL_LOADER_MANIFEST.deferred.includes(n));
   assert.equal(TOOL_LOADER_MANIFEST.groupOf.qq_group_info, 'group');
   assert.equal(TOOL_LOADER_MANIFEST.groupOf.gallery_edit, 'sticker-gallery');
@@ -289,7 +293,7 @@ test('M13 loadGroups 权限复核：人格 tools 收窄只注册允许的子集�
 test('M14 loaderPolicyFor：owner 全允许、forceDeny 通配收窄、personaTools 空数组全禁、能力策略档位生效', () => {
   const owner = loaderPolicyFor({ bucket: 'owner', mode: 'all' });
   assert.equal(owner.ok, true);
-  assert.equal(owner.allowed.length, 39);
+  assert.equal(owner.allowed.length, 40);
   assert.ok(owner.allowed.includes('qq_group_info'));
 
   const forced = loaderPolicyFor({ bucket: 'owner', mode: 'all', forceDeny: ['qq_*'] });
@@ -353,9 +357,11 @@ test('M16 默认配置与实例默认值：enabled 默认 false、3 组/3 轮/5 
   assert.equal(loader.maxGroups, 3);
   assert.equal(loader.ttlTurns, 3);
   assert.equal(loader.ttlMinutes, 5);
-  assert.equal(loader.deferredNames().length, 39);
+  assert.equal(loader.deferredNames().length, 40);
   assert.equal(loader.isDeferred('qq_send'), false);
   assert.equal(loader.isDeferred('qq_group_info'), true);
+  assert.equal(loader.isDeferred('memory_review'), true);
+  assert.equal(loader.isDeferred('roost_task'), false);
   assert.equal(loader.isDeferred('read'), false, 'DSH 预设工具不归我方折叠');
   assert.equal(loader.isDeferred('mcp__x__y'), false, 'MCP 扩展工具不折叠');
 });
@@ -390,5 +396,5 @@ test('M18 stash 缺失（未由宿主暂存的定义）明确失败而不是静�
   assert.equal(r.ok, false);
   assert.match(r.message, /暂存|未找到|不可用/);
   assert.equal(reg.registered.length, 0);
-  assert.equal(loader.deferredNames().length, 39);
+  assert.equal(loader.deferredNames().length, 40);
 });

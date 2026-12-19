@@ -13510,7 +13510,7 @@ window.__ModuleLoader__.load({
                 const tlInfoOn = tli.enabled === true;
                 const loadedGroups = Array.isArray(toolLoader?.loadedGroups) ? toolLoader.loadedGroups : [];
                 const savedTokens = Number.isFinite(Number(toolLoader?.savedTokens)) ? Number(toolLoader.savedTokens) : null;
-                return h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '工具定义折叠'), h('div', { className: 'roost-note' }, '默认关闭。开启后只常驻 7 个核心工具与 load_tools，其余宿主工具按组暂存、由模型按需调用 load_tools 加载；'
+                return h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '工具定义折叠'), h('div', { className: 'roost-note' }, '默认关闭。开启后只常驻 8 个工具（7 个核心工具 + roost_task，后者仅后台任务委派开关打开时注册）与 load_tools，其余 40 个宿主工具按组暂存（memory_review 在 memory-extra 组）、由模型按需调用 load_tools 加载；'
                     + '开启后需模型支持延迟工具，否则退回全量工具表。DSH 预设工具与 mcp__ 扩展工具不折叠。'), h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' } }, h('label', { style: { display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' } }, h('input', {
                     type: 'checkbox',
                     checked: tlOn,
