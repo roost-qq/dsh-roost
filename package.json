@@ -20,6 +20,7 @@
     "persona-index:check": "node scripts/build-persona-index.mjs --check",
     "ext-docs": "node scripts/build-ext-docs.mjs",
     "ext-docs:check": "node scripts/build-ext-docs.mjs --check",
+    "sandbox": "node scripts/sandbox.mjs",
     "mutate": "node scripts/mutate.mjs"
   },
   "dsh": {

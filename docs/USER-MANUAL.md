@@ -1274,4 +1274,18 @@ CI（GitHub Actions，Node 22 / 24 矩阵）跑同样这些，外加三件单测
 - `scripts/dry-run.mjs` 用假 ctx 真跑一遍 `apply()`，确认插件能加载、路由能注册
 - `npm pack --dry-run` 检查 `files` 字段没漏 `src/host.js` / `client/client.js`——打包漏文件，用户装上去就是坏的
 
+### 本地聊天沙盒（`npm run sandbox`）
+
+```bash
+npm run sandbox -- --port 0          # 启动后按终端打印的 http://127.0.0.1:<端口>/#token=<一次性口令> 打开
+```
+
+这是给消息格式 / SSE / 页面联调用的**独立开发工具**（不进 npm 包、不改生产默认、不新增路由或配置键）：
+
+- **假模型回显，不是 LLM**：只按固定模板复述你发的话（截前 80 字），分 12–24 段、约 35ms 一段流式返回；不读 API Key、不调模型、不调工具。
+- **不接 QQ / DSH / 扩展运行时**：假入站只复用纯模块整形（内置 3 个假身份、私聊 / 群聊、@ 点名），不跑宿主 `apply()`、不连框架、不加载扩展。
+- **不落盘、不联网**：消息只在内存环形缓冲（≤300 条），启动建一个 `mkdtemp` 临时目录仅作隔离，退出（`SIGINT`/`SIGTERM`）即删；不读写 `DSH_ROOST_DATA`、`~/.dsh`、仓库与生产 dataDir。`--keep-data` 可保留临时目录（stderr 打印路径），`--open` 才显式打开系统浏览器。
+- **只监听 127.0.0.1**（拒绝 `--host`）；一次性 32 字节口令只出现在 URL fragment，页面读取后 `POST /api/auth` 换取 `HttpOnly; SameSite=Strict` 会话 cookie，口令首次使用即失效；POST 校验同源 `Origin`、`X-Roost-Sandbox: 1` 与 `application/json`，响应带严格 CSP 且无 CORS 许可头。
+- 适用范围仅 P0：假用户管理、图片/资产、SSE 重放等属后续 P1；真实宿主 / 真实模型联调不在本工具范围。
+
 贡献流程见 [CONTRIBUTING.md](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md)。
