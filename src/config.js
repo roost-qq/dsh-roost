@@ -1644,7 +1644,7 @@ export const DEFAULTS = {
          */
         merge: {
             waitSec: 1.5,
-            maxSec: 6,
+            maxSec: 10,
             groupWaitSec: 5,
             groupMaxSec: 15,
             /**

@@ -1,100 +1,26 @@
 /**
- * `<interruptible>` 标签与打断判定（批 1：纯逻辑，不接任何宿主行为）
+ * 新消息信号判定（补充 / 纠正 / 撤回 / 任务取消）+ 遗留标签兼容剥离
  * ===================================================================
  *
- * 模型用 `<interruptible value="false"/>` 声明「这一轮是长任务，别被新消息打断」；
- * 没有标签 = 默认可打断。标签只对模型输出有意义，**绝不能发给用户**——
- * 出站统一在 `applyMemoryMarkers` 里 `stripInterruptibleTags` 摘掉
- * （主回复与 `qq_send` 直发都经过它），代码块里的示例原样保留。
+ * B3a（159 §7）：interruptible 标签的教学 / 解析 / 锁轮语义已**退役**；本模块不再
+ * 导出 `parseInterruptibleTag`，也不读取任何模型标签。只保留 `stripInterruptibleTags`
+ * 作出站防泄漏的兼容剥离（旧模型 / 旧会话仍可能输出该标签；**仅兼容剥离，语义已退役，
+ * 1.6 再移除**），代码块里的示例原样保留。
  *
- * 本模块零 IO、无状态：只导出 `parseInterruptibleTag` / `stripInterruptibleTags` /
- * `decideInterrupt` 三个纯函数。代码块判定复用 `outbound-actions.js` 的
- * `codeRanges` / `inCode`（与 `applyMemoryMarkers` 的好感度标签同一口径）。
+ * 新语义全部来自入站消息本身（纯函数、零 IO）：
+ *   · `isCorrectionText`：中文纠正词判定（剥离开头 @/空白，大小写不敏感）；
+ *   · `decideSupplement`：忙时能否补充/纠正（开关 / 阶段 / 权限 / 未用工具 / 未重想）；
+ *   · `classifyIncoming`：取消任务优先 → 撤回 → 纠正 → 补充 → 普通。
  */
 import { codeRanges, inCode } from './outbound-actions.js';
+import { parseCancelText } from './delegation-model.js';
 
-/** 认可的布尔写法（大小写不敏感） */
-const TRUE_WORDS = new Set(['true', '1', 'yes']);
-const FALSE_WORDS = new Set(['false', '0', 'no']);
-
-/** 值归一成布尔；认不出（`maybe` / 空 / 数字 2 等）返回 null */
-function boolOf(raw: any): boolean | null {
-  const s = String(raw ?? '').trim().toLowerCase();
-  if (TRUE_WORDS.has(s)) return true;
-  if (FALSE_WORDS.has(s)) return false;
-  return null;
-}
-
-/**
- * 完整标签的形状（不匹配未闭合的残片）：
- *   · 自闭合：`<interruptible ... />`
- *   · 成对：`<interruptible ...>false</interruptible>` / `<interruptible ...></interruptible>`
- *
- * 属性区限制在单行且不含尖括号，避免残片/漏闭合把后面的正文吞进来；
- * 成对写法的标签内文本只允许空白 + 可选布尔词（对齐 V2 的语法，别的一律不认）。
- */
+/** 完整标签形状（仅兼容剥离用，不参与任何语义解析） */
 const COMPLETE_TAG_RE = /<interruptible\b([^<>\n]*?)(?:\/>|>\s*(true|false|0|1|yes|no)?\s*<\/interruptible\s*>)/gi;
 
 /**
- * 从属性区与标签内文本里取布尔值。
- * 属性别名优先（多个时最后一个赋值生效）；没有赋值属性时认裸词（`<interruptible false/>`）；
- * 再退回标签内文本（`<interruptible>false</interruptible>`）。都没有/认不出 → null。
- */
-function valueOfTag(attrStr: any, innerText: any): boolean | null {
-  const attrs = String(attrStr ?? '');
-  let aliasSeen = false;
-  let aliasVal: boolean | null = null;
-  for (const m of attrs.matchAll(/(?:^|\s)(value|interruptible|allow|enabled)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`=<>]+))/gi)) {
-    aliasSeen = true;
-    aliasVal = boolOf(m[2] ?? m[3] ?? m[4] ?? '');
-  }
-  if (aliasSeen) return aliasVal;
-
-  /** 裸布尔：先去掉引号内容，免得把 `x="false"` 这种别的属性值当真 */
-  const bare = attrs.replace(/"[^"]*"|'[^']*'/g, ' ');
-  for (const tok of bare.split(/\s+/)) {
-    if (!tok || tok.includes('=')) continue;
-    const b = boolOf(tok);
-    if (b !== null) return b;
-  }
-
-  const t = String(innerText ?? '').trim();
-  return t ? boolOf(t) : null;
-}
-
-/**
- * 解析 `<interruptible>` 标签的最终取值。
- *
- * - 支持的写法：`<interruptible value="false"/>`（自闭合主推）、
- *   `<interruptible value="false"></interruptible>`、`<interruptible>false</interruptible>`、
- *   `<interruptible false/>`（裸布尔）；属性别名 `value/interruptible/allow/enabled`；
- *   布尔值 `true/false/0/1/yes/no`（大小写不敏感，带不带引号都认）。
- * - **最后一个有效标签生效**；非法值/无标签 → `null`（忽略，不改默认）。
- * - 代码块（围栏 / 行内反引号）里的标签跳过不解析；未闭合标签忽略。
- *
- * @param raw 模型输出原文
- * @returns true（可打断）/ false（声明不可打断）/ null（没声明，走默认）
- */
-export function parseInterruptibleTag(raw: string): boolean | null {
-  const s = String(raw ?? '');
-  if (!s) return null;
-  const ranges = codeRanges(s);
-  let result: boolean | null = null;
-  for (const m of s.matchAll(COMPLETE_TAG_RE)) {
-    const at = m.index ?? 0;
-    if (inCode(at, ranges)) continue;
-    const b = valueOfTag(m[1], m[2]);
-    if (b !== null) result = b;
-  }
-  return result;
-}
-
-/**
- * 从 `<interruptible` 的 `<` 起，向后扫出这个「残片」的结束位置。
- *
- * 只吃标签语法字符（空白、`属性=值`、裸布尔、`/`、`>`），遇到别的内容就停——
- * 未闭合的 `<interruptible value="false" 正文继续` 不能把后面的正文一起吃掉。
- * 跨行即停（标签不跨行写）。
+ * 从 `<interruptible` 的 `<` 起，向后扫出残片结束位置（只吃标签语法字符）。
+ * 仅兼容剥离使用。
  */
 function fragmentEnd(s: string, start: number): number {
   const n = s.length;
@@ -125,17 +51,11 @@ function fragmentEnd(s: string, start: number): number {
 }
 
 /**
- * 出站剥离：删掉代码块之外所有 `<interruptible>` 标签（开标签、闭标签、自闭合、大小写混写），
+ * 出站兼容剥离：删掉代码块之外所有 `<interruptible>` 标签（开/闭/自闭合/大小写混写），
  * 其余内容逐字保留（不 trim、不改换行与空白结构）。
  *
- * - 围栏 / 行内代码里的标签原样保留（模型讲解写法时的示例不能被改）。
- * - 不误伤 `<voice>` / `<say>` / `<<skip>>` / `<<affinity: …>>` / `<<image: …>>` 等现有标签。
- * - 防御性清除两种残片：属性值非法但语法完整的标签，以及未闭合的 `<interruptible …`
- *   行内残片（只吃到标签语法字符为止，不吞后面的正文）。
- * - 空 / 非字符串输入安全返回字符串。
- *
- * @param raw 出站文本
- * @returns 摘掉标签后的文本
+ * **仅兼容剥离，语义已退役**：不解析取值、不影响打断/补充判定；1.6 再移除。
+ * 围栏 / 行内代码里的标签原样保留；不误伤 `<voice>` / `<say>` / `<<skip>>` 等现有标签。
  */
 export function stripInterruptibleTags(raw: string): string {
   const s = String(raw ?? '');
@@ -144,19 +64,16 @@ export function stripInterruptibleTags(raw: string): string {
   const spans: Array<[number, number]> = [];
   const covered = (at: number) => spans.some(([a, b]) => at >= a && at < b);
 
-  /** ① 语法完整的标签（自闭合 / 成对，含非法属性值——一样不能发给用户） */
   for (const m of s.matchAll(COMPLETE_TAG_RE)) {
     const at = m.index ?? 0;
     if (inCode(at, ranges)) continue;
     spans.push([at, at + m[0].length]);
   }
-  /** ② 落单的闭标签 */
   for (const m of s.matchAll(/<\/interruptible\s*>/gi)) {
     const at = m.index ?? 0;
     if (inCode(at, ranges) || covered(at)) continue;
     spans.push([at, at + m[0].length]);
   }
-  /** ③ 剩下没被覆盖的开标签都是残片（未闭合 / 未成对） */
   for (const m of s.matchAll(/<interruptible\b/gi)) {
     const at = m.index ?? 0;
     if (inCode(at, ranges) || covered(at)) continue;
@@ -177,39 +94,60 @@ export function stripInterruptibleTags(raw: string): string {
   return out;
 }
 
-/** 判定结果：`{ allow, reason }`，reason 用固定字符串常量方便日志与测试比对 */
-export type InterruptDecision = { allow: boolean; reason: string };
+/** 纠正词（159 §7.3，参考 aura queue.ts；可扩展中文口语） */
+const CORRECTION_RE = /^(?:不对|说错了|打错了|改成|更正|算了|取消|别(?:发|做|改|执行|继续)|停止|等一下|停一下)/i;
+
+/** 剥离开头空白与 @ 提及（含全角 ＠），保留其余原文 */
+function stripLeadingMentions(text: any): string {
+  let s = String(text ?? '');
+  for (let i = 0; i < 4; i += 1) {
+    const next = s.replace(/^(?:[\s\u3000]+|[@＠][^\s@＠]+[\s\u3000]*)/, '');
+    if (next === s) break;
+    s = next;
+  }
+  return s.trim();
+}
 
 /**
- * 打断判定（对齐 075 子方案 §4 的判定矩阵；批 1 只定义纯函数，批 2 才接宿主）。
+ * 是不是纠正词（中文口语）。
+ * 剥离开头空白 / @ 提及后匹配，大小写不敏感；不判断当前是否有活跃轮。
+ */
+export function isCorrectionText(text: any): boolean {
+  const s = stripLeadingMentions(text);
+  if (!s) return false;
+  return CORRECTION_RE.test(s);
+}
+
+export type SupplementDecision = { allow: boolean; reason: string };
+
+/**
+ * 忙时补充/纠正资格判定（替代旧 `decideInterrupt` 矩阵；**不读任何标签**）。
  *
  * 顺序（先到先拒）：
- *   1. `enabled === false` → disabled（开关关全否；缺省视为开）
+ *   1. `enabled === false` → disabled
  *   2. `active` 空 / 非对象 → no_active
- *   3. `active.stage !== 'model'` → stage（preparing/review/sending/done 全不打断）
- *   4. `active.interruptible === false` → locked（**只看 final 值**：标签 `true`
- *      不能解锁宿主锁定轮）
- *   5. `active.superseded === true` → superseded
- *   6. 权限门：私聊（`private`/`c2c`/`dm`，或 `isPrivate === true`）放行；
- *      群聊仅 `bucket === 'owner'`、或 `senderId` 与 `active.senderId` 都非空且相等、
- *      或 `mode === 'must'` 放行；否则 permission
- *   7. 全通过 → allow
- *
- * 字符串比较前统一 `String(x ?? '').trim()`；`kind` 缺省按群聊处理（不放行）。
+ *   3. `active.stage !== 'model'` → stage
+ *   4. `active.superseded === true` → superseded
+ *   5. `restarted`（本轮/链已硬重想一次）→ restarted
+ *   6. `usedTool`（本轮已调过工具/发过段，避免重复副作用）→ used_tool
+ *   7. 权限门：私聊放行；群聊 owner / 本轮触发者 / mode==='must' → allow，否则 permission
  */
-export function decideInterrupt(input: {
+export function decideSupplement(input: {
   enabled?: boolean;
   active: any | null;
   senderId?: string;
   bucket?: string;
   mode?: string;
-}): InterruptDecision {
+  usedTool?: boolean;
+  restarted?: boolean;
+}): SupplementDecision {
   const { enabled, active, senderId, bucket, mode } = input || ({} as any);
   if (enabled === false) return { allow: false, reason: 'disabled' };
   if (!active || typeof active !== 'object') return { allow: false, reason: 'no_active' };
   if (active.stage !== 'model') return { allow: false, reason: 'stage' };
-  if (active.interruptible === false) return { allow: false, reason: 'locked' };
   if (active.superseded === true) return { allow: false, reason: 'superseded' };
+  if (input?.restarted === true || active.restarted === true) return { allow: false, reason: 'restarted' };
+  if (input?.usedTool === true || active.usedTool === true) return { allow: false, reason: 'used_tool' };
 
   const kind = String(active.kind ?? '').trim().toLowerCase();
   const isPrivate = active.isPrivate === true || kind === 'private' || kind === 'c2c' || kind === 'dm';
@@ -223,4 +161,48 @@ export function decideInterrupt(input: {
   if (who !== '' && activeSender !== '' && who === activeSender) return { allow: true, reason: 'allow' };
   if (must) return { allow: true, reason: 'allow' };
   return { allow: false, reason: 'permission' };
+}
+
+export type IncomingKind = 'normal' | 'supplement' | 'correction' | 'recall' | 'cancel';
+
+export type IncomingClassified = {
+  kind: IncomingKind;
+  text: string;
+  reason: string;
+  /** 任务取消命中时的任务编号（可空 = 取消当前用户唯一活跃任务） */
+  cancelId?: string | null;
+};
+
+/**
+ * 入站消息分类（159 §7.3 / §7.4）：
+ *   1. **任务取消优先**：`parseCancelText` 命中且存在活跃任务 → `cancel`（不误吞普通聊天；
+ *      无活跃任务时「取消任务」等短语不进入取消路径）；
+ *   2. 撤回事件（`recall: true`）→ `recall`；
+ *   3. 开关关 / 无活跃轮 / 守卫不通过 → `normal`；
+ *   4. 纠正词 → `correction`；
+ *   5. 其余 → `supplement`。
+ */
+export function classifyIncoming(input: {
+  text?: any;
+  enabled?: boolean;
+  active?: any | null;
+  hasActiveTask?: boolean;
+  senderId?: string;
+  bucket?: string;
+  mode?: string;
+  usedTool?: boolean;
+  restarted?: boolean;
+  recall?: boolean;
+}): IncomingClassified {
+  const text = String(input?.text ?? '').trim();
+  const cancel = parseCancelText(text);
+  if (cancel.matched && input?.hasActiveTask === true) {
+    return { kind: 'cancel', text, reason: 'cancel_task', cancelId: cancel.id };
+  }
+  if (input?.recall === true) return { kind: 'recall', text, reason: 'recall' };
+  if (input?.enabled === false) return { kind: 'normal', text, reason: 'disabled' };
+  const gate = decideSupplement({ ...(input || {}), active: input?.active ?? null });
+  if (!gate.allow) return { kind: 'normal', text, reason: gate.reason };
+  if (isCorrectionText(text)) return { kind: 'correction', text, reason: 'correction' };
+  return { kind: 'supplement', text, reason: 'supplement' };
 }

@@ -70,6 +70,8 @@ export const INJECT_LINE = [
   '本能',
   '写一篇留着的东西',
   '模拟结果',
+  // B3a 撤回同轮提示（recalled-store）
+  '平台事件',
 ];
 
 /**

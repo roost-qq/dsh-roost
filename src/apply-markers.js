@@ -94,8 +94,9 @@ export function createMarkerApplier({ memory, journal, self, closing, mood, affi
         };
         const aliases = aliasesOf(chatId);
         /**
-         * `<interruptible>` 是给宿主看的轮次声明，**绝不能发给用户**。
-         * 出站统一在这里摘（主回复与 `qq_send` 直发都经过 `applyMemoryMarkers`）；
+         * interruptible 标签 **仅兼容剥离，语义已退役（1.6 再移除）**：旧模型 / 旧会话
+         * 仍可能输出该标签，绝不能发给用户；出站统一在这里摘（主回复与 `qq_send`
+         * 直发都经过 `applyMemoryMarkers`），不参与任何打断/补充判定。
          * 放在最前面，代码块占位符/后续标记解析都不会被它干扰。
          */
         let out = stripInterruptibleTags(String(text ?? ''));

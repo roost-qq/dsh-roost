@@ -23,7 +23,7 @@ test('配置形状：三个旧设置项都在 DEFAULTS 里（否则面板保存�
   assert.equal(DEFAULTS.roostHost.imageMaxMB, 5, '单张读图上限默认 5MB，面板可改');
   assert.equal(DEFAULTS.roostHost.markdown, true, '旧 ai-chat markdown 默认开');
   assert.equal(DEFAULTS.roostHost.merge.waitSec, 1.5);
-  assert.equal(DEFAULTS.roostHost.merge.maxSec, 6);
+  assert.equal(DEFAULTS.roostHost.merge.maxSec, 10);
 });
 
 test('连聊上限：按配置走，不再硬编码 3', () => {
