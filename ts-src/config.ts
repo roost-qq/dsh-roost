@@ -868,6 +868,32 @@ export const DEFAULTS = {
       minProtectDays: 30,
       appliedAt: 0,
     },
+    /**
+     * 记忆整理混合式重做（169 · B2，158 §9.1）：对话中 `memory_review` 工具 +
+     * 15 分钟 catchUp 补漏共用日预算；开启时凌晨 `consolidate` 自动瘦身去双写。
+     * **键必须全列在这里**：`saveConfig` 用 `pruneTo(DEFAULTS)` 裁键，漏一个就存不住；
+     * 归一化在 `normalizeMemoryReview`（读盘/存盘同一口径，缺省 `enabled:true`）。
+     */
+    review: {
+      enabled: true,
+      tool: true,
+      catchUp: true,
+      dailyBatches: 12,
+      maxLines: 80,
+      maxChars: 6000,
+      privateWindowHours: 2,
+      groupWindowHours: 24,
+      catchUpMinLines: 50,
+      catchUpCooldownHours: 6,
+      catchUpWindowHours: 24,
+      toolCooldownMinutes: 10,
+      shortTerm: {
+        enabled: true,
+        inject: true,
+        hours: 2,
+        chars: 150,
+      },
+    },
   },
   /** 心情影响发送概率（调研报告 B2）。状态本身在 mood.json，这里只放开关。
    *  3.5：halfLifeHours=回中性半衰期（≥0.5）、baseline=衰减落点（夹在 0.45–0.9，
@@ -2591,6 +2617,63 @@ export function normalizeChatImpression(memory) {
 }
 
 /**
+ * 记忆整理（memory.review，169 · B2）的读盘/存盘归一化（158 §9.1）。
+ *
+ * `pruneTo` 只裁键不裁值：手改 `"enabled": "false"` / 越界数字要在这里夹紧成合法值。
+ * `enabled`/`tool`/`catchUp` 与 `shortTerm.enabled/inject` 默认都是 **true**——
+ * 不能照搬 `isOn(undefined)=false`（那是默认关项的口径）。
+ */
+export function normalizeMemoryReview(memory) {
+  if (!memory || typeof memory !== 'object' || Array.isArray(memory)) return;
+  const raw = memory.review && typeof memory.review === 'object' && !Array.isArray(memory.review)
+    ? memory.review : {};
+  const boolDftOn = (v: any) => (v === undefined ? true : isOn(v));
+  const intIn = (v: any, dft: number, min: number, max: number) => {
+    if (v === undefined || v === null || v === '' || typeof v === 'boolean') return dft;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return dft;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  const numIn = (v: any, dft: number, min: number, max: number) => {
+    if (v === undefined || v === null || v === '' || typeof v === 'boolean') return dft;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return dft;
+    return Math.min(max, Math.max(min, n));
+  };
+  const out: any = {
+    enabled: boolDftOn(raw.enabled),
+    tool: boolDftOn(raw.tool),
+    catchUp: boolDftOn(raw.catchUp),
+    dailyBatches: intIn(raw.dailyBatches, 12, 0, 100),
+    maxLines: intIn(raw.maxLines, 80, 10, 160),
+    maxChars: intIn(raw.maxChars, 6000, 1000, 20000),
+    privateWindowHours: numIn(raw.privateWindowHours, 2, 1, 48),
+    groupWindowHours: numIn(raw.groupWindowHours, 24, 1, 168),
+    catchUpMinLines: intIn(raw.catchUpMinLines, 50, 5, 160),
+    catchUpCooldownHours: numIn(raw.catchUpCooldownHours, 6, 1, 48),
+    catchUpWindowHours: numIn(raw.catchUpWindowHours, 24, 1, 168),
+    toolCooldownMinutes: numIn(raw.toolCooldownMinutes, 10, 0, 1440),
+  };
+  /** shortTerm 若写成布尔（含手改字符串 "false"）：按对象默认展开，布尔值只覆盖 enabled */
+  const stRaw = raw.shortTerm;
+  const stBoolish = typeof stRaw === 'boolean'
+    || (typeof stRaw === 'string' && ['true', 'false'].includes(stRaw.trim().toLowerCase()));
+  if (stBoolish) {
+    out.shortTerm = { enabled: stRaw === true || isOn(stRaw), inject: true, hours: 2, chars: 150 };
+  } else {
+    const st = stRaw && typeof stRaw === 'object' && !Array.isArray(stRaw) ? stRaw : {};
+    const hRaw = numIn(st.hours, 2, 0.1, 48);
+    out.shortTerm = {
+      enabled: boolDftOn(st.enabled),
+      inject: boolDftOn(st.inject),
+      hours: Math.round(hRaw * 10) / 10,
+      chars: intIn(st.chars, 150, 40, 400),
+    };
+  }
+  memory.review = out;
+}
+
+/**
  * 导入脱敏开关的读盘/写盘归一化（U42）。
  *
  * 默认开；`undefined`（老配置没写过）按开处理，只有显式 `false`
@@ -3167,6 +3250,8 @@ export function loadConfig() {
   cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
   /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
   normalizeChatImpression(cfg.memory);
+  /** 169 B2：记忆整理（memory.review）读盘兜底（缺键归一出默认、夹紧越界值） */
+  normalizeMemoryReview(cfg.memory);
   /** U42：导入脱敏开关的读盘/写盘兜底（默认开；仅显式 false 关） */
   normalizeMemoryImportMask(cfg.memory);
   /** 032：脚本总开关的读盘兜底（默认开；`"false"` 字符串也要判成关） */
@@ -3448,6 +3533,8 @@ export function saveConfig(next) {
   cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
   /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
   normalizeChatImpression(cfg.memory);
+  /** 169 B2：存盘也归一化 memory.review（与 loadConfig 出口同一口径） */
+  normalizeMemoryReview(cfg.memory);
   /** U42：存盘也归一化导入脱敏开关（与 loadConfig 出口同一口径） */
   normalizeMemoryImportMask(cfg.memory);
   /** 032：存盘也归一化，别把 `"false"` 字符串写进磁盘（与 loadConfig 同一口径） */

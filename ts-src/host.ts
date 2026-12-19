@@ -142,8 +142,14 @@ import { createPersonaRefs } from './persona-refs.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
 import {
   createStabilityStore, buildReport, chatHashOf,
-  resolveGuardConfig, judgeTeachStep, judgePersonaAnchorWrite,
+  resolveGuardConfig, judgeTeachStep, judgePersonaAnchorWrite, guardProfileWrite, STABILITY_PROFILE_FIELDS,
 } from './persona-stability.js';
+import { createReviewStore, createShortTermStore } from './memory-review-store.js';
+import {
+  REVIEW_DEFAULTS, REVIEW_LIMITS, selectReviewWindow, pickCatchUpChat, normalizeReviewPlan,
+  buildReviewPrompt, planReviewWrites, budgetTake, markAttempted, markIdle, badBatchKey,
+  recordBadBatch, clearBadBatch, isIdleAt, replayReviewWrites,
+} from './memory-review.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
 import { createPersonaRepo, scanPersona } from './persona-repo.js';
@@ -449,7 +455,7 @@ import { classifyExtension, classifyScript, summarizeHealth } from './ext-health
  * `memory_search`。所以这两个工具要映射到 `QUOTA_DEFAULTS.memory`，
  * 否则 `table()['memory_search']` 查不到，`memory` 配额配了也不生效。
  */
-const MEMORY_TOOLS = new Set(['memory_search', 'memory_note']);
+const MEMORY_TOOLS = new Set(['memory_search', 'memory_note', 'memory_review']);
 
 /**
  * 工具名 → 配额项名。
@@ -6303,6 +6309,685 @@ export function apply(ctx) {
       }
   };
 
+  /* ---------------- 169 B2：记忆整理（memory-review 运行时接线） ---------------- */
+
+  /**
+   * 现读 `memory.review` 配置（带默认与夹紧；面板改完下一轮生效）。
+   * config.ts 的 `normalizeMemoryReview` 已归一化，这里再兜一次是为了测试夹具/热改对象。
+   */
+  const reviewCfgOf = () => {
+    const m: any = cfg.memory || {};
+    const r = m.review && typeof m.review === 'object' && !Array.isArray(m.review) ? m.review : {};
+    const st = r.shortTerm && typeof r.shortTerm === 'object' && !Array.isArray(r.shortTerm)
+      ? r.shortTerm : (typeof r.shortTerm === 'boolean' ? { enabled: r.shortTerm } : {});
+    const num = (v: any, dft: number, min: number, max: number) => {
+      if (v === undefined || v === null || v === '' || typeof v === 'boolean') return dft;
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dft;
+    };
+    return {
+      enabled: r.enabled !== false,
+      tool: r.tool !== false,
+      catchUp: r.catchUp !== false,
+      dailyBatches: Math.floor(num(r.dailyBatches, REVIEW_DEFAULTS.dailyBatches, 0, 100)),
+      maxLines: Math.floor(num(r.maxLines, REVIEW_DEFAULTS.maxLines, 10, 160)),
+      maxChars: Math.floor(num(r.maxChars, REVIEW_DEFAULTS.maxChars, 1000, 20000)),
+      privateWindowHours: num(r.privateWindowHours, REVIEW_DEFAULTS.privateWindowHours, 1, 48),
+      groupWindowHours: num(r.groupWindowHours, REVIEW_DEFAULTS.groupWindowHours, 1, 168),
+      catchUpMinLines: Math.floor(num(r.catchUpMinLines, REVIEW_DEFAULTS.catchUpMinLines, 5, 160)),
+      catchUpCooldownHours: num(r.catchUpCooldownHours, REVIEW_DEFAULTS.catchUpCooldownHours, 1, 48),
+      catchUpWindowHours: num(r.catchUpWindowHours, REVIEW_LIMITS.catchUpWindowHours, 1, 168),
+      toolCooldownMinutes: num(r.toolCooldownMinutes, 10, 0, 1440),
+      shortTerm: {
+        enabled: st.enabled !== false,
+        inject: st.inject !== false,
+        hours: num(st.hours, REVIEW_DEFAULTS.shortTermHours, 0.1, 48),
+        chars: Math.floor(num(st.chars, REVIEW_DEFAULTS.shortTermChars, 40, 400)),
+      },
+    };
+  };
+  /** 主开关 + memory.review.enabled（单一写者：true=新路径，false=旧 consolidate 路径） */
+  const reviewOn = () => cfg.memory?.enabled !== false && reviewCfgOf().enabled;
+  /** 跨日补跑/状态文件路径均按 dataDir 隔离（多 bot 天然分目录） */
+  const reviewStore = createReviewStore({
+    file: join(dataDir(), 'memory-review-state.json'),
+    lockFile: join(dataDir(), 'memory-review.lock'),
+    log: (m) => log.warn(m),
+    now: () => Date.now(),
+  });
+  const shortTermStore = createShortTermStore({
+    file: join(dataDir(), 'short-term.json'),
+    log: (m) => log.warn(m),
+    now: () => Date.now(),
+    ttlHours: reviewCfgOf().shortTerm.hours,
+    chars: reviewCfgOf().shortTerm.chars,
+  });
+
+  const reviewDayKey = (ts: number) => {
+    const d = new Date(Number(ts) > 0 ? Number(ts) : Date.now());
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+  const reviewIsGroup = (kind: any) => {
+    const k = String(kind ?? '').trim().toLowerCase();
+    return k === 'group' || k === 'guild';
+  };
+  const reviewKindOf = (chatId: any) => {
+    const cid = String(chatId ?? '');
+    if (!cid) return '';
+    try { const k = turnScenes.get(cid)?.kind; if (k) return String(k); } catch {}
+    try { const k = sessions.entry(cid)?.kind; if (k) return String(k); } catch {}
+    return cid === String(ownerId() || '') ? 'c2c' : '';
+  };
+  const reviewOwnerIds = () => {
+    const out = [];
+    try { const o = String(ownerId() || '').trim(); if (o) out.push(o); } catch {}
+    for (const x of (Array.isArray((cfg as any).ownerAliases) ? (cfg as any).ownerAliases : [])) {
+      const s = String(x ?? '').trim();
+      if (s) out.push(s);
+    }
+    return out;
+  };
+  const reviewIsOwner = (id: any) => {
+    const n = String(id ?? '').trim().toLowerCase().replace(/^@+/, '');
+    if (!n) return false;
+    return reviewOwnerIds().some((x) => String(x).toLowerCase().replace(/^@+/, '') === n);
+  };
+
+  /** 取账本行（优先 gap：带 uid/eventId/self；账本不可用回退 journal 今日/昨日 chat user 行） */
+  const gatherReviewRows = (chatId: string) => {
+    let rows: any[] = [];
+    let source = 'ledger';
+    try {
+      if (typeof ledgerRead?.gap === 'function') {
+        const raw = ledgerRead.gap({ chatId, limit: 100 }) || [];
+        rows = raw.map((r: any) => ({
+          at: Number(r.at) || 0,
+          uid: String(r.uid ?? ''),
+          name: String(r.who ?? ''),
+          self: r.self === true,
+          text: String(r.text ?? ''),
+          kind: String(r.kind ?? ''),
+          seq: Number(r.seq) || 0,
+          eventId: String(r.eventId ?? ''),
+          journalId: String(r.eventId ?? ''),
+        }));
+      }
+    } catch { rows = []; }
+    if (!rows.length) {
+      source = 'journal';
+      rows = [];
+      const nowMs = Date.now();
+      for (const d of [reviewDayKey(nowMs), reviewDayKey(nowMs - 86_400_000)]) {
+        let list: any[] = [];
+        try { list = journal.byDay(d) || []; } catch { list = []; }
+        for (const r of list) {
+          if (String(r.chatId || '') !== chatId) continue;
+          if (r.kind !== 'chat' || r.role !== 'user') continue;
+          rows.push({
+            at: Number(r.at) || 0, uid: '', name: String(r.sender ?? ''), self: false,
+            text: String(r.text ?? ''), kind: 'chat', seq: 0,
+            eventId: String(r.id ?? ''), journalId: String(r.id ?? ''),
+          });
+        }
+      }
+      rows.sort((a, b) => a.at - b.at);
+      rows = rows.map((r, i) => ({ ...r, seq: i + 1 }));
+    }
+    /** 过滤：空行 / 自己 / 命令 / 系统卡（保留 bot 行由 selectReviewWindow 处理） */
+    const noise = (r: any) => {
+      const t = String(r?.text ?? '').trim();
+      if (!t) return true;
+      if (r?.self === true) return true;
+      if (r?.kind === 'notice' || r?.kind === 'system') return true;
+      if (/^\/\S/.test(t)) return true;
+      if (/^【系统/.test(t) || /^\s*\[系统\]/.test(t)) return true;
+      return false;
+    };
+    return { rows: rows.filter((r) => !noise(r)), source };
+  };
+
+  /** 去掉已 attempted 游标 ≤ 的旧行与 idle 区间行（B1 状态 schema：seq 游标） */
+  const filterReviewPending = (rows: any[], { state, day, chatId }: any) => {
+    const attempted = Number(state?.processed?.[day]?.attempted?.[chatId] || 0);
+    return (Array.isArray(rows) ? rows : []).filter((r) => {
+      const seq = Number(r?.seq) || 0;
+      if (attempted > 0 && seq > 0 && seq <= attempted) return false;
+      if (seq > 0 && isIdleAt(state, { day, chatId, seq })) return false;
+      return true;
+    });
+  };
+
+  /** U43 facts 护栏（158 §8.2）：仅 stability 开 && mode!=='off' && guard.facts===true 才传 */
+  const reviewFactsGuard = () => {
+    try {
+      if (!stabilityOn()) return null;
+      const g = resolveGuardConfig(cfg.stability);
+      if (!g.enabled || g.mode === 'off' || g.facts !== true) return null;
+      return { ...g };
+    } catch { return null; }
+  };
+
+  /**
+   * 落盘计划执行（同步、可重放，无 await）：由 host 闭包直接调 memory/profiles/chatProfiles/graph。
+   * 返回 `{ok:false}` 只表示 memory.add 落盘失败（交给 replayReviewWrites 重读重放）。
+   */
+  function applyReviewPlan(plan: any, ctxPlan: any) {
+    const stats = {
+      facts: 0, updated: 0, degraded: 0, profiles: 0, autoTags: 0, relations: 0,
+      chat: false, shortTerm: false, suppressed: 0, skipped: 0,
+    };
+    const out: any = { ok: true, stats };
+    let actions: any[] = [];
+    try { actions = planReviewWrites(plan, ctxPlan).actions || []; } catch { return { ok: true, stats }; }
+    const nowMs = Number(ctxPlan?.now) > 0 ? Number(ctxPlan.now) : Date.now();
+    const chatId = String(ctxPlan?.chatId ?? '');
+    const aliases = Array.isArray(ctxPlan?.aliases) ? ctxPlan.aliases : aliasesOf(chatId);
+    const factsGuard = reviewFactsGuard();
+    let episodeId: any = null;
+
+    for (const a of actions) {
+      try {
+        if (a.type === 'fact.add' || a.type === 'fact.update' || a.type === 'fact.outdated') {
+          const opts: any = { ...(a.opts || {}), at: a.at };
+          if (factsGuard) { opts.stabilityGuard = { ...factsGuard }; opts.now = nowMs; }
+          if (opts.src && typeof opts.src === 'object') opts.src = { ...opts.src, at: a.at };
+          if (a.type !== 'fact.add' && a.old) {
+            try {
+              const sup = memory.supersede(chatId, a.old, {
+                at: a.at,
+                ...(opts.status ? { status: opts.status } : {}),
+                ...(a.type === 'fact.update' && a.text ? { by: a.text } : {}),
+              });
+              if (!sup?.ok) {
+                stats.degraded += 1;
+                if (a.type === 'fact.outdated' && !a.text) continue;
+              } else if (a.clearOldFollowUp) {
+                try { memory.clearFollowUp(chatId, a.old, aliases); } catch {}
+              }
+            } catch { stats.degraded += 1; }
+          }
+          if (a.text) {
+            const ok = memory.add(chatId, a.text, a.scope, opts);
+            if (ok === false) { out.ok = false; out.reason = 'save-failed'; return out; }
+            if (a.type === 'fact.add') stats.facts += 1;
+            else stats.updated += 1;
+            if (a.followUp && typeof a.followUp === 'object' && Number(a.followUp.at) > 0) {
+              try {
+                memory.setFollowUp(chatId, a.text, {
+                  at: Number(a.followUp.at),
+                  question: String(a.followUp.question || ''),
+                }, a.scope, aliases);
+              } catch {}
+            }
+          } else if (a.clearOldFollowUp && a.old) {
+            try { memory.clearFollowUp(chatId, a.old, aliases); } catch {}
+          }
+          continue;
+        }
+        if (a.type === 'profile.note') {
+          /** 158 §6.2：`profiles.enabled` 默认 false —— 仅 true 时写人物档案 */
+          if (cfg.profiles?.enabled !== true) { stats.skipped += 1; continue; }
+          const fields = a.fields && typeof a.fields === 'object' ? a.fields : {};
+          const aliasIn = String(fields.alias || '');
+          const genFields: any = {};
+          for (const f of ['impression', 'tips', 'dislikes', 'style', 'persona']) {
+            if (Object.prototype.hasOwnProperty.call(fields, f)) genFields[f] = String(fields[f] ?? '');
+          }
+          let writeFields: any = { ...genFields };
+          let guardPlan: any = null;
+          const gcfg = (() => { try { return stabilityOn() ? resolveGuardConfig(cfg.stability) : null; } catch { return null; } })();
+          if (gcfg && gcfg.enabled && gcfg.mode !== 'off') {
+            try {
+              const rowsP = profiles.recent(0) || [];
+              const row = rowsP.find((r) => String(r?.key ?? '').trim().toLowerCase() === String(a.key || '').trim().toLowerCase()) || null;
+              const oldFields: any = {};
+              const incoming: any = {};
+              for (const f of STABILITY_PROFILE_FIELDS) {
+                oldFields[f] = String(row?.[f] ?? '');
+                incoming[f] = String(genFields[f] ?? '');
+              }
+              const anchor: any = stabilityStore.getAnchor('profiles', a.key) || null;
+              guardPlan = guardProfileWrite({
+                key: a.key,
+                oldFields,
+                incoming,
+                ownerFields: Array.isArray(row?.ownerFields) ? row.ownerFields : [],
+                anchorFields: anchor?.fields && typeof anchor.fields === 'object' ? anchor.fields : null,
+                guard: gcfg,
+                events: (() => { try { return stabilityStore.read().events || []; } catch { return []; } })(),
+                at: nowMs,
+                actor: 'memory-review',
+              });
+              if (guardPlan?.active) {
+                for (const f of Object.keys(genFields)) {
+                  const v = String(guardPlan.write?.[f] ?? '');
+                  if (v) writeFields[f] = v;
+                  else delete writeFields[f];
+                }
+              }
+            } catch {
+              guardPlan = null;
+              writeFields = { ...genFields };
+            }
+          }
+          const noteArgs: any = {
+            who: a.who || a.openid,
+            openid: a.openid,
+            impression: writeFields.impression || '',
+            tips: writeFields.tips || '',
+            dislikes: writeFields.dislikes || '',
+            style: writeFields.style || '',
+            persona: writeFields.persona || '',
+            ...(aliasIn ? { alias: aliasIn } : {}),
+            ...(Array.isArray(a.sources) && a.sources.length ? { sources: a.sources } : {}),
+            aliases: Array.isArray(a.aliases) ? a.aliases : aliases,
+            current: chatId,
+          };
+          try { profiles.note(noteArgs); } catch {}
+          stats.profiles += 1;
+          if (guardPlan?.active) {
+            for (const ev of guardPlan.events || []) { try { stabilityRecord(ev); } catch {} }
+            for (const au of guardPlan.audits || []) {
+              try { audit({ chatId: 'panel', peer: 'system', peerId: 'memory-review', ...au }); } catch {}
+            }
+          }
+          continue;
+        }
+        if (a.type === 'profile.autoTag') {
+          if (cfg.profiles?.enabled !== true) { stats.skipped += 1; continue; }
+          try { profiles.addAutoTag(a.key, a.tag, { isOwner: a.isOwner === true }); stats.autoTags += 1; } catch {}
+          continue;
+        }
+        if (a.type === 'relation.episode') {
+          try {
+            const ep: any = graph.addEpisode({
+              at: a.at, chatId: a.chatId, text: a.text, journalId: a.journalId || null,
+            });
+            episodeId = ep?.id ?? ep ?? null;
+          } catch {}
+          continue;
+        }
+        if (a.type === 'relation.add' || a.type === 'relation.update' || a.type === 'relation.invalidate') {
+          const scopeChat = a.scope === 'global' ? '' : String(chatId);
+          const als = aliasesOf(scopeChat);
+          try {
+            if (a.type === 'relation.invalidate') {
+              graph.closeEdge({ src: a.src, rel: a.rel, dst: a.dst, at: a.at, chatId: scopeChat, aliases: als });
+              stats.relations += 1;
+              continue;
+            }
+            if (graph.isSuppressed?.({ src: a.src, rel: a.rel, dst: a.dst, chatId: scopeChat, aliases: als })) {
+              stats.suppressed += 1;
+              continue;
+            }
+            if (a.type === 'relation.update' && graph.hasActive?.(a.src, a.rel, { chatId: scopeChat, aliases: als })) {
+              graph.closeEdge({ src: a.src, rel: a.rel, at: a.at, chatId: scopeChat, aliases: als });
+            }
+            if (graph.addEdge({ src: a.src, rel: a.rel, dst: a.dst, at: a.at, chatId: scopeChat, episodeId })) {
+              stats.relations += 1;
+            }
+          } catch {}
+          continue;
+        }
+        if (a.type === 'chat.save') {
+          try {
+            const r: any = chatProfiles.save(a.chatId, a.patch, { source: 'auto' });
+            if (r?.ok) stats.chat = true;
+          } catch {}
+          continue;
+        }
+        if (a.type === 'shortTerm.set') {
+          try {
+            const r: any = shortTermStore.set(a.chatId, {
+              text: a.text, at: a.at, through: a.through, chars: ctxPlan?.shortTermChars,
+            });
+            if (r?.ok) stats.shortTerm = true;
+          } catch {}
+          continue;
+        }
+      } catch {
+        stats.degraded += 1;
+      }
+    }
+    return out;
+  }
+
+  /** 单会话整理核心（不拿锁：由 runReview / runCatchUp 外层统一单飞） */
+  const reviewCore = async ({ chatId = '', kind = '', source = 'tool', dry = false }: any = {}) => {
+    if (!reviewOn()) return { ok: false, message: '对话中整理关着（当前走旧版凌晨整理）', reason: 'disabled' };
+    const nowMs = Date.now();
+    const rc = reviewCfgOf();
+    const cid = String(chatId || '').trim();
+    if (!cid) return { ok: false, message: '没找到要整理的会话' };
+    const knd = String(kind || '').trim() || reviewKindOf(cid);
+    const day = reviewDayKey(nowMs);
+    const state = reviewStore.load();
+
+    if (source === 'tool') {
+      const lastChatAt = Number(state.lastReviewByChat?.[cid] || 0);
+      const cdMs = rc.toolCooldownMinutes * 60_000;
+      if (lastChatAt > 0 && cdMs > 0 && nowMs - lastChatAt < cdMs) {
+        return { ok: false, message: '刚整理过，稍后再试', reason: 'cooldown' };
+      }
+    }
+
+    const collected = gatherReviewRows(cid);
+    const pendingRows = filterReviewPending(collected.rows, { state, day, chatId: cid });
+    const hours = reviewIsGroup(knd) ? rc.groupWindowHours : rc.privateWindowHours;
+    const window = selectReviewWindow(pendingRows, {
+      now: nowMs, kind: knd, hours, maxLines: rc.maxLines, maxChars: rc.maxChars,
+    });
+    if (!window.length) {
+      if (dry) {
+        return {
+          ok: true, dry: true, chatId: cid, kind: knd, source, rows: 0,
+          sourceKind: collected.source, message: '没有需要整理的新发言',
+        };
+      }
+      return { ok: true, chatId: cid, message: '没有需要整理的新发言', added: 0 };
+    }
+
+    const chars = window.reduce((n, r) => n + Array.from(String(r.text ?? '')).length, 0);
+    if (dry) {
+      const pOpts = {
+        now: nowMs, day, kind: knd, botName: String((cfg as any).botName || (cfg as any).name || '我'),
+        rows: window,
+        chatImpression: chatProfiles.get(cid),
+        chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+        existingFacts: (() => {
+          const out: any[] = [];
+          try {
+            const full: any = memory.listFull(cid, aliasesOf(cid));
+            for (const it of [...(full?.global || []), ...(full?.chat || [])]) {
+              if (!it || it.until) continue;
+              out.push({ id: out.length + 1, at: it.at, speaker: it.speaker || '', text: it.text });
+              if (out.length >= 60) break;
+            }
+          } catch {}
+          return out;
+        })(),
+        profilesEnabled: cfg.profiles?.enabled === true,
+        shortTermEnabled: rc.shortTerm.enabled,
+        followUpEnabled: cfg.memory?.followUp?.enabled === true,
+      };
+      let promptChars = 0;
+      try { promptChars = buildReviewPrompt(pOpts).length; } catch {}
+      const today0 = day;
+      const used = state.batches?.day === today0 ? Number(state.batches?.count || 0) : 0;
+      return {
+        ok: true, dry: true, chatId: cid, kind: knd, source,
+        rows: window.length, chars, promptChars,
+        firstAt: window[0]?.at || 0, lastAt: window[window.length - 1]?.at || 0,
+        sourceKind: collected.source,
+        budget: { usedToday: used, dailyBatches: rc.dailyBatches },
+      };
+    }
+
+    /** 模型可用性预检：不可用不扣预算、不写状态（158 §12.2） */
+    try {
+      const cchat = String(cfg.memory?.consolidateChat || 'consolidate');
+      const eff = modelStateOf(cchat, 'c2c').effective;
+      const issue = await modelAvailability.modelIssue(eff);
+      if (issue) return { ok: false, message: '现在没法整理（模型不可用），稍后再试', reason: 'model' };
+    } catch { /* 预检异常不拦主流程，由后续 generate 的真实报错兜底 */ }
+
+    /** 预算先落盘再调模型（158 §5.4 / T16） */
+    const bkind = source === 'manual' ? 'manual' : (source === 'catchUp' ? 'catchUp' : 'tool');
+    const taken: any = budgetTake(state, { now: nowMs, limit: rc.dailyBatches, kind: bkind });
+    if (!taken.ok) return { ok: false, message: '今天的整理次数用完了', reason: 'budget' };
+    let reserved: any = taken.state;
+    if (bkind === 'manual') reserved = { ...reserved, reviewAttemptAt: nowMs };
+    if (source === 'tool') {
+      reserved = {
+        ...reserved,
+        lastReviewByChat: { ...(reserved.lastReviewByChat || {}), [cid]: nowMs },
+      };
+    }
+    try {
+      reviewStore.save(reserved);
+    } catch {
+      return { ok: false, message: '状态写不下去，稍后再试', reason: 'state' };
+    }
+
+    const followOk = followUpAllowed(cid, aliasesOf(cid), (Array.isArray(cfg.memory?.followUp?.allowChats) ? cfg.memory.followUp.allowChats : []));
+    const profilesText = (() => {
+      if (cfg.profiles?.enabled !== true) return '';
+      try {
+        const rowsP = profiles.recent(6) || [];
+        return rowsP.map((r: any) => {
+          const parts = [];
+          if (r.impression) parts.push(`印象：${r.impression}`);
+          if (r.tips) parts.push(`相处：${r.tips}`);
+          if (r.dislikes) parts.push(`雷区：${r.dislikes}`);
+          if (r.style) parts.push(`说话：${r.style}`);
+          if (r.persona) parts.push(`性格：${r.persona}`);
+          return parts.length ? `· ${r.name || r.key}：${parts.join('；')}` : '';
+        }).filter(Boolean).join('\n');
+      } catch { return ''; }
+    })();
+    const existingFacts = (() => {
+      const out: any[] = [];
+      try {
+        const full: any = memory.listFull(cid, aliasesOf(cid));
+        for (const it of [...(full?.global || []), ...(full?.chat || [])]) {
+          if (!it || it.until) continue;
+          out.push({ id: out.length + 1, at: it.at, speaker: it.speaker || '', text: it.text });
+          if (out.length >= 60) break;
+        }
+      } catch {}
+      return out;
+    })();
+    const prompt = buildReviewPrompt({
+      now: nowMs, day, kind: knd,
+      botName: String((cfg as any).botName || (cfg as any).name || '我'),
+      rows: window,
+      chatImpression: chatProfiles.get(cid),
+      chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+      existingFacts,
+      profilesEnabled: cfg.profiles?.enabled === true,
+      profilesText,
+      shortTermEnabled: rc.shortTerm.enabled,
+      followUpEnabled: cfg.memory?.followUp?.enabled === true && followOk,
+    });
+
+    let raw: any;
+    try {
+      raw = await backgroundGenerate(prompt, { source: 'roost-memory-review' });
+    } catch (e: any) {
+      try {
+        const cur = reviewStore.load();
+        reviewStore.save({
+          ...cur,
+          lastReview: { at: Date.now(), chatId: cid, source, ok: false, added: 0 },
+        });
+      } catch {}
+      const unavailable = e instanceof ModelUnavailable || e?.code === 'MODEL_UNAVAILABLE';
+      return {
+        ok: false,
+        message: unavailable ? '现在没法整理（模型不可用），稍后再试' : '整理没跑成，稍后再试',
+        reason: unavailable ? 'model' : 'generate',
+      };
+    }
+
+    const baseCtx = {
+      rows: window,
+      kind: knd,
+      chatId: cid,
+      now: nowMs,
+      ownerIds: reviewOwnerIds(),
+      isOwner: (id: any) => reviewIsOwner(id),
+      peerUid: isPrivateKind(knd) ? cid : '',
+      ownerId: String(ownerId() || ''),
+      forgotten: (id: any) => { try { return !forgetFilter.remembers(String(id || '')); } catch { return false; } },
+      groupMemory: (cfg.memory as any)?.groupMemory !== false,
+      chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+      shortTermEnabled: rc.shortTerm.enabled,
+      shortTermHours: rc.shortTerm.hours,
+      shortTermChars: rc.shortTerm.chars,
+      followUpEnabled: cfg.memory?.followUp?.enabled === true && followOk,
+      followUpAllowed: followOk,
+    };
+    const norm = normalizeReviewPlan(raw, baseCtx);
+    if (!norm.ok) {
+      const firstIndex = Number(window[0]?.seq || 0);
+      try {
+        const cur = reviewStore.load();
+        const bb = recordBadBatch(cur, { day, chatId: cid, firstIndex });
+        let after: any = bb.state;
+        if (bb.skip) {
+          after = markAttempted(after, { day, chatId: cid, entries: window });
+          after = markIdle(after, { day, chatId: cid, entries: window });
+        }
+        after = { ...after, lastReview: { at: Date.now(), chatId: cid, source, ok: false, added: 0 } };
+        reviewStore.save(after);
+      } catch {}
+      return {
+        ok: false,
+        message: norm.plan ? '整理结果没看懂，稍后再试' : '整理结果没看懂，稍后再试',
+        reason: 'badBatch',
+      };
+    }
+
+    const planCtx = {
+      now: nowMs, chatId: cid, kind: knd, day, source,
+      rows: window,
+      aliasesOf,
+      profileRows: (() => { try { return profiles.recent(0) || []; } catch { return []; } })(),
+      chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+      chatRow: chatProfiles.get(cid),
+      shortTermEnabled: rc.shortTerm.enabled,
+      shortTermHours: rc.shortTerm.hours,
+      shortTermChars: rc.shortTerm.chars,
+      ownerIds: reviewOwnerIds(),
+      isOwner: (id: any) => reviewIsOwner(id),
+      forgotten: (id: any) => { try { return !forgetFilter.remembers(String(id || '')); } catch { return false; } },
+    };
+    /** 同步 applyReviewPlan + memory 冲突重读重放（最多 3 次，不重调模型） */
+    const applied: any = replayReviewWrites({
+      apply: () => applyReviewPlan(norm.plan, planCtx),
+      reload: () => { try { memory.reload(); } catch {} },
+      attempts: 3,
+    });
+
+    try {
+      const cur = reviewStore.load();
+      const firstIndex = Number(window[0]?.seq || 0);
+      let after: any = markAttempted(cur, { day, chatId: cid, entries: window });
+      after = clearBadBatch(after, { day, chatId: cid, firstIndex });
+      after = {
+        ...after,
+        lastReview: {
+          at: Date.now(), chatId: cid, source,
+          ok: applied?.ok !== false,
+          added: Number(applied?.stats?.facts || 0) + Number(applied?.stats?.updated || 0),
+        },
+      };
+      reviewStore.save(after);
+    } catch {}
+    if (applied?.ok === false) return { ok: false, message: '整理结果没存上，稍后再试', reason: 'apply' };
+    const st = applied?.stats || {};
+    const added = Number(st.facts || 0);
+    const updated = Number(st.updated || 0);
+    return {
+      ok: true,
+      added,
+      updated,
+      profiles: Number(st.profiles || 0),
+      chat: Boolean(st.chat),
+      shortTerm: Boolean(st.shortTerm),
+      relations: Number(st.relations || 0),
+      count: window.length,
+      message: added || updated || st.profiles || st.chat || st.shortTerm || st.relations
+        ? `整理好了：新增 ${added} 条事实、更新 ${updated} 条、档案 ${Number(st.profiles || 0)} 条` 
+        : '没有需要整理的新发言',
+    };
+  };
+
+  /** 对外的单飞入口（工具/手动共用）：锁忙时返回「正在整理」不扣预算 */
+  const runReview = async (req: any = {}) => {
+    try {
+      const r: any = await reviewStore.withReviewLock(() => reviewCore(req));
+      if (!r.ok) return { ok: false, message: '正在整理', reason: 'busy', busy: true };
+      return r.value;
+    } catch (e: any) {
+      return { ok: false, message: '整理失败了，稍后再试', reason: 'error' };
+    }
+  };
+
+  /** 补漏核心（调用方已持锁）：冷却/日预算/候选阈值/单会话优先 */
+  const catchUpCore = async () => {
+    const nowMs = Date.now();
+    const rc = reviewCfgOf();
+    if (!reviewOn() || rc.catchUp === false) return { ok: false, skipped: 'disabled' };
+    if (rc.dailyBatches <= 0) return { ok: false, skipped: 'budget-off' };
+    const state = reviewStore.load();
+    const cdMs = rc.catchUpCooldownHours * 3600_000;
+    const lastAt = Math.max(Number(state.lastConsolidate?.at || 0), Number(state.reviewAttemptAt || 0));
+    if (lastAt > 0 && nowMs - lastAt < cdMs) return { ok: false, skipped: 'cooldown' };
+    const today = reviewDayKey(nowMs);
+    const used = state.batches?.day === today ? Number(state.batches?.count || 0) : 0;
+    if (used >= rc.dailyBatches) return { ok: false, skipped: 'budget' };
+
+    const since = nowMs - rc.catchUpWindowHours * 3600_000;
+    const groups: any[] = [];
+    const consider = (cid: string, kindHint: string) => {
+      if (!cid) return;
+      const knd = String(kindHint || '') || reviewKindOf(cid);
+      const collected = gatherReviewRows(cid);
+      const pending = filterReviewPending(collected.rows, { state, day: today, chatId: cid });
+      const win = selectReviewWindow(pending, {
+        now: nowMs, kind: knd, hours: rc.catchUpWindowHours, maxLines: 999, maxChars: 1e9,
+      });
+      if (!win.length) return;
+      groups.push({ chatId: cid, kind: knd, count: win.length, lastAt: win[win.length - 1].at || 0 });
+    };
+    let cands: any[] = [];
+    try { cands = ledgerRead?.reviewCandidates?.({ since, now: nowMs }) || []; } catch { cands = []; }
+    if (Array.isArray(cands) && cands.length) {
+      for (const c of cands.slice(0, 12)) consider(String(c.chatId || ''), String(c.kind || ''));
+    } else {
+      const ids = new Set<string>();
+      for (const d of [today, reviewDayKey(nowMs - 86_400_000)]) {
+        let list: any[] = [];
+        try { list = journal.byDay(d) || []; } catch { list = []; }
+        for (const r of list) {
+          const cid = String(r.chatId || '');
+          if (cid) ids.add(cid);
+        }
+      }
+      for (const cid of [...ids].slice(0, 12)) consider(cid, '');
+    }
+    const picked: any = pickCatchUpChat(groups, {
+      now: nowMs,
+      minLines: rc.catchUpMinLines,
+      cooldownHours: rc.catchUpCooldownHours,
+      lastByChat: state.lastReviewByChat || {},
+    });
+    if (!picked) return { ok: true, message: '没有需要整理的新发言', skipped: 'no-candidate' };
+    return reviewCore({
+      chatId: picked.chatId,
+      kind: picked.kind || reviewKindOf(picked.chatId),
+      source: 'catchUp',
+    });
+  };
+  const runCatchUp = async () => {
+    if (paused()) return { ok: false, skipped: 'paused' };
+    if (!reviewOn() || reviewCfgOf().catchUp === false) return { ok: false, skipped: 'disabled' };
+    if (reviewCfgOf().dailyBatches <= 0) return { ok: false, skipped: 'budget-off' };
+    if ((cfg as any).debug === true) return { ok: false, skipped: 'debug' };
+    try {
+      const r: any = await reviewStore.withReviewLock(() => catchUpCore());
+      if (!r.ok) return { ok: false, skipped: 'busy' };
+      return r.value;
+    } catch (e: any) {
+      log.warn(`记忆整理补漏失败：${e?.message ?? e}`);
+      return { ok: false, skipped: 'error' };
+    }
+  };
+  /** 15 分钟 tick：受 paused/总开关/review 开关/catchUp 开关控制（与巩固 10min tick 独立） */
+  timers.every(() => { if (paused()) return; runCatchUp().catch(() => {}); }, 15 * 60_000, '记忆整理补漏');
+
   const consolidate = createConsolidate({
     journal,
     graph,
@@ -6322,6 +7007,8 @@ export function apply(ctx) {
     profilesEnabled: () => cfg.profiles?.enabled === true,
     /** U43 批 B：L3 人物档案自动写入步长/锚点限幅（关闭态零行为） */
     stabilityGuard: stabilityConsolidateGuard,
+    /** 169 B2：单写者——review 开着时旧 consolidate 瘦身去双写 */
+    legacyWrites: () => !reviewOn(),
     /** E2 待跟进：开关实时读 cfg（面板改了不用重启） */
     followUpEnabled: () => cfg.memory?.followUp?.enabled === true,
     /** 相关链接：默认关；开着时巩固结束后多调一次模型判「同一实体的不同事」 */
@@ -6565,6 +7252,16 @@ export function apply(ctx) {
             `摘要 ${r.digests}（${r.mode}）` +
             (r.self ? '、写了自述' : r.selfSkip ? `、自述没写（${r.selfSkip}）` : ''),
         );
+        /** 169 B2：记最近巩固时刻到 review 状态，catchUp 冷却与刚跑完的巩固互不重复（158 §5.3） */
+        try {
+          if (reviewOn()) {
+            const rs = reviewStore.load();
+            reviewStore.save({
+              ...rs,
+              lastConsolidate: { day, at: Date.now(), added: Number(r.agreements || 0) },
+            });
+          }
+        } catch {}
       } else {
         log.warn(`巩固 ${day} 没跑成：${r.reason}`);
       }
@@ -9836,8 +10533,21 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * `recentMax`（默认 1800）填过了，不能再塞进 `dyn` 那 480 的字数池——
      * 塞进去会被 `fitBudget` 一刀砍掉九成，补齐等于没补。剩下三块继续共享 `dyn`。
      */
+    /**
+     * 169 B2（158 §5.7）：短期印象只注入易变段（不碰 system prompt 缓存前缀），
+     * 仅私聊且 through 在 hours 内新鲜；独立一段，不占 `dyn` 480 字池（同 recentSec）。
+     */
+    let shortTermSec = '';
+    try {
+      const stCfg = reviewCfgOf().shortTerm;
+      const kindNow = String(chat?.kind || turnScenes.get(chatId)?.kind || '');
+      if (reviewOn() && stCfg.enabled && stCfg.inject && chatId && isPrivateKind(kindNow)) {
+        const row = shortTermStore.get(chatId, Date.now(), stCfg.hours);
+        if (row && row.text) shortTermSec = `【近期印象】\n${oneLine(String(row.text).slice(0, stCfg.chars))}`;
+      }
+    } catch {}
     const dynBody = fitBudget([hitSec, eventsSec, idxSec], recallBudgets().dyn, '\n');
-    return [recentSec, dynBody].filter(Boolean).join('\n');
+    return [recentSec, shortTermSec, dynBody].filter(Boolean).join('\n');
   }
 
   /**
@@ -11714,6 +12424,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           if (!r) return { ok: false, message: '没找到这条后台任务' };
           return { ok: true, changed: r.changed, task: r.task };
         },
+        /** 169 B2：`memory_review` 工具适配器（execute 已验 owner/开关/单轮一次；这里只传会话） */
+        memoryReview: (req) => runReview({
+          chatId: String(req?.chatId ?? ''),
+          kind: String(req?.kind ?? ''),
+          source: 'tool',
+        }),
         log: (m) => log.warn(m),
       })
         .then((r) => {
@@ -20460,6 +21176,22 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             last: consolidate.status(),
             due: consolidate.dueDay({ hour: Number(cfg.memory?.consolidateHour) || 4 }),
             hour: Number(cfg.memory?.consolidateHour) || 4,
+            /** 169 B2：混合式整理状态（面板状态卡/测试读；无新增 GET 路由） */
+            review: (() => {
+              const rs = reviewStore.load();
+              const rc = reviewCfgOf();
+              const today = reviewDayKey(Date.now());
+              const used = rs.batches?.day === today ? Number(rs.batches?.count || 0) : 0;
+              return {
+                enabled: reviewOn(),
+                usedToday: used,
+                dailyBatches: rc.dailyBatches,
+                last: rs.lastReview || { at: 0, chatId: '', source: '', ok: true, added: 0 },
+                catchUpAt: Number(rs.reviewAttemptAt || 0),
+                badBatches: Object.keys(rs.badBatches || {}).length,
+                shortTerm: { enabled: rc.shortTerm.enabled, inject: rc.shortTerm.inject },
+              };
+            })(),
           });
         }
         /**
@@ -20471,6 +21203,39 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         if (masterOff()) return send(res, 409, { ok: false, message: '总开关关着，先打开再手动触发' });
         const body = await readBody(req);
         const r = await consolidate.run({ day: String(body?.day || ''), dry: Boolean(body?.dry) });
+        return send(res, 200, r);
+      }),
+
+      /**
+       * 169 B2（158 §9.4）：手动整理一次记忆（`POST /memory/review`）。
+       *
+       * route() 自动过面板栅栏；`masterOff()` 409（与 /consolidate 一致）；
+       * 缺省对当前会话（lastScene/lastChat/主人私聊）；`dry:true` 只回取料/计划摘要
+       * 不写盘不调模型；并发返回 `{ok:false,message:'正在整理'}`。
+       */
+      route('/memory/review', async (req, res) => {
+        if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+          return send(res, 405, { ok: false, message: '只支持 POST' });
+        }
+        if (masterOff()) return send(res, 409, { ok: false, message: '总开关关着，先打开再手动触发' });
+        const body = await readBody(req);
+        const dry = body?.dry === true;
+        let chatId = String(body?.chatId || '').trim();
+        let kind = String(body?.kind || '').trim();
+        if (!chatId) {
+          const cur = lastScene?.chatId || lastChat || '';
+          if (cur) {
+            chatId = String(cur);
+            kind = kind || String(lastScene?.kind || turnScenes.get(chatId)?.kind || '');
+          }
+        }
+        if (!chatId) {
+          const o = String(ownerId() || '').trim();
+          if (o) { chatId = o; kind = kind || 'c2c'; }
+        }
+        if (!chatId) return send(res, 200, { ok: false, message: '没找到要整理的会话' });
+        if (!reviewOn()) return send(res, 200, { ok: false, message: '对话中整理关着（当前走旧版凌晨整理）' });
+        const r = await runReview({ chatId, kind, source: 'manual', dry });
         return send(res, 200, r);
       }),
 

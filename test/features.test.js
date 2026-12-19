@@ -197,7 +197,7 @@ test('features：forcedDenyTools 只返回池子里真有的名字', () => {
   // 不传 pool 时给全集，交给调用方按实际挂载过滤
   // F1 批 1 / 166 B1：chatSubagent 默认关，affects 更新为 roost_task，全集里应带上它
   const all = forcedDenyTools(cfg, {}).sort();
-  assert.deepEqual(all, ['memory_note', 'memory_search', 'roost_task']);
+  assert.deepEqual(all, ['memory_note', 'memory_review', 'memory_search', 'roost_task']);
 });
 
 // ---- 阶段 2：配置骨架（新功能开关先注册、功能分批上线）----

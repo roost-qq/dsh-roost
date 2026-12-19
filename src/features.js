@@ -129,6 +129,21 @@ export const FEATURES = [
     },
     {
         /**
+         * 169 B2（158 §9.2）：记忆整理混合式重做开关，默认开。
+         * 关掉 = 回到旧版凌晨 consolidate 写 facts/档案/群印象（单写者二选一，不双写）。
+         */
+        id: 'memoryReview',
+        label: '对话中自动整理记忆',
+        desc: '对话告一段落时整理新事实/人物印象/群印象（每天有预算）',
+        source: 'config',
+        path: ['memory', 'review', 'enabled'],
+        requires: ['memory'],
+        affects: ['memory_review'],
+        offHint: '关掉改为旧版凌晨整理，新事实/档案回到每天一次',
+        default: true,
+    },
+    {
+        /**
          * P1 图谱邻接召回（2026-11-18）。**默认关**。
          *
          * 打开后：问起某个人 / 东西时，除了直接连着的日记，还会顺着他身边的人和
@@ -876,7 +891,7 @@ export const FEATURE_GROUPS = [
     /** 运行态排最前：它决定后面所有开关生效不生效 */
     { id: 'run', label: '运行', ids: ['botEnabled', 'dryRun'] },
     { id: 'talk', label: '怎么说话', ids: ['qqTools', 'qqRetract', 'quoteReply', 'quotePercent', 'stickers', 'voice', 'chatDupSimilarity'] },
-    { id: 'memory', label: '记不记得', ids: ['memory', 'memoryTools', 'graphAdjacent', 'chatTools', 'crossChatInGroup', 'chatLookForMembers', 'closing', 'compact', 'memoryLinks', 'memorySemantic'] },
+    { id: 'memory', label: '记不记得', ids: ['memory', 'memoryTools', 'memoryReview', 'graphAdjacent', 'chatTools', 'crossChatInGroup', 'chatLookForMembers', 'closing', 'compact', 'memoryLinks', 'memorySemantic'] },
     { id: 'queue', label: '消息来不及回的时候（高级）', ids: ['steerInGroup', 'queueMax', 'queueMinBudgetSec', 'chatInterrupt'] },
     { id: 'proactive', label: '会不会主动找你', ids: ['speakUp', 'awake'] },
     { id: 'work', label: '干不干活', ids: ['sendFile', 'personaCommand'] },
@@ -955,6 +970,7 @@ export const FEATURE_HOME = {
     /** 语义改口：同属记忆（记忆之间的关系） */
     memorySemantic: 'memory',
     memoryTools: 'memory',
+    memoryReview: 'memory',
     graphAdjacent: 'memory',
     chatTools: 'memory',
     crossChatInGroup: 'memory',
