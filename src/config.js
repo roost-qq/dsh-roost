@@ -32,13 +32,10 @@ import { normalizeChatSubagent } from './subagent-bridge.js';
 export { normalizeChatSubagent };
 /** F2 B0：后台任务 kind 白名单的唯一来源（bg-tasks.ts 不依赖 config，不成环） */
 import { BG_DEFAULT_KINDS, BG_KINDS } from './bg-tasks.js';
-<<<<<<< HEAD
 /** U61：`security.approval` 段的默认值与夹取规则唯一来源（纯逻辑，不依赖本文件） */
 import { approvalSettingsOf } from './approval-relay.js';
-=======
 /** U63：出站去重阈值常量与夹值口径唯一来源（similar-text.ts 零依赖，不成环） */
 import { SIMILAR_SOFT_DEFAULT, SIMILAR_MIN_THRESHOLD, SIMILAR_MAX_THRESHOLD, clampSimilarThreshold, } from './similar-text.js';
->>>>>>> 6ba5014 (feat(dedupe): U63 similarText 去重 — 0.45 阈值、K=3 窗口、旧键兼容与开关默认关)
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
 function dataRoot() {
     return process.env.DSH_ROOST_DATA || join(homedir(), '.dsh', 'dsh-roost');
@@ -3366,7 +3363,6 @@ export function normalizeVolcanoVoice(tts) {
     return tts;
 }
 /**
-<<<<<<< HEAD
  * U61：`security.approval` 段的读盘 / 写盘归一化（`pruneTo` 只裁键不裁值）。
  *
  * 布尔值折成真布尔（认 `'true'`/`'false'`，其余回默认），数值夹取到合法范围
@@ -3377,7 +3373,8 @@ export function normalizeSecurityApproval(security) {
         return security;
     security.approval = approvalSettingsOf({ security });
     return security;
-=======
+}
+/**
  * U68（任务 190）：`extensions.resourceScope` 段的读盘 / 写盘归一化。
  *
  * `pruneTo` 只裁键不裁值：手写 `"enabled": "false"` 字符串、越界毫秒数都会
@@ -3412,7 +3409,6 @@ export function normalizeResourceScope(raw) {
     box.httpDefaultTimeoutMs = num(box.httpDefaultTimeoutMs, 30000, 10, 600000);
     box.keepTempOnUninstall = bool(box.keepTempOnUninstall, false);
     return box;
->>>>>>> dd98883 (feat(ext-scope): U68 扩展资源作用域 P1 — ext-scope 内核、inprocess/卸载/teardown 回收与审计)
 }
 /**
  * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
