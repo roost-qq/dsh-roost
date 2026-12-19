@@ -3,10 +3,11 @@
  *
  * 覆盖：
  *   T1. ContextTab 读取 `usageInfo.bySource`，用 `billedOf` 计算并降序排序；
- *   T2. 8 个来源中文标签固定映射齐全（含 unknown → 未分来源（旧数据））；
+ *   T2. 8 个来源中文标签在顶层 USAGE_SOURCE_LABELS 固定映射齐全（含 unknown → 未分来源（旧数据）），
+ *       ContextTab 引用同一常量（193 提升为单一顶层常量）；
  *   T3. 无 bySource / 空表有兜底文案，且对非对象/数组/空对象有守卫不抛；
  *   T4. 金额列仅在 `cost.priced === true` 时显示（含 `toFixed(2)`）；
- *   T5. 未新增 fetch/get('/usage 调用（与基线计数一致：仅 loadCtx 一处 /usage?days=7）；
+ *   T5. 未新增 fetch/get('/usage 调用（基线 2 处：概览 /usage?days=90 + loadCtx 一处 /usage?days=7）；
  *   T6. 产物 client/client.js 已重新生成并含 bySource / 标签 / 兜底；
  *   T7. 反向对照：删掉片段中的 bySource 后同一判据必须判 false。
  *
@@ -46,6 +47,15 @@ function contextTabOf(src) {
   return src.slice(start, end);
 }
 
+/** 顶层来源标签常量：从 `const USAGE_SOURCE_LABELS` 到 `const USAGE_RANGES`（193 提升后的新锚点） */
+function labelsBlockOf(src) {
+  const start = src.indexOf('const USAGE_SOURCE_LABELS');
+  assert.ok(start >= 0, '找不到顶层 const USAGE_SOURCE_LABELS');
+  const end = src.indexOf('const USAGE_RANGES', start);
+  assert.ok(end > start, '找不到 USAGE_SOURCE_LABELS 的结束锚点 const USAGE_RANGES');
+  return src.slice(start, end);
+}
+
 const CT = contextTabOf(SRC);
 /** 用量节：从 `title: '用量'` 到 ContextTab 末尾 */
 const USAGE = CT.slice(CT.indexOf("title: '用量'"));
@@ -67,7 +77,7 @@ function panelContract(src) {
     && /typeof usageInfo\.bySource === 'object'/.test(src)
     && /!Array\.isArray\(usageInfo\.bySource\)/.test(src);
   const usesBilled = /billedOf\(v\)/.test(src) && /\.sort\(/.test(src);
-  const hasLabels = LABELS.every(([k, label]) => new RegExp(`['"]?${k}['"]?:\\s*'${label.replace(/[()（）]/g, '\\$&')}'`).test(src));
+  const hasLabels = /USAGE_SOURCE_LABELS\[key\]\s*\|\|\s*key/.test(src);
   const hasFallback = src.includes('暂无按来源明细（旧记录未分来源）')
     && /Object\.keys\(bySrc\)\.length === 0/.test(src);
   const hasPriced = /cost\.priced === true/.test(src) && /toFixed\(2\)/.test(src);
@@ -84,13 +94,15 @@ test('T1 ContextTab 用量节读 usageInfo.bySource，并用 billedOf 降序排�
   assert.match(USAGE, /billedOf\(ut\)/, '占比分母应取近 7 天 total 的 billedOf');
 });
 
-test('T2 8 个来源中文标签映射齐全且固定', () => {
+test('T2 8 个来源中文标签映射齐全且固定（顶层常量 + ContextTab 同源）', () => {
+  const block = labelsBlockOf(SRC);
   for (const [key, label] of LABELS) {
     const escKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    assert.match(CT, new RegExp(`['"]?${escKey}['"]?:\\s*'${label.replace(/[()（）]/g, '\\$&')}'`),
-      `缺少来源标签映射 ${key} → ${label}`);
+    assert.match(block, new RegExp(`['"]?${escKey}['"]?:\\s*'${label.replace(/[()（）]/g, '\\$&')}'`),
+      `顶层 USAGE_SOURCE_LABELS 缺少来源标签映射 ${key} → ${label}`);
   }
-  assert.match(CT, /SRC_LABELS\[key\]\s*\|\|\s*key/, '未知来源键应原样显示，不得吞掉');
+  assert.match(CT, /USAGE_SOURCE_LABELS\[key\]\s*\|\|\s*key/, 'ContextTab 必须引用顶层常量且未知来源键原样显示');
+  assert.doesNotMatch(CT, /const SRC_LABELS/, 'ContextTab 内不得再保留第二份标签表');
 });
 
 test('T3 无 bySource / 空表有兜底文案且不抛', () => {
@@ -107,13 +119,14 @@ test('T4 金额仅在 cost.priced === true 时显示（toFixed(2)）', () => {
   assert.match(CT, /'金额'/, '缺少金额列头');
 });
 
-test('T5 未新增 /usage 请求（计数与基线一致：仅 loadCtx 一处 days=7）', () => {
+test('T5 未新增 /usage 请求（基线 2 处：概览 days=90 + loadCtx days=7）', () => {
   const getUsage = SRC.match(/get\('\/usage/g) || [];
-  assert.equal(getUsage.length, 2, `get('/usage 调用数应为基线 2（概览 days=56 + loadCtx days=7），实际 ${getUsage.length}`);
+  assert.equal(getUsage.length, 2, `get('/usage 调用数应为基线 2（概览 days=90 + loadCtx days=7），实际 ${getUsage.length}`);
+  assert.equal((SRC.match(/get\('\/usage\?days=90'\)/g) || []).length, 1, '概览必须只保留一处 /usage?days=90（7/30/90 本地切片，切换不重拉）');
   const days7 = SRC.match(/\/usage\?days=7/g) || [];
   assert.equal(days7.length, 1, `/usage?days=7 应只有 loadCtx 一处，实际 ${days7.length}`);
   assert.equal((SRC.match(/get\('\/usage\?days=7'\)/g) || []).length, 1, 'loadCtx 的 /usage?days=7 调用必须保留');
-  assert.equal((SRC.match(/\/usage\?days=(?!56'|7')/g) || []).length, 0, '不得新增其它 days 参数的 /usage 请求');
+  assert.equal((SRC.match(/\/usage\?days=(?!90'|7')/g) || []).length, 0, '不得新增其它 days 参数的 /usage 请求');
   assert.doesNotMatch(CT, /fetch\(|get\('\/usage/, 'ContextTab 内不得新增 fetch/get 请求');
 });
 

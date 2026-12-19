@@ -1092,6 +1092,40 @@ window.__ModuleLoader__.load({
 .ov-rowline .t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ov-rowline .v{flex:0 0 auto;font-variant-numeric:tabular-nums;opacity:.8}
 .ov-empty{font-size:11px;color:var(--dsw-alias-label-tertiary,inherit);padding:6px 0}
+/* 193 · U65-3 用量图形化：范围 chips / 趋势柱 / 横向条 / 命中率条 / 数据表回退 */
+.usage-figure{margin:0;min-width:0}
+.usage-figure-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.usage-figcap{font-size:10.5px;color:var(--dsw-alias-label-secondary,inherit);line-height:1.4}
+.usage-range{display:flex;gap:2px;padding:1px;border:1px solid var(--line-soft);border-radius:6px;background:var(--field,transparent);flex:none}
+.usage-range-btn{border:0;background:transparent;font:inherit;font-size:10.5px;line-height:1;padding:3px 7px;border-radius:5px;cursor:pointer;white-space:nowrap;color:var(--dsw-alias-label-secondary,inherit);transition:background-color .2s ease,color .2s ease}
+.usage-range-btn:hover{background:var(--hover);color:var(--dsw-alias-label-primary,inherit)}
+.usage-range-btn[data-on="1"]{background:var(--dsw-alias-button-primary-fill,var(--accent));color:var(--dsw-alias-label-primary-foreground,#fff)}
+.usage-range-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.usage-bars{display:grid;gap:2px;height:104px;align-items:end;border-bottom:1px solid var(--line-soft);margin-top:6px}
+.usage-bar{height:100%;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px}
+.usage-bar i{display:block;width:100%;max-width:10px;border-radius:3px 3px 0 0;background:#3b82f6;min-height:2px;transition:opacity .2s ease,filter .2s ease}
+.usage-bar:hover i{filter:brightness(1.15)}
+.usage-bar span{font-size:9px;line-height:1.2;color:var(--dsw-alias-label-secondary,inherit);white-space:nowrap;font-variant-numeric:tabular-nums}
+.usage-axis{display:flex;justify-content:space-between;gap:6px;font-size:9px;color:var(--dsw-alias-label-tertiary,inherit);margin-top:3px;font-variant-numeric:tabular-nums}
+.usage-table{margin-top:8px;font-size:11px}
+.usage-table summary{cursor:pointer;color:var(--dsw-alias-label-secondary,inherit);outline:none}
+.usage-table summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.usage-table table{width:100%;border-collapse:collapse;margin-top:6px;font-size:10.5px;font-variant-numeric:tabular-nums}
+.usage-table th,.usage-table td{padding:3px 6px;border-bottom:1px solid var(--line-soft);text-align:right;white-space:nowrap}
+.usage-table th:first-child,.usage-table td:first-child{text-align:left}
+.usage-table th{font-weight:600;color:var(--dsw-alias-label-secondary,inherit)}
+.usage-hit{margin-top:8px}
+.usage-hit-head{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--dsw-alias-label-secondary,inherit);margin-bottom:3px}
+.usage-hit-head b{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,inherit)}
+.usage-track{flex:1 1 auto;min-width:0;height:8px;border-radius:999px;overflow:hidden;background:color-mix(in srgb,var(--dsw-alias-label-secondary,inherit) 16%,transparent)}
+.usage-track i{display:block;height:100%;border-radius:999px;background:#3b82f6;transition:width .2s ease}
+.usage-hrow{display:flex;align-items:center;gap:8px;min-width:0;font-size:11px;padding:3px 0}
+.usage-hlabel{flex:0 0 96px;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.usage-hval,.usage-hpct,.usage-hyuan{flex:0 0 auto;font-variant-numeric:tabular-nums;opacity:.85;font-size:10.5px;white-space:nowrap}
+.usage-hval{min-width:44px;text-align:right}
+.usage-hpct{min-width:42px;text-align:right}
+.usage-hyuan{min-width:54px;text-align:right}
+.usage-priced-note{margin-top:0}
 /* 会话筛选与卡片：尺寸、字号、圆角、过渡对齐 dsh-context overview.css 的
    lc-ov-search / lc-ov-cover / lc-gran / lc-ov-chip / lc-ov-grid / lc-ov-session。
    卡内指标换成我们自己的四类 Token 与 DSH 会话号，不照搬费用或上下文占用。 */
@@ -1215,7 +1249,7 @@ window.__ModuleLoader__.load({
 @media (prefers-reduced-motion:reduce){
   .ov-first>*,.ov-stats>*,.ov-tiles>*,.ov-sessions>*{animation:none}
   .ov-panel,.ov-card,.ov-chip,.ov-bar i,.ov-heat i,.ov-gran button,
-  .ov-donut .ov-seg,.ovc-ring .ov-seg{transition:none}
+  .ov-donut .ov-seg,.ovc-ring .ov-seg,.usage-range-btn,.usage-bar i,.usage-track i{transition:none}
 }
 .roost-banner{display:flex;flex-direction:column;gap:3px;padding:12px 16px;margin-bottom:16px;
   border-radius:12px;border:1px solid var(--line-soft);background:var(--surface)}
@@ -2390,6 +2424,371 @@ window.__ModuleLoader__.load({
                 text: it.text,
             };
         }
+        /* ---------------- 用量图形化（193 · U65-3） ----------------
+           纯函数 + 无状态组件，全部 Node 可直测（不依赖 DOM）。
+           ContextTab 的 8 个来源标签也引用这里这一份，避免两处漂移。 */
+        const USAGE_SOURCE_LABELS = {
+            chat: '主对话',
+            review: '发送前审核',
+            system: '系统',
+            proactive: '主动',
+            background: '后台整理',
+            'ext-llm': '扩展直调',
+            other: '其它',
+            unknown: '未分来源（旧数据）',
+        };
+        const USAGE_RANGES = [7, 30, 90];
+        const USAGE_SLICE_DEFS = [
+            { key: 'uncached', label: '未缓存输入', color: '#3b82f6' },
+            { key: 'cacheRead', label: '缓存读取', color: '#14b8a6' },
+            { key: 'cacheWrite', label: '缓存写入', color: '#f59e0b' },
+            { key: 'output', label: '模型输出', color: '#8b5cf6' },
+        ];
+        /** 非负有限数；非法/缺失/负数一律按 0（与后端 normalizeBucket 同态度） */
+        const usageNum = (x) => {
+            const n = Number(x);
+            return Number.isFinite(n) && n > 0 ? n : 0;
+        };
+        const usageFmtNum = (v) => {
+            const n = Number(v);
+            if (!Number.isFinite(n))
+                return '—';
+            return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M`
+                : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+        };
+        const usagePctText = (v, total) => {
+            if (!Number.isFinite(v) || !Number.isFinite(total))
+                return '—';
+            if (!(total > 0) || !(v > 0))
+                return '—';
+            const p = v / total * 100;
+            return p < 0.1 ? '<0.1%' : `${p.toFixed(1)}%`;
+        };
+        const usageBucketSums = (days) => {
+            const out = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, turns: 0 };
+            const list = Array.isArray(days) ? days : [];
+            for (const d of list) {
+                if (!d || typeof d !== 'object' || Array.isArray(d))
+                    continue;
+                out.uncached += usageNum(d.uncached);
+                out.cacheRead += usageNum(d.cacheRead);
+                out.cacheWrite += usageNum(d.cacheWrite);
+                out.output += usageNum(d.output);
+                out.turns += usageNum(d.turns);
+            }
+            return out;
+        };
+        /** 取末尾 range 天；非法范围回退 7；缺 days/非数组 → []；非对象天桶忽略 */
+        const usageSliceDays = (usage, range) => {
+            const r = Number(range);
+            const n = USAGE_RANGES.includes(r) ? r : 7;
+            const raw = usage && typeof usage === 'object' && Array.isArray(usage.days) ? usage.days : [];
+            return raw.filter((d) => d && typeof d === 'object' && !Array.isArray(d)).slice(-n);
+        };
+        /** 按天序列：{ day, total, turns, 四类 token, costYuan, costPriced }；空天为 0 */
+        const usageSeriesOf = (usage, range) => usageSliceDays(usage, range).map((d) => {
+            const uncached = usageNum(d.uncached);
+            const cacheRead = usageNum(d.cacheRead);
+            const cacheWrite = usageNum(d.cacheWrite);
+            const output = usageNum(d.output);
+            const cost = d.cost && typeof d.cost === 'object' && !Array.isArray(d.cost) ? d.cost : null;
+            const costPriced = Boolean(cost && cost.priced === true);
+            return {
+                day: d.day == null ? '' : String(d.day),
+                total: uncached + cacheRead + cacheWrite + output,
+                turns: usageNum(d.turns),
+                uncached, cacheRead, cacheWrite, output,
+                costYuan: costPriced ? Number((Number(cost.yuan) || 0).toFixed(2)) : null,
+                costPriced,
+            };
+        });
+        /** 区间合计：billed=cacheRead 分母三桶；命中率与后端 same 一位小数；分母 0 → null；无价不出 ¥ */
+        const usageTotalsOf = (days) => {
+            const s = usageBucketSums(days);
+            const list = Array.isArray(days) ? days : [];
+            let costSum = 0;
+            let costPriced = false;
+            let unpricedTokens = 0;
+            for (const d of list) {
+                if (!d || typeof d !== 'object' || Array.isArray(d))
+                    continue;
+                const c = d.cost && typeof d.cost === 'object' && !Array.isArray(d.cost) ? d.cost : null;
+                if (!c)
+                    continue;
+                if (c.priced === true) {
+                    costPriced = true;
+                    costSum += Number(c.yuan) || 0;
+                }
+                unpricedTokens += usageNum(c.unpricedTokens);
+            }
+            const total = s.uncached + s.cacheRead + s.cacheWrite + s.output;
+            const billed = s.uncached + s.cacheRead + s.cacheWrite;
+            return {
+                total,
+                turns: s.turns,
+                billed,
+                cacheHit: billed ? Number(((s.cacheRead / billed) * 100).toFixed(1)) : null,
+                costYuan: costPriced ? Number(costSum.toFixed(2)) : null,
+                costPriced,
+                unpricedTokens,
+            };
+        };
+        /** 四桶构成：{key,label,value,pct,color}；合计 0 时 pct 显 '—' */
+        const usageSlices = (days) => {
+            const s = usageBucketSums(days);
+            const total = s.uncached + s.cacheRead + s.cacheWrite + s.output;
+            return USAGE_SLICE_DEFS.map((def) => {
+                const value = s[def.key] || 0;
+                return { key: def.key, label: def.label, value, pct: usagePctText(value, total), color: def.color };
+            });
+        };
+        /** 来源份额：逐日 sources 累加 token（只有 token，无金额），降序；残差落 unknown；
+            缺失/旧数据（没有任何合法来源明细）→ []；非法键忽略 */
+        const usageSourceShares = (days) => {
+            const list = Array.isArray(days) ? days : [];
+            const acc = Object.create(null);
+            const firstSeen = Object.create(null);
+            let hasSource = false;
+            let seq = 0;
+            let totalTokens = 0;
+            let residual = 0;
+            for (const d of list) {
+                if (!d || typeof d !== 'object' || Array.isArray(d))
+                    continue;
+                const daySum = usageBucketSums([d]);
+                const dayTotal = daySum.uncached + daySum.cacheRead + daySum.cacheWrite + daySum.output;
+                let daySrc = 0;
+                const srcs = d.sources && typeof d.sources === 'object' && !Array.isArray(d.sources) ? d.sources : null;
+                if (srcs) {
+                    for (const [k, v] of Object.entries(srcs)) {
+                        if (!Object.prototype.hasOwnProperty.call(USAGE_SOURCE_LABELS, k))
+                            continue;
+                        if (!v || typeof v !== 'object' || Array.isArray(v))
+                            continue;
+                        hasSource = true;
+                        const sv = usageBucketSums([v]);
+                        const tk = sv.uncached + sv.cacheRead + sv.cacheWrite + sv.output;
+                        if (!(k in acc)) {
+                            acc[k] = 0;
+                            firstSeen[k] = seq++;
+                        }
+                        acc[k] += tk;
+                        daySrc += tk;
+                    }
+                }
+                totalTokens += Math.max(dayTotal, daySrc);
+                const r = dayTotal - daySrc;
+                if (r > 0)
+                    residual += r;
+            }
+            if (!hasSource)
+                return [];
+            if (residual > 0) {
+                if (!('unknown' in acc))
+                    firstSeen.unknown = seq++;
+                acc.unknown = (acc.unknown || 0) + residual;
+            }
+            return Object.keys(acc)
+                .filter((k) => acc[k] > 0)
+                .sort((a, b) => (acc[b] - acc[a]) || ((firstSeen[a] ?? 0) - (firstSeen[b] ?? 0)))
+                .map((k) => ({
+                key: k,
+                label: USAGE_SOURCE_LABELS[k] || k,
+                tokens: acc[k],
+                pct: usagePctText(acc[k], totalTokens),
+            }));
+        };
+        /** 占比条前 5 + 「其它」聚合（守恒：总和 === 全量） */
+        const usageTopWithOther = (items, max = 5) => {
+            const list = Array.isArray(items) ? items : [];
+            if (list.length <= max)
+                return list.slice();
+            const head = list.slice(0, max);
+            const rest = list.slice(max);
+            const tokens = rest.reduce((a, x) => a + usageNum(x.tokens), 0);
+            const total = list.reduce((a, x) => a + usageNum(x.tokens), 0);
+            let yuan = 0;
+            let hasYuan = false;
+            for (const x of rest) {
+                if (x && x.yuan != null && Number.isFinite(Number(x.yuan))) {
+                    hasYuan = true;
+                    yuan += Number(x.yuan);
+                }
+            }
+            return head.concat([{ key: '__other__', label: '其它', tokens, pct: usagePctText(tokens, total), yuan: hasYuan ? Number(yuan.toFixed(2)) : null }]);
+        };
+        /** 模型份额：优先 usage.byModel（全量含未定价）；无则回退 usage.cost.byModel 并标 pricedOnly；
+            '' 显示「未记录模型」；top5 + 其它守恒 */
+        const usageModelShares = (usage) => {
+            const u = usage && typeof usage === 'object' ? usage : {};
+            const byModel = u.byModel && typeof u.byModel === 'object' && !Array.isArray(u.byModel) ? u.byModel : null;
+            const cost = u.cost && typeof u.cost === 'object' && !Array.isArray(u.cost) ? u.cost : null;
+            const costBy = cost && cost.byModel && typeof cost.byModel === 'object' && !Array.isArray(cost.byModel)
+                ? cost.byModel : null;
+            let rows = [];
+            let i = 0;
+            if (byModel) {
+                for (const [mk, mv] of Object.entries(byModel)) {
+                    if (!mv || typeof mv !== 'object' || Array.isArray(mv))
+                        continue;
+                    let tokens = Number(mv.tokens);
+                    if (!Number.isFinite(tokens) || tokens <= 0) {
+                        tokens = usageNum(mv.uncached) + usageNum(mv.cacheRead) + usageNum(mv.cacheWrite) + usageNum(mv.output);
+                    }
+                    if (!(tokens > 0))
+                        continue;
+                    const c = costBy && Object.prototype.hasOwnProperty.call(costBy, mk) ? costBy[mk] : null;
+                    const cy = c && c.yuan != null && Number.isFinite(Number(c.yuan)) ? Number(c.yuan) : null;
+                    rows.push({ key: mk, label: mk === '' ? '未记录模型' : mk, tokens, yuan: cy, i: i++ });
+                }
+            }
+            let pricedOnly = false;
+            if (!rows.length && costBy) {
+                pricedOnly = true;
+                for (const [mk, mv] of Object.entries(costBy)) {
+                    if (!mv || typeof mv !== 'object' || Array.isArray(mv))
+                        continue;
+                    const tokens = usageNum(mv.tokens);
+                    if (!(tokens > 0))
+                        continue;
+                    rows.push({
+                        key: mk,
+                        label: mk === '' ? '未记录模型' : mk,
+                        tokens,
+                        yuan: mv.yuan != null && Number.isFinite(Number(mv.yuan)) ? Number(mv.yuan) : 0,
+                        i: i++,
+                    });
+                }
+            }
+            if (!rows.length)
+                pricedOnly = false;
+            rows.sort((a, b) => (b.tokens - a.tokens) || (a.i - b.i));
+            const total = rows.reduce((a, x) => a + usageNum(x.tokens), 0);
+            const items = rows.map((x) => ({
+                key: x.key,
+                label: x.label,
+                tokens: x.tokens,
+                pct: usagePctText(x.tokens, total),
+                yuan: x.yuan,
+            }));
+            const out = usageTopWithOther(items, 5).map((x) => ({
+                key: x.key,
+                label: x.label,
+                tokens: x.tokens,
+                pct: x.pct,
+                yuan: x.yuan == null ? null : Number(x.yuan.toFixed(2)),
+            }));
+            out.pricedOnly = pricedOnly;
+            return out;
+        };
+        /** 表格回退行：日期 / 四类 token / 合计 / 轮次 / 可选金额（costYuan=null 不显示 ¥） */
+        const usageTableRows = (days) => {
+            const list = Array.isArray(days) ? days : [];
+            return list.filter((d) => d && typeof d === 'object' && !Array.isArray(d)).map((d) => {
+                const uncached = usageNum(d.uncached);
+                const cacheRead = usageNum(d.cacheRead);
+                const cacheWrite = usageNum(d.cacheWrite);
+                const output = usageNum(d.output);
+                const cost = d.cost && typeof d.cost === 'object' && !Array.isArray(d.cost) ? d.cost : null;
+                const costPriced = Boolean(cost && cost.priced === true);
+                return {
+                    day: d.day == null ? '' : String(d.day),
+                    uncached, cacheRead, cacheWrite, output,
+                    total: uncached + cacheRead + cacheWrite + output,
+                    turns: usageNum(d.turns),
+                    costYuan: costPriced ? Number((Number(cost.yuan) || 0).toFixed(2)) : null,
+                };
+            });
+        };
+        /** 可访问数据表回退：<details> 里每天一行，读屏/复制都能拿到完整数字 */
+        const UsageTableFallback = ({ rows, label } = {}) => {
+            const list = Array.isArray(rows) ? rows : [];
+            const hasCost = list.some((r) => r && r.costYuan != null);
+            const th = (t) => h('th', { scope: 'col' }, t);
+            return h('details', { className: 'usage-table' }, h('summary', null, '查看数据表（可读屏/复制）'), h('table', { 'aria-label': label || '用量数据表' }, h('thead', null, h('tr', null, th('日期'), th('未缓存输入'), th('缓存读取'), th('缓存写入'), th('模型输出'), th('合计'), th('轮次'), hasCost ? th('金额') : null)), h('tbody', null, list.map((r, i) => h('tr', { key: r?.day || i }, h('td', null, r?.day || '—'), h('td', null, usageFmtNum(r?.uncached || 0)), h('td', null, usageFmtNum(r?.cacheRead || 0)), h('td', null, usageFmtNum(r?.cacheWrite || 0)), h('td', null, usageFmtNum(r?.output || 0)), h('td', null, usageFmtNum(r?.total || 0)), h('td', null, String(r?.turns || 0)), hasCost ? h('td', null, r?.costYuan == null ? '—' : `¥${Number(r.costYuan).toFixed(2)}`) : null)))));
+        };
+        /** 趋势图：范围按钮组 + CSS 柱图（role=img 每根柱可读）+ 数据表回退 */
+        const UsageTrendChart = ({ series, rows, range, onRange } = {}) => {
+            const list = Array.isArray(series) ? series : [];
+            const active = USAGE_RANGES.includes(Number(range)) ? Number(range) : 7;
+            const total = list.reduce((a, s) => a + usageNum(s?.total), 0);
+            const max = Math.max(1, ...list.map((s) => usageNum(s?.total)));
+            const buttons = h('div', { className: 'usage-range', role: 'group', 'aria-label': '用量时间范围' }, USAGE_RANGES.map((r) => h('button', {
+                key: r, type: 'button', className: 'usage-range-btn',
+                'aria-pressed': r === active ? 'true' : 'false',
+                'data-on': r === active ? '1' : '0',
+                onClick: () => { if (typeof onRange === 'function')
+                    onRange(r); },
+            }, `${r} 天`)));
+            const tableRows = Array.isArray(rows) ? rows : list.map((s) => ({
+                day: s?.day, uncached: s?.uncached, cacheRead: s?.cacheRead, cacheWrite: s?.cacheWrite,
+                output: s?.output, total: s?.total, turns: s?.turns, costYuan: s?.costPriced ? s?.costYuan : null,
+            }));
+            return h('figure', { className: 'usage-figure', role: 'group', 'aria-label': `用量趋势（近 ${active} 天）` }, h('div', { className: 'usage-figure-head' }, h('figcaption', { className: 'usage-figcap' }, `每天用掉的 Token 总量 · 近 ${active} 天`), buttons), total > 0
+                ? h('div', { className: 'usage-bars', style: { gridTemplateColumns: `repeat(${Math.max(1, list.length)}, minmax(0,1fr))` } }, list.map((s, i) => {
+                    const v = usageNum(s?.total);
+                    const tip = `${s?.day || ''}：${usageFmtNum(v)} tokens，${Number(s?.turns) || 0} 轮`
+                        + (s?.costPriced && s?.costYuan != null ? `，¥${Number(s.costYuan).toFixed(2)}` : '');
+                    return h('div', { key: s?.day || i, className: 'usage-bar', title: tip }, h('i', {
+                        role: 'img', 'aria-label': tip,
+                        style: { height: `${Math.max(2, Math.round(v / max * 100))}%` },
+                    }), list.length <= 7 ? h('span', null, String(s?.day || '').slice(5)) : null);
+                }))
+                : h('div', { className: 'ov-empty' }, '这段时间还没有用量'), total > 0 && list.length > 0
+                ? h('div', { className: 'usage-axis' }, h('span', null, String(list[0]?.day || '').slice(5)), list.length > 2 ? h('span', null, String(list[Math.floor((list.length - 1) / 2)]?.day || '').slice(5)) : null, list.length > 1 ? h('span', null, String(list[list.length - 1]?.day || '').slice(5)) : null)
+                : null, h(UsageTableFallback, { rows: tableRows, label: '用量数据表' }));
+        };
+        /** 构成图：SVG 环形（role=img + title）+ 四桶图例 + 缓存命中率条 */
+        const UsageCompositionChart = ({ totals, slices } = {}) => {
+            const t = totals && typeof totals === 'object' ? totals : {};
+            const parts = Array.isArray(slices) ? slices : usageSlices([]);
+            const total = usageNum(t.total);
+            const hit = t.cacheHit == null || !Number.isFinite(Number(t.cacheHit)) ? null : Number(t.cacheHit);
+            const aria = `Token 构成，共 ${usageFmtNum(total)} tokens`;
+            const C = 2 * Math.PI * 38;
+            let off = 0;
+            const svg = h('svg', { className: 'ov-donut usage-donut', viewBox: '0 0 100 100', role: 'img', 'aria-label': aria }, h('title', null, aria), h('circle', { cx: 50, cy: 50, r: 38, fill: 'none', stroke: 'var(--field)', 'stroke-width': 12 }), total > 0 ? parts.filter((p) => usageNum(p?.value) > 0).map((p) => {
+                const v = usageNum(p.value);
+                const len = v / total * C;
+                const el = h('circle', {
+                    key: p.key, className: 'ov-seg', cx: 50, cy: 50, r: 38, fill: 'none', stroke: p.color,
+                    'stroke-width': 12, 'stroke-dasharray': `${len} ${C - len}`,
+                    'stroke-dashoffset': -off, transform: 'rotate(-90 50 50)',
+                }, h('title', null, `${p.label} · ${usageFmtNum(v)} tokens · ${p.pct}`));
+                off += len;
+                return el;
+            }) : null, h('text', {
+                x: 50, y: 52, 'text-anchor': 'middle', 'font-size': 12,
+                fill: 'var(--dsw-alias-label-primary, inherit)',
+            }, usageFmtNum(total)));
+            return h('figure', { className: 'usage-figure usage-composition', role: 'group', 'aria-label': 'Token 构成' }, total > 0
+                ? h('div', { className: 'ov-donut-row' }, svg, h('div', { className: 'ov-legend' }, parts.map((p) => h('div', { key: p.key, title: `${p.label} · ${usageFmtNum(p.value)} tokens` }, h('i', { style: { background: p.color } }), h('span', { className: 't' }, p.label), h('span', { className: 'v' }, `${usageFmtNum(p.value)} · ${p.pct}`)))))
+                : h('div', { className: 'ov-empty' }, '这段时间还没有用量'), h('div', { className: 'usage-hit' }, h('div', { className: 'usage-hit-head' }, h('span', null, '缓存命中率'), h('b', null, hit == null ? '—' : `${hit}%`)), h('div', {
+                className: 'usage-track', role: 'img',
+                'aria-label': `缓存命中率 ${hit == null ? '暂无数据' : `${hit}%`}`,
+                title: '缓存读取 ÷（未缓存输入 + 缓存读取 + 缓存写入）',
+            }, h('i', { style: { width: `${hit == null ? 0 : Math.max(0, Math.min(100, hit))}%` } }))));
+        };
+        /** 横向条：名称 / 轨道 / token / 占比（/ 可选金额） */
+        const usageHBarRows = (items, showYuan = false) => {
+            const list = Array.isArray(items) ? items : [];
+            const total = list.reduce((a, x) => a + usageNum(x?.tokens), 0);
+            return list.map((x) => {
+                const v = usageNum(x?.tokens);
+                const w = total > 0 ? Math.max(0, Math.min(100, v / total * 100)) : 0;
+                return h('div', { key: x?.key, className: 'usage-hrow' }, h('span', { className: 'usage-hlabel', title: x?.label }, x?.label), h('div', { className: 'usage-track' }, h('i', { style: { width: `${w}%` } })), h('span', { className: 'usage-hval' }, usageFmtNum(v)), h('span', { className: 'usage-hpct' }, x?.pct || '—'), showYuan ? h('span', { className: 'usage-hyuan' }, x?.yuan == null ? '' : `¥${Number(x.yuan).toFixed(2)}`) : null);
+            });
+        };
+        const UsageSourceChart = ({ shares } = {}) => {
+            const rows = usageTopWithOther(Array.isArray(shares) ? shares : [], 5);
+            const has = rows.length > 0 && rows.some((x) => usageNum(x?.tokens) > 0);
+            return h('figure', { className: 'usage-figure usage-source', role: 'group', 'aria-label': '来源构成' }, has ? usageHBarRows(rows) : h('div', { className: 'ov-empty' }, '旧记录没有来源明细'));
+        };
+        const UsageModelChart = ({ shares, pricedOnly } = {}) => {
+            const list = Array.isArray(shares) ? shares : [];
+            const has = list.some((x) => usageNum(x?.tokens) > 0);
+            return h('figure', { className: 'usage-figure usage-model', role: 'group', 'aria-label': '模型构成' }, pricedOnly ? h('div', { className: 'ov-cap usage-priced-note' }, '旧账本只含已定价模型') : null, has ? usageHBarRows(list, true) : h('div', { className: 'ov-empty' }, '这段时间还没有模型用量'));
+        };
         function OverviewTab({ st, setupSt, statusErr = '', toast, reload, busy, onGo, logs }) {
             /** 「重新打开向导」按钮的忙碌态，和外面的 busy（自测）分开 */
             const [wizardBusy, setWizardBusy] = useState(false);
@@ -2409,17 +2808,32 @@ window.__ModuleLoader__.load({
              *  两份都只读 dsh-roost 的账本，不会把宿主 DSH 里手动开的会话算进来。
              *  只在挂载时拉一次，不加定时器；切回概览页会重拉，但两次请求都很轻。 */
             const [usage, setUsage] = useState(null);
+            const [usageErr, setUsageErr] = useState(false);
+            /** P4：一次拉 90 天，7/30/90 只是本地切片——切换范围不重新请求 */
+            const [usageRange, setUsageRange] = useState(7);
             const [myChats, setMyChats] = useState(null);
             useEffect(() => {
                 let alive = true;
-                Promise.all([get('/usage?days=56'), get('/chats')])
+                Promise.all([get('/usage?days=90'), get('/chats')])
                     .then(([u, c]) => {
                     if (!alive)
                         return;
-                    setUsage(u.ok === false ? null : u);
-                    setMyChats(c.ok === false ? null : (Array.isArray(c.chats) ? c.chats : []));
+                    if (!u || u.ok === false) {
+                        setUsage(null);
+                        setUsageErr(true);
+                    }
+                    else {
+                        setUsage(u);
+                        setUsageErr(false);
+                    }
+                    setMyChats(c && c.ok !== false && Array.isArray(c.chats) ? c.chats : null);
                 })
-                    .catch(() => { });
+                    .catch(() => {
+                    if (!alive)
+                        return;
+                    setUsage(null);
+                    setUsageErr(true);
+                });
                 return () => { alive = false; };
             }, []);
             /** 会话筛选（对方洞察页下半部分）：搜索 / 群私聊 / 时间范围 / 排序 / 分页 */
@@ -2456,6 +2870,15 @@ window.__ModuleLoader__.load({
             const usageDays = Array.isArray(usage?.days) ? usage.days : [];
             const last7 = usageDays.slice(-7);
             const heatDays = usageDays.slice(-56);
+            /** 193：范围切片与图形数据（全在前端算，切换范围不触发请求） */
+            const usageRangeDays = usageSliceDays(usage, usageRange);
+            const usageSeries = usageSeriesOf(usage, usageRange);
+            const usageTotals = usageTotalsOf(usageRangeDays);
+            const usageSliceList = usageSlices(usageRangeDays);
+            const usageSources = usageSourceShares(usageRangeDays);
+            const usageModels = usageModelShares(usage || {});
+            const usageModelPricedOnly = Boolean(usageModels.pricedOnly);
+            const usageTable = usageTableRows(usageRangeDays);
             /** 3.1：金额。后端已经按峰/谷分别折价；未定价的 token 如实报数量不猜价 */
             const costToday = usageDays.length ? usageDays[usageDays.length - 1]?.cost : null;
             const cost7 = last7.reduce((a, d) => a + (Number(d?.cost?.yuan) || 0), 0);
@@ -2478,11 +2901,11 @@ window.__ModuleLoader__.load({
                 return p < 0.1 ? '<0.1%' : `${p.toFixed(1)}%`;
             };
             /** 环形图：SVG 描边拼接，不引图表库。parts = [{k, v, c}] */
-            const donut = (parts, center, cap) => {
+            const donut = (parts, center, cap, ariaLabel = '') => {
                 const total = parts.reduce((a, p) => a + (Number(p.v) || 0), 0);
                 const C = 2 * Math.PI * 38;
                 let off = 0;
-                return h('div', { className: 'ov-donut-row' }, h('svg', { className: 'ov-donut', viewBox: '0 0 100 100', 'aria-hidden': 'true' }, h('circle', { cx: 50, cy: 50, r: 38, fill: 'none', stroke: 'var(--field)', 'stroke-width': 12 }), total > 0 ? parts.filter((p) => p.v > 0).map((p) => {
+                return h('div', { className: 'ov-donut-row' }, h('svg', { className: 'ov-donut', viewBox: '0 0 100 100', role: 'img', 'aria-label': ariaLabel || '构成图' }, h('title', null, ariaLabel || '构成图'), h('circle', { cx: 50, cy: 50, r: 38, fill: 'none', stroke: 'var(--field)', 'stroke-width': 12 }), total > 0 ? parts.filter((p) => p.v > 0).map((p) => {
                     const len = p.v / total * C;
                     const el = h('circle', {
                         key: p.k, className: 'ov-seg', cx: 50, cy: 50, r: 38, fill: 'none', stroke: p.c,
@@ -2755,30 +3178,36 @@ window.__ModuleLoader__.load({
                     ? '等第一条消息挂载'
                     : `${tools.sessionCount} 个会话 · 失败 ${tools.failedCount ?? 0}`,
                 tone: tools && tools.sessionCount ? (tools.ok ? 'ok' : 'bad') : null,
-            })), h('div', { className: 'ov-panel ov-tipbox', 'data-tip': '按自然日补齐，没数据的天算 0' }, h('h4', null, '近 7 天用量'), h('div', { className: 'ov-cap' }, '每天用掉的 Token 总量 · 只统计我们创建的会话'), last7.length
-                ? h('div', { className: 'ov-bars' }, last7.map((d, i) => {
-                    const v = sumDay(d);
-                    const max = Math.max(1, ...last7.map(sumDay));
-                    return h('div', {
-                        key: d?.day || i, className: 'ov-bar ov-tipbox',
-                        'data-tip': `${d?.day || ''} · ${fmtNum(v)} tokens · ${d?.turns ?? 0} 轮`,
-                        title: `${d?.day || ''} · ${fmtNum(v)} tokens`,
-                    }, h('b', null, v ? fmtNum(v) : ''), h('i', { style: { height: `${Math.max(2, Math.round(v / max * 62))}px` } }), h('span', null, String(d?.day || '').slice(5)));
-                }))
-                : h('div', { className: 'ov-empty' }, '读取中…'))), 
+            })), h('div', { className: 'ov-panel' }, h('h4', null, `近 ${usageRange} 天用量`), h('div', { className: 'ov-cap' }, '每天用掉的 Token 总量 · 只统计我们创建的会话 · 可切 7/30/90 天'), usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                    ? h('div', { className: 'ov-empty' }, '读取中…')
+                    : h(UsageTrendChart, {
+                        series: usageSeries, rows: usageTable,
+                        range: usageRange, onRange: setUsageRange,
+                    }))), 
             // 第二行：两个环形图
-            h('div', { className: 'ov-stats' }, h('div', { className: 'ov-panel ov-tipbox', 'data-tip': '按输入、缓存、输出拆开，不是 DSH 的上下文占用' }, h('h4', null, 'Token 构成'), h('div', { className: 'ov-cap' }, '近 7 天 · 悬停看具体数值 · 缓存写入这项上游没回报'), donut([
-                { k: '未缓存输入', v: last7.reduce((a, d) => a + (Number(d?.uncached) || 0), 0), c: '#3b82f6' },
-                { k: '缓存读取', v: last7.reduce((a, d) => a + (Number(d?.cacheRead) || 0), 0), c: '#14b8a6' },
-                { k: '缓存写入', v: last7.reduce((a, d) => a + (Number(d?.cacheWrite) || 0), 0), c: '#f59e0b' },
-                { k: '模型输出', v: last7.reduce((a, d) => a + (Number(d?.output) || 0), 0), c: '#8b5cf6' },
-            ], fmtNum(last7.reduce((a, d) => a + sumDay(d), 0)), '中心是这四项加起来')), h('div', { className: 'ov-panel ov-tipbox', 'data-tip': '最近一轮的排队 / 准备 / 生成耗时' }, h('h4', null, '耗时拆分'), h('div', { className: 'ov-cap' }, '最近一轮 · 排队 / 准备 / 生成'), lt?.seg
+            h('div', { className: 'ov-stats' }, h('div', { className: 'ov-panel' }, h('h4', null, 'Token 构成'), h('div', { className: 'ov-cap' }, `近 ${usageRange} 天 · 悬停看具体数值 · 缓存写入这项上游没回报`), usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                    ? h('div', { className: 'ov-empty' }, '读取中…')
+                    : h(UsageCompositionChart, { totals: usageTotals, slices: usageSliceList })), h('div', { className: 'ov-panel ov-tipbox', 'data-tip': '最近一轮的排队 / 准备 / 生成耗时' }, h('h4', null, '耗时拆分'), h('div', { className: 'ov-cap' }, '最近一轮 · 排队 / 准备 / 生成'), lt?.seg
                 ? donut([
                     { k: '排队', v: Number(lt.seg.queue) || 0, c: '#3b82f6' },
                     { k: '准备', v: Number(lt.seg.prep) || 0, c: '#8b5cf6' },
                     { k: '生成', v: Number(lt.seg.gen) || 0, c: '#14b8a6' },
-                ], lt.ms != null ? `${lt.ms}ms` : '—', lt.trace ? `本轮编号 ${lt.trace}` : '')
+                ], lt.ms != null ? `${lt.ms}ms` : '—', lt.trace ? `本轮编号 ${lt.trace}` : '', '耗时拆分')
                 : h('div', { className: 'ov-empty' }, '最近一轮还没有耗时明细。'))), 
+            // 用量维度：来源构成 / 模型构成（窄屏容器查询自动单列）
+            h('div', { className: 'ov-stats ov-usage-grid' }, h('div', { className: 'ov-panel' }, h('h4', null, '来源构成'), h('div', { className: 'ov-cap' }, `近 ${usageRange} 天 · 只统计 token，不折算金额`), usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                    ? h('div', { className: 'ov-empty' }, '读取中…')
+                    : h(UsageSourceChart, { shares: usageSources })), h('div', { className: 'ov-panel' }, h('h4', null, '模型构成'), h('div', { className: 'ov-cap' }, '按模型汇总 token（含未定价模型）'), usageErr
+                ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
+                : !usage
+                    ? h('div', { className: 'ov-empty' }, '读取中…')
+                    : h(UsageModelChart, { shares: usageModels, pricedOnly: usageModelPricedOnly }))), 
             // 第三行：四张 280px 卡（对方 .lc-ov-tile）
             h('div', { className: 'ov-tiles' }, h('div', { className: 'ov-panel ov-tile' }, h('h4', null, '活跃度'), h('div', { className: 'ov-cap' }, '近 8 周每天的用量 · 颜色越深越高'), heatDays.length
                 ? h('div', { className: 'ov-heat' }, heatDays.map((d, i) => {
@@ -2791,7 +3220,7 @@ window.__ModuleLoader__.load({
                         style: heatColor(v, max) ? { background: heatColor(v, max) } : null,
                     });
                 }))
-                : h('div', { className: 'ov-empty' }, '读取中…')), mini('会话构成', '只统计我们创建并持有的会话', [
+                : h('div', { className: 'ov-empty' }, usageErr ? '用量暂时读不到（刷新重试）' : '读取中…')), mini('会话构成', '只统计我们创建并持有的会话', [
                 ['群会话', String((myChats || []).filter((c) => c.kind === 'group').length)],
                 ['私聊', String((myChats || []).filter((c) => c.kind === 'c2c').length)],
                 ['合计', String((myChats || []).length)],
@@ -11837,16 +12266,6 @@ window.__ModuleLoader__.load({
             const bySrc = usageInfo?.bySource && typeof usageInfo.bySource === 'object' && !Array.isArray(usageInfo.bySource)
                 ? usageInfo.bySource
                 : null;
-            const SRC_LABELS = {
-                chat: '主对话',
-                review: '发送前审核',
-                system: '系统',
-                proactive: '主动',
-                background: '后台整理',
-                'ext-llm': '扩展直调',
-                other: '其它',
-                unknown: '未分来源（旧数据）',
-            };
             const srcEntries = bySrc
                 ? Object.entries(bySrc)
                     .map(([key, v], i) => ({ key, v, i, billed: billedOf(v) }))
@@ -11919,7 +12338,7 @@ window.__ModuleLoader__.load({
                     .slice(0, 3)
                     .map(([cid, v], i) => h(Row, { k: i === 0 ? '最多' : '' }, `${String(cid).slice(0, 8)} · ${v.turns} 轮 · 计费 ${Number(billedOf(v)).toLocaleString()}`)), h('div', { style: { marginTop: 10 } }, h('div', { className: 'roost-muted', style: { fontSize: 12, marginBottom: 4 } }, '按来源（近 7 天）'), !bySrc || Object.keys(bySrc).length === 0
                     ? h('div', { className: 'roost-muted' }, '暂无按来源明细（旧记录未分来源）')
-                    : h('div', { style: { maxHeight: 220, overflow: 'auto', border: '1px solid var(--line-soft)', borderRadius: 8 } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, h('thead', null, h('tr', null, h('th', { style: srcTh }, '来源'), h('th', { style: srcTh }, '轮次'), h('th', { style: srcTh }, '计费 token'), h('th', { style: srcTh }, '占比'), h('th', { style: srcTh }, '命中'), srcShowCost ? h('th', { style: srcTh }, '金额') : null)), h('tbody', null, srcEntries.map(({ key, v, billed }) => h('tr', { key }, h('td', { style: srcTd }, SRC_LABELS[key] || key), h('td', { style: srcTd }, String(v?.turns || 0)), h('td', { style: srcTd }, Number(billed).toLocaleString()), h('td', { style: srcTd }, totalBilled > 0 ? `${(billed / totalBilled * 100).toFixed(1)}%` : '—'), h('td', { style: srcTd }, v?.cacheHit == null ? '—' : `${v.cacheHit}%`), srcShowCost
+                    : h('div', { style: { maxHeight: 220, overflow: 'auto', border: '1px solid var(--line-soft)', borderRadius: 8 } }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, h('thead', null, h('tr', null, h('th', { style: srcTh }, '来源'), h('th', { style: srcTh }, '轮次'), h('th', { style: srcTh }, '计费 token'), h('th', { style: srcTh }, '占比'), h('th', { style: srcTh }, '命中'), srcShowCost ? h('th', { style: srcTh }, '金额') : null)), h('tbody', null, srcEntries.map(({ key, v, billed }) => h('tr', { key }, h('td', { style: srcTd }, USAGE_SOURCE_LABELS[key] || key), h('td', { style: srcTd }, String(v?.turns || 0)), h('td', { style: srcTd }, Number(billed).toLocaleString()), h('td', { style: srcTd }, totalBilled > 0 ? `${(billed / totalBilled * 100).toFixed(1)}%` : '—'), h('td', { style: srcTd }, v?.cacheHit == null ? '—' : `${v.cacheHit}%`), srcShowCost
                         ? h('td', { style: srcTd }, v?.cost && v.cost.priced === true ? `¥${Number(v.cost.yuan || 0).toFixed(2)}` : '—')
                         : null))))))), h('div', { className: 'roost-note' }, '这里只统计 token，不折算金额——订阅制或免费额度下算出来的美元数不是账单。'
                 + '按「天 × 会话」记在 data/usage.json，只存数字不存内容。')));
@@ -30858,6 +31277,21 @@ window.__ModuleLoader__.load({
         exports.TalkTab = TalkTab;
         exports.SummaryTab = SummaryTab;
         exports.OverviewTab = OverviewTab;
+        /** 193 U65-3：用量图形化纯函数/常量/组件，Node 直测 */
+        exports.USAGE_RANGES = USAGE_RANGES;
+        exports.USAGE_SOURCE_LABELS = USAGE_SOURCE_LABELS;
+        exports.usageSliceDays = usageSliceDays;
+        exports.usageSeriesOf = usageSeriesOf;
+        exports.usageTotalsOf = usageTotalsOf;
+        exports.usageSlices = usageSlices;
+        exports.usageSourceShares = usageSourceShares;
+        exports.usageModelShares = usageModelShares;
+        exports.usageTableRows = usageTableRows;
+        exports.UsageTrendChart = UsageTrendChart;
+        exports.UsageCompositionChart = UsageCompositionChart;
+        exports.UsageSourceChart = UsageSourceChart;
+        exports.UsageModelChart = UsageModelChart;
+        exports.UsageTableFallback = UsageTableFallback;
         exports.FeatureGroup = FeatureGroup;
         exports.SecurityTab = SecurityTab;
         exports.CapsTab = CapsTab;

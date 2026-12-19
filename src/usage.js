@@ -72,8 +72,14 @@ function ownChild(map, key, make) {
     if (Object.prototype.hasOwnProperty.call(map, key))
         return map[key];
     const v = make();
-    map[key] = v;
+    /** 用 defineProperty 而不是 `map[key] = v`：普通对象上 `__proto__` 会触发原型 setter */
+    Object.defineProperty(map, key, { value: v, enumerable: true, writable: true, configurable: true });
     return v;
+}
+/** 非负有限数；畸形（字符串/负数/NaN/Infinity）一律归 0（与 normalizeBucket 同态度） */
+function posNum(x) {
+    const v = Number(x);
+    return Number.isFinite(v) && v > 0 ? v : 0;
 }
 /** 日桶里 sources/sourceExts 两张表统一 null 原型，避免模型名/extId 撞原型键 */
 function sanitizeSources(raw) {
@@ -583,9 +589,10 @@ export function createUsage({ file, log = () => { }, keepDays = 400, tierOf = nu
          * tier 现评（用这轮的 at，不是当前时刻）——凌晨跨档的轮次才不会记错档。
          */
         const tier = typeof tierOf === 'function' && tierOf(at) === 'peak' ? 'peak' : 'idle';
-        const models = (bucket.models = bucket.models || {});
-        const tiers = (models[String(model || '')] = models[String(model || '')] || {});
-        const tb = (tiers[tier] = tiers[tier] || EMPTY());
+        const models = (bucket.models = bucket.models && typeof bucket.models === 'object' && !Array.isArray(bucket.models)
+            ? bucket.models : Object.create(null));
+        const tiers = ownChild(models, String(model || ''), () => Object.create(null));
+        const tb = ownChild(tiers, tier, () => EMPTY());
         addInto(tb, delta);
         /** 088-1：来源桶 + 可选扩展归属（同一份 delta） */
         writeSourceInto(bucket, src, delta, String(model || ''), tier, normalizeExtId(extId));
@@ -676,6 +683,11 @@ export function createUsage({ file, log = () => { }, keepDays = 400, tierOf = nu
         };
         /** 088-1：按来源聚合的累加器（含模型金额；`unknown` 只收残差） */
         const srcAcc = Object.create(null);
+        /**
+         * 193：按模型汇总 token（含未定价模型，口径同 costOfModels 的 `b.models || {'':{idle:b.total}}`）。
+         * 旧账本没有分模型：整天的量落 `''` 键 =「未记录模型」。null 原型防 `__proto__` 污染。
+         */
+        const modelAcc = Object.create(null);
         const touchSrc = (src) => (srcAcc[src] || (srcAcc[src] = {
             uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, turns: 0,
             yuan: 0, priced: false, unpricedTokens: 0,
@@ -691,6 +703,43 @@ export function createUsage({ file, log = () => { }, keepDays = 400, tierOf = nu
             }
             for (const k of ['uncached', 'cacheRead', 'cacheWrite', 'output', 'turns'])
                 out.total[k] += b.total[k] || 0;
+            /** 193：按模型累加 token（含未定价；畸形 models 按 0 忽略，不抛） */
+            {
+                const dayModels = b.models || { '': { idle: b.total } };
+                if (dayModels && typeof dayModels === 'object' && !Array.isArray(dayModels)) {
+                    for (const [mk, tiers] of Object.entries(dayModels)) {
+                        if (!tiers || typeof tiers !== 'object')
+                            continue;
+                        let hit = null;
+                        for (const t of Object.values(tiers)) {
+                            if (!t || typeof t !== 'object')
+                                continue;
+                            const u = posNum(t.uncached);
+                            const cr = posNum(t.cacheRead);
+                            const cw = posNum(t.cacheWrite);
+                            const o = posNum(t.output);
+                            const toks = u + cr + cw + o;
+                            if (!toks)
+                                continue;
+                            if (!hit)
+                                hit = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, tokens: 0 };
+                            hit.uncached += u;
+                            hit.cacheRead += cr;
+                            hit.cacheWrite += cw;
+                            hit.output += o;
+                            hit.tokens += toks;
+                        }
+                        if (!hit)
+                            continue;
+                        const acc = ownChild(modelAcc, mk, () => ({ uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, tokens: 0 }));
+                        acc.uncached += hit.uncached;
+                        acc.cacheRead += hit.cacheRead;
+                        acc.cacheWrite += hit.cacheWrite;
+                        acc.output += hit.output;
+                        acc.tokens += hit.tokens;
+                    }
+                }
+            }
             /** 逐日累计来源桶；同时算当天残差 = total − Σ sources，非零落 unknown（不双计） */
             const srcSum = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, turns: 0 };
             const srcs = b.sources && typeof b.sources === 'object' && !Array.isArray(b.sources) ? b.sources : {};
@@ -734,6 +783,17 @@ export function createUsage({ file, log = () => { }, keepDays = 400, tierOf = nu
             };
         }
         out.bySource = bySource;
+        /** 193：byModel 输出为普通对象，但用 defineProperty 写入——模型名 ``__proto__`` 也作为自有键出现 */
+        const byModel = {};
+        for (const [mk, a] of Object.entries(modelAcc)) {
+            if (!a.tokens)
+                continue;
+            Object.defineProperty(byModel, mk, {
+                value: { uncached: a.uncached, cacheRead: a.cacheRead, cacheWrite: a.cacheWrite, output: a.output, tokens: a.tokens },
+                enumerable: true, writable: true, configurable: true,
+            });
+        }
+        out.byModel = byModel;
         /** 命中率：和 compact.readUsage 同一口径（三个计费桶之和做分母） */
         const billed = out.total.uncached + out.total.cacheRead + out.total.cacheWrite;
         out.total.cacheHit = billed ? Number(((out.total.cacheRead / billed) * 100).toFixed(1)) : null;
