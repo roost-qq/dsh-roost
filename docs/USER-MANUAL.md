@@ -1380,12 +1380,17 @@ CI（GitHub Actions，Node 22 / 24 矩阵）跑同样这些，外加三件单测
 npm run sandbox -- --port 0          # 启动后按终端打印的 http://127.0.0.1:<端口>/#token=<一次性口令> 打开
 ```
 
-这是给消息格式 / SSE / 页面联调用的**独立开发工具**（不进 npm 包、不改生产默认、不新增路由或配置键）：
+这是给消息格式 / SSE / 页面联调用的**独立开发工具**（不发布 npm、不进包、不改生产默认、不新增路由或配置键）：
 
 - **假模型回显，不是 LLM**：只按固定模板复述你发的话（截前 80 字），分 12–24 段、约 35ms 一段流式返回；不读 API Key、不调模型、不调工具。
-- **不接 QQ / DSH / 扩展运行时**：假入站只复用纯模块整形（内置 3 个假身份、私聊 / 群聊、@ 点名），不跑宿主 `apply()`、不连框架、不加载扩展。
-- **不落盘、不联网**：消息只在内存环形缓冲（≤300 条），启动建一个 `mkdtemp` 临时目录仅作隔离，退出（`SIGINT`/`SIGTERM`）即删；不读写 `DSH_ROOST_DATA`、`~/.dsh`、仓库与生产 dataDir。`--keep-data` 可保留临时目录（stderr 打印路径），`--open` 才显式打开系统浏览器。
+- **不接 QQ / DSH / 扩展运行时**：假入站只复用纯模块整形，不跑宿主 `apply()`、不连框架、不加载扩展。**仍不跑真实 host 管线、真实模型与扩展运行时**（真实联调属 P2，不在本工具范围）。
+- **P1 假用户与私聊分栏**：内置 8 个假用户（保留 `owner`/`member`/`stranger`，上限 10），名字、头像占位与身份标签全部本地生成、无外呼；每个假用户有独立私聊会话，群聊单独一栏；`/api/state` 只暴露脱敏元数据（不含 token/cookie/persona），越界用户返回 400。
+- **P1 群聊 @ 与引用**：群聊消息支持 `mentioned` 点名标记与 `replyTo` 引用回复；入站消息带 `replyTo`/`quote` 字段与回显标记，跨会话/不存在的引用被拒（400）。
+- **P1 图片上传与资产安全**：仅允许 PNG/JPEG/GIF/WebP 的 base64 data URL，服务端做正则白名单 + magic 魔数双重校验（拒绝 SVG/HTML、伪造 magic、类型不符）；单条最多 5 个附件、合计不超过 5MB；附件只存内存，不落盘。`GET /api/assets/<id>` 必须携带有效会话 cookie，id 只接受 `[A-Za-z0-9_-]{1,64}`（非法/穿越/编码/超长/未知一律 404）；响应带 `Content-Security-Policy: default-src 'none'; sandbox`、`X-Content-Type-Options: nosniff`、`Cache-Control: no-store`；`POST /api/reset` 会清空全部资产。
+- **P1 SSE `since` 重放**：`GET /api/stream?since=<seq>`（或 `Last-Event-ID`）连接时只重放会话窗口（≤300 条环）内 `seq > since` 的后续消息，按序号递增、不重复；非法/越界 `since` 安全回落全量 snapshot；心跳、8 连接上限、reset 广播与旧流清理保持不变。
+- **P1 消息详情面板**：点击消息或「详情」打开详情面板，显示角色、假用户、时间、序号、会话、@ 标记、引用、文本与附件缩略图；页面全部用 `textContent` 安全渲染，无内联脚本/样式、无 `innerHTML`/`eval`、无外部资源，深色与窄屏自适应。
+- **不落盘、不联网**：消息与附件只在内存（消息环 ≤300 条），启动建一个 `mkdtemp` 临时目录仅作隔离，退出（`SIGINT`/`SIGTERM`）即删；不读写 `DSH_ROOST_DATA`、`~/.dsh`、仓库与生产 dataDir。`--keep-data` 可保留临时目录（stderr 打印路径），`--open` 才显式打开系统浏览器。
 - **只监听 127.0.0.1**（拒绝 `--host`）；一次性 32 字节口令只出现在 URL fragment，页面读取后 `POST /api/auth` 换取 `HttpOnly; SameSite=Strict` 会话 cookie，口令首次使用即失效；POST 校验同源 `Origin`、`X-Roost-Sandbox: 1` 与 `application/json`，响应带严格 CSP 且无 CORS 许可头。
-- 适用范围仅 P0：假用户管理、图片/资产、SSE 重放等属后续 P1；真实宿主 / 真实模型联调不在本工具范围。
+- 边界：本工具仍不跑真实宿主/模型/扩展运行时，不发布 npm、不进包；P2（真 DSH/真模型/宿主内嵌）不在本期范围。
 
 贡献流程见 [CONTRIBUTING.md](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md)。

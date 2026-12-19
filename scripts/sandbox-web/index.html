@@ -28,25 +28,43 @@
         </div>
       </section>
       <section class="panel">
-        <h2>假身份</h2>
-        <div class="users" id="user-list" role="group" aria-label="假身份"></div>
+        <h2>假用户（≤10）</h2>
+        <div class="users" id="user-list" role="group" aria-label="假用户"></div>
       </section>
       <section class="panel">
         <h2>会话</h2>
-        <div class="convs" id="conv-list" role="group" aria-label="会话列表">
-          <button type="button" class="conv is-active" data-kind="private" data-conv="owner">主人私聊</button>
-          <button type="button" class="conv" data-kind="group" data-conv="group">测试群</button>
-        </div>
+        <div class="convs" id="conv-list" role="group" aria-label="会话列表"></div>
       </section>
       <p class="side-note">本地回环沙盒：不接 QQ / DSH / 扩展运行时，不联网、不落盘。</p>
     </aside>
     <main class="main">
-      <div class="log" id="log" role="log" aria-live="polite" aria-label="消息记录"></div>
+      <div class="chat-area">
+        <div class="log" id="log" role="log" aria-live="polite" aria-label="消息记录"></div>
+        <aside class="detail-panel" id="detail-panel" aria-label="消息详情" hidden>
+          <div class="detail-head">
+            <h2>消息详情</h2>
+            <button type="button" id="detail-close" class="btn ghost small">关闭</button>
+          </div>
+          <div class="detail-body" id="detail-body"></div>
+        </aside>
+      </div>
       <div class="composer">
         <label class="fake-note" for="input">假模型回显：只按固定模板复述你的话，不调用任何大模型、不联网、不写生产文件。</label>
+        <div class="reply-bar" id="reply-bar" hidden>
+          <span class="reply-text" id="reply-text"></span>
+          <button type="button" id="reply-cancel" class="btn ghost small">取消引用</button>
+        </div>
+        <div class="attach-bar" id="attach-bar" hidden>
+          <div class="attach-list" id="attach-list"></div>
+          <span class="hint" id="attach-hint">图片最多 5 张，合计不超过 5MB（仅 PNG/JPEG/GIF/WebP）</span>
+        </div>
         <div class="composer-row">
           <textarea id="input" rows="2" maxlength="4000" placeholder="输入一句话（Enter 发送，Shift+Enter 换行）"></textarea>
-          <button type="button" id="btn-send" class="btn primary">发送</button>
+          <div class="composer-actions">
+            <button type="button" id="btn-attach" class="btn ghost">图片</button>
+            <input type="file" id="file-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+            <button type="button" id="btn-send" class="btn primary">发送</button>
+          </div>
         </div>
         <div class="composer-foot">
           <label class="mention-toggle" id="mention-wrap" hidden><input type="checkbox" id="mention"> 群聊里 @ 她</label>
