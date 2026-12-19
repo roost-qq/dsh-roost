@@ -1530,4 +1530,4 @@ export async function registerMemoryTools({ agent, journal, graphOf, callerOf, c
  * 的默认行为。完整可延迟 `Def` 的构造由各 `build*ToolDefs()` 负责，注册前统一经
  * `shapeTool(def, defineTool)` 产出可注册对象（本文件已导出，见上）。
  */
-export { LOAD_TOOL_NAME, TOOL_LOADER_ALWAYS, TOOL_LOADER_GROUPS, TOOL_LOADER_MANIFEST, TOOL_LOADER_DEFAULTS, buildToolLoaderManifest, buildCatalogText, buildLoadToolDef, validateLoaderGroups, } from './tool-loader.js';
+export { LOAD_TOOL_NAME, TOOL_LOADER_ALWAYS, TOOL_LOADER_RESERVED_ALWAYS, TOOL_LOADER_GROUPS, TOOL_LOADER_MANIFEST, TOOL_LOADER_DEFAULTS, TOOL_LOADER_TOKEN_ESTIMATES, buildToolLoaderManifest, buildCatalogText, buildLoadToolDef, validateLoaderGroups, isAlwaysTool, estimateToolTokens, estimateSavedTokens, } from './tool-loader.js';

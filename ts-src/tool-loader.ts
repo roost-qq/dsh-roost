@@ -51,6 +51,21 @@ export const TOOL_LOADER_ALWAYS = [
 ];
 
 /**
+ * 预留给后续批次（170 的 `roost_task`）的常驻工具名。
+ *
+ * 本线基线（39b32fc）里还没有 `roost_task` 模块，所以不把它写进
+ * `TOOL_LOADER_ALWAYS`（否则 40/46 工具计数与目录都会失真）；提供
+ * `isAlwaysTool()` 给后续合并时直接判断「必须常驻不折叠」。
+ */
+export const TOOL_LOADER_RESERVED_ALWAYS = Object.freeze(['roost_task']);
+
+/** 某工具是否必须常驻（always 7 个 + 预留常驻名单） */
+export function isAlwaysTool(name: any) {
+  const n = String(name ?? '');
+  return TOOL_LOADER_ALWAYS.includes(n) || TOOL_LOADER_RESERVED_ALWAYS.includes(n);
+}
+
+/**
  * 可折叠分组（B1 只建 manifest 与加载机制；B2 才把默认注册集合切到 deferred）。
  * 名称与 160 §2.4 的宿主 40 工具统计一一对应：7 always + 33 deferred。
  * DSH 预设 6 个（read/read_image/write/edit/apply_patch/pwsh）与 `mcp__*` 扩展
@@ -102,6 +117,29 @@ export const TOOL_LOADER_GROUPS = [
       'ext_memory_search', 'ext_memory_note',
     ],
   },
+  {
+    /**
+     * 171 B2 核对实际注册工具时补上的缺口：168 的 `bg_list` / `bg_cancel`
+     * 会随记忆工具无条件注册（默认逐轮被 `BG_TOOLS` 收走）。不纳入 manifest
+     * 的话开启折叠后它们仍会常驻注册，「可见 ≤8」不成立。
+     */
+    id: 'background',
+    title: '后台任务',
+    summary: '查看后台任务列表、取消后台任务（仅主人；后台任务开关打开时可用）',
+    tools: ['bg_list', 'bg_cancel'],
+  },
+  {
+    /**
+     * 171 B2 另一处实际注册缺口：菜单（`qq_menu`）与资料（`qq_sign` /
+     * `qq_name` / `qq_avatar`）四个工具无条件注册、开关在 execute 内现判
+     * （见 host 注释）。纳入 manifest 并在 host 改走 `regAgent`，默认关时
+     * 仍原样注册。
+     */
+    id: 'self-expression',
+    title: '自我表达',
+    summary: '改私聊菜单那一行字、改简介 / 昵称 / 头像（执行时按开关与主人身份现判）',
+    tools: ['qq_menu', 'qq_sign', 'qq_name', 'qq_avatar'],
+  },
 ];
 
 /** 构造 manifest 副本（每次返回新数组，调用方不会污染常量） */
@@ -125,6 +163,77 @@ export function buildToolLoaderManifest() {
 }
 
 export const TOOL_LOADER_MANIFEST = buildToolLoaderManifest();
+
+/**
+ * 每个宿主工具的 estTokens 近似（对齐 160 §2.4 的 `estimateText` 口径：
+ * `ceil((字符数 + 非 ASCII 字符数) / 4)`，零依赖；不是真实 BPE tokenizer）。
+ *
+ * 前 40 个取自 160 §2.4 明细表；`bg_list` / `bg_cancel`（168 新增）与
+ * `qq_menu` / `qq_sign` / `qq_name` / `qq_avatar`（B2 核对的菜单/资料工具）
+ * 按同一公式对真实定义现场测得。仅用于面板展示与日志估算，不参与权限判定。
+ */
+export const TOOL_LOADER_TOKEN_ESTIMATES = Object.freeze({
+  // always 7（常驻，不计入 savedTokens）
+  qq_send: 228, qq_close: 110, qq_send_file: 134, qq_retract: 122,
+  chat_look: 239, memory_search: 150, memory_note: 118,
+  // group（8）
+  qq_group_info: 102, qq_mute: 169, qq_group_members: 108, qq_mute_status: 76,
+  qq_retract_other: 126, qq_ban_all: 150, qq_join_request: 173, qq_group_brief: 142,
+  // sticker-gallery（6）
+  sticker_pick: 241, gallery_list: 293, gallery_show: 124, gallery_save: 222,
+  gallery_edit: 268, gallery_remove: 80,
+  // autotelic（6）
+  autotelic_propose: 81, autotelic_run_python: 73, autotelic_write_module: 95,
+  autotelic_propose_say: 84, autotelic_note: 79, autotelic_modules: 42,
+  // subscribe（3）
+  subscription_records: 165, subscription_cancel: 109, subscription_deduplicate: 105,
+  // qq-extra（5）
+  qq_who: 115, qq_search: 443, qq_set_reminder: 309, qq_close_reminder: 63, qq_post_thread: 176,
+  // memory-extra（5）
+  lookup_meme: 109, persona_supplement: 158, persona_view_reference_images: 90,
+  ext_memory_search: 117, ext_memory_note: 72,
+  // background（2）
+  bg_list: 89, bg_cancel: 58,
+  // self-expression（4）
+  qq_menu: 121, qq_sign: 97, qq_name: 133, qq_avatar: 149,
+});
+
+/** 按 160 口径估算单个工具定义的 estTokens（`name + description + parameters`） */
+export function estimateToolTokens(def: any) {
+  if (!def || typeof def !== 'object') return 0;
+  const name = String(def.name ?? '');
+  if (!name) return 0;
+  let text = '';
+  try {
+    text = JSON.stringify({ name, description: def.description ?? '', parameters: def.parameters ?? {} });
+  } catch {
+    text = name;
+  }
+  const chars = [...text].length;
+  let nonAscii = 0;
+  for (const ch of text) if (ch.codePointAt(0) > 127) nonAscii += 1;
+  return Math.ceil((chars + nonAscii) / 4);
+}
+
+/**
+ * 折叠后当前估算节省的 tokens：把所有**还没加载**的 deferred 工具估算相加。
+ *
+ * `loadedGroups` 传当前已加载组（如 `['group']`）；加载过的组不再算节省。
+ * 纯函数：不读全局、不改入参；未知组名忽略。
+ */
+export function estimateSavedTokens(loadedGroups: any = [], opts: any = {}) {
+  const manifest = opts?.manifest || TOOL_LOADER_MANIFEST;
+  const estimates = opts?.estimates || TOOL_LOADER_TOKEN_ESTIMATES;
+  const loaded = new Set((Array.isArray(loadedGroups) ? loadedGroups : [loadedGroups])
+    .filter((g) => typeof g === 'string' && g)
+    .map((g) => g.trim()));
+  let saved = 0;
+  for (const g of manifest.groups || []) {
+    if (loaded.has(g.id)) continue;
+    for (const n of g.tools || []) saved += Number(estimates[n]) || 0;
+  }
+  return saved;
+}
 
 /**
  * 目录摘要：只给组名、短标题、一句摘要与工具短名，**不放任何完整定义 /
@@ -388,6 +497,12 @@ export function createToolLoader(opts: any = {}) {
   let curRoom = '';
   let curUser = '';
 
+  const emit = (ev: any) => {
+    try {
+      if (typeof opts.onEvent === 'function') opts.onEvent(ev);
+    } catch { /* 观测失败不影响加载/回收 */ }
+  };
+
   const loader: any = {
     enabled: opts.enabled === true,
     manifest,
@@ -398,6 +513,7 @@ export function createToolLoader(opts: any = {}) {
     now: nowFn,
     deferredNames: () => [...deferredSet],
     isDeferred: (name: any) => deferredSet.has(String(name || '')),
+    isAlways: (name: any) => isAlwaysTool(name),
     owns: (name: any) => deferredSet.has(String(name || '')),
     stash(name: any, tool: any, registerFn: any = null) {
       const n = String(name || tool?.name || tool?.function?.name || '');
@@ -542,6 +658,8 @@ export function createToolLoader(opts: any = {}) {
         }
       }
       const tools = made.map((m) => m.name);
+      const status = loader.status();
+      emit({ type: 'loaded', groups: newGroups, alreadyLoaded, tools, status });
       return {
         ok: true,
         groups: newGroups,
@@ -560,12 +678,37 @@ export function createToolLoader(opts: any = {}) {
       def.parameters.groups.description = `要加载的工具组名（数组，去重后最多 ${maxGroups} 组）`;
       return def;
     },
+    allLoadedGroups() {
+      pruneExpired(state, { now: nowFn() });
+      const out: string[] = [];
+      for (const room of state.rooms.values()) {
+        for (const entry of room.users.values()) {
+          for (const g of entry.groups || []) {
+            if (!out.includes(g)) out.push(g);
+          }
+        }
+      }
+      return out;
+    },
+    /** 观测快照（面板 / /status / 日志共用）：常驻数、延迟数、当前已加载组与估算节省 */
+    status() {
+      const loaded = loader.allLoadedGroups();
+      return {
+        enabled: opts.enabled === true,
+        resident: (manifest.always || []).length,
+        deferred: (manifest.deferred || []).length,
+        loadedGroups: loaded,
+        savedTokens: estimateSavedTokens(loaded, { manifest }),
+      };
+    },
     dispose() {
+      const released = registrations.size;
       for (const off of registrations.values()) {
         try { off(); } catch {}
       }
       registrations.clear();
       state.rooms.clear();
+      emit({ type: 'disposed', released, status: loader.status() });
     },
     registrationCount: () => registrations.size,
   };

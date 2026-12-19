@@ -35,7 +35,7 @@ import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache } from './media-cache.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
-import { resolvePolicy, dangerOf, BUCKETS, defaultStore } from './capabilities.js';
+import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
 import { FEATURES, FEATURE_HOME, visibleFeatures, visibleGroups, readFeatures, readSettings, rawFeature, forcedDenyTools, patchForFeature, cannotEnable, featureDef, kindOf, normalizeSetting, isOff, isOn } from './features.js';
 /** 自动引用回复要不要挂、引用谁（纯函数，见文件头的「为什么抽出来」） */
 import { pickQuoteRef } from './quote-auto.js';
@@ -146,7 +146,7 @@ import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
 import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT, shapeTool, loadDefineTool, BG_TOOLS } from './tools.js';
 /** 167 工具定义折叠 B1（默认关）：开启后才创建 loader；关闭时零行为、零定时器 */
-import { createToolLoader } from './tool-loader.js';
+import { createToolLoader, estimateSavedTokens, TOOL_LOADER_MANIFEST } from './tool-loader.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
@@ -3327,6 +3327,48 @@ export function apply(ctx) {
         const loaderPreknown = (agent) => {
             const l = toolLoaderOf(agent);
             return l ? l.deferredNames() : [];
+        };
+        /** 171 B3：当前活着的 loader 集合，给 /status 聚合已加载组与估算节省（默认关为空） */
+        const activeToolLoaders = new Set();
+        /**
+         * 171 B3：/status 的 additive `toolLoader` 字段。
+         * 默认关返回 `{enabled:false}`（最小影响）；开启后汇总活跃 loader 的已加载组，
+         * 并复用 `estimateSavedTokens()` 纯函数算估算节省，不新增路由。
+         */
+        const toolLoaderStatus = () => {
+            const on = cfg.chat?.toolLoader?.enabled === true;
+            if (!on)
+                return { enabled: false };
+            const loadedGroups = [];
+            for (const l of activeToolLoaders) {
+                try {
+                    for (const g of l.allLoadedGroups()) {
+                        if (!loadedGroups.includes(g))
+                            loadedGroups.push(g);
+                    }
+                }
+                catch { /* 单个 loader 状态异常不影响 /status */ }
+            }
+            loadedGroups.sort();
+            return {
+                enabled: true,
+                resident: TOOL_LOADER_MANIFEST.always.length,
+                deferred: TOOL_LOADER_MANIFEST.deferred.length,
+                loadedGroups,
+                savedTokens: estimateSavedTokens(loadedGroups),
+            };
+        };
+        /**
+         * 171 B2：提示词/标记能力用的工具名集合。
+         * 折叠开启时把 manifest 里尚未注册的 deferred 工具也并入，否则 907 段会
+         * 少教 qq_who/qq_search/autotelic_propose；默认关返回原 `registeredToolNames`。
+         */
+        const promptToolNames = (agent) => {
+            const base = registeredToolNames(agent);
+            const l = toolLoaderOf(agent);
+            if (!l || !base)
+                return base;
+            return new Set([...base, ...l.deferredNames()]);
         };
         /**
          * 167：把 `agent` 的 `ctx.tools.register` 包一层代理。
@@ -13125,6 +13167,20 @@ export function apply(ctx) {
                     ttlMinutes: tl.ttlMinutes,
                     now: () => Date.now(),
                     getRegistry: () => agent?.ctx?.tools,
+                    /** 171 B3：加载/回收时打 log.info（deferred/resident/loaded/savedTokens 估算） */
+                    onEvent: (ev) => {
+                        try {
+                            if (ev?.type === 'loaded') {
+                                const stNow = ev.status || toolLoader?.status?.() || {};
+                                const loaded = Array.isArray(ev.groups) ? ev.groups.join('、') : '';
+                                log.info(`工具折叠：加载组 ${loaded || '（无新增）'}（${Number(ev.tools?.length ?? 0)} 个），已加载 ${stNow.loadedGroups?.length ?? 0} 组，估算节省 ~${Number(stNow.savedTokens ?? 0)} tokens`);
+                            }
+                            else if (ev?.type === 'disposed') {
+                                log.info(`工具折叠：回收 ${Number(ev.released ?? 0)} 个动态注册工具`);
+                            }
+                        }
+                        catch { /* 日志失败不影响工具 */ }
+                    },
                     /** `load_tools` 执行时按当前轮权限复核（与 restrictTurnTools / planByCapabilities 同判据） */
                     getPolicy: () => {
                         const snap = loaderPolicies.get(agent) || null;
@@ -13134,7 +13190,9 @@ export function apply(ctx) {
                         const store = capStore.enabled() ? capStore.get() : null;
                         const extraAllow = Array.isArray(snap?.extraAllow) ? snap.extraAllow : [];
                         const subDefault = SUBSCRIPTION_TOOLS.filter((n) => !extraAllow.includes(n));
-                        const forced = [...forcedDenyTools(cfg, store, null), ...(store?.forceDeny || []), ...subDefault];
+                        /** 171 B2：后台工具与 restrictTurnTools 同判据（非主人或开关关时整批 deny） */
+                        const bgDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
+                        const forced = [...forcedDenyTools(cfg, store, null), ...(store?.forceDeny || []), ...subDefault, ...bgDeny];
                         let personaTools = snap?.personaTools;
                         if (personaTools === undefined) {
                             try {
@@ -13158,6 +13216,7 @@ export function apply(ctx) {
                     },
                 });
                 toolLoaders.set(agent, toolLoader);
+                activeToolLoaders.add(toolLoader);
             }
             const regAgent = toolLoader ? deferringAgent(agent, toolLoader) : agent;
             if (toolLoader) {
@@ -13168,7 +13227,8 @@ export function apply(ctx) {
                         const off = agent.ctx.tools.register(shapeTool(def, defineTool));
                         if (typeof off === 'function')
                             offs.push(off);
-                        log.info('工具折叠已启用：常驻核心与 load_tools，其余按组加载');
+                        const st0 = toolLoader.status();
+                        log.info(`工具折叠已启用：常驻 ${st0.resident} 个 + load_tools，延迟 ${st0.deferred} 个，估算省 ~${st0.savedTokens} tokens`);
                     }
                     catch (e) {
                         log.warn(`load_tools 没挂上：${e?.message ?? e}`);
@@ -13180,6 +13240,7 @@ export function apply(ctx) {
                     }
                     catch { }
                     toolLoaders.delete(agent);
+                    activeToolLoaders.delete(toolLoader);
                 });
             }
             /**
@@ -13378,7 +13439,7 @@ export function apply(ctx) {
              * 同一道判断（双保险），所以把注册收窄撤掉即可，行为边界不变。
              */
             registerMenuTool({
-                agent,
+                agent: regAgent,
                 rpc: (m, p) => roost.rpc(m, p),
                 cfgOf: () => cfg,
                 sidOf: () => agent?.session?.id || '',
@@ -13424,7 +13485,7 @@ export function apply(ctx) {
                     };
                 };
                 registerProfileTools({
-                    agent,
+                    agent: regAgent,
                     /** 三项全注册；开没开由 `precheck()` 每轮现读 `cfgOf()` 判 */
                     kinds: ['sign', 'name', 'avatar'],
                     requestConfirm: (req) => profileConfirm.ask(req),
@@ -14569,7 +14630,9 @@ export function apply(ctx) {
                         mounted: qqToolRegistry.mountedOf(agent),
                         denied: qqToolRegistry.deniedOf(agent),
                         /** 注册清单只作跨版本兜底；本轮能不能用由 denied 决定 */
-                        registeredNames: registeredToolNames(agent),
+                        registeredNames: promptToolNames(agent),
+                        /** 171 B2：折叠开启时把可加载的 deferred 名单交给提示词，默认关为空数组 */
+                        deferredNames: toolLoaderOf(agent)?.deferredNames() || [],
                         ttsEnabled: cfg.tts?.enabled === true,
                         /** 想久了先用 qq_send 说一句：跟群聊插话同一个开关，热读；走 isOff 认字符串 "false" */
                         longThinkHint: !isOff(cfg.roostHost?.merge?.steerInGroup),
@@ -14741,7 +14804,7 @@ export function apply(ctx) {
                             picks: roostRef?.connected === true,
                             caps: markerCaps({
                                 kind: sc?.kind || '',
-                                tools: usableToolNames(registeredToolNames(agent), qqToolRegistry.deniedOf(agent)),
+                                tools: usableToolNames(promptToolNames(agent), qqToolRegistry.deniedOf(agent)),
                                 connected: roostRef?.connected === true,
                                 canWriteFacts: cur?.bucket === 'owner',
                                 /**
@@ -18329,6 +18392,8 @@ export function apply(ctx) {
                         qqTools: safe('qqTools', () => qqToolRegistry.summary(), {
                             ok: false, failedCount: 0, sessionCount: 0, names: [], reason: '', sessions: [],
                         }),
+                        /** 171 B3：工具定义折叠状态（additive；默认关仅 `{enabled:false}`，不新增路由） */
+                        toolLoader: safe('toolLoader', () => toolLoaderStatus(), { enabled: false }),
                         /** 框架外接协议：拉到几个方法、其中几个是插件新工具、有没有刷新失败 */
                         roostCapabilities: safe('roostCapabilities', () => ({
                             count: caps?.list?.().length ?? 0,
@@ -19600,7 +19665,10 @@ export function apply(ctx) {
                             case 'capabilities.preview': {
                                 const store = capStore.get();
                                 const cur = currentPool();
-                                const pool = cur.pool;
+                                /** 171 B2/B3：折叠开启时把尚未注册的 deferred 名并入试算池，面板才不会误报失效 */
+                                const tlOn = cfg.chat?.toolLoader?.enabled === true;
+                                const deferredNames = tlOn ? [...TOOL_LOADER_MANIFEST.deferred] : [];
+                                const pool = withExtraPool(cur.pool, deferredNames);
                                 const chatId = String(arg?.chatId || '');
                                 /**
                                  * 默认算**全部五档 + 兜底档**。
@@ -19638,6 +19706,16 @@ export function apply(ctx) {
                                     chatId,
                                     results,
                                     danger,
+                                    /** 171 B3：工具折叠的 additive 展示信息（默认关仅 `{enabled:false}`） */
+                                    toolLoader: tlOn
+                                        ? {
+                                            enabled: true,
+                                            resident: TOOL_LOADER_MANIFEST.always.length,
+                                            deferred: TOOL_LOADER_MANIFEST.deferred.length,
+                                            residentNames: [...TOOL_LOADER_MANIFEST.always],
+                                            deferredNames: [...TOOL_LOADER_MANIFEST.deferred],
+                                        }
+                                        : { enabled: false },
                                 });
                             }
                             /**

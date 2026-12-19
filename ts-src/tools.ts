@@ -1531,11 +1531,16 @@ export async function registerMemoryTools({
 export {
   LOAD_TOOL_NAME,
   TOOL_LOADER_ALWAYS,
+  TOOL_LOADER_RESERVED_ALWAYS,
   TOOL_LOADER_GROUPS,
   TOOL_LOADER_MANIFEST,
   TOOL_LOADER_DEFAULTS,
+  TOOL_LOADER_TOKEN_ESTIMATES,
   buildToolLoaderManifest,
   buildCatalogText,
   buildLoadToolDef,
   validateLoaderGroups,
+  isAlwaysTool,
+  estimateToolTokens,
+  estimateSavedTokens,
 } from './tool-loader.js';

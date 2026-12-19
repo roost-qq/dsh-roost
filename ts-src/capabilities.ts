@@ -359,16 +359,28 @@ export function accumulateAllow(store, bucket) {
   return { allow, deny, from };
 }
 
+/**
+ * 把预知名集合（167 `extraNames` / 171 能力页 preview 的 deferred 名单）并入工具池。
+ *
+ * 只在传入非空数组时返回新数组；不传/空数组原样返回 `pool`，保证默认关时
+ * `fullPool === pool`（逐字节等价）。能力页 preview 在开启折叠时用它把
+ * 尚未注册的 deferred 工具显示出来，否则面板会误报「配置里的工具不在了」。
+ */
+export function withExtraPool(pool: any, extraNames: any = []) {
+  if (!Array.isArray(pool)) return pool;
+  const extra = Array.isArray(extraNames)
+    ? extraNames.filter((n) => typeof n === 'string' && n && !pool.includes(n))
+    : [];
+  return extra.length ? [...pool, ...extra] : pool;
+}
+
 export function resolvePolicy({ pool, bucket, chatId = '', store, personaTools, forceDeny = [], forceAllow = [], extraNames = [] }) {
   if (!Array.isArray(pool)) return { ok: false, reason: 'pool 不是数组' };
   /**
    * 167 B1：预知名集合（deferred manifest）。只在调用方显式传入时并入池子；
    * 不传/空数组时 `fullPool === pool`，后续每一步都与旧实现逐字节等价。
    */
-  const extra = Array.isArray(extraNames)
-    ? extraNames.filter((n) => typeof n === 'string' && n && !pool.includes(n))
-    : [];
-  const fullPool = extra.length ? [...pool, ...extra] : pool;
+  const fullPool = withExtraPool(pool, extraNames);
   if (!fullPool.length) return { ok: false, reason: 'DSH 报不出工具清单（schemas 是空的）' };
 
   const S = normalizeStore(store);

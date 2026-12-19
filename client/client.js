@@ -12732,7 +12732,7 @@ window.__ModuleLoader__.load({
                 groups: [{ label: '', ids: [...QUEUE, ...rest] }],
             }))));
         }
-        function CapsTab({ caps, preview, chats, feat, retention, quota, toast, reload, quick, busy, config, saveCfg, setupSt, setTab, goTab }) {
+        function CapsTab({ caps, preview, chats, feat, retention, quota, toast, reload, quick, busy, config, saveCfg, setupSt, setTab, goTab, toolLoader }) {
             /**
              * 工具面板是**弹窗**，不是页面上的一节。
              *
@@ -12931,6 +12931,36 @@ window.__ModuleLoader__.load({
                 const r = await quick('capabilities.patch', { chats: next });
                 toast(r.message || (r.ok ? '改好了，下一条消息生效' : '没改成'));
                 reload();
+            };
+            /**
+             * 171 · 工具定义折叠卡片的保存：走既有 saveCfg（/config?mode=patch），不新增路由。
+             * 数值范围与后端 normalizeChatToolLoader 一致（1..8 / 1..20 / 1..120）。
+             */
+            const saveTl = async (patch) => {
+                if (!saveCfg) {
+                    toast('配置还没读到，等一下再试');
+                    return;
+                }
+                const cur = { ...(config?.chat?.toolLoader || {}) };
+                const next = {
+                    enabled: typeof patch.enabled === 'boolean' ? patch.enabled : cur.enabled === true,
+                    maxGroups: typeof patch.maxGroups === 'number' ? patch.maxGroups : Number(cur.maxGroups) || 3,
+                    ttlTurns: typeof patch.ttlTurns === 'number' ? patch.ttlTurns : Number(cur.ttlTurns) || 3,
+                    ttlMinutes: typeof patch.ttlMinutes === 'number' ? patch.ttlMinutes : Number(cur.ttlMinutes) || 5,
+                };
+                const r = await saveCfg({ chat: { ...(config?.chat || {}), toolLoader: next } });
+                toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一条消息生效');
+                if (reload)
+                    reload();
+            };
+            const saveTlNum = async (key, raw, min, max) => {
+                const n = Number(String(raw ?? '').trim());
+                if (!Number.isFinite(n)) {
+                    toast(`填 ${min}–${max} 的数字`);
+                    return;
+                }
+                const v = Math.min(max, Math.max(min, Math.round(n)));
+                await saveTl({ [key]: v });
             };
             /**
              * 开/关一个功能。
@@ -13279,7 +13309,38 @@ window.__ModuleLoader__.load({
                     disabled: busy || !caps.enabled || !pool.length,
                     onClick: () => setToolsOpen(true),
                 }, `逐个调整${pool.length ? `（${pool.length} 个）` : ''}`), '按来源分组'),
-            }, pool.length
+            }, (() => {
+                const tl = config?.chat?.toolLoader || {};
+                const tlOn = tl.enabled === true;
+                const tli = preview?.toolLoader || toolLoader || {};
+                const tlInfoOn = tli.enabled === true;
+                const loadedGroups = Array.isArray(toolLoader?.loadedGroups) ? toolLoader.loadedGroups : [];
+                const savedTokens = Number.isFinite(Number(toolLoader?.savedTokens)) ? Number(toolLoader.savedTokens) : null;
+                return h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '工具定义折叠'), h('div', { className: 'roost-note' }, '默认关闭。开启后只常驻 7 个核心工具与 load_tools，其余宿主工具按组暂存、由模型按需调用 load_tools 加载；'
+                    + '开启后需模型支持延迟工具，否则退回全量工具表。DSH 预设工具与 mcp__ 扩展工具不折叠。'), h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' } }, h('label', { style: { display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' } }, h('input', {
+                    type: 'checkbox',
+                    checked: tlOn,
+                    disabled: busy || !saveCfg,
+                    onChange: (e) => saveTl({ enabled: Boolean(e.target.checked) }),
+                }), tlOn ? '已开启工具定义折叠' : '开启工具定义折叠'), h('span', { className: 'roost-note', style: { margin: 0, display: 'inline-flex', gap: 6, alignItems: 'center' } }, '最多组数', h('input', {
+                    type: 'number', className: 'roost-input', style: { width: '72px' },
+                    defaultValue: String(tl.maxGroups ?? 3), min: '1', max: '8',
+                    disabled: busy || !saveCfg, title: '1–8，默认 3',
+                    onBlur: (e) => saveTlNum('maxGroups', e.target.value, 1, 8),
+                }), '保留轮数', h('input', {
+                    type: 'number', className: 'roost-input', style: { width: '72px' },
+                    defaultValue: String(tl.ttlTurns ?? 3), min: '1', max: '20',
+                    disabled: busy || !saveCfg, title: '1–20，默认 3',
+                    onBlur: (e) => saveTlNum('ttlTurns', e.target.value, 1, 20),
+                }), '保留分钟', h('input', {
+                    type: 'number', className: 'roost-input', style: { width: '72px' },
+                    defaultValue: String(tl.ttlMinutes ?? 5), min: '1', max: '120',
+                    disabled: busy || !saveCfg, title: '1–120，默认 5',
+                    onBlur: (e) => saveTlNum('ttlMinutes', e.target.value, 1, 120),
+                }))), h('div', { className: 'roost-note', style: { margin: 0 } }, tlInfoOn
+                    ? `常驻 ${tli.resident} 个 · 延迟 ${tli.deferred} 个 · 当前已加载组：${loadedGroups.length ? loadedGroups.join('、') : '无'}${savedTokens != null ? ` · 估算节省 ~${savedTokens} tokens` : ''}`
+                    : (tlOn ? '已开启：常驻核心与 load_tools，其余按组加载（刷新能力页后显示计数）' : '未开启：全部工具仍按原方式常驻注册（默认行为不变）')));
+            })(), pool.length
                 ? h('div', { className: 'roost-list roost-scroll' }, Object.keys(groups).map((g) => 
                 /** 不能套 .roost-item：横排 flex 里 .d 是不换行的长工具名，
                     会把「其他 · 4 个」挤成一个字一行（2026-11-11 截图）。 */
@@ -29495,6 +29556,8 @@ window.__ModuleLoader__.load({
                 retention: capRetention, quota: capQuota, toast, reload: loadCaps, quick, busy,
                 /** 2.8 名单要读 config.awake.groups / 写回整份，还要展示框架侧主人状态 */
                 config, saveCfg, setupSt, setTab, goTab,
+                /** 171 B3：/status 的 additive toolLoader 字段（已加载组 / 估算节省） */
+                toolLoader: st?.toolLoader,
             }) : null, tab === 'ext' ? h(ExtTab, {
                 quick, toast, extPages, setTab, reloadExtPages,
                 feat: capFeat, reloadCaps: loadCaps, busy,

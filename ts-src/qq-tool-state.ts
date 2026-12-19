@@ -60,6 +60,9 @@ export function registeredToolNames(agent) {
  * @param {boolean} [opts.longTaskHint] 是否注入长程任务活动窗口说明
  * @param {string} [opts.longTaskIdleText] 空闲窗口的人话时长（如「5 分钟」），不传就不写死数字
  * @param {boolean} [opts.memoryWrite] 这一轮能不能写记忆（只有主人档为真）
+ * @param {string[]} [opts.deferredNames] 171 工具折叠：manifest 里可被 load_tools 加载的
+ *   延迟工具名。不传（默认关）时输出与旧版逐字节一致；传了才把 deferred 工具视作
+ *   「可加载」继续教，并追加一句先 `load_tools` 再调用的提示。
  * @returns {string}
  */
 export function buildOutputPrompt({
@@ -71,6 +74,7 @@ export function buildOutputPrompt({
   longTaskHint = false,
   longTaskIdleText = '',
   memoryWrite = false,
+  deferredNames = [],
 }: any = {}) {
   if (!mounted?.ok) return '';
   /** 报「挂上了」却没挂 qq_send 时也不能注入，否则又是教模型调不存在的工具 */
@@ -78,14 +82,19 @@ export function buildOutputPrompt({
   if (shouldHideOutputPrompt(denied)) return '';
   if (registeredNames && OUTPUT_TOOLS.some((n) => !registeredNames.has(n))) return '';
 
+  /** 171：折叠开启时 deferred 工具不在 schemas 里，但仍可通过 load_tools 加载后调用 */
+  const deferredList = Array.isArray(deferredNames) ? deferredNames.filter((n: any) => typeof n === 'string' && n) : [];
+  const deferredSet = new Set(deferredList);
+  const hasTool = (n: string) => !registeredNames || registeredNames.has(n) || deferredSet.has(n);
+
   const fileDenied = toolWasDenied(denied, 'qq_send_file');
-  const fileRegistered = !registeredNames || registeredNames.has('qq_send_file');
+  const fileRegistered = hasTool('qq_send_file');
   /**
    * `qq_who` 是**可选**的只读工具，所以不进 `OUTPUT_TOOLS`（那个是「缺一个就
    * 整段不注入」的硬清单）。没挂上就少教一句，不影响发言规则。
    */
   const whoDenied = toolWasDenied(denied, 'qq_who');
-  const whoRegistered = !registeredNames || registeredNames.has('qq_who');
+  const whoRegistered = hasTool('qq_who');
 
   const lines = [
     '【发言方式】',
@@ -178,7 +187,7 @@ export function buildOutputPrompt({
    * 然后被工具的收窄打了个空，看起来像失忆。
    */
   const searchDenied = toolWasDenied(denied, 'qq_search');
-  const searchRegistered = !registeredNames || registeredNames.has('qq_search');
+  const searchRegistered = hasTool('qq_search');
   /**
    * 权限句必须和 `qq-tools.js` 的 execute 一致，**别再写「只在当前会话范围内」**。
    *
@@ -208,7 +217,7 @@ export function buildOutputPrompt({
    *     许可，而群里的人其实已经看见了。
    */
   const retractDenied = toolWasDenied(denied, 'qq_retract');
-  const retractRegistered = !registeredNames || registeredNames.has('qq_retract');
+  const retractRegistered = hasTool('qq_retract');
   if (!retractDenied && retractRegistered) {
     lines.push(
       '· 说错了、发重了、或者那句话不该留在这儿，可以调 `qq_retract` 撤回**你自己刚发的**那条'
@@ -229,7 +238,7 @@ export function buildOutputPrompt({
    * 用 `memoryWrite` 传入，别在这里猜档位。
    */
   const memSearchDenied = toolWasDenied(denied, 'memory_search');
-  const memSearchRegistered = !registeredNames || registeredNames.has('memory_search');
+  const memSearchRegistered = hasTool('memory_search');
   if (!memSearchDenied && memSearchRegistered) {
     lines.push(
       /**
@@ -242,7 +251,7 @@ export function buildOutputPrompt({
     );
   }
   const memNoteDenied = toolWasDenied(denied, 'memory_note');
-  const memNoteRegistered = !registeredNames || registeredNames.has('memory_note');
+  const memNoteRegistered = hasTool('memory_note');
   if (memoryWrite && !memNoteDenied && memNoteRegistered) {
     lines.push(
       '· 有值得长期留住的事（对方的偏好、说好的事、重要日期）就调 `memory_note` 记一条；'
@@ -257,12 +266,16 @@ export function buildOutputPrompt({
    * 也明确「框架代码你改不到」，免得它答应一个自己做不到的改动。
    */
   const proposeDenied = toolWasDenied(denied, 'autotelic_propose');
-  const proposeRegistered = !registeredNames || registeredNames.has('autotelic_propose');
+  const proposeRegistered = hasTool('autotelic_propose');
   if (!proposeDenied && proposeRegistered) {
     lines.push(
       '· 想要个新能力、觉得哪里该改、或者想给自己添个工具时，写成提案：调 `autotelic_propose`，'
       + '说清想要什么、为什么。框架代码你改不到，提案是唯一的路子，成不成由主人定。',
     );
+  }
+  /** 171：只有开启工具折叠（deferredNames 非空）才追加；默认关不改变旧输出 */
+  if (deferredList.length) {
+    lines.push('· 上面提到的部分工具默认收起在工具组里：需要时先调 `load_tools` 按组加载，下一步再按定义调用。');
   }
   return lines.join('\n');
 }
