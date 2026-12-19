@@ -120,6 +120,63 @@ export function volcanoResourceFor(speaker) {
   return String(speaker || '').includes('uranus') ? 'seed-tts-2.0' : 'seed-tts-1.0';
 }
 
+/** U80：豆包声音复刻资源白名单（2.0 / 1.0 / 1.0 并发版）；不按复刻 ID 猜版本 */
+export const VOLCANO_CUSTOM_RESOURCES = new Set(['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr']);
+export const VOLCANO_DEFAULT_CUSTOM_RESOURCE = 'seed-icl-2.0';
+
+/** 火山响应体上限：正常单句 base64 mp3 远小于 2MB，防上游抽风无限读取 */
+const MAX_VOLCANO_BODY = 2 * 1024 * 1024;
+
+/**
+ * 豆包（火山）错误码 → 复刻专属人话提示（U80）。
+ *
+ * 只在复刻分支生效：预置音色沿用原有错误文案，不改变既有提示。
+ * 返回的提示是固定文案，**不回显响应体原文 / Key**；错误码仍由调用方保留便于排障。
+ */
+export function volcanoErrorHint(code, message, opts: any = {}) {
+  const custom = Boolean(opts?.custom);
+  if (!custom) return '';
+  const msg = String(message ?? '');
+  const n = Number(code);
+  if (n === 45000030 || /resource not granted/i.test(msg)) {
+    return '：未开通或无权使用所选的声音复刻版本：在豆包语音控制台检查服务与 API Key 权限';
+  }
+  if (n === 55000000 || /mismatched with speaker|speaker.*(permission denied|not found)/i.test(msg)) {
+    return '：无法使用该复刻音色：检查音色 ID、训练状态、复刻版本及 API Key 权限';
+  }
+  return '';
+}
+
+/** 读有上限的文本响应体：先看 content-length，再边读边计数，超限立刻停 */
+async function readTextLimited(res, limit, tooLargeMessage) {
+  const n = Number(res.headers?.get?.('content-length'));
+  if (Number.isFinite(n) && n > limit) {
+    await res.body?.cancel?.();
+    throw new Error(tooLargeMessage);
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > limit) throw new Error(tooLargeMessage);
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (bytes > limit) throw new Error(tooLargeMessage);
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.cancel?.().catch?.(() => {});
+    reader.releaseLock?.();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /** 火山返回的是多段首尾相连的 JSON，按大括号配平切开 */
 export function splitJsonObjects(text) {
   const out = [];
@@ -177,13 +234,16 @@ async function cosyvoiceSpeech(text, cfg, fetchImpl, signal) {
   return finishAudio(await limitedBody(res), res.headers?.get?.('content-type'), c.sampleRate || 22050);
 }
 
-/** 火山引擎：鉴权在 header，返回多段 JSON 内 base64 mp3 */
+/** 火山引擎：鉴权在 header，返回多段 JSON 内 base64 mp3；填了复刻 ID 优先走声音复刻 */
 async function volcanoSpeech(text, cfg, fetchImpl, signal) {
   const c = cfgOf(cfg, 'volcano');
   const key = trim(c.apiKey);
   if (!key) throw new Error('豆包语音需要 API Key');
-  const speaker = trim(c.voiceType) || 'zh_female_vv_uranus_bigtts';
-  const resourceId = trim(c.resourceId) || volcanoResourceFor(speaker);
+  const custom = trim(c.customVoiceType);
+  const speaker = custom || trim(c.voiceType) || 'zh_female_vv_uranus_bigtts';
+  const resourceId = custom
+    ? (VOLCANO_CUSTOM_RESOURCES.has(trim(c.customResourceId)) ? trim(c.customResourceId) : VOLCANO_DEFAULT_CUSTOM_RESOURCE)
+    : (trim(c.resourceId) || volcanoResourceFor(speaker));
   const speed = Number(c.speedRatio) || 1;
   const audioParams: any = { format: 'mp3', sample_rate: 24000 };
   if (Math.abs(speed - 1) > 0.001) audioParams.speech_rate = Math.round((speed - 1) * 100);
@@ -201,13 +261,16 @@ async function volcanoSpeech(text, cfg, fetchImpl, signal) {
     }),
   }, signal);
   if (!res.ok) throw httpError(res, '豆包语音');
-  const raw = await res.text();
+  const raw = await readTextLimited(res, MAX_VOLCANO_BODY, '豆包语音返回内容过大');
   const chunks = [];
   for (const part of splitJsonObjects(raw)) {
     let json;
     try { json = JSON.parse(part); } catch { continue; }
     const code = Number(json?.header?.code);
-    if (code !== 0 && code !== 20000000) throw new Error(`豆包语音返回错误码 ${code}`);
+    if (code !== 0 && code !== 20000000) {
+      const hint = volcanoErrorHint(code, json?.message ?? json?.header?.message ?? '', { custom: Boolean(custom) });
+      throw new Error(`豆包语音返回错误码 ${code}${hint}`);
+    }
     if (json?.data) chunks.push(Buffer.from(json.data, 'base64'));
   }
   // 最后一段是 code=20000000 的结束包，不带 data

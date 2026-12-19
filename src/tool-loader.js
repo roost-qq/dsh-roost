@@ -28,9 +28,12 @@ export const TOOL_LOADER_DEFAULTS = {
     ttlMinutes: 5,
 };
 /**
- * always 核心 7 个（160 §0.5 / §4.3）：发消息 / 退场 / 发文件 / 撤回 / 翻记录 /
- * 记忆检索 / 记忆记事。这一组在开启折叠后仍无条件注册，保证「先说话、能记事」
- * 不依赖额外一轮 load。
+ * always 核心 8 个（160 §0.5 / §4.3；183 补入 roost_task）：发消息 / 退场 / 发文件 /
+ * 撤回 / 翻记录 / 记忆检索 / 记忆记事 / 任务委派。这一组在开启折叠后仍无条件注册，
+ * 保证「先说话、能记事、能派活」不依赖额外一轮 load。
+ *
+ * `roost_task` 自 174 起 `chat.subagent.enabled` 默认 true，由 host `ensureTaskTool`
+ * 直接挂到 agent；放进 always 后折叠开启时它照常注册，不会被 deferringAgent 暂存。
  */
 export const TOOL_LOADER_ALWAYS = [
     'qq_send',
@@ -40,23 +43,21 @@ export const TOOL_LOADER_ALWAYS = [
     'chat_look',
     'memory_search',
     'memory_note',
+    'roost_task',
 ];
 /**
- * 预留给后续批次（170 的 `roost_task`）的常驻工具名。
- *
- * 本线基线（39b32fc）里还没有 `roost_task` 模块，所以不把它写进
- * `TOOL_LOADER_ALWAYS`（否则 40/46 工具计数与目录都会失真）；提供
- * `isAlwaysTool()` 给后续合并时直接判断「必须常驻不折叠」。
+ * 历史兼容导出：`roost_task` 已并入 `TOOL_LOADER_ALWAYS`，本表不再承载任何判断，
+ * 只为旧引用保留（保持冻结空数组）。
  */
-export const TOOL_LOADER_RESERVED_ALWAYS = Object.freeze(['roost_task']);
-/** 某工具是否必须常驻（always 7 个 + 预留常驻名单） */
+export const TOOL_LOADER_RESERVED_ALWAYS = Object.freeze([]);
+/** 某工具是否必须常驻（只看 `TOOL_LOADER_ALWAYS`，当前 8 个） */
 export function isAlwaysTool(name) {
     const n = String(name ?? '');
-    return TOOL_LOADER_ALWAYS.includes(n) || TOOL_LOADER_RESERVED_ALWAYS.includes(n);
+    return TOOL_LOADER_ALWAYS.includes(n);
 }
 /**
  * 可折叠分组（B1 只建 manifest 与加载机制；B2 才把默认注册集合切到 deferred）。
- * 名称与 160 §2.4 的宿主 40 工具统计一一对应：7 always + 33 deferred。
+ * 名称对应宿主当前真实注册工具：always 8 + 8 组 40 = 48（详见 buildToolLoaderManifest）。
  * DSH 预设 6 个（read/read_image/write/edit/apply_patch/pwsh）与 `mcp__*` 扩展
  * 工具不在本表内（160 §5.3 明确不做）。
  */
@@ -100,10 +101,10 @@ export const TOOL_LOADER_GROUPS = [
     {
         id: 'memory-extra',
         title: '记忆扩展',
-        summary: '查梗库、人格现场补全与参考图、扩展记忆检索与记事',
+        summary: '查梗库、人格现场补全与参考图、扩展记忆检索与记事、按需整理记忆（仅主人；记忆整理开关开时可用）',
         tools: [
             'lookup_meme', 'persona_supplement', 'persona_view_reference_images',
-            'ext_memory_search', 'ext_memory_note',
+            'ext_memory_search', 'ext_memory_note', 'memory_review',
         ],
     },
     {
@@ -156,14 +157,15 @@ export const TOOL_LOADER_MANIFEST = buildToolLoaderManifest();
  * 每个宿主工具的 estTokens 近似（对齐 160 §2.4 的 `estimateText` 口径：
  * `ceil((字符数 + 非 ASCII 字符数) / 4)`，零依赖；不是真实 BPE tokenizer）。
  *
- * 前 40 个取自 160 §2.4 明细表；`bg_list` / `bg_cancel`（168 新增）与
- * `qq_menu` / `qq_sign` / `qq_name` / `qq_avatar`（B2 核对的菜单/资料工具）
- * 按同一公式对真实定义现场测得。仅用于面板展示与日志估算，不参与权限判定。
+ * 基础项取自 160 §2.4 明细表；`bg_list` / `bg_cancel`（168 新增）、
+ * `qq_menu` / `qq_sign` / `qq_name` / `qq_avatar`（B2 核对的菜单/资料工具）与
+ * `memory_review` / `roost_task`（183 补入）按同一公式对真实定义（`buildToolDefs` /
+ * `createTaskTool`）现场测得。仅用于面板展示与日志估算，不参与权限判定。
  */
 export const TOOL_LOADER_TOKEN_ESTIMATES = Object.freeze({
-    // always 7（常驻，不计入 savedTokens）
+    // always 8（常驻，不计入 savedTokens）
     qq_send: 228, qq_close: 110, qq_send_file: 134, qq_retract: 122,
-    chat_look: 239, memory_search: 150, memory_note: 118,
+    chat_look: 421, memory_search: 150, memory_note: 118, roost_task: 315,
     // group（8）
     qq_group_info: 102, qq_mute: 169, qq_group_members: 108, qq_mute_status: 76,
     qq_retract_other: 126, qq_ban_all: 150, qq_join_request: 173, qq_group_brief: 142,
@@ -177,9 +179,9 @@ export const TOOL_LOADER_TOKEN_ESTIMATES = Object.freeze({
     subscription_records: 165, subscription_cancel: 109, subscription_deduplicate: 105,
     // qq-extra（5）
     qq_who: 115, qq_search: 443, qq_set_reminder: 309, qq_close_reminder: 63, qq_post_thread: 176,
-    // memory-extra（5）
+    // memory-extra（6）
     lookup_meme: 109, persona_supplement: 158, persona_view_reference_images: 90,
-    ext_memory_search: 117, ext_memory_note: 72,
+    ext_memory_search: 117, ext_memory_note: 72, memory_review: 67,
     // background（2）
     bg_list: 89, bg_cancel: 58,
     // self-expression（4）

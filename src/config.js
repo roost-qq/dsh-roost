@@ -313,12 +313,18 @@ export const DEFAULTS = {
             instruct: '',
             sampleRate: 22050,
         },
-        /** 豆包语音（火山引擎）：音色决定 1.0/2.0 模型，resourceId 留空按音色自动配 */
+        /**
+         * 豆包语音（火山引擎）：音色决定 1.0/2.0 模型，resourceId 留空按音色自动配。
+         * U80 自定义复刻音色：customVoiceType 非空时优先走复刻（speaker 用它），
+         * 资源按 customResourceId 白名单选 seed-icl-*；留空逐字走预置路径。
+         */
         volcano: {
             apiKey: '',
             resourceId: '',
             voiceType: 'zh_female_vv_uranus_bigtts',
             speedRatio: 1,
+            customVoiceType: '',
+            customResourceId: 'seed-icl-2.0',
         },
         /** Fish Audio S2.1 Pro Free：音色 ID 是 32 位十六进制 */
         fishApiKey: '',
@@ -458,8 +464,8 @@ export const DEFAULTS = {
             sentContextWindowSec: 180,
         },
         /**
-         * 167 工具定义折叠 B1（默认关）：开启后只常驻 always 7 个核心 + `load_tools`，
-         * 其余宿主工具按组暂存、由 `load_tools({groups})` 按需注册；`maxGroups` 一次
+         * 167 工具定义折叠 B1（默认关）：开启后只常驻 always 8 个（7 核心 + `roost_task`）
+         * + `load_tools`，其余宿主工具按组暂存、由 `load_tools({groups})` 按需注册；`maxGroups` 一次
          * 最多加载组数，`ttlTurns` / `ttlMinutes` 是展开状态保留的轮数 / 分钟数。
          * 默认 `false` 时注册集合与旧行为逐字节一致；手改配置由
          * `normalizeChatToolLoader()` 在 load/save 两处归一（B1 不提供面板 UI）。
@@ -2316,6 +2322,40 @@ export function readRawConfig() {
     }
 }
 /**
+ * 放行前复核专用：现读 `<dataDir>/config.json`，坏文件/空文件/读失败时**抛错**，
+ * 绝不回落默认配置、也不重命名/覆盖盘上坏文件（T62-9 fail-closed）。
+ *
+ * `loadConfig()` 在坏文件时会先备份改名再按默认值启动——那是启动阶段的容错；
+ * 但如果安全复核路径用它，坏配置会被当成 `dangerousConfirm:true` 默认值放行，
+ * 而且还把用户原件改名挪走了。这里先做一次只读预检，通过后才交给 `loadConfig()`
+ * 做与运行时完全一致的归一化（不写盘）。ENOENT（新装尚未写盘）仍按默认值读。
+ */
+export function loadConfigForRecheck() {
+    let text;
+    try {
+        text = readFileSync(FILE(), 'utf8');
+    }
+    catch (e) {
+        if (e?.code === 'ENOENT')
+            return loadConfig();
+        throw Object.assign(new Error('配置读不出来'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    if (!text.trim()) {
+        throw Object.assign(new Error('配置为空'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    let raw;
+    try {
+        raw = JSON.parse(text);
+    }
+    catch {
+        throw Object.assign(new Error('配置 JSON 无法解析'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw Object.assign(new Error('配置结构不正确'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    return loadConfig();
+}
+/**
  * 配置文件的版本号（mtime）。整份保存前用它做冲突检测：
  * 面板打开后别处又改过配置，直接覆盖会把别人的修改抹掉。
  */
@@ -3147,6 +3187,26 @@ export function normalizeMediaCache(mc) {
     box.ttlHours = num(box.ttlHours, 24, 1, 720);
     return box;
 }
+/** U80：火山声音复刻资源白名单（1.0/2.0/1.0 并发版；复刻 ID 不含版本命名规律，不自动猜） */
+export const VOLCANO_CUSTOM_RESOURCE_IDS = ['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr'];
+/**
+ * U80：`tts.volcano` 自定义复刻两键的读盘 / 写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `customVoiceType`：字符串去空白、截断 120 字（空 = 用预置音色）；
+ * - `customResourceId`：只认白名单，非法 / 空回默认 `seed-icl-2.0`。
+ * 就地修改 `tts.volcano` 并返回同一个 `tts` 对象；`tts` 不是对象时原样返回。
+ */
+export function normalizeVolcanoVoice(tts) {
+    if (!tts || typeof tts !== 'object' || Array.isArray(tts))
+        return tts;
+    const v = tts.volcano && typeof tts.volcano === 'object' && !Array.isArray(tts.volcano)
+        ? tts.volcano : {};
+    v.customVoiceType = String(v.customVoiceType ?? '').trim().slice(0, 120);
+    const rid = String(v.customResourceId ?? '').trim();
+    v.customResourceId = VOLCANO_CUSTOM_RESOURCE_IDS.includes(rid) ? rid : 'seed-icl-2.0';
+    tts.volcano = v;
+    return tts;
+}
 /**
  * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
  *
@@ -3300,6 +3360,8 @@ export function loadConfig() {
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 167 B1：工具定义折叠配置读盘兜底（默认关；字符串/越界值归一） */
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+    /** U80：火山自定义复刻音色两键归一（截断 / 白名单；缺键回默认） */
+    normalizeVolcanoVoice(cfg.tts);
     /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：记忆整理（memory.review）读盘兜底（缺键归一出默认、夹紧越界值） */
@@ -3590,6 +3652,8 @@ export function saveConfig(next) {
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 167 B1：存盘也归一化工具折叠配置（与 loadConfig 出口同一口径） */
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+    /** U80：存盘也归一化火山自定义复刻音色（与 loadConfig 出口同一口径） */
+    normalizeVolcanoVoice(cfg.tts);
     /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：存盘也归一化 memory.review（与 loadConfig 出口同一口径） */

@@ -3526,9 +3526,9 @@ test('扩展页管理 + 跟随主题：偏好放行 ext key，个性化页能排
   assert.equal(/new Set\(ALL_TABS\)/.test(src.slice(src.indexOf('function readUiPref'), src.indexOf('function writeUiPref'))), false,
     'readUiPref 不能再拿静态清单卡掉扩展页')
   /** PersonalizeTab 接 extPages，扩展页并进分组列表 */
-  assert.match(src, /function PersonalizeTab\(\{ uiPref, setPrefs, toast, extPages = \[\] \}\)/)
-  assert.match(src, /h\(PersonalizeTab, \{ uiPref, setPrefs, toast, extPages \}\)/,
-    '调用点要把 extPages 传进个性化页')
+  assert.match(src, /function PersonalizeTab\(\{ uiPref, setPrefs, toast, extPages = \[\], initialGroup = 'self' \}\)/)
+  assert.match(src, /h\(PersonalizeTab, \{\s*uiPref, setPrefs, toast, extPages,\s*initialGroup: tabHint && tabHint\.tab === 'personalize' \? tabHint\.sub : null,\s*\}\)/,
+    '调用点要把 extPages 传进个性化页（U65-1 起同时传 initialGroup 让菜单落到目标组）')
   assert.match(src, /const groupIds = g\.tabs\.concat\(groupExt\.map\(\(\[id\]\) => id\)\)/,
     '扩展页要和静态页一起参与组内排序/隐藏')
   assert.equal(/扩展页不在这里排/.test(src), false, '旧口径注释要清掉')
@@ -3752,6 +3752,23 @@ test('ConfirmModal：确认/取消回调可用（试运行弹窗依赖它）', (
   assert.ok(confirm && cancel, '弹层要有确认/取消两个按钮')
   confirm.props.onClick(); assert.equal(ok, 1)
   cancel.props.onClick(); assert.equal(closed, 1)
+})
+
+test('豆包语音表单有自定义复刻音色两字段与说明', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const start = src.indexOf("provider === 'volcano'")
+  const end = src.indexOf("provider === 'fish-free'", start)
+  assert.ok(start > 0 && end > start, '找不到火山表单段')
+  const block = src.slice(start, end)
+  assert.ok(block.includes("'volcano.customVoiceType'"), '缺少复刻音色 ID 字段')
+  assert.ok(block.includes("'volcano.customResourceId'"), '缺少复刻版本下拉')
+  for (const rid of ['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr']) {
+    assert.ok(block.includes(`id: '${rid}'`), `复刻版本缺少 ${rid}`)
+  }
+  assert.ok(block.includes('复刻音色 ID'), '字段标签缺少复刻音色 ID')
+  assert.ok(block.includes('清空即恢复预置'), '缺少清空恢复预置说明')
+  assert.ok(block.includes('单独开通/计费'), '缺少复刻单独计费说明')
+  assert.ok(block.includes('AppID+AccessToken'), '缺少旧版鉴权不适用说明')
 })
 
 // ── 语音页：声音来源卡片网格（对标 aurabot，但保持单页） ──────────────

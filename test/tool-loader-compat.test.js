@@ -1,7 +1,7 @@
 // 171 · 工具定义折叠 B2（分组策略 / 全量兼容 / 开启端到端）
-// 覆盖：manifest 与真实注册工具一致（46 = always 7 + 8 组 39）、roost_task 预留常驻、
+// 覆盖：manifest 与真实注册工具一致（48 = always 8 + 8 组 40，含 memory_review / roost_task）、
 //       目录摘要、默认关不变、ext-tooldebug 兼容、提示词段兼容、能力页 preview 兼容、
-//       开启端到端：可见数 46→8、加载/调用/权限复核/3 轮·5 分钟·3 组/dispose。
+//       开启端到端：可见数 48→9、memory_review 延迟加载、roost_task 常驻、加载/调用/权限复核/3 轮·5 分钟·3 组/dispose。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -17,6 +17,7 @@ import { buildGalleryToolDefs } from '../src/gallery-tools.js';
 import { buildSubscriptionToolDefs } from '../src/subscription-tools.js';
 import { buildMenuTool } from '../src/menu-tool.js';
 import { buildProfileTools } from '../src/profile-tool.js';
+import { createTaskTool } from '../src/delegation-tool.js';
 import { createExtMemoryStore } from '../src/ext-memory-store.js';
 import { createExtMemory } from '../src/ext-memory.js';
 import { createToolDebug, READONLY_RUN_WHITELIST } from '../src/ext-tooldebug.js';
@@ -48,6 +49,7 @@ function actualHostDefs() {
         turnKeyOf: () => '', log: noop,
       },
       memeLookup: () => ({ hits: [] }), bgList: noop, bgCancel: noop,
+      memoryReview: async () => ({ ok: true }),
     });
     const qq = buildQqToolDefs({
       callerOf: () => ({ bucket: 'owner', chatId: 'c1', kind: 'group', said: '', hasPayload: true, senderId: 'u1' }),
@@ -66,7 +68,8 @@ function actualHostDefs() {
     });
     const menu = [buildMenuTool({ rpc: noop, cfgOf: cfg, slots: {}, history: [] })];
     const prof = buildProfileTools({ rpc: noop, cfgOf: cfg, history: [] }).tools;
-    const all = [...memory, ...qq, ...sticker, ...gallery, ...sub, ...menu, ...prof];
+    const task = [createTaskTool({ runtime: {}, runtimeOf: () => null, cfgOf: () => ({}), actorOf: () => null })];
+    const all = [...memory, ...qq, ...sticker, ...gallery, ...sub, ...menu, ...prof, ...task];
     const byName = Object.fromEntries(all.map((d) => [d.name, d]));
     return { all, byName };
   } finally {
@@ -121,26 +124,29 @@ function mountEnabled(defs, loaderOpts = {}) {
   };
 }
 
-test('C1 manifest 与真实注册的 46 个宿主工具一一对应（always 7 + 8 组 39）', () => {
+test('C1 manifest 与真实注册的 48 个宿主工具一一对应（always 8 + 8 组 40）', () => {
   const { all } = actualHostDefs();
   const actual = all.map((d) => d.name).sort();
-  assert.equal(actual.length, 46);
-  assert.equal(new Set(actual).size, 46);
-  assert.equal(TL.TOOL_LOADER_ALWAYS.length, 7);
+  assert.equal(actual.length, 48);
+  assert.equal(new Set(actual).size, 48);
+  assert.equal(TL.TOOL_LOADER_ALWAYS.length, 8);
   assert.equal(TL.TOOL_LOADER_GROUPS.length, 8);
   assert.deepEqual(TL.TOOL_LOADER_GROUPS.map((g) => g.id), [
     'group', 'sticker-gallery', 'autotelic', 'subscribe', 'qq-extra', 'memory-extra',
     'background', 'self-expression',
   ]);
   const manifestAll = [...TL.TOOL_LOADER_ALWAYS, ...TL.TOOL_LOADER_MANIFEST.deferred].sort();
-  assert.deepEqual(manifestAll, actual, 'manifest 必须覆盖实际注册的全部宿主工具，不能漏 bg_/qq_menu 等');
-  assert.equal(TL.TOOL_LOADER_MANIFEST.deferred.length, 39);
-  assert.equal(new Set(manifestAll).size, 46);
+  assert.deepEqual(manifestAll, actual, 'manifest 必须覆盖实际注册的全部宿主工具，不能漏 bg_/qq_menu/memory_review/roost_task 等');
+  assert.equal(TL.TOOL_LOADER_MANIFEST.deferred.length, 40);
+  assert.equal(new Set(manifestAll).size, 48);
   const sizes = Object.fromEntries(TL.TOOL_LOADER_GROUPS.map((g) => [g.id, g.tools.length]));
   assert.deepEqual(sizes, {
     group: 8, 'sticker-gallery': 6, autotelic: 6, subscribe: 3,
-    'qq-extra': 5, 'memory-extra': 5, background: 2, 'self-expression': 4,
+    'qq-extra': 5, 'memory-extra': 6, background: 2, 'self-expression': 4,
   });
+  assert.ok(actual.includes('memory_review') && actual.includes('roost_task'), '真实注册集合必须含两个新工具');
+  assert.ok(TL.TOOL_LOADER_ALWAYS.includes('roost_task'));
+  assert.ok(TL.TOOL_LOADER_MANIFEST.deferred.includes('memory_review'));
   for (const n of ['read', 'read_image', 'write', 'edit', 'apply_patch', 'pwsh']) {
     assert.ok(!manifestAll.includes(n), `${n} 属 DSH 预设，不折叠`);
   }
@@ -151,14 +157,15 @@ test('C1 manifest 与真实注册的 46 个宿主工具一一对应（always 7 +
   assert.ok(TL.TOOL_LOADER_GROUPS.find((g) => g.id === 'self-expression').tools.includes('qq_menu'));
 });
 
-test('C2 roost_task 预留常驻：isAlwaysTool 识别，不进 deferred/always', () => {
+test('C2 roost_task 自 174 起显式常驻：isAlwaysTool 识别，进 always 不进 deferred；旧预留表不再判断', () => {
   assert.equal(typeof TL.isAlwaysTool, 'function');
   assert.equal(TL.isAlwaysTool('roost_task'), true);
   assert.equal(TL.isAlwaysTool('qq_send'), true);
+  assert.equal(TL.isAlwaysTool('memory_review'), false);
   assert.equal(TL.isAlwaysTool('qq_group_info'), false);
   assert.ok(!TL.TOOL_LOADER_MANIFEST.deferred.includes('roost_task'));
-  assert.ok(!TL.TOOL_LOADER_MANIFEST.always.includes('roost_task'));
-  assert.deepEqual([...TL.TOOL_LOADER_RESERVED_ALWAYS], ['roost_task']);
+  assert.ok(TL.TOOL_LOADER_MANIFEST.always.includes('roost_task'));
+  assert.deepEqual([...TL.TOOL_LOADER_RESERVED_ALWAYS], [], '旧预留表已并入 ALWAYS，不再承载判断');
 });
 
 test('C3 目录摘要含 8 组短名与摘要、<1500 字、不含完整 schema/定义', () => {
@@ -188,10 +195,10 @@ test('C4 默认关不变：配置默认 false、host 仅 enabled===true 建 load
   assert.ok(!/route\(\s*['"]\/tool-loader/.test(host), 'B2 不新增 HTTP 路由');
 });
 
-test('C5 真实定义构建器默认行为不变：46 个工具仍全部构建（含 bg/菜单/资料）', () => {
+test('C5 真实定义构建器默认行为不变：48 个工具仍全部构建（含 bg/菜单/资料/memory_review/roost_task）', () => {
   const { all, byName } = actualHostDefs();
-  assert.equal(all.length, 46);
-  for (const n of ['bg_list', 'bg_cancel', 'qq_menu', 'qq_sign', 'qq_name', 'qq_avatar', 'qq_send', 'memory_search']) {
+  assert.equal(all.length, 48);
+  for (const n of ['bg_list', 'bg_cancel', 'qq_menu', 'qq_sign', 'qq_name', 'qq_avatar', 'qq_send', 'memory_search', 'memory_review', 'roost_task']) {
     assert.ok(byName[n], `默认构建缺 ${n}`);
   }
   assert.ok(typeof byName.qq_send.execute === 'function');
@@ -257,28 +264,39 @@ test('C8 能力页 preview 兼容：withExtraPool 只在传入时合并，host �
   assert.match(seg, /enabled:\s*false/);
 });
 
-test('C9 开启端到端：可见工具数 46→8（always 7 + load_tools），加载组后注册成功、可调用、dispose 回收', async () => {
+test('C9 开启端到端：可见工具数 48→9（always 8 + load_tools），memory_review 延迟、roost_task 常驻，加载组后注册成功、可调用、dispose 回收', async () => {
   const defs = actualHostDefs();
   const { loader, reg, loadDef } = mountEnabled(defs);
   assert.deepEqual(reg.ctx.schemas().map((s) => s.name).sort(), [
     'chat_look', 'load_tools', 'memory_note', 'memory_search',
-    'qq_close', 'qq_retract', 'qq_send', 'qq_send_file',
+    'qq_close', 'qq_retract', 'qq_send', 'qq_send_file', 'roost_task',
   ]);
-  assert.equal(reg.ctx.schemas().length, 8, '开启后默认可见 ≤8');
+  assert.equal(reg.ctx.schemas().length, 9, '开启后默认可见 9 = 常驻 8 + load_tools');
+  assert.ok(loader.isDeferred('memory_review'), 'memory_review 归 memory-extra，开启后延迟');
+  assert.ok(!reg.tools.has('memory_review'), '未加载 memory-extra 前不注册 memory_review');
+  assert.ok(!loader.isDeferred('roost_task'), 'roost_task 常驻不暂存');
+  assert.ok(reg.tools.has('roost_task'), 'roost_task 始终注册');
   loader.bumpTurn('room-1', 'owner-1');
   assert.ok(!reg.tools.has('qq_group_info'));
   const r = await loadDef.execute({ groups: ['group'] }, { tools: reg.ctx });
   assert.equal(r.ok, true, r.message);
   assert.equal(r.count, 8);
-  assert.equal(reg.ctx.schemas().length, 16);
+  assert.equal(reg.ctx.schemas().length, 17);
   assert.ok(reg.tools.has('qq_group_info'));
   const info = reg.tools.get('qq_group_info');
   const res = await info.execute({ chat_id: 'g1' });
   assert.ok(res && typeof res === 'object');
   assert.equal(typeof res.ok, 'boolean');
+  // 另一组：memory-extra 加载后 memory_review 注册且可调用（仅主人）
+  const rv = await loadDef.execute({ groups: ['memory-extra'] }, { tools: reg.ctx });
+  assert.equal(rv.ok, true, rv.message);
+  assert.equal(rv.count, 6);
+  assert.ok(reg.tools.has('memory_review'), 'load_tools(memory-extra) 后注册 memory_review');
+  const rvRes = await reg.tools.get('memory_review').execute({});
+  assert.equal(typeof rvRes.ok, 'boolean');
   loader.dispose();
-  assert.equal(reg.ctx.schemas().length, 8, 'dispose 后回到常驻 8 个');
-  assert.equal(reg.disposed.length, 8);
+  assert.equal(reg.ctx.schemas().length, 9, 'dispose 后回到常驻 8 + load_tools = 9');
+  assert.equal(reg.disposed.length, 14, '回收 group 8 + memory-extra 6');
 });
 
 test('C10 开启端到端权限复核：noTools / 群成员 chat / 人格子集 / owner deny / bg 组 均按策略拒绝或裁剪', async () => {
@@ -290,7 +308,7 @@ test('C10 开启端到端权限复核：noTools / 群成员 chat / 人格子集 
   assert.match(noTools.message, /权限/);
   const member = await loader.loadGroups({ groups: ['group'], ctx: reg.ctx, policy: { bucket: 'member', mode: 'chat', chatId: 'g1' } });
   assert.equal(member.ok, false);
-  assert.equal(reg.ctx.schemas().length, 8, '被拒后零注册');
+  assert.equal(reg.ctx.schemas().length, 9, '被拒后零注册（仅常驻 8 + load_tools）');
   const part = await loader.loadGroups({ groups: ['memory-extra'], ctx: reg.ctx, policy: { bucket: 'owner', mode: 'all', personaTools: ['lookup_meme', 'ext_memory_search', 'ext_memory_note'] } });
   assert.equal(part.ok, true, part.message);
   assert.deepEqual(part.tools.sort(), ['ext_memory_note', 'ext_memory_search', 'lookup_meme']);
@@ -339,5 +357,5 @@ test('C11 开启端到端：3 轮 / 5 分钟 / 最多 3 组 / 连续轮次保留
   loader.bumpTurn('r3', 'u3');
   assert.equal(loader.isLoaded('r3', 'u3', 'qq-extra'), false, '第 4 次新消息起失效');
   loader.dispose();
-  assert.equal(reg.ctx.schemas().length, 8);
+  assert.equal(reg.ctx.schemas().length, 9);
 });

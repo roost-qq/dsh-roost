@@ -727,8 +727,10 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
     if (!d || !chatId) return [];
     const lim = Math.min(Math.max(Number(limit) || 100, 1), 2000);
     const withMedia = hasMediaCol();
+    const withRefs = hasRefCols();
     const out = hasOutCols();
     const cols = 'seq, id, chat_id, msg_id, user_id, user_name, content, payload, at, kind'
+      + (withRefs ? ', quoted, ref_msg_idx' : '')
       + (withMedia ? ', media' : '')
       + (out.plugin ? ', plugin' : '')
       + (out.source ? ', source' : '');
@@ -773,7 +775,103 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
     }
   }
 
-  return {
+  /**
+   * 186 U21：模型口径（`chat_look` 的 `search` / `around`）行整形。
+   *
+   * 入参一定是已经过 `pickContextRows` 的白名单行（真人 + 她自己）；形状对齐
+   * `recent()` 给工具用的字段（`who/time/text` + 可选引用两列），另带 `id` /
+   * `msgId` 供工具层做撤回过滤（同 `recent` 的 `[msgId, eventId, id]` 三口径）。
+   */
+  function modelRowShape(r, { withRefs, out }: any) {
+    const self = Boolean(out.plugin && String(r?.plugin ?? '') === 'host');
+    return {
+      seq: Number(r.seq),
+      id: String(r.id ?? ''),
+      msgId: String(r.msg_id ?? ''),
+      at: Number(r.at),
+      time: hhmm(r.at),
+      who: String(r.user_name ?? '') || '（未知）',
+      self,
+      text: textOf(r),
+      ...(withRefs ? {
+        quoted: String(r.quoted ?? ''),
+        refMsgIdx: String(r.ref_msg_idx ?? ''),
+      } : {}),
+    };
+  }
+
+  /**
+   * 186 U21：关键词命中的候选行 → 过「模型口径」（与 `recent()` 同一套判据）。
+   *
+   * 复用 `classifyRow` / `pickContextRows`；但搜索命中的是稀疏行，而命令剔除
+   * 要看「紧邻的下一条」与别家插件回复的 `reply_to`。所以只对疑似 `/命令` 的
+   * 命中行补查支持行（真实下一条 + 回复它的别家插件行）拼成完整邻域再交给
+   * `pickContextRows`，最后只保留命中行本身；不抄第二份判据。
+   */
+  function visibleMatchedRows(chatId, candidates) {
+    const list = (Array.isArray(candidates) ? candidates : [])
+      .filter((r) => r && r.seq != null && String(r.kind ?? '') !== 'notice');
+    if (!list.length) return [];
+    const d = open();
+    if (!d) return [];
+    const out = hasOutCols();
+    const withRefs = hasRefCols();
+    const withLink = hasLinkCols();
+    const bySeq = new Map();
+    for (const r of list) bySeq.set(Number(r.seq), r);
+    if (withLink) {
+      for (const r of list) {
+        if (classifyRow(r, out) !== 'in') continue;
+        if (!String(r?.content ?? '').startsWith(prefix)) continue;
+        try {
+          const next = d
+            .prepare("SELECT * FROM events WHERE chat_id = ? AND seq > ? AND kind != 'notice' ORDER BY seq ASC LIMIT 1")
+            .get(String(chatId), Number(r.seq));
+          if (next && next.seq != null && !bySeq.has(Number(next.seq))) bySeq.set(Number(next.seq), next);
+          const id = String(r?.msg_id ?? '').trim();
+          if (id) {
+            const replies = d
+              .prepare('SELECT * FROM events WHERE chat_id = ? AND reply_to = ? LIMIT 20')
+              .all(String(chatId), id);
+            for (const rep of replies || []) {
+              if (!rep || rep.seq == null) continue;
+              if (String(rep.kind ?? '') === 'notice') continue;
+              if (!bySeq.has(Number(rep.seq))) bySeq.set(Number(rep.seq), rep);
+            }
+          }
+        } catch (e) {
+          log(`账本命中行上下文查询失败：${e.message}`);
+        }
+      }
+    }
+    const combined = [...bySeq.values()].sort((a, b) => Number(a.seq) - Number(b.seq));
+    const kept = pickContextRows(combined, out, prefix, withLink);
+    const keptSeq = new Set(kept.map((r) => Number(r.seq)));
+    const hitSeq = new Set(list.map((r) => Number(r.seq)));
+    return combined
+      .filter((r) => hitSeq.has(Number(r.seq)) && keptSeq.has(Number(r.seq)))
+      .map((r) => modelRowShape(r, { withRefs, out }));
+  }
+
+  /**
+   * 186 U21：定位 around 的中心行（`msg_id` → 主键 `id` → 纯数字 `seq`，
+   * 与 `historyAround` 同序）。返回 `seq`；找不到 `null`，查询异常向上抛。
+   */
+  function locateCenterSeq(d, chatId, key) {
+    const hit = d
+      .prepare('SELECT seq FROM events WHERE chat_id = ? AND msg_id = ? ORDER BY seq DESC LIMIT 1')
+      .get(String(chatId), key);
+    if (hit?.seq != null) return Number(hit.seq);
+    const byId = d.prepare('SELECT seq FROM events WHERE chat_id = ? AND id = ? LIMIT 1').get(String(chatId), key);
+    if (byId?.seq != null) return Number(byId.seq);
+    if (/^\d+$/.test(key)) {
+      const bySeq = d.prepare('SELECT seq FROM events WHERE chat_id = ? AND seq = ? LIMIT 1').get(String(chatId), Number(key));
+      if (bySeq?.seq != null) return Number(bySeq.seq);
+    }
+    return null;
+  }
+
+  const reader: any = {
     available: () => Boolean(open()),
 
     file: () => file || resolveLedgerFile({ roostDir: roostDirOf() }),
@@ -1054,9 +1152,13 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
       const older = historyFetch({
         mode: 'older', chatId, limit: nBefore + 2, seq: center, from, to,
       });
-      const newer = historyFetch({
-        mode: 'newer', chatId, limit: nAfter, seq: center, from, to,
-      });
+      /**
+       * `after=0` 时不能把 `limit: 0` 交给 `historyFetch`：那边 `Number(limit) || 100`
+       * 会把 0 当缺省，反而取出 100 条更新侧；显式跳过，只取到中心为止。
+       */
+      const newer = nAfter > 0
+        ? historyFetch({ mode: 'newer', chatId, limit: nAfter, seq: center, from, to })
+        : [];
       if (older === null || newer === null) {
         return { rows: [], found: false, hasMore: false, next: '', error: 'query_failed' };
       }
@@ -1072,6 +1174,102 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
         found: true,
         hasMore,
         next: hasMore && page.length ? String(page[0].seq) : '',
+      };
+    },
+
+    /**
+     * 186 U21：模型口径关键词检索（`chat_look` 的 `what=search`）。
+     *
+     * 复用 `historyFetch`（含 `likeEscape` 与 `searchAttachments:false` 默认只搜
+     * 正文）取命中行，再经 `visibleMatchedRows` 过与 `recent()` 相同的说话人 /
+     * 命令剔除口径；白名单会滤掉一部分命中，所以按批往前翻直到凑够 `limit+1`
+     * 条可见命中或翻到窗口开头，保证 `next` 游标不漏页。
+     *
+     * @returns {{rows:any[], hasMore:boolean, next:string, error?:string}}
+     *   `rows` **正序**（老的在前）；`next` 是更老一页的游标（本页最老一条 `seq`）。
+     */
+    modelSearch({ chatId, q = '', limit = 20, beforeSeq = 0, from = 0, to = 0 }: any = {}) {
+      const d = open();
+      const kw = String(q ?? '').trim();
+      if (!d || !chatId || !kw) return { rows: [], hasMore: false, next: '' };
+      const lim = Math.min(Math.max(Number(limit) || 20, 1), 50);
+      const batchSize = Math.min(Math.max(lim * 4, 100), 500);
+      const collected = [];
+      let cursor = Number(beforeSeq) || 0;
+      try {
+        for (let round = 0; round < 400; round += 1) {
+          const raw = historyFetch({
+            mode: 'page', chatId, limit: batchSize, beforeSeq: cursor,
+            from, to, q: kw, searchAttachments: false,
+          });
+          if (raw === null) return { rows: [], hasMore: false, next: '', error: 'query_failed' };
+          if (!raw.length) break;
+          const visAsc = visibleMatchedRows(chatId, raw);
+          for (let i = visAsc.length - 1; i >= 0; i -= 1) collected.push(visAsc[i]);
+          if (collected.length >= lim + 1) break;
+          if (raw.length < batchSize) break;
+          const oldest = Number(raw[raw.length - 1]?.seq);
+          if (!Number.isFinite(oldest) || oldest <= 0 || (cursor > 0 && oldest >= cursor)) break;
+          cursor = oldest;
+        }
+      } catch (e) {
+        log(`账本模型检索失败：${e.message}`);
+        return { rows: [], hasMore: false, next: '', error: 'query_failed' };
+      }
+      const hasMore = collected.length > lim;
+      const pageNewestFirst = hasMore ? collected.slice(0, lim) : collected;
+      const page = pageNewestFirst.slice().reverse();
+      return { rows: page, hasMore, next: hasMore && page.length ? String(page[0].seq) : '' };
+    },
+
+    /**
+     * 186 U21：模型口径上下文摊开（`chat_look` 的 `what=around`）。
+     *
+     * 复用 `historyAround` 取窗口（`msg_id` / `id` / `seq` 三种定位都认），
+     * 再经 `pickContextRows` 过与 `recent()` 同一口径并剔除 `notice`；中心行
+     * 本身不在可见窗口里时按 `found:false` 返回，不把隐藏消息的周边冒充成功。
+     *
+     * @returns {{rows:any[], found:boolean, hasMore:boolean, next:string,
+     *   centerSeq?:string, error?:string}}
+     */
+    modelAround({ chatId, messageId, before = 5, after = 5, from = 0, to = 0 }: any = {}) {
+      const d = open();
+      const key = String(messageId ?? '').trim();
+      if (!d || !chatId || !key) return { rows: [], found: false, hasMore: false, next: '' };
+      const clampSpan = (v: any) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return 5;
+        return Math.min(20, Math.max(0, Math.trunc(n)));
+      };
+      const nBefore = clampSpan(before);
+      const nAfter = clampSpan(after);
+      let centerSeq;
+      try {
+        centerSeq = locateCenterSeq(d, chatId, key);
+      } catch (e) {
+        log(`账本定位消息失败：${e.message}`);
+        return { rows: [], found: false, hasMore: false, next: '', error: 'query_failed' };
+      }
+      if (centerSeq == null) return { rows: [], found: false, hasMore: false, next: '' };
+      const res = reader.historyAround({ chatId, messageId: key, before: nBefore, after: nAfter, from, to });
+      if (res.error) return { rows: [], found: false, hasMore: false, next: '', error: res.error };
+      if (!res.found) return { rows: [], found: false, hasMore: false, next: '' };
+      const windowRows = (Array.isArray(res.rows) ? res.rows : [])
+        .filter((r) => r && String(r.kind ?? '') !== 'notice');
+      const out = hasOutCols();
+      const withRefs = hasRefCols();
+      const withLink = hasLinkCols();
+      const visible = pickContextRows(windowRows, out, prefix, withLink);
+      if (!visible.some((r) => Number(r.seq) === Number(centerSeq))) {
+        return { rows: [], found: false, hasMore: false, next: '' };
+      }
+      const shaped = visible.map((r) => modelRowShape(r, { withRefs, out }));
+      return {
+        rows: shaped,
+        found: true,
+        hasMore: Boolean(res.hasMore),
+        next: res.hasMore && shaped.length ? String(shaped[0].seq) : '',
+        centerSeq: String(centerSeq),
       };
     },
 
@@ -1150,4 +1348,5 @@ export function createLedgerReader({ roostDirOf = () => '', log = () => {} }: an
       db = null;
     },
   };
+  return reader;
 }

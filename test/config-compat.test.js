@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache } from '../src/config.js';
+import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice } from '../src/config.js';
 import { createDecider } from '../src/roost-decide.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
@@ -24,6 +24,24 @@ test('配置形状：三个旧设置项都在 DEFAULTS 里（否则面板保存�
   assert.equal(DEFAULTS.roostHost.markdown, true, '旧 ai-chat markdown 默认开');
   assert.equal(DEFAULTS.roostHost.merge.waitSec, 1.5);
   assert.equal(DEFAULTS.roostHost.merge.maxSec, 10);
+});
+
+test('U80：火山复刻两键在 DEFAULTS 里，归一截断 120 / 白名单回落 / 幂等', () => {
+  assert.equal(DEFAULTS.tts.volcano.customVoiceType, '', '默认空串');
+  assert.equal(DEFAULTS.tts.volcano.customResourceId, 'seed-icl-2.0', '默认 2.0');
+  const box = { volcano: { customVoiceType: `  ${'S'.repeat(150)}  `, customResourceId: 'bad' } };
+  normalizeVolcanoVoice(box);
+  assert.equal(box.volcano.customVoiceType.length, 120);
+  assert.equal(box.volcano.customResourceId, 'seed-icl-2.0');
+  const first = JSON.stringify(box);
+  normalizeVolcanoVoice(box);
+  assert.equal(JSON.stringify(box), first, '幂等');
+  for (const rid of ['seed-icl-1.0', 'seed-icl-1.0-concurr']) {
+    const b = { volcano: { customVoiceType: ' S_1 ', customResourceId: rid } };
+    normalizeVolcanoVoice(b);
+    assert.equal(b.volcano.customVoiceType, 'S_1');
+    assert.equal(b.volcano.customResourceId, rid);
+  }
 });
 
 test('连聊上限：按配置走，不再硬编码 3', () => {

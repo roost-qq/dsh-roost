@@ -557,6 +557,23 @@ window.__ModuleLoader__.load({
 .roost-nav-current{padding:8px 11px;border-radius:6px;font-size:12.5px;font-weight:600;
   color:var(--dsw-alias-label-primary,inherit);
   background:color-mix(in srgb,var(--accent) 14%,transparent)}
+/* 二级页签右键菜单（U65-1）：fixed 挂在 RoostPage 根节点层（不进 .roost-scroll-body），
+   坐标由 menuPos 按视口夹取；项高 ≥32px，禁用态只给 aria-disabled 保留说明。
+   只做 5 项：刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理；
+   改名、新开标签页、拷贝链接、置顶、一级分组菜单均不做（见 USER-MANUAL 面板段）。 */
+.roost-ctx-menu{position:fixed;z-index:90;min-width:176px;max-width:min(240px,calc(100vw - 16px));
+  padding:5px;border-radius:10px;border:1px solid var(--line);
+  background:var(--dsw-alias-bg-layer-2,var(--surface));color:var(--dsw-alias-label-primary,inherit);
+  box-shadow:var(--shadow-card);font-size:12.5px;line-height:1.4;
+  animation:roost-ctx-in .12s ease-out}
+@keyframes roost-ctx-in{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
+.roost-ctx-item{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;
+  border:0;border-radius:7px;background:transparent;color:inherit;font:inherit;text-align:left;
+  cursor:pointer;white-space:nowrap}
+.roost-ctx-item:hover{background:var(--hover)}
+.roost-ctx-item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.roost-ctx-item[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+.roost-ctx-item[aria-disabled="true"]:hover{background:transparent}
 /* 分节头：编号徽标 + 标题 + 操作槽 + 折叠开关，下边框代替原先标题右侧的细线。
    整页按 8pt 网格走，标题/正文/说明只留三级字阶。 */
 /* 2026-11-24 主人改口径：所有页的「分节卡片」都用同一张底，不再只给数据页。
@@ -15945,7 +15962,7 @@ window.__ModuleLoader__.load({
             return h('div', { className: 'cap-group' },
               h('div', { className: 'cap-group-t' }, '工具定义折叠'),
               h('div', { className: 'roost-note' },
-                '默认关闭。开启后只常驻 7 个核心工具与 load_tools，其余宿主工具按组暂存、由模型按需调用 load_tools 加载；'
+                '默认关闭。开启后只常驻 8 个工具（7 个核心工具 + roost_task，后者仅后台任务委派开关打开时注册）与 load_tools，其余 40 个宿主工具按组暂存（memory_review 在 memory-extra 组）、由模型按需调用 load_tools 加载；'
                 + '开启后需模型支持延迟工具，否则退回全量工具表。DSH 预设工具与 mcp__ 扩展工具不折叠。'),
               h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' } },
                 h('label', { style: { display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' } },
@@ -23018,7 +23035,16 @@ window.__ModuleLoader__.load({
                 field('模型资源 ID（一般留空，按音色自动配）', 'volcano.resourceId', { placeholder: 'seed-tts-2.0 / seed-tts-1.0' }),
                 field('语速（0.5–2）', 'volcano.speedRatio', { type: 'number' }),
               ),
+              h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } },
+                field('复刻音色 ID（可选，留空用上面的预置音色）', 'volcano.customVoiceType', { placeholder: 'S_…' }),
+                select('复刻版本', 'volcano.customResourceId', [
+                  { id: 'seed-icl-2.0', label: '2.0（默认）' },
+                  { id: 'seed-icl-1.0', label: '1.0' },
+                  { id: 'seed-icl-1.0-concurr', label: '1.0 并发版' },
+                ]),
+              ),
               h('div', { className: 'roost-note' }, '豆包音色分 1.0 / 2.0 两代模型，混用会报「音色没权限」；留空资源 ID 会按音色名自动配。'),
+              h('div', { className: 'roost-note' }, '填了复刻 ID 就优先用复刻音色，预置音色与资源 ID 忽略；清空即恢复预置。复刻是单独开通/计费的服务，Key 需有对应版本权限；旧版 AppID+AccessToken 不适用。'),
             )
           : null,
 
@@ -33009,6 +33035,110 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /**
+     * 组内上移 / 下移一位：以「当前可见顺序」为基准重写这一组的 order，隐藏页接在后面。
+     *
+     * 个性化页的 ↑↓ 与导航右键菜单共用这一份（单一实现，防两处规则漂移）：
+     * 到边界（首位上移 / 末位下移 / 不在本组）**不动并返回原引用**，
+     * 便于调用方与测试直接判 `=== prefs`。
+     */
+    function moveTabInGroup(prefs, group, groupIds, id, dir) {
+      if (!prefs || !group || !Array.isArray(groupIds)) return prefs
+      const step = dir < 0 ? -1 : dir > 0 ? 1 : 0
+      if (!step) return prefs
+      const h = new Set(prefs.hidden || [])
+      const vis = orderTabs(group, groupIds.filter((x) => !h.has(x)), prefs)
+      const i = vis.indexOf(id)
+      const j = i + step
+      if (i < 0 || j < 0 || j >= vis.length) return prefs
+      const next = vis.slice()
+      next.splice(i, 1)
+      next.splice(j, 0, id)
+      const rest = groupIds.filter((x) => !next.includes(x))
+      return { ...prefs, order: { ...(prefs.order || {}), [group.id]: next.concat(rest) } }
+    }
+
+    /**
+     * 导航右键菜单的项模型（纯函数，组件只按 id 分派动作）。
+     *
+     * - 可见当前页：refresh / up / down / hide / personalize；
+     * - 可见非当前页：不含 refresh（「仅当前页」）；
+     * - 隐藏页当前标记：只给 unhide + personalize（不提供刷新）；
+     * - 保护页（PROTECTED_TABS）：hide 保留但 disabled，reason 说明「恢复入口，不能隐藏」；
+     * - 单页组不出现 up/down，组首/组尾对应项 disabled；
+     * - context/setup 等不在分组里的历史页：只给去个性化管理。
+     *
+     * 不做改名 / 新开标签页 / 拷贝链接 / 置顶 / 一级分组菜单——这里没有对应项。
+     */
+    function navMenuItemsOf({ tabId, groupId, prefs, groupTabs, activeTab }: any = {}) {
+      const id = String(tabId || '')
+      const hiddenList = Array.isArray(prefs?.hidden) ? prefs.hidden : []
+      const isHidden = hiddenList.includes(id)
+      if (isHidden) {
+        return [
+          { id: 'unhide', label: '恢复显示', disabled: false, reason: '' },
+          { id: 'personalize', label: '去个性化管理', disabled: false, reason: '' },
+        ]
+      }
+      const vis = (Array.isArray(groupTabs) ? groupTabs : [])
+        .map((x) => (Array.isArray(x) ? x[0] : (x && typeof x === 'object' ? x.id : x)))
+        .filter((x) => typeof x === 'string')
+      const i = vis.indexOf(id)
+      if (i < 0) {
+        return [{ id: 'personalize', label: '去个性化管理', disabled: false, reason: '' }]
+      }
+      const items = []
+      if (activeTab === id) items.push({ id: 'refresh', label: '刷新此页', disabled: false, reason: '' })
+      if (vis.length > 1) {
+        items.push({
+          id: 'up', label: '上移', disabled: i <= 0,
+          reason: i <= 0 ? '已在组内可见首位' : '',
+        })
+        items.push({
+          id: 'down', label: '下移', disabled: i >= vis.length - 1,
+          reason: i >= vis.length - 1 ? '已在组内可见末位' : '',
+        })
+      }
+      const prot = PROTECTED_TABS.includes(id)
+      items.push({
+        id: 'hide', label: '隐藏此页', disabled: prot,
+        reason: prot ? '恢复入口，不能隐藏' : '',
+      })
+      items.push({ id: 'personalize', label: '去个性化管理', disabled: false, reason: '' })
+      return items
+    }
+
+    /**
+     * 右键菜单视口定位（纯函数）：point（鼠标 clientX/clientY）或 rect（键盘触发的
+     * getBoundingClientRect）→ `{ left, top }`。靠右先翻到锚点左侧/右对齐，靠下翻到
+     * 锚点上方，最后统一夹进视口内边距 8px；窄容器里也不会溢出到屏幕外。
+     */
+    function menuPos(anchor, menuH, menuW, viewport) {
+      const M = 8
+      const vw = Math.max(0, Number(viewport?.width) || 0)
+      const vh = Math.max(0, Number(viewport?.height) || 0)
+      const mw = Math.max(0, Number(menuW) || 0)
+      const mh = Math.max(0, Number(menuH) || 0)
+      const a = anchor && typeof anchor === 'object' ? anchor : {}
+      const isRect = typeof a.left === 'number' || typeof a.bottom === 'number'
+        || typeof a.right === 'number' || typeof a.top === 'number'
+      let x = isRect ? (Number(a.left) || 0) : (Number(a.x) || 0)
+      let y = isRect ? ((Number(a.bottom) || 0) + 2) : (Number(a.y) || 0)
+      if (vw > 0) {
+        if (x + mw > vw - M) {
+          x = isRect ? ((Number(a.right) || 0) - mw) : (x - mw)
+        }
+        x = Math.max(M, Math.min(x, Math.max(M, vw - mw - M)))
+      }
+      if (vh > 0) {
+        if (y + mh > vh - M) {
+          y = isRect ? ((Number(a.top) || 0) - 2 - mh) : (y - mh)
+        }
+        y = Math.max(M, Math.min(y, Math.max(M, vh - mh - M)))
+      }
+      return { left: Math.round(x), top: Math.round(y) }
+    }
+
 
     /**
      * 两层导航：一级是分组（带图标），二级是组内页面。
@@ -33438,8 +33568,14 @@ window.__ModuleLoader__.load({
      * 所有状态都在 `RoostPage`（`uiPref` / `setPrefs`），本组件只负责画和改——
      * 放自己 state 里会出现「本页变了、导航和颜色没变」。
      */
-    function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [] }) {
-      const [editGroup, setEditGroup] = useState('self')
+    function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self' }) {
+      const [editGroup, setEditGroup] = useState(() => (
+        NAV_GROUPS.some((x) => x.id === initialGroup) ? initialGroup : 'self'
+      ))
+      /** 去个性化管理：再次进入时同步到目标页所在组（不让 tabHint 变了还停在旧组） */
+      useEffect(() => {
+        if (initialGroup && NAV_GROUPS.some((x) => x.id === initialGroup)) setEditGroup(initialGroup)
+      }, [initialGroup])
       const [draft, setDraft] = useState(null)
       const g = NAV_GROUPS.find((x) => x.id === editGroup) || NAV_GROUPS[1]
       const hidden = new Set(uiPref.hidden || [])
@@ -33466,18 +33602,7 @@ window.__ModuleLoader__.load({
       /** 上下移：以「当前可见顺序」为基准重写这一组的 order，隐藏页接在后面 */
       const move = (id, dir) => {
         setDraft(null)
-        setPrefs((prev) => {
-          const h = new Set(prev.hidden || [])
-          const vis = orderTabs(g, groupIds.filter((x) => !h.has(x)), prev)
-          const i = vis.indexOf(id)
-          const j = i + dir
-          if (i < 0 || j < 0 || j >= vis.length) return prev
-          const next = vis.slice()
-          next.splice(i, 1)
-          next.splice(j, 0, id)
-          const rest = groupIds.filter((x) => !next.includes(x))
-          return { ...prev, order: { ...(prev.order || {}), [g.id]: next.concat(rest) } }
-        })
+        setPrefs((prev) => moveTabInGroup(prev, g, groupIds, id, dir))
       }
 
       const toggleHidden = (id) => {
@@ -33772,7 +33897,21 @@ window.__ModuleLoader__.load({
       const [supportOpen, setSupportOpen] = useState(false)
       /** 查找弹窗（5.1）：q 是关键词，filter 是「全部 / 设置项 / 配置段 / 页面」 */
       const [palette, setPalette] = useState({ open: false, q: '', idx: 0, filter: 'all' })
+      /**
+       * 二级页签右键菜单（U65-1）：null = 关闭。
+       * `{ tabId, x, y, anchor, rect }`；anchor 是触发元素，Escape 关闭时把焦点还回去，
+       * rect 只在键盘触发（getBoundingClientRect）时有值。
+       */
+      const [ctxMenu, setCtxMenu] = useState(null)
+      /** 「刷新此页」计数：只改正文容器 key，强制当前页重新挂载（不改 tab） */
+      const [refreshSeq, setRefreshSeq] = useState(0)
+      const ctxMenuRef = useRef(null)
+      const ctxItemRefs = useRef({})
+      const ctxFocusedRef = useRef('')
+      const scrollBodyRef = useRef(null)
       const setTab = useCallback((id) => {
+        /** 切页时右键菜单自动关闭，避免菜单悬在已经换了的页上 */
+        setCtxMenu(null)
         if (id === 'setup') { setPageModal(id); return }
         /** 老频道 key 一律归一到 ch-api：state 与 localStorage 只存正式页签 */
         const next = LEGACY_CH_TABS[id] ? 'ch-api' : id
@@ -34675,6 +34814,197 @@ window.__ModuleLoader__.load({
       /** 组内页面：按分组声明顺序（见 `tabsOfGroup`），扩展页接在后面 */
       const groupTabs = tabsOfGroup(curGroup)
 
+      /* ---------------- 二级页签右键菜单（U65-1）----------------
+         仅桌面 + 键盘；触屏（COARSE_POINTER）直接忽略、不 preventDefault。
+         菜单项由纯函数 `navMenuItemsOf` 生成，动作只复用既有能力：
+         刷新（正文 key）/ 排序（moveTabInGroup）/ 隐藏或恢复（prefs.hidden）/
+         去个性化管理（goTab('personalize', 组 id)）。 */
+      const ctxGroup = ctxMenu ? (navGroupOf(ctxMenu.tabId, extPages) || null) : null
+      const ctxGroupTabs = ctxGroup ? tabsOfGroup(ctxGroup) : []
+      const ctxItems = ctxMenu
+        ? navMenuItemsOf({
+            tabId: ctxMenu.tabId, groupId: ctxGroup ? ctxGroup.id : null,
+            prefs: uiPref, groupTabs: ctxGroupTabs, activeTab,
+          })
+        : []
+      const ctxViewport = (() => {
+        const m = viewportMetrics()
+        return { width: m.width, height: m.height }
+      })()
+      const ctxPos = ctxMenu
+        ? menuPos(ctxMenu.rect || { x: ctxMenu.x, y: ctxMenu.y }, ctxItems.length * 34 + 10, 184, ctxViewport)
+        : null
+
+      const ctxLabelOf = (id) => {
+        const hit = ctxGroupTabs.find(([tid]) => tid === id)
+        if (hit) return hit[1]
+        const extHit = (Array.isArray(extPages) ? extPages : []).find((p) => p && `ext:${p.id}` === id)
+        if (extHit) return String(extHit.nav?.label || extHit.name || extHit.id)
+        return tabLabel(id)
+      }
+      const closeCtxMenu = (opts) => {
+        const menu = ctxMenu
+        setCtxMenu(null)
+        if (!opts || !opts.restoreFocus || !menu) return
+        const a = menu.anchor
+        if (a && a.isConnected !== false && typeof a.focus === 'function') {
+          try { a.focus() } catch { /* 触发页签已不在文档里就忽略 */ }
+        }
+      }
+      const onNavCtxMenu = (e, id) => {
+        if (COARSE_POINTER) return
+        if (e && typeof e.preventDefault === 'function') e.preventDefault()
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
+        const x = e && Number.isFinite(Number(e.clientX)) ? Number(e.clientX) : 0
+        const y = e && Number.isFinite(Number(e.clientY)) ? Number(e.clientY) : 0
+        const anchor = (e && (e.currentTarget || e.target)) || null
+        ctxFocusedRef.current = ''
+        setCtxMenu({ tabId: String(id), x, y, anchor, rect: null })
+      }
+      const onNavMenuKey = (e, id) => {
+        if (!e) return
+        const key = e.key
+        if (!(key === 'ContextMenu' || (e.shiftKey && key === 'F10'))) return
+        if (COARSE_POINTER) return
+        if (typeof e.preventDefault === 'function') e.preventDefault()
+        const anchor = e.currentTarget || e.target || null
+        let rect = null
+        try {
+          rect = anchor && typeof anchor.getBoundingClientRect === 'function'
+            ? anchor.getBoundingClientRect() : null
+        } catch { rect = null }
+        const x = rect && Number.isFinite(Number(rect.left)) ? Number(rect.left) : 0
+        const y = rect && Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : 0
+        ctxFocusedRef.current = ''
+        setCtxMenu({ tabId: String(id), x, y, anchor, rect: rect || null })
+      }
+      const runCtxMenuAction = (item) => {
+        if (!ctxMenu || !item || item.disabled) return
+        const menu = ctxMenu
+        const id = item.id
+        const name = ctxLabelOf(menu.tabId)
+        if (id === 'refresh') {
+          setRefreshSeq((n) => n + 1)
+          closeCtxMenu({ restoreFocus: true })
+          return
+        }
+        if (id === 'up' || id === 'down') {
+          const g = ctxGroup
+          if (!g) return
+          const extIds = (Array.isArray(extPages) ? extPages : [])
+            .filter((p) => p && p.id && (navGroupOf(`ext:${p.id}`, extPages)?.id || '') === g.id)
+            .map((p) => `ext:${p.id}`)
+          const groupIds = g.tabs.concat(extIds)
+          setPrefs((prev) => moveTabInGroup(prev, g, groupIds, menu.tabId, id === 'up' ? -1 : 1))
+          closeCtxMenu({ restoreFocus: true })
+          return
+        }
+        if (id === 'hide') {
+          if (PROTECTED_TABS.includes(menu.tabId)) return
+          setPrefs((prev) => {
+            const cur = Array.isArray(prev.hidden) ? prev.hidden : []
+            if (cur.includes(menu.tabId)) return prev
+            return { ...prev, hidden: [...cur, menu.tabId] }
+          })
+          toast(`「${name}」已从导航隐藏，Alt+K 还能找到`)
+          closeCtxMenu({ restoreFocus: true })
+          return
+        }
+        if (id === 'unhide') {
+          setPrefs((prev) => {
+            const cur = Array.isArray(prev.hidden) ? prev.hidden : []
+            return { ...prev, hidden: cur.filter((x) => x !== menu.tabId) }
+          })
+          toast(`「${name}」回到导航`)
+          closeCtxMenu({ restoreFocus: true })
+          return
+        }
+        if (id === 'personalize') {
+          const gid = ctxGroup ? ctxGroup.id : null
+          closeCtxMenu({ restoreFocus: false })
+          goTab('personalize', gid || undefined)
+        }
+      }
+      const onCtxMenuKeyDown = (e) => {
+        if (!e || !ctxMenu) return
+        const key = e.key
+        if (key === 'Escape') {
+          if (typeof e.preventDefault === 'function') e.preventDefault()
+          closeCtxMenu({ restoreFocus: true })
+          return
+        }
+        if (key === 'Tab') { closeCtxMenu({ restoreFocus: false }); return }
+        if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
+        const enabled = ctxItems.filter((x) => !x.disabled)
+        if (!enabled.length) return
+        if (typeof e.preventDefault === 'function') e.preventDefault()
+        const curEl = typeof document !== 'undefined' ? document.activeElement : null
+        let cur = enabled.findIndex((x) => ctxItemRefs.current[x.id] && ctxItemRefs.current[x.id] === curEl)
+        if (cur < 0) cur = enabled.findIndex((x) => x.id === ctxFocusedRef.current)
+        let next = 0
+        if (key === 'Home') next = 0
+        else if (key === 'End') next = enabled.length - 1
+        else if (key === 'ArrowDown') next = cur < 0 ? 0 : (cur + 1) % enabled.length
+        else next = cur < 0 ? enabled.length - 1 : (cur - 1 + enabled.length) % enabled.length
+        ctxFocusedRef.current = enabled[next].id
+        const el = ctxItemRefs.current[enabled[next].id]
+        if (el && typeof el.focus === 'function') {
+          try { el.focus() } catch {}
+        }
+      }
+      /** 仅在菜单打开时挂全局监听；关闭（ctxMenu=null）立即清理，避免常驻监听/循环 */
+      useEffect(() => {
+        if (!ctxMenu) return
+        const menuEl = ctxMenuRef.current
+        if (menuEl && Number(menuEl.offsetHeight) > 0 && ctxPos) {
+          const p = menuPos(
+            ctxMenu.rect || { x: ctxMenu.x, y: ctxMenu.y },
+            Number(menuEl.offsetHeight), 184, ctxViewport,
+          )
+          if (menuEl.style) { menuEl.style.left = `${p.left}px`; menuEl.style.top = `${p.top}px` }
+        }
+        const first = ctxItems.find((x) => !x.disabled)
+        if (first) {
+          ctxFocusedRef.current = first.id
+          const el = ctxItemRefs.current[first.id]
+          if (el && typeof el.focus === 'function') {
+            try { el.focus() } catch {}
+          }
+        }
+        const onPointerDown = (ev) => {
+          const cur = ctxMenuRef.current
+          const t = ev && ev.target
+          if (cur && t && (t === cur || (typeof cur.contains === 'function' && cur.contains(t)))) return
+          setCtxMenu(null)
+        }
+        const onDismiss = () => setCtxMenu(null)
+        const doc = typeof document !== 'undefined' ? document : null
+        if (doc && typeof doc.addEventListener === 'function') {
+          doc.addEventListener('pointerdown', onPointerDown, true)
+        }
+        const win = typeof window !== 'undefined' ? window : null
+        if (win && typeof win.addEventListener === 'function') {
+          win.addEventListener('blur', onDismiss)
+          win.addEventListener('resize', onDismiss)
+        }
+        const scroller = scrollBodyRef.current
+        if (scroller && typeof scroller.addEventListener === 'function') {
+          scroller.addEventListener('scroll', onDismiss, { passive: true })
+        }
+        return () => {
+          if (doc && typeof doc.removeEventListener === 'function') {
+            doc.removeEventListener('pointerdown', onPointerDown, true)
+          }
+          if (win && typeof win.removeEventListener === 'function') {
+            win.removeEventListener('blur', onDismiss)
+            win.removeEventListener('resize', onDismiss)
+          }
+          if (scroller && typeof scroller.removeEventListener === 'function') {
+            scroller.removeEventListener('scroll', onDismiss)
+          }
+        }
+      }, [ctxMenu])
+
       /**
        * 根节点的外观：强调色 + 关动效 + 卡片底。
        *
@@ -34853,6 +35183,9 @@ window.__ModuleLoader__.load({
                     /** 已经是这一页就别再点一次：老深链（ch-message）归一化后
                         高亮的是 ch-api，重复点击会重挂组件、把段重置回第一段 */
                     onClick: () => { if (activeTab !== id) setTab(id) },
+                    /** 右键 / 菜单键：二级页签才挂（一级 .roost-grp 不挂） */
+                    onContextMenu: (e) => onNavCtxMenu(e, id),
+                    onKeyDown: (e) => onNavMenuKey(e, id),
                   }, label)))
               : null,
             /** 隐藏页标记放两个 tablist 外面：tablist 的 owned element 必须是 role=tab，
@@ -34864,7 +35197,13 @@ window.__ModuleLoader__.load({
              */
             HIDDEN_TABS.includes(tab) || hiddenIds.has(tab)
               ? h('div', { className: 'roost-nav-sub' },
-                  h('span', { className: 'roost-nav-current', 'aria-current': 'page' },
+                  h('span', {
+                    className: 'roost-nav-current', 'aria-current': 'page',
+                    /** 隐藏页当前位置标记也能右键/键盘开菜单（隐藏的正式页给「恢复显示」） */
+                    tabIndex: 0,
+                    onContextMenu: (e) => onNavCtxMenu(e, tab),
+                    onKeyDown: (e) => onNavMenuKey(e, tab),
+                  },
                     ({ context: '上下文', setup: '接入' })[tab]
                     || ((TABS.find(([id]) => id === tab) || [])[1] ?? tab)
                       + (hiddenIds.has(tab) ? '（已隐藏）' : '')))
@@ -34881,7 +35220,9 @@ window.__ModuleLoader__.load({
          */
         h('div', {
           className: 'roost-scroll-body roost-fade' + (pageModal ? ' is-locked' : ''),
-          key: tab,
+          /** 刷新此页只改 key（`tab:seq`）：同级整块重新挂载，tab 本身不变 */
+          key: refreshSeq > 0 ? `${tab}:${refreshSeq}` : tab,
+          ref: scrollBodyRef,
         },
           h(RenderBoundary, { key: 'tab:' + tab },
             h('div', { className: 'roost-body-inner' + (['overview', 'memory', 'people'].includes(tab) ? ' is-data-view' : '') },
@@ -34894,7 +35235,10 @@ window.__ModuleLoader__.load({
             feat: capFeat, quick, toast, reload: loadFeatOnly, busy, onGo: goTab,
           }) : null,
           /** 个性化：偏好状态在 RoostPage（`uiPref`），这里只传下去 */
-          tab === 'personalize' ? h(PersonalizeTab, { uiPref, setPrefs, toast, extPages }) : null,
+          tab === 'personalize' ? h(PersonalizeTab, {
+            uiPref, setPrefs, toast, extPages,
+            initialGroup: tabHint && tabHint.tab === 'personalize' ? tabHint.sub : null,
+          }) : null,
           tab === 'setup' ? h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }) : null,
           /** A6：接入提成正门；隐藏页 setup 与 ?tab=setup 深链原样保留，两边同一份内容 */
           tab === 'connect'
@@ -35147,6 +35491,49 @@ window.__ModuleLoader__.load({
           ),
           ),
         ),
+
+        /**
+         * 二级页签右键菜单（U65-1）：挂在根节点层、与页头/正文平级，
+         * 不进 `.roost-scroll-body`（避免 overflow 裁切与 fixed 包含块问题）。
+         * 项角色只用 menuitem，绝不用 role=tab（不污染导航 tab 遍历/读屏语义）。
+         */
+        ctxMenu && ctxPos
+          ? h('div', {
+              key: 'roost-ctx-menu',
+              className: 'roost-ctx-menu',
+              role: 'menu',
+              'aria-label': '页签操作',
+              ref: (el) => { ctxMenuRef.current = el },
+              style: { left: `${ctxPos.left}px`, top: `${ctxPos.top}px` },
+              onKeyDown: onCtxMenuKeyDown,
+              onContextMenu: (e) => {
+                if (e && typeof e.preventDefault === 'function') e.preventDefault()
+              },
+              /** 菜单内部点击/阻止冒泡：避免触发外面「点空白处关闭」的监听 */
+              onClick: (e) => {
+                if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
+              },
+            },
+              ctxItems.map((item) => h('button', {
+                key: item.id,
+                type: 'button',
+                role: 'menuitem',
+                className: 'roost-ctx-item',
+                'data-action': item.id,
+                /** 不用原生 disabled（读屏要能读到 title 的原因），用 aria-disabled + 跳过焦点 */
+                'aria-disabled': item.disabled ? 'true' : undefined,
+                tabIndex: item.disabled ? -1 : 0,
+                title: item.id === 'refresh'
+                  ? '重新挂载本页（读取最新数据；页内未保存的输入会丢失）'
+                  : (item.disabled ? item.reason : item.label),
+                ref: (el) => {
+                  if (el) ctxItemRefs.current[item.id] = el
+                  else delete ctxItemRefs.current[item.id]
+                },
+                onFocus: () => { ctxFocusedRef.current = item.id },
+                onClick: () => runCtxMenuAction(item),
+              }, item.label)))
+          : null,
 
         /**
          * 提示条固定在底部。
@@ -35402,6 +35789,10 @@ window.__ModuleLoader__.load({
     /* 个性化：纯函数导出给单测（渲染测试的假 React 不跑 effect，读不到真实 featOn） */
     exports.hiddenTabIds = hiddenTabIds
     exports.orderTabs = orderTabs
+    /** U65-1 导航右键菜单纯函数：排序共用 / 菜单项模型 / 视口夹取，导出给单测 */
+    exports.moveTabInGroup = moveTabInGroup
+    exports.navMenuItemsOf = navMenuItemsOf
+    exports.menuPos = menuPos
     exports.readUiPref = readUiPref
     exports.PROTECTED_TABS = PROTECTED_TABS
     exports.ACCENT_PRESETS = ACCENT_PRESETS

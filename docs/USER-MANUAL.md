@@ -13,6 +13,7 @@
 - [新消息补充、纠正与撤回](#新消息补充纠正与撤回)
 - [面板](#面板)
 - [群管](#群管)
+- [翻聊天记录（chat_look）](#翻聊天记录chat_look)
 - [梗库与回复体检](#梗库与回复体检)
 - [配置](#配置)
 - [账号迁移（v1.0.0）](#账号迁移v100)
@@ -49,7 +50,7 @@
 - 📣 **能 @ 人**：`qq_send` 的 `at` 参数（填 `sender` 就是刚说话的人，也可以填 openid）。群里每条消息头带 `[昵称 (openid)]`，**标签由宿主拼**——模型不碰那串 id 的语法，抄错了也没机会发出去。私聊 / 非第一段 / markdown 关着时会自动降级并告诉模型为什么
 - 📝 **频道发帖**：`qq_post_thread`——往频道里的一个**论坛版块**发一篇有标题的帖子（一直留着，不是聊天消息）。每天几篇、时间窗内随机、两两隔开；**日记换日**可设 00:00–06:00（默认 00:00 = 自然日），跨零点窗口下 4 点前的发帖仍算前一天，额度不会在 0 点重置。发出去要过平台审核，所以面板上是「已提交 / 已上线 / 没看到」三态，「已提交」不等于「能看见」。**发到哪个版块只能你在面板里定**，模型改不了；`askFirst` 开着时她写好只落到面板待发，你点「发」才真发
 - 🗜️ **上下文压缩**：日常由引擎在约 30% 占用时把最旧那段换成摘要、**同一会话接着聊**（只从替换点起丢缓存，比换会话省得多）。需要整段重开时用面板「现在就压一次」——它开新会话 + 摘要开场，旧会话保留可回查。压之前那一刻的**缓存命中率**记在面板和日志里，是判断阈值该往哪调的依据
-- 📱 **侧栏面板**：七个一级分组（概览 / 人设 / 表达 / 群与频道 / 能力 / 扩展 / 系统），组内两行导航；菜单顺序与显隐（扩展页跟着它声明的分组一起排/一起藏）、强调色、卡片背景（颜色 / 透明度，默认 50%）、扩展页跟随主题、动效在「概览 → 个性化」里改，接入向导与账号迁移从按钮打开整页弹窗
+- 📱 **侧栏面板**：七个一级分组（概览 / 人设 / 表达 / 群与频道 / 能力 / 扩展 / 系统），组内两行导航；菜单顺序与显隐（扩展页跟着它声明的分组一起排/一起藏）、强调色、卡片背景（颜色 / 透明度，默认 50%）、扩展页跟随主题、动效在「概览 → 个性化」里改，接入向导与账号迁移从按钮打开整页弹窗；二级页签右键：刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理（触屏走「个性化」页；不做重命名、新标签页、复制链接、固定与一级分组菜单）
 - 🧬 **人格四段式**：人格文件分性格 / 开场白 / 说话示例 / 世界书四段。世界书一行一条 `触发词 | 内容`，**命中才注入**；开场白给主动搭话一个语气锚；近处指令贴在离历史最近的位置，聊到几十轮人设也不被冲淡
 - 📖 **梗库与回复体检**：全局梗库（面板「表达 → 用词」）命中才注入、换人格不丢；回复体检标出模板句式与套话位置，只提示不改写（详见「梗库与回复体检」）
 - 🔄 **人格库一键更新**：人格放在独立仓库 [dsh-roost-personas](https://github.com/roost-qq/dsh-roost-personas)，改完推一个 commit，面板点一下就拿到——**不用发版**。只覆盖没改过的，你改过和自建的一个不碰
@@ -156,6 +157,12 @@
 
 > 启用前先问一遍：`capabilities.json` **不存在时这一页完全不参与决策**，走的是老的 `permissions` 配置——升级上来行为不会变，点「启用能力策略」才接管。改完下一条消息生效，不用重启 DSH。
 
+### 危险命令与改资料确认的复核（U62）
+
+- **确认只在主人私聊生效**：危险命令的一次性确认（`security.dangerousConfirm`）只接受**主人私聊（c2c）**里主人本人回的「确认」，确认提示也固定私聊 `ownerId()`；群聊里触发的危险命令直接拒绝并提示「需主人在私聊里重新发起」，不会建待确认；群聊/非主人/扩展 `/v1/message`（`api-` 来源）代回的「确认」一律不算，正常聊天也不会被吞。改资料的确认（`selfExpression.<kind>.confirm`）同样是主人 c2c（按钮要求点击者是主人，文本只认主人 c2c 的「确认」「不用」）。
+- **放行/结算前复核**：危险命令放行前会**重新读取磁盘上的 `config.json`**（读失败/损坏按失败关闭 `E_CONFIG_UNREADABLE` 拒绝，不回落默认值、不改名也不写回配置），并核对当前主人与机器人实例。确认后如果关掉了安全开关/改资料确认开关、主人被清空或更换、票据跨机器人（`E_BOT_MISMATCH`）、命令指纹不一致或票据已结算，旧确认一律失效（审计记 `approval.deny`，提示重新发起；失败一次即作废，防重放）。等待期间配置与主人未变则正常放行一次。
+- **作用域**：`security`（含 `dangerousConfirm` / `ssrf`）与 `selfExpression.*.confirm` 是 **per-bot** 配置——`<数据根>/bots/<DSH_ROOST_BOT>/config.json`（未设 `DSH_ROOST_BOT` 时为根目录那份）。层级为进程默认值 `DEFAULTS` < per-bot 磁盘配置；v1 不支持按群/按会话/按扩展覆盖安全开关，扩展 `POST /v1/config` 仍禁止改 `security`。
+
 ---
 
 ## 工具定义折叠（默认关）
@@ -166,8 +173,8 @@
 { "chat": { "toolLoader": { "enabled": true, "maxGroups": 3, "ttlTurns": 3, "ttlMinutes": 5 } } }
 ```
 
-- **常驻 7 个核心工具**（永远注册，不用先加载）：`qq_send`、`qq_close`、`qq_send_file`、`qq_retract`、`chat_look`、`memory_search`、`memory_note`；另加一个 `load_tools` 用来按组加载。开启后模型默认可见宿主工具从 46 个降到 8 个（常驻 7 + `load_tools`）。
-- **按组延迟加载的 8 组 39 个**：`group`（群管 8 个）、`sticker-gallery`（表情与图库 6 个）、`autotelic`（自驱工具 6 个）、`subscribe`（订阅中心 3 个）、`qq-extra`（QQ 扩展 5 个）、`memory-extra`（记忆扩展 5 个）、`background`（后台任务 2 个：`bg_list` / `bg_cancel`，仅主人且后台任务开关打开时可用）、`self-expression`（自我表达 4 个：`qq_menu` 菜单文案 / `qq_sign` 简介 / `qq_name` 昵称 / `qq_avatar` 头像，执行时按配置开关与主人身份现判）。
+- **常驻 8 个**（开启折叠后始终注册，不用先加载）：7 个核心工具 `qq_send`、`qq_close`、`qq_send_file`、`qq_retract`、`chat_look`、`memory_search`、`memory_note`，加上 `roost_task`（后台任务委派；仅 `chat.subagent.enabled` 打开时注册，默认开，见「后台任务与子智能体」）；另加一个 `load_tools` 用来按组加载。开启后模型默认可见宿主工具从 48 个降到 9 个（常驻 8 + `load_tools`）。
+- **按组延迟加载的 8 组 40 个**：`group`（群管 8 个）、`sticker-gallery`（表情与图库 6 个）、`autotelic`（自驱工具 6 个）、`subscribe`（订阅中心 3 个）、`qq-extra`（QQ 扩展 5 个）、`memory-extra`（记忆扩展 6 个：新增 `memory_review` 按需整理记忆，仅主人且记忆整理开关开时可用）、`background`（后台任务 2 个：`bg_list` / `bg_cancel`，仅主人且后台任务开关打开时可用）、`self-expression`（自我表达 4 个：`qq_menu` 菜单文案 / `qq_sign` 简介 / `qq_name` 昵称 / `qq_avatar` 头像，执行时按配置开关与主人身份现判）。
 - **何时自动加载**：模型需要某组工具时调用 `load_tools({ groups: [...] })`，宿主按当前轮的权限档位 / 人格 `tools` / 能力策略复核后动态注册；下一步即可按加载到的工具定义调用（模型响应期间新注册的工具下一步生效）。
 - **保留上限**：展开状态按「会话 + 发言人」隔离，**3 轮 / 5 分钟**后过期（新消息推进轮次），同一会话最多 3 组（即最多同时保留 **3 组**；`maxGroups` 可调 1–8，`ttlTurns` 1–20，`ttlMinutes` 1–120）；轮末不主动卸载已加载工具，会话结束 / agent 回收时统一 `dispose()` 收回。
 - **模型兼容性**：默认 DeepSeek `deepseek-flash` 在 DSH 中声明 `toolUpdate: 'addition-only'`，可走增量工具声明；若当前模型未声明 `toolUpdate`（例如 `deepseek-v4-pro` 或未配置对应 compat 的第三方模型），DSH 会**退回全量工具表**（工具定义仍全部下发，`deferLoading` 被剥掉），模型仍可正常使用工具只是省不到 token。开启前请确认模型支持延迟工具。
@@ -365,9 +372,30 @@ GPL 再分发要带源码获取方式，不值得塞进仓库。所以 ffmpeg �
 - **群黑名单与入群自动审批策略**：黑名单可查、加、移出；策略可查、增删改与执行（执行是异步的，约十分钟）。白名单填 QQ 号，不是 openid。
 - **每日额度**：全员禁言 10 次、撤回 100 次，超了当天不能再做，面板会显示剩余次数。
 - 面板「群管」页七块与这些工具是同一套能力；机器人不是管理员时，入群申请等块不显示。踢人只在面板操作，没有对应的模型工具。
-- 另有 `qq_group_brief`：主人在私聊里问「某群刚才聊了什么」时给一份摘要（谁在说、各说了几句），只读账本；要逐条原文用 `chat_look`。这两个不走群管接口。
+- 另有 `qq_group_brief`：主人在私聊里问「某群刚才聊了什么」时给一份摘要（谁在说、各说了几句），只读账本；要逐条原文或按关键词翻（`what=search` / `around`）用 `chat_look`。这两个不走群管接口。
 
 > 需要框架 **1.2.6** 起（`group.*` 协议出口）。框架较旧时工具会明确回报「缺协议出口，升级框架后可用」，其余功能不受影响。
+
+## 翻聊天记录（chat_look）
+
+`chat_look` 让模型按需翻账本 / 日记，而不是只靠每轮注入。默认源是账本（只读 `events.db`，全量入站与自身出站）；`source=journal` 是日记时间线（只含叫过她的轮次，长期保留）。
+
+| `what` | 作用 | 关键参数 |
+|---|---|---|
+| `recent`（默认） | 某会话最近的时间线（正序） | `chatId`、`limit`（1–50，默认取 `chat.lookLimit` 的 5）、`cursor` 翻页游标 |
+| `chats` | 列出活跃会话（群聊里能否列别的会话看 `chat.crossChatInGroup`） | — |
+| `search` | 按关键词找原话；只搜正文（默认不含附件描述） | `q` 必填（去首尾空白后 1–60 字）；`today=true` 只看本地当天 00:00 之后；`limit` 1–50；`cursor` 用上一页 `next` |
+| `around` | 以某条消息为中心摊开前后文（时间正序） | `messageId` 必填（`search` 返回的 `anchor`，也认消息 `id` / `msg_id`）；`before` / `after` 默认 5，夹 0–20 |
+
+几条边界：
+
+- **保留期**：`search` / `around` 只覆盖账本保留期（默认 **7 天**，滚动删）；超过保留期的内容搜不到不代表没发生，日记摘要 / 长期记忆请用 `memory_search`。`source=journal` 与 `search` / `around` 组合会被明确拒绝并提示改用 `memory_search`。
+- **权限复用**：跨会话门与 `recent` 完全相同——非主人只能查当前会话；群聊默认只能查当前会话（主人私聊可查群；`chat.crossChatInGroup` 打开后主人在群里也可查群）；任何人的私聊目标一律拒绝。被拒绝时不碰账本。
+- **撤回与口径**：已撤回的消息不会从 `search` 命中或 `around` 窗口露出（三口径 `msg_id` / `eventId` / `id`）；返回与 `recent` 同口径，只含真人 + 她自己，插件回复、被插件回过的 `/命令`、通知不混入。
+- **额度**：`search` / `around` 与 `recent` 一样计入每轮 `chat.lookMaxCalls`（`0` = 不限；账本没开 / 查询出错会退回本次额度）；`chats` 不占额度。
+- **关键词语义**：账本用 SQLite `LIKE` 子串匹配（`%` / `_` / `\` 按字面转义），不是分词或语义检索；找对话主题 / 摘要走 `memory_search`。
+
+---
 
 ## 梗库与回复体检
 
@@ -473,7 +501,10 @@ GPL 再分发要带源码获取方式，不值得塞进仓库。所以 ffmpeg �
     "volcano": {            // provider=volcano；音色决定 1.0/2.0 资源版本
       "apiKey": "",
       "voiceType": "zh_female_vv_uranus_bigtts",
-      "speedRatio": 1
+      "resourceId": "",     // 留空按音色名自动配：uranus→seed-tts-2.0，其余→seed-tts-1.0
+      "speedRatio": 1,
+      "customVoiceType": "",             // 复刻音色 ID（S_…）；填了优先走声音复刻，空=用预置 voiceType
+      "customResourceId": "seed-icl-2.0" // 复刻版本：seed-icl-2.0（默认）| seed-icl-1.0 | seed-icl-1.0-concurr
     },
     "fishApiKey": "",       // provider=fish-free；配 fishReferenceId 选音色
     "fishReferenceId": "",
@@ -543,6 +574,13 @@ GPL 再分发要带源码获取方式，不值得塞进仓库。所以 ffmpeg �
 - **本地 CosyVoice**：填自建 FastAPI 地址；`sft` 用 `spkId`，`instruct` 用一段描述语音的文本；流式裸 PCM 靠 `sampleRate` 补 WAV 头
 - **豆包语音（火山）/ Fish Audio / Breeze / MiniMax**：云端接口，只需 API Key（Breeze 本地模式填自建地址），音色分别用 `voiceType` / `fishReferenceId` / `voiceId` / `voiceId` 选；密钥和 MiMo 的 Key 一样只进密钥库，不回给扩展
 - **语速**：火山 / MiniMax 用各自配置里的 `speedRatio` / `speed`，其他新来源的接口没有语速字段
+
+**自定义复刻音色（豆包 / 火山）**：在豆包语音控制台开通「声音复刻」并训练好音色后，把音色 ID（`S_…`）填进 `tts.volcano.customVoiceType`（面板「表达 → 语音」选「豆包语音（火山）」时的「复刻音色 ID」），再按控制台开通的版本选 `customResourceId`：`seed-icl-2.0`（默认）/ `seed-icl-1.0` / `seed-icl-1.0-concurr`（1.0 并发版）。
+
+- **填了复刻 ID 就优先用复刻音色**：预置的 `voiceType` 与 `resourceId` 会被忽略；**清空 `customVoiceType` 即恢复预置**，不需要改其它配置
+- **复刻单独开通 / 计费**：与普通语音合成不是同一个服务，价格与额度以火山引擎控制台账单为准；API Key 需有对应复刻版本的权限。旧版 AppID + AccessToken 鉴权不适用（本插件只用 API Key）
+- **共用同一把 Key**：复刻与预置共用 `tts.volcano.apiKey`，不新增密钥字段；`customResourceId` 非法或留空会回落到 `seed-icl-2.0`；复刻 ID 超过 120 字会被截断
+- **常见报错**：`45000030`（或 `resource not granted`）表示未开通或无权使用所选复刻版本（查服务与 Key 权限）；`55000000`（或 `mismatched with speaker`）表示音色与资源不匹配（查音色 ID、训练状态、复刻版本及 Key 权限）
 
 **语速**：内置五家共用 `tts.speed`，范围 0.5–2；火山与 MiniMax 各用自己的 `volcano.speedRatio` / `minimax.speed`。
 
@@ -616,7 +654,7 @@ node scripts/backup.mjs cancel                      # 反悔：取消待生效�
 ### 多机器人（per-bot）与备份口径
 
 给实例设环境变量 `DSH_ROOST_BOT=<机器人 id>` 并重启 DSH，数据目录变为
-`<数据根>/bots/<id>/`（每鸟独立状态）；共享的 `extensions/`、`deps/`、`roost/`、
+`<数据根>/bots/<id>/`（每鸟独立状态；安全开关 `security` 与改资料确认 `selfExpression.*.confirm` 同样各自读本鸟盘上的配置）；共享的 `extensions/`、`deps/`、`roost/`、
 `tts-models/`、`tts-runtime/`、`tts-edge/`、`onnx-models/`、`onnx-runtime/` 留在根目录。
 
 - **显式请求 + 重启执行**：面板「首次接入」向导内嵌本实例身份卡/迁移卡/回滚入口，也提供
@@ -1235,5 +1273,19 @@ CI（GitHub Actions，Node 22 / 24 矩阵）跑同样这些，外加三件单测
 - `node --check` 全量语法检查（TDZ 这类运行时错它查不出，但拼错、少括号能拦住）
 - `scripts/dry-run.mjs` 用假 ctx 真跑一遍 `apply()`，确认插件能加载、路由能注册
 - `npm pack --dry-run` 检查 `files` 字段没漏 `src/host.js` / `client/client.js`——打包漏文件，用户装上去就是坏的
+
+### 本地聊天沙盒（`npm run sandbox`）
+
+```bash
+npm run sandbox -- --port 0          # 启动后按终端打印的 http://127.0.0.1:<端口>/#token=<一次性口令> 打开
+```
+
+这是给消息格式 / SSE / 页面联调用的**独立开发工具**（不进 npm 包、不改生产默认、不新增路由或配置键）：
+
+- **假模型回显，不是 LLM**：只按固定模板复述你发的话（截前 80 字），分 12–24 段、约 35ms 一段流式返回；不读 API Key、不调模型、不调工具。
+- **不接 QQ / DSH / 扩展运行时**：假入站只复用纯模块整形（内置 3 个假身份、私聊 / 群聊、@ 点名），不跑宿主 `apply()`、不连框架、不加载扩展。
+- **不落盘、不联网**：消息只在内存环形缓冲（≤300 条），启动建一个 `mkdtemp` 临时目录仅作隔离，退出（`SIGINT`/`SIGTERM`）即删；不读写 `DSH_ROOST_DATA`、`~/.dsh`、仓库与生产 dataDir。`--keep-data` 可保留临时目录（stderr 打印路径），`--open` 才显式打开系统浏览器。
+- **只监听 127.0.0.1**（拒绝 `--host`）；一次性 32 字节口令只出现在 URL fragment，页面读取后 `POST /api/auth` 换取 `HttpOnly; SameSite=Strict` 会话 cookie，口令首次使用即失效；POST 校验同源 `Origin`、`X-Roost-Sandbox: 1` 与 `application/json`，响应带严格 CSP 且无 CORS 许可头。
+- 适用范围仅 P0：假用户管理、图片/资产、SSE 重放等属后续 P1；真实宿主 / 真实模型联调不在本工具范围。
 
 贡献流程见 [CONTRIBUTING.md](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md)。

@@ -123,16 +123,49 @@ export function buildConfirmKeyboard(nonce, labels: any = {}) {
 }
 
 /**
+ * U62（D62-3）：结算前复核当前主人与 `selfExpression[kind].confirm`——
+ * ask 后换主人或关掉确认开关，旧请求一律失效并清掉（不结算、不抛错）。
+ *
  * @param {object} p
  * @param {(payload:{scene:string,target:string,text:string})=>Promise<any>} p.send 主动私聊
  * @param {()=>string} p.ownerOf 主人 c2c chatId
+ * @param {(kind:string)=>boolean} [p.confirmOn] 当前该类是否仍需确认（host 传 cfg 现读）
  * @param {()=>number} [p.now]
  * @param {number} [p.ttlMs]
  * @param {(m:string)=>void} [p.log]
  */
-export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), ttlMs = CONFIRM_TTL_MS, log = () => {} }: any) {
+export function createProfileConfirm({ send, ownerOf, confirmOn, now = () => Date.now(), ttlMs = CONFIRM_TTL_MS, log = () => {} }: any) {
   if (typeof send !== 'function') throw new Error('确认通道需要 send 函数');
   if (typeof ownerOf !== 'function') throw new Error('确认通道需要 ownerOf 函数');
+
+  /**
+   * 结算前复核：当前主人与请求发起时一致、确认开关仍开着。
+   * 返回 null 表示通过；否则返回 `{ ok:false, stale:true, denied:true, code }`
+   * 由调用方清掉请求并回失效文案（不抛错）。
+   */
+  function recheckAtSettle(req, check: any = {}) {
+    const ownerRaw = check && 'ownerNow' in check ? check.ownerNow : ownerOf();
+    const ownerNow = String(ownerRaw ?? '').trim();
+    const ownerAtAsk = String(req?.ownerAtAsk ?? req?.owner ?? '').trim();
+    const checkFn = typeof check?.confirmOn === 'function'
+      ? check.confirmOn
+      : (typeof confirmOn === 'function' ? confirmOn : null);
+    let on = true;
+    if (checkFn) {
+      try { on = checkFn(req?.kind) === true; } catch { on = false; }
+    }
+    const base = { ok: false, stale: true, denied: true, kind: req?.kind };
+    if (!on) {
+      return { ...base, code: 'E_CONFIRM_OFF', message: '这条确认已失效（改资料的确认开关在执行前关了），需要重新发起。' };
+    }
+    if (!ownerNow || !ownerAtAsk) {
+      return { ...base, code: 'E_OWNER_MISSING', message: '这条确认已失效（当前没有主人私聊地址），需要重新发起。' };
+    }
+    if (ownerNow !== ownerAtAsk) {
+      return { ...base, code: 'E_OWNER_CHANGED', message: '这条确认已失效（主人身份在执行前变了），需要重新发起。' };
+    }
+    return null;
+  }
 
   /** kind → 请求。同时只挂一条，用 Map 是为了「同类复用」与「按类清理」 */
   const pending = new Map();
@@ -208,7 +241,7 @@ export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), tt
 
     pending.clear();
     pending.set(k, {
-      kind: k, payload, summary: String(summary || ''), at: now(), owner, nonce,
+      kind: k, payload, summary: String(summary || ''), at: now(), owner, ownerAtAsk: owner, nonce,
     });
     log(`[profile-confirm] 已请求确认 ${k}（nonce=${nonce}）`);
     return { ok: true };
@@ -225,7 +258,7 @@ export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), tt
    * 正常只有一条；真出现多条（历史遗留或并发）取**最近**那条，
    * 与「新请求顶掉旧的」保持同一个直觉。
    */
-  function take(said) {
+  function take(said, check: any = {}) {
     prune();
     if (!isConfirmWord(said)) return null;
     let latest = null;
@@ -234,6 +267,11 @@ export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), tt
     }
     if (!latest) return null;
     pending.delete(latest.kind);
+    const stale = recheckAtSettle(latest, check);
+    if (stale) {
+      log(`[profile-confirm] 文本确认复核失败（${stale.code}）：${latest.kind}`);
+      return stale;
+    }
     return latest;
   }
 
@@ -263,7 +301,7 @@ export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), tt
    *
    * @param {{buttonData?:string, operatorId?:string, scene?:string}} parsed
    */
-  function handleInteraction(parsed) {
+  function handleInteraction(parsed, check: any = {}) {
     const btn = decodeButtonData(parsed?.buttonData);
     if (!btn || btn.t !== CONFIRM_BUTTON_TAG) return null;
 
@@ -301,6 +339,11 @@ export function createProfileConfirm({ send, ownerOf, now = () => Date.now(), tt
     }
 
     pending.delete(hit.kind);
+    const stale = recheckAtSettle(hit, check);
+    if (stale) {
+      log(`[profile-confirm] 按钮确认复核失败（${stale.code}）：${hit.kind}`);
+      return stale;
+    }
     return {
       ok: true,
       approve: btn.v === APPROVE,

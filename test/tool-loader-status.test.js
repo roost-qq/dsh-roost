@@ -46,8 +46,8 @@ function stripComments(src) {
 const ALL_GROUPS = TL.TOOL_LOADER_GROUPS.map((g) => g.id);
 const TOTAL = TL.estimateSavedTokens([]);
 
-test('S1 estimateSavedTokens：覆盖全部 39 个 deferred、按已加载组递减、纯函数不改入参', () => {
-  assert.equal(TL.TOOL_LOADER_MANIFEST.deferred.length, 39);
+test('S1 estimateSavedTokens：覆盖全部 40 个 deferred、按已加载组递减、纯函数不改入参', () => {
+  assert.equal(TL.TOOL_LOADER_MANIFEST.deferred.length, 40);
   for (const n of TL.TOOL_LOADER_MANIFEST.deferred) {
     assert.ok(Number.isFinite(TL.TOOL_LOADER_TOKEN_ESTIMATES[n]) && TL.TOOL_LOADER_TOKEN_ESTIMATES[n] > 0, `${n} 缺估算`);
   }
@@ -78,6 +78,8 @@ test('S2 estimateToolTokens：对齐 160 口径 ceil((chars+nonAscii)/4)，对�
   assert.ok(TL.TOOL_LOADER_TOKEN_ESTIMATES.qq_search >= 400);
   assert.equal(typeof TL.TOOL_LOADER_TOKEN_ESTIMATES.bg_list, 'number');
   assert.equal(typeof TL.TOOL_LOADER_TOKEN_ESTIMATES.qq_menu, 'number');
+  assert.equal(typeof TL.TOOL_LOADER_TOKEN_ESTIMATES.memory_review, 'number');
+  assert.equal(typeof TL.TOOL_LOADER_TOKEN_ESTIMATES.roost_task, 'number');
 });
 
 test('S3 loader.status()：返回 {enabled,resident,deferred,loadedGroups,savedTokens} 且随加载/回收更新', async () => {
@@ -89,8 +91,8 @@ test('S3 loader.status()：返回 {enabled,resident,deferred,loadedGroups,savedT
   const s0 = loader.status();
   assert.deepEqual(Object.keys(s0).sort(), ['deferred', 'enabled', 'loadedGroups', 'resident', 'savedTokens']);
   assert.equal(s0.enabled, true);
-  assert.equal(s0.resident, 7);
-  assert.equal(s0.deferred, 39);
+  assert.equal(s0.resident, 8);
+  assert.equal(s0.deferred, 40);
   assert.deepEqual(s0.loadedGroups, []);
   assert.equal(s0.savedTokens, TOTAL);
   const registered = [];
@@ -186,7 +188,7 @@ test('S7 文档守护：USER-MANUAL 有新小节且覆盖口径（默认关/常�
   const sec = doc.slice(i, next > 0 ? next : i + 6000);
   for (const kw of [
     '默认关', '常驻', 'qq_send', 'qq_close', 'qq_send_file', 'qq_retract', 'chat_look',
-    'memory_search', 'memory_note', 'load_tools', '3 轮', '5 分钟', '最多 3 组',
+    'memory_search', 'memory_note', 'roost_task', 'memory_review', '48', '9', 'load_tools', '3 轮', '5 分钟', '最多 3 组',
     'DeepSeek', 'addition-only', '退回全量', 'noTools', '群成员', 'B0', '真机', 'mcp__',
   ]) {
     assert.ok(sec.includes(kw), `手册折叠小节缺关键词：${kw}`);

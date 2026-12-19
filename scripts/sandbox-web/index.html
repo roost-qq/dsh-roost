@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>聊天沙盒（本地）</title>
+<link rel="stylesheet" href="/sandbox.css">
+<script src="/sandbox.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <h1>聊天沙盒（本地）</h1>
+      <span class="badge-fake" id="fake-label">假模型回显 · 非真实 AI</span>
+    </div>
+    <span class="pill" id="pill">127.0.0.1 · 假模型回显</span>
+    <span class="conn" id="conn-status" role="status" aria-live="polite">未连接</span>
+    <button type="button" id="btn-reset" class="btn ghost">清空会话</button>
+  </header>
+  <div class="body">
+    <aside class="sidebar" aria-label="沙盒场景与假身份">
+      <section class="panel">
+        <h2>场景</h2>
+        <div class="chips" id="scene-switch" role="group" aria-label="场景切换">
+          <button type="button" class="chip" data-kind="private" aria-pressed="true">私聊</button>
+          <button type="button" class="chip" data-kind="group" aria-pressed="false">群聊</button>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>假身份</h2>
+        <div class="users" id="user-list" role="group" aria-label="假身份"></div>
+      </section>
+      <section class="panel">
+        <h2>会话</h2>
+        <div class="convs" id="conv-list" role="group" aria-label="会话列表">
+          <button type="button" class="conv is-active" data-kind="private" data-conv="owner">主人私聊</button>
+          <button type="button" class="conv" data-kind="group" data-conv="group">测试群</button>
+        </div>
+      </section>
+      <p class="side-note">本地回环沙盒：不接 QQ / DSH / 扩展运行时，不联网、不落盘。</p>
+    </aside>
+    <main class="main">
+      <div class="log" id="log" role="log" aria-live="polite" aria-label="消息记录"></div>
+      <div class="composer">
+        <label class="fake-note" for="input">假模型回显：只按固定模板复述你的话，不调用任何大模型、不联网、不写生产文件。</label>
+        <div class="composer-row">
+          <textarea id="input" rows="2" maxlength="4000" placeholder="输入一句话（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button type="button" id="btn-send" class="btn primary">发送</button>
+        </div>
+        <div class="composer-foot">
+          <label class="mention-toggle" id="mention-wrap" hidden><input type="checkbox" id="mention"> 群聊里 @ 她</label>
+          <p class="hint" id="send-hint">Enter 发送 / Shift+Enter 换行 · 发送中不锁输入</p>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>
