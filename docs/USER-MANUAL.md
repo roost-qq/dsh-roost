@@ -479,7 +479,10 @@ GPL 再分发要带源码获取方式，不值得塞进仓库。所以 ffmpeg �
     "volcano": {            // provider=volcano；音色决定 1.0/2.0 资源版本
       "apiKey": "",
       "voiceType": "zh_female_vv_uranus_bigtts",
-      "speedRatio": 1
+      "resourceId": "",     // 留空按音色名自动配：uranus→seed-tts-2.0，其余→seed-tts-1.0
+      "speedRatio": 1,
+      "customVoiceType": "",             // 复刻音色 ID（S_…）；填了优先走声音复刻，空=用预置 voiceType
+      "customResourceId": "seed-icl-2.0" // 复刻版本：seed-icl-2.0（默认）| seed-icl-1.0 | seed-icl-1.0-concurr
     },
     "fishApiKey": "",       // provider=fish-free；配 fishReferenceId 选音色
     "fishReferenceId": "",
@@ -549,6 +552,13 @@ GPL 再分发要带源码获取方式，不值得塞进仓库。所以 ffmpeg �
 - **本地 CosyVoice**：填自建 FastAPI 地址；`sft` 用 `spkId`，`instruct` 用一段描述语音的文本；流式裸 PCM 靠 `sampleRate` 补 WAV 头
 - **豆包语音（火山）/ Fish Audio / Breeze / MiniMax**：云端接口，只需 API Key（Breeze 本地模式填自建地址），音色分别用 `voiceType` / `fishReferenceId` / `voiceId` / `voiceId` 选；密钥和 MiMo 的 Key 一样只进密钥库，不回给扩展
 - **语速**：火山 / MiniMax 用各自配置里的 `speedRatio` / `speed`，其他新来源的接口没有语速字段
+
+**自定义复刻音色（豆包 / 火山）**：在豆包语音控制台开通「声音复刻」并训练好音色后，把音色 ID（`S_…`）填进 `tts.volcano.customVoiceType`（面板「表达 → 语音」选「豆包语音（火山）」时的「复刻音色 ID」），再按控制台开通的版本选 `customResourceId`：`seed-icl-2.0`（默认）/ `seed-icl-1.0` / `seed-icl-1.0-concurr`（1.0 并发版）。
+
+- **填了复刻 ID 就优先用复刻音色**：预置的 `voiceType` 与 `resourceId` 会被忽略；**清空 `customVoiceType` 即恢复预置**，不需要改其它配置
+- **复刻单独开通 / 计费**：与普通语音合成不是同一个服务，价格与额度以火山引擎控制台账单为准；API Key 需有对应复刻版本的权限。旧版 AppID + AccessToken 鉴权不适用（本插件只用 API Key）
+- **共用同一把 Key**：复刻与预置共用 `tts.volcano.apiKey`，不新增密钥字段；`customResourceId` 非法或留空会回落到 `seed-icl-2.0`；复刻 ID 超过 120 字会被截断
+- **常见报错**：`45000030`（或 `resource not granted`）表示未开通或无权使用所选复刻版本（查服务与 Key 权限）；`55000000`（或 `mismatched with speaker`）表示音色与资源不匹配（查音色 ID、训练状态、复刻版本及 Key 权限）
 
 **语速**：内置五家共用 `tts.speed`，范围 0.5–2；火山与 MiniMax 各用自己的 `volcano.speedRatio` / `minimax.speed`。
 

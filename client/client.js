@@ -19408,7 +19408,11 @@ window.__ModuleLoader__.load({
                     ? h('div', { style: { marginTop: 8 } }, field('语气指令', 'cosyvoice.instruct', { placeholder: '用轻声、亲切的语气朗读' }))
                     : null, h('div', { className: 'roost-note' }, '要自己先跑起 CosyVoice 的 FastAPI 服务；文本发给本地服务，不出本机。'))
                 : null, provider === 'volcano'
-                ? h('div', null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('API Key', 'volcano.apiKey', { type: 'password' }), field('音色', 'volcano.voiceType', { placeholder: 'zh_female_vv_uranus_bigtts' })), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('模型资源 ID（一般留空，按音色自动配）', 'volcano.resourceId', { placeholder: 'seed-tts-2.0 / seed-tts-1.0' }), field('语速（0.5–2）', 'volcano.speedRatio', { type: 'number' })), h('div', { className: 'roost-note' }, '豆包音色分 1.0 / 2.0 两代模型，混用会报「音色没权限」；留空资源 ID 会按音色名自动配。'))
+                ? h('div', null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('API Key', 'volcano.apiKey', { type: 'password' }), field('音色', 'volcano.voiceType', { placeholder: 'zh_female_vv_uranus_bigtts' })), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('模型资源 ID（一般留空，按音色自动配）', 'volcano.resourceId', { placeholder: 'seed-tts-2.0 / seed-tts-1.0' }), field('语速（0.5–2）', 'volcano.speedRatio', { type: 'number' })), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('复刻音色 ID（可选，留空用上面的预置音色）', 'volcano.customVoiceType', { placeholder: 'S_…' }), select('复刻版本', 'volcano.customResourceId', [
+                    { id: 'seed-icl-2.0', label: '2.0（默认）' },
+                    { id: 'seed-icl-1.0', label: '1.0' },
+                    { id: 'seed-icl-1.0-concurr', label: '1.0 并发版' },
+                ])), h('div', { className: 'roost-note' }, '豆包音色分 1.0 / 2.0 两代模型，混用会报「音色没权限」；留空资源 ID 会按音色名自动配。'), h('div', { className: 'roost-note' }, '填了复刻 ID 就优先用复刻音色，预置音色与资源 ID 忽略；清空即恢复预置。复刻是单独开通/计费的服务，Key 需有对应版本权限；旧版 AppID+AccessToken 不适用。'))
                 : null, provider === 'fish-free'
                 ? h('div', null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('API Key', 'fishApiKey', { type: 'password' }), field('音色 ID（32 位十六进制，留空用默认）', 'fishReferenceId', { placeholder: '可选' })), h('div', { className: 'roost-note' }, 'Fish Audio 的 S2.1 Pro Free；免费额度用完会明确报错，不会静默换声。'))
                 : null, provider === 'breeze'

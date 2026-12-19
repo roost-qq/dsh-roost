@@ -313,12 +313,18 @@ export const DEFAULTS = {
             instruct: '',
             sampleRate: 22050,
         },
-        /** 豆包语音（火山引擎）：音色决定 1.0/2.0 模型，resourceId 留空按音色自动配 */
+        /**
+         * 豆包语音（火山引擎）：音色决定 1.0/2.0 模型，resourceId 留空按音色自动配。
+         * U80 自定义复刻音色：customVoiceType 非空时优先走复刻（speaker 用它），
+         * 资源按 customResourceId 白名单选 seed-icl-*；留空逐字走预置路径。
+         */
         volcano: {
             apiKey: '',
             resourceId: '',
             voiceType: 'zh_female_vv_uranus_bigtts',
             speedRatio: 1,
+            customVoiceType: '',
+            customResourceId: 'seed-icl-2.0',
         },
         /** Fish Audio S2.1 Pro Free：音色 ID 是 32 位十六进制 */
         fishApiKey: '',
@@ -3181,6 +3187,26 @@ export function normalizeMediaCache(mc) {
     box.ttlHours = num(box.ttlHours, 24, 1, 720);
     return box;
 }
+/** U80：火山声音复刻资源白名单（1.0/2.0/1.0 并发版；复刻 ID 不含版本命名规律，不自动猜） */
+export const VOLCANO_CUSTOM_RESOURCE_IDS = ['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr'];
+/**
+ * U80：`tts.volcano` 自定义复刻两键的读盘 / 写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `customVoiceType`：字符串去空白、截断 120 字（空 = 用预置音色）；
+ * - `customResourceId`：只认白名单，非法 / 空回默认 `seed-icl-2.0`。
+ * 就地修改 `tts.volcano` 并返回同一个 `tts` 对象；`tts` 不是对象时原样返回。
+ */
+export function normalizeVolcanoVoice(tts) {
+    if (!tts || typeof tts !== 'object' || Array.isArray(tts))
+        return tts;
+    const v = tts.volcano && typeof tts.volcano === 'object' && !Array.isArray(tts.volcano)
+        ? tts.volcano : {};
+    v.customVoiceType = String(v.customVoiceType ?? '').trim().slice(0, 120);
+    const rid = String(v.customResourceId ?? '').trim();
+    v.customResourceId = VOLCANO_CUSTOM_RESOURCE_IDS.includes(rid) ? rid : 'seed-icl-2.0';
+    tts.volcano = v;
+    return tts;
+}
 /**
  * 扩展配置里三个开发开关的**读盘 / 写盘兜底**（B2 · 104 子方案 §4.2）。
  *
@@ -3334,6 +3360,8 @@ export function loadConfig() {
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 167 B1：工具定义折叠配置读盘兜底（默认关；字符串/越界值归一） */
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+    /** U80：火山自定义复刻音色两键归一（截断 / 白名单；缺键回默认） */
+    normalizeVolcanoVoice(cfg.tts);
     /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：记忆整理（memory.review）读盘兜底（缺键归一出默认、夹紧越界值） */
@@ -3624,6 +3652,8 @@ export function saveConfig(next) {
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 167 B1：存盘也归一化工具折叠配置（与 loadConfig 出口同一口径） */
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+    /** U80：存盘也归一化火山自定义复刻音色（与 loadConfig 出口同一口径） */
+    normalizeVolcanoVoice(cfg.tts);
     /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：存盘也归一化 memory.review（与 loadConfig 出口同一口径） */

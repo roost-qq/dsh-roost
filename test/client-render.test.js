@@ -3754,6 +3754,23 @@ test('ConfirmModal：确认/取消回调可用（试运行弹窗依赖它）', (
   cancel.props.onClick(); assert.equal(closed, 1)
 })
 
+test('豆包语音表单有自定义复刻音色两字段与说明', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  const start = src.indexOf("provider === 'volcano'")
+  const end = src.indexOf("provider === 'fish-free'", start)
+  assert.ok(start > 0 && end > start, '找不到火山表单段')
+  const block = src.slice(start, end)
+  assert.ok(block.includes("'volcano.customVoiceType'"), '缺少复刻音色 ID 字段')
+  assert.ok(block.includes("'volcano.customResourceId'"), '缺少复刻版本下拉')
+  for (const rid of ['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr']) {
+    assert.ok(block.includes(`id: '${rid}'`), `复刻版本缺少 ${rid}`)
+  }
+  assert.ok(block.includes('复刻音色 ID'), '字段标签缺少复刻音色 ID')
+  assert.ok(block.includes('清空即恢复预置'), '缺少清空恢复预置说明')
+  assert.ok(block.includes('单独开通/计费'), '缺少复刻单独计费说明')
+  assert.ok(block.includes('AppID+AccessToken'), '缺少旧版鉴权不适用说明')
+})
+
 // ── 语音页：声音来源卡片网格（对标 aurabot，但保持单页） ──────────────
 
 test('语音页把所有声音来源做成卡片，且不分「发语音/听语音/扩展服务」小页', () => {
