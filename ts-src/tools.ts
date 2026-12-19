@@ -23,6 +23,7 @@
 
 import { MEME_TOOL_LIMITS } from './memes.js';
 import { REVIEW_TOOL_NAME, REVIEW_TOOL_DESCRIPTION } from './memory-review.js';
+import { dayOf, startOfDay } from './journal.js';
 
 /** 记住解析结果，避免每次 mount 都 import 一次 */
 let defineToolCache;
@@ -828,12 +829,14 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
       '翻聊天记录。被问到"刚才在聊什么""别的群说了啥""上次那个话题"时，'
       + '先调这个工具再答，不要凭印象说自己看不见。'
       + '不知道有哪些会话就先用 what=chats 列一遍，拿到 chatId 再查具体内容。'
-      + '它给的是时间线（谁在什么时候说了什么），不是关键词检索——找特定内容用 memory_search。',
+      + '时间线用 what=recent（默认）；记得关键词、要找某句原话时用 what=search（可带 today=true 只看今天），'
+      + '再拿命中项的 anchor 用 what=around 摊开前后文。'
+      + '它只覆盖账本保留期（默认 7 天）内的记录；日记摘要检索用 memory_search。',
     parameters: {
       what: {
         type: 'string',
-        enum: ['recent', 'chats'],
-        description: 'recent=某会话最近的记录（默认）；chats=有哪些会话',
+        enum: ['recent', 'chats', 'search', 'around'],
+        description: 'recent=某会话最近的记录（默认）；chats=有哪些会话；search=按关键词找原话；around=按 anchor/messageId 摊开前后文',
       },
       chatId: {
         type: 'string',
@@ -845,23 +848,37 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
          */
         description: '要查哪个会话。不传 = 当前会话；能不能查别处、能查哪些，以工具返回值为准',
       },
-      limit: { type: 'number', description: 'recent 一次取几条。不传就用设置里的默认条数；上限 50' },
+      limit: { type: 'number', description: 'recent/search 一次取几条。不传就用设置里的默认条数；上限 50' },
       cursor: {
         type: 'string',
-        description: '翻页游标：传上一次返回的 next，能一直翻到账本存的最早一条；next 是空串就表示已经到底了，不用再试',
+        description: '翻页游标：recent/search 传上一次返回的 next，能一直翻到账本存的最早一条；next 是空串就表示已经到底了，不用再试',
       },
       source: {
         type: 'string',
         enum: ['ledger', 'journal'],
-        description: 'ledger=账本（全量，默认）；journal=日记（长期，但只含叫过她的轮次）',
+        description: 'ledger=账本（全量，默认）；journal=日记（长期，但只含叫过她的轮次；search/around 只查账本）',
       },
+      q: {
+        type: 'string',
+        description: 'search 必填：要找的关键词或原话片段（去掉首尾空白后 1–60 字）',
+      },
+      today: {
+        type: 'boolean',
+        description: 'search 可选：true=只看本地当天 00:00 之后的记录；不传=整个账本窗口',
+      },
+      messageId: {
+        type: 'string',
+        description: 'around 必填：中心消息，用 search 返回的 anchor（也认消息 id / msg_id）',
+      },
+      before: { type: 'number', description: 'around 可选：往前取几条，默认 5，夹在 0–20' },
+      after: { type: 'number', description: 'around 可选：往后取几条，默认 5，夹在 0–20' },
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
       /** 同 memory_search：必须是内容块数组，字符串会让 DSH 的 content.some 炸掉 */
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
     },
-    async execute({ what = 'recent', chatId, limit, cursor = '', source = 'ledger' }: any = {}) {
+    async execute({ what = 'recent', chatId, limit, cursor = '', source = 'ledger', q, today, messageId, before, after }: any = {}) {
       const conf = cfgOf?.() || {};
       if (conf.chat?.tools === false) return { ok: false, message: '翻记录这个功能关着' };
 
@@ -1003,13 +1020,54 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
         }
 
         /**
+         * 186 U21：`search` / `around` 的参数与源校验。
+         *
+         * 放在扣额度**之前**：参数不合法 / 源不对属于「压根没发起查询」，
+         * 不该碰库也不该吃 `lookMaxCalls` 一格。跨会话隐私门已经在上面
+         * 按同一个 `want` 判过了，这里不再另开例外。
+         */
+        const isSearch = what === 'search';
+        const isAround = what === 'around';
+        let searchQ = '';
+        let searchFrom = 0;
+        let aroundKey = '';
+        let aroundBefore = 5;
+        let aroundAfter = 5;
+        if (isSearch || isAround) {
+          if (source === 'journal') {
+            return {
+              ok: false,
+              message: '日记检索用 memory_search；chat_look 的 search/around 只查账本（source=ledger）',
+            };
+          }
+          if (isSearch) {
+            const rawQ = String(q ?? '').trim();
+            if (!rawQ) return { ok: false, message: '关键词检索要带 q（要找的那句话或词）' };
+            searchQ = rawQ.slice(0, 60);
+            if (today === true) searchFrom = startOfDay(dayOf(Date.now()));
+          } else {
+            aroundKey = String(messageId ?? '').trim();
+            if (!aroundKey) return { ok: false, message: '展开前后文要带 messageId（search 返回的 anchor 就行）' };
+            const span = (v) => {
+              if (v === undefined || v === null || v === '') return 5;
+              const n = Number(v);
+              if (!Number.isFinite(n)) return 5;
+              return Math.min(20, Math.max(0, Math.trunc(n)));
+            };
+            aroundBefore = span(before);
+            aroundAfter = span(after);
+          }
+        }
+
+        /**
          * 一轮最多翻几次（`chat.lookMaxCalls`，`0` = 不限）。
          *
          * 计数挂在 `speaker` 那条记录上（`callerOf` 暴露的 `turnRef`），
          * 轮次结束随 `speaker.delete(sid)` 一起消失——不需要 TTL，也不会
          * 串到下一轮。宿主发起的轮次没有那条记录，`turnRef` 为 null → 不限。
          *
-         * 只管 `recent`：`chats` 只是列会话、不取正文，不该占额度。
+         * 只管取正文：`chats` 只是列会话、不取正文，不该占额度；
+         * `recent` / `search` / `around` 同口径计入（失败退款同下）。
          */
         const maxCalls = Math.max(0, Math.min(Number(conf.chat?.lookMaxCalls) || 0, 20));
         if (maxCalls) {
@@ -1028,10 +1086,10 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
           }
         }
 
-        const before = Number(String(cursor || '').replace(/[^\d]/g, '')) || 0;
+        const cursorSeq = Number(String(cursor || '').replace(/[^\d]/g, '')) || 0;
 
         if (source === 'journal') {
-          const rows = journal.recentTimeline(want, { limit: lim, before, aliases: me.aliases });
+          const rows = journal.recentTimeline(want, { limit: lim, before: cursorSeq, aliases: me.aliases });
           /** B3a：撤回的消息不再被 chat_look 翻出来（id / eventIds 任一命中即过滤） */
           const visible = typeof recalledOf === 'function'
             ? rows.filter((r) => !recalledOf(want, [r?.id, ...(Array.isArray(r?.eventIds) ? r.eventIds : [])]))
@@ -1056,7 +1114,89 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
 
         const src = ledgerOf?.();
         if (!src?.available?.()) { refund?.(); return { ok: false, message: '账本没开（或没找到库）' }; }
-        const rawItems = src.recent({ chatId: want, limit: lim, beforeSeq: before });
+
+        /**
+         * 186 U21：账本口径的 `search` / `around`。
+         *
+         * 取数交给 `ledgerRead.modelSearch/modelAround`（与 `recent` 同说话人
+         * 白名单 / 命令剔除口径）；这里只做撤回过滤（`recalledOf` 三口径同
+         * `recent`）、输出整形与游标。失败（查库出错）退款，空结果同 `recent`
+         * 语义照常计入一次。
+         */
+        if (isSearch || isAround) {
+          const mapItem = (x) => ({
+            at: x.at,
+            time: x.time,
+            who: x.self ? '你' : x.who,
+            text: String(x.text ?? '').slice(0, 200),
+            anchor: String(x.seq),
+            ...(x.quoted ? { quoted: String(x.quoted).slice(0, 200) } : {}),
+            ...(x.refMsgIdx ? { refMsgIdx: String(x.refMsgIdx) } : {}),
+          });
+          if (isSearch) {
+            if (typeof src.modelSearch !== 'function') {
+              refund?.();
+              return { ok: false, message: '翻记录失败：当前账本视图不支持关键词检索' };
+            }
+            const got = src.modelSearch({
+              chatId: want, q: searchQ, limit: lim, beforeSeq: cursorSeq, from: searchFrom,
+            });
+            if (got?.error) { refund?.(); return { ok: false, message: '翻记录失败：账本查询出错' }; }
+            const rawRows = Array.isArray(got?.rows) ? got.rows : [];
+            const visible = typeof recalledOf === 'function'
+              ? rawRows.filter((x) => !recalledOf(want, [x?.msgId, x?.id, x?.eventId]))
+              : rawRows;
+            const items = visible.map(mapItem);
+            const hasMore = Boolean(got?.hasMore);
+            return {
+              ok: true,
+              what: 'search',
+              source: 'ledger',
+              chatId: want,
+              name: nameOf(want),
+              count: items.length,
+              items,
+              next: hasMore && items.length ? String(items[0].anchor) : '',
+              hint: items.length ? '' : '没有搜到包含这个关键词的记录（账本只留最近几天；找日记摘要用 memory_search）',
+            };
+          }
+          if (typeof src.modelAround !== 'function') {
+            refund?.();
+            return { ok: false, message: '翻记录失败：当前账本视图不支持上下文摊开' };
+          }
+          const got = src.modelAround({
+            chatId: want, messageId: aroundKey, before: aroundBefore, after: aroundAfter,
+          });
+          if (got?.error) { refund?.(); return { ok: false, message: '翻记录失败：账本查询出错' }; }
+          const notFound = { ok: false, message: '这个会话里没有这条记录（anchor 可能已过期或不在本会话）' };
+          if (!got?.found) return notFound;
+          const rawRows = Array.isArray(got?.rows) ? got.rows : [];
+          const visible = typeof recalledOf === 'function'
+            ? rawRows.filter((x) => !recalledOf(want, [x?.msgId, x?.id, x?.eventId]))
+            : rawRows;
+          const center = String(got?.centerSeq ?? aroundKey);
+          /**
+           * 中心行若被撤回过滤掉，不能把「没有中心的半段窗口」当成功返回；
+           * 同「找不到」口径拒绝，避免泄露已撤回消息的位置。
+           */
+          if (!visible.some((x) => String(x?.seq) === center)) return notFound;
+          const items = visible.map(mapItem);
+          const hasMore = Boolean(got?.hasMore);
+          return {
+            ok: true,
+            what: 'around',
+            source: 'ledger',
+            chatId: want,
+            name: nameOf(want),
+            count: items.length,
+            items,
+            center,
+            hasMore,
+            next: hasMore && items.length ? String(items[0].anchor) : '',
+          };
+        }
+
+        const rawItems = src.recent({ chatId: want, limit: lim, beforeSeq: cursorSeq });
         /** B3a：撤回的消息不再被 chat_look 翻出来（msgId 命中即过滤） */
         const items = typeof recalledOf === 'function'
           ? rawItems.filter((x) => !recalledOf(want, [x?.msgId, x?.eventId, x?.id]))
