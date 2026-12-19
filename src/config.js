@@ -2316,6 +2316,40 @@ export function readRawConfig() {
     }
 }
 /**
+ * 放行前复核专用：现读 `<dataDir>/config.json`，坏文件/空文件/读失败时**抛错**，
+ * 绝不回落默认配置、也不重命名/覆盖盘上坏文件（T62-9 fail-closed）。
+ *
+ * `loadConfig()` 在坏文件时会先备份改名再按默认值启动——那是启动阶段的容错；
+ * 但如果安全复核路径用它，坏配置会被当成 `dangerousConfirm:true` 默认值放行，
+ * 而且还把用户原件改名挪走了。这里先做一次只读预检，通过后才交给 `loadConfig()`
+ * 做与运行时完全一致的归一化（不写盘）。ENOENT（新装尚未写盘）仍按默认值读。
+ */
+export function loadConfigForRecheck() {
+    let text;
+    try {
+        text = readFileSync(FILE(), 'utf8');
+    }
+    catch (e) {
+        if (e?.code === 'ENOENT')
+            return loadConfig();
+        throw Object.assign(new Error('配置读不出来'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    if (!text.trim()) {
+        throw Object.assign(new Error('配置为空'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    let raw;
+    try {
+        raw = JSON.parse(text);
+    }
+    catch {
+        throw Object.assign(new Error('配置 JSON 无法解析'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw Object.assign(new Error('配置结构不正确'), { code: 'E_CONFIG_UNREADABLE' });
+    }
+    return loadConfig();
+}
+/**
  * 配置文件的版本号（mtime）。整份保存前用它做冲突检测：
  * 面板打开后别处又改过配置，直接覆盖会把别人的修改抹掉。
  */

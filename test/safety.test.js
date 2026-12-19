@@ -79,13 +79,13 @@ test('确认闸门：问一次、回确认只放一次，不吞正常聊天', ()
   gate.ask('CHAT_A', d);
   assert.equal(sent.length, 1, '要在 QQ 里问一句');
   assert.equal(gate.hasPending('CHAT_A'), true);
-  assert.equal(gate.consume('CHAT_A', d.key), false, '没确认不能执行');
+  assert.equal(gate.consume('CHAT_A', d.key).ok, false, '没确认不能执行');
 
   assert.equal(gate.onMessage('CHAT_A', '不是这句，我想聊别的'), false, '正常聊天不吞');
   assert.equal(gate.hasPending('CHAT_A'), true, 'pending 要留着');
   assert.equal(gate.onMessage('CHAT_A', '确认'), true);
-  assert.equal(gate.consume('CHAT_A', d.key), true, '批准后放行一次');
-  assert.equal(gate.consume('CHAT_A', d.key), false, '不能变成长期授权');
+  assert.equal(gate.consume('CHAT_A', d.key).ok, true, '批准后放行一次');
+  assert.equal(gate.consume('CHAT_A', d.key).ok, false, '不能变成长期授权');
   assert.equal(gate.onMessage('CHAT_A', '确认'), false, '没有 pending 时不认');
 });
 
@@ -96,12 +96,12 @@ test('确认闸门：过期作废，且别的聊天不共用批准', () => {
   gate.ask('A', d);
   now = 101;
   assert.equal(gate.onMessage('A', '确认'), false, '过期不算');
-  assert.equal(gate.consume('A', d.key), false);
+  assert.equal(gate.consume('A', d.key).ok, false);
 
   gate.ask('A', d);
   assert.equal(gate.onMessage('A', '确认'), true);
-  assert.equal(gate.consume('B', d.key), false, '不能跨会话用');
-  assert.equal(gate.consume('A', d.key), true);
+  assert.equal(gate.consume('B', d.key).ok, false, '不能跨会话用');
+  assert.equal(gate.consume('A', d.key).ok, true);
 });
 
 test('SSRF：协议 / 凭据 / 端口 / 字面内网 / 回环都挡住', () => {
@@ -215,8 +215,13 @@ test('P1：确认词只认强意图，且批准与目标绑定', () => {
   const b = isDangerousCommand('exec', 'rm -rf /');
   g.ask('C', a);
   g.onMessage('C', '确认');
-  assert.equal(g.consume('C', b.key, b.fingerprint), false, '确认 A 不能放行 B');
-  assert.equal(g.consume('C', a.key, a.fingerprint), true, '被拒的那次不该把批准消费掉');
+  const bad = g.consume('C', b.key, b.fingerprint);
+  assert.equal(bad.ok, false, '确认 A 不能放行 B');
+  assert.equal(bad.code, 'E_FINGERPRINT');
+  assert.equal(g.consume('C', a.key, a.fingerprint).ok, false, '失败即作废，防止重放');
+  g.ask('C', a);
+  assert.equal(g.onMessage('C', '确认'), true);
+  assert.equal(g.consume('C', a.key, a.fingerprint).ok, true, '重新确认后可正常消费一次');
 });
 
 test('接线：dChat 三段式、来源过滤、全字段扫描、人格仓库复用统一 SSRF', () => {
@@ -233,9 +238,16 @@ test('接线：dChat 三段式、来源过滤、全字段扫描、人格仓库�
 test('接线：guard 拦危险命令、确认在 QQ 里回、出站 URL 有校验', () => {
   const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const market = readFileSync(new URL('../ts-src/ext-market.ts', import.meta.url), 'utf8');
-  assert.ok(host.includes('confirmGate.ask(dChat, danger)'), 'guard 要问确认');
-  assert.ok(host.includes('confirmGate.onMessage(chat.chatId, said)'), '要处理确认回复');
+  assert.ok(host.includes('confirmGate.consume(dChat, danger.key, danger.fingerprint)'), '放行前消费确认票要复核');
+  assert.ok(host.includes('confirmGate.ask(dOwner, danger)'), 'guard 要问确认（固定发主人私聊）');
+  assert.ok(host.includes('confirmGate.onMessage(chat.chatId, said, {'), '要处理确认回复（带 c2c/owner 上下文）');
+  assert.ok(host.includes('危险命令确认只在主人私聊'), '非主人私聊/群聊触发直接拒');
+  assert.ok(host.includes("op: 'approval.deny'"), '复核失败要写审计');
   assert.ok(host.includes('dangerousConfirm !== false'), '默认开、可关');
+  assert.ok(
+    /&&\s*!\/\^api-\/i\.test\(String\(payload\?\.id \?\? ''\)\)\)\s*learnedOwner = chat\.chatId/.test(host),
+    'learnedOwner 写入必须排除 api- 前缀（U62 §2.9）',
+  );
   /**
    * 默认 cfg.quota = {}，旧顺序让 1308 行的早退把整段安全门挡住。
    * 这里锁死顺序：确认必须在 quota 早退之前，否则配置页开关也是假的。

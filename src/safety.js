@@ -10,6 +10,7 @@
  *
  * 这里全是纯逻辑（不发消息、不读配置），host 只负责把 `send` 接进来。
  */
+import { recheckConfirm } from './security-recheck.js';
 /**
  * 命令规则只适用于「能跑系统命令的工具」。
  *
@@ -1006,23 +1007,50 @@ export function dangerScanArgs(exec) {
 }
 /**
  * 一次性确认闸门。
- * @param {{send?:(chatId:string,text:string)=>void, now?:()=>number, ttlMs?:number}} o
+ *
+ * U62（D62-1/2/3）：
+ *   · `ask` 记录发起时的 owner / botId / key / 指纹；
+ *   · `onMessage` 必须带 `{ senderId, kind, fromApi, ownerNow }`，只认
+ *     `kind === 'c2c'`、`senderId === ownerNow`、非 `api-` 来源；
+ *   · `consume` 放行前经 `readCfg()` 现读配置并调 `recheckConfirm`，按
+ *     owner / botId / 开关 / 指纹复核，返回 `{ ok, code? }`；
+ *     失败与成功都清掉 pending/approved（失败也作废，防重放）。
+ *
+ * `ownerOf` / `readCfg` / `botIdOf` 是可选注入：老夹具不传时保持旧的
+ * 「无 owner 策略 + 默认开关开」行为；host 接线三样都传，走严格口径。
+ *
+ * @param {{send?:(chatId:string,text:string)=>void, now?:()=>number, ttlMs?:number,
+ *   ownerOf?:()=>string, readCfg?:()=>any, botIdOf?:()=>string}} o
  */
-export function createConfirmGate({ send = () => { }, now = () => Date.now(), ttlMs = 5 * 60_000 } = {}) {
-    /** chatId → { key, at }：等用户回确认 */
+export function createConfirmGate({ send = () => { }, now = () => Date.now(), ttlMs = 5 * 60_000, ownerOf, readCfg, botIdOf, } = {}) {
+    /** chatId → { key, at, fp, ownerAtAsk, botId }：等用户回确认 */
     const pending = new Map();
-    /** chatId → { key, at }：已确认，消费一次就删 */
+    /** chatId → { key, at, fp, ownerAtAsk, botId }：已确认，消费一次就删 */
     const approved = new Map();
+    const hasOwner = typeof ownerOf === 'function';
+    const hasReader = typeof readCfg === 'function';
+    const hasBot = typeof botIdOf === 'function';
     const fresh = (rec) => Boolean(rec) && now() - rec.at <= ttlMs;
+    const ownerAt = () => (hasOwner ? String(ownerOf() || '').trim() : '');
+    const botAt = () => (hasBot ? String(botIdOf() || '').trim() : '');
     return {
-        /** 拦下这次调用，并在 QQ 里问一句 */
+        /** 拦下这次调用，并在 QQ 里问一句（host 固定发到 ownerId() 的 c2c） */
         ask(chatId, danger) {
             const key = String(danger?.key || 'unknown');
-            pending.set(String(chatId), { key, at: now(), fp: String(danger?.fingerprint || '') });
+            pending.set(String(chatId), {
+                key,
+                at: now(),
+                fp: String(danger?.fingerprint || ''),
+                ownerAtAsk: ownerAt(),
+                botId: botAt(),
+            });
             send(String(chatId), `这条命令有风险（${danger?.reason || '危险操作'}），要我执行就回「确认」；5 分钟内有效，只放这一次。`);
         },
-        /** 用户回了一句：只有存在待确认且精确匹配时才算数，绝不吞正常聊天 */
-        onMessage(chatId, text) {
+        /**
+         * 用户回了一句：只有存在待确认、精确匹配且来自主人私聊（c2c）时才算数，
+         * 绝不吞正常聊天，也不算群聊/非主人/扩展 api- 的「确认」。
+         */
+        onMessage(chatId, text, ctx = {}) {
             const k = String(chatId);
             const p = pending.get(k);
             if (!p)
@@ -1033,24 +1061,77 @@ export function createConfirmGate({ send = () => { }, now = () => Date.now(), tt
             }
             if (!CONFIRM_RE.test(String(text ?? '')))
                 return false;
-            approved.set(k, { key: p.key, at: now(), fp: p.fp });
+            if (hasOwner) {
+                const fromApi = ctx?.fromApi === true || /^api-/i.test(String(ctx?.senderId ?? ''));
+                if (fromApi)
+                    return false;
+                if (String(ctx?.kind ?? '').trim() !== 'c2c')
+                    return false;
+                const ownerNow = String(ctx?.ownerNow ?? ctx?.owner ?? ownerAt()).trim();
+                const senderId = String(ctx?.senderId ?? '').trim();
+                if (!ownerNow || !senderId || senderId !== ownerNow)
+                    return false;
+            }
+            approved.set(k, {
+                key: p.key,
+                at: now(),
+                fp: p.fp,
+                ownerAtAsk: p.ownerAtAsk,
+                botId: p.botId,
+            });
             pending.delete(k);
             return true;
         },
         /**
-         * 放行前调：匹配且没过期就消费掉。
-         * 传了 `fingerprint` 就必须和确认时那条命令一致——否则「确认删
-         * 这个临时目录」会连带放行紧接着的另一条 `rm -rf /`。
+         * 放行前调：匹配且复核通过才消费一次。
+         *
+         * 失败也清 pending/approved（防重放；失败一次旧确认即作废），
+         * 通过 `recheckConfirm` 返回 `{ ok: true }` 或 `{ ok: false, code }`。
          */
-        consume(chatId, key, fingerprint) {
+        consume(chatId, key, fingerprint, ctx = {}) {
             const k = String(chatId);
             const a = approved.get(k);
-            if (!a || a.key !== String(key) || !fresh(a))
-                return false;
-            if (a.fp && fingerprint && a.fp !== String(fingerprint))
-                return false;
+            /** 票据不存在（还没批准/已消费）不动 pending：等待中的确认不能被空调用清掉 */
+            if (!a)
+                return { ok: false, code: 'E_SETTLED' };
+            /** 存在票据即作废：成功消费一次；复核失败也清 pending/approved（防重放） */
             approved.delete(k);
-            return true;
+            pending.delete(k);
+            let nowCfg = null;
+            if (ctx && Object.prototype.hasOwnProperty.call(ctx, 'nowCfg')) {
+                nowCfg = ctx.nowCfg;
+            }
+            else {
+                try {
+                    nowCfg = hasReader ? readCfg() : { security: { dangerousConfirm: true } };
+                }
+                catch {
+                    nowCfg = null;
+                }
+            }
+            const ownerNow = ctx?.ownerNow !== undefined && ctx?.ownerNow !== null
+                ? ctx.ownerNow
+                : ownerAt();
+            const botNow = ctx?.botId !== undefined && ctx?.botId !== null
+                ? ctx.botId
+                : botAt();
+            const r = recheckConfirm({
+                ask: a,
+                nowCfg,
+                ownerNow,
+                botId: botNow,
+                key,
+                fingerprint,
+                approvedNow: true,
+                now: now(),
+                ttlMs,
+                requireOwner: hasOwner,
+                kind: ctx?.kind || 'danger',
+            });
+            const rr = r;
+            if (!rr.ok)
+                return { ok: false, code: rr.code };
+            return { ok: true };
         },
         hasPending: (chatId) => Boolean(fresh(pending.get(String(chatId)))),
         get size() { return pending.size; },

@@ -156,6 +156,12 @@
 
 > 启用前先问一遍：`capabilities.json` **不存在时这一页完全不参与决策**，走的是老的 `permissions` 配置——升级上来行为不会变，点「启用能力策略」才接管。改完下一条消息生效，不用重启 DSH。
 
+### 危险命令与改资料确认的复核（U62）
+
+- **确认只在主人私聊生效**：危险命令的一次性确认（`security.dangerousConfirm`）只接受**主人私聊（c2c）**里主人本人回的「确认」，确认提示也固定私聊 `ownerId()`；群聊里触发的危险命令直接拒绝并提示「需主人在私聊里重新发起」，不会建待确认；群聊/非主人/扩展 `/v1/message`（`api-` 来源）代回的「确认」一律不算，正常聊天也不会被吞。改资料的确认（`selfExpression.<kind>.confirm`）同样是主人 c2c（按钮要求点击者是主人，文本只认主人 c2c 的「确认」「不用」）。
+- **放行/结算前复核**：危险命令放行前会**重新读取磁盘上的 `config.json`**（读失败/损坏按失败关闭 `E_CONFIG_UNREADABLE` 拒绝，不回落默认值、不改名也不写回配置），并核对当前主人与机器人实例。确认后如果关掉了安全开关/改资料确认开关、主人被清空或更换、票据跨机器人（`E_BOT_MISMATCH`）、命令指纹不一致或票据已结算，旧确认一律失效（审计记 `approval.deny`，提示重新发起；失败一次即作废，防重放）。等待期间配置与主人未变则正常放行一次。
+- **作用域**：`security`（含 `dangerousConfirm` / `ssrf`）与 `selfExpression.*.confirm` 是 **per-bot** 配置——`<数据根>/bots/<DSH_ROOST_BOT>/config.json`（未设 `DSH_ROOST_BOT` 时为根目录那份）。层级为进程默认值 `DEFAULTS` < per-bot 磁盘配置；v1 不支持按群/按会话/按扩展覆盖安全开关，扩展 `POST /v1/config` 仍禁止改 `security`。
+
 ---
 
 ## 工具定义折叠（默认关）
@@ -616,7 +622,7 @@ node scripts/backup.mjs cancel                      # 反悔：取消待生效�
 ### 多机器人（per-bot）与备份口径
 
 给实例设环境变量 `DSH_ROOST_BOT=<机器人 id>` 并重启 DSH，数据目录变为
-`<数据根>/bots/<id>/`（每鸟独立状态）；共享的 `extensions/`、`deps/`、`roost/`、
+`<数据根>/bots/<id>/`（每鸟独立状态；安全开关 `security` 与改资料确认 `selfExpression.*.confirm` 同样各自读本鸟盘上的配置）；共享的 `extensions/`、`deps/`、`roost/`、
 `tts-models/`、`tts-runtime/`、`tts-edge/`、`onnx-models/`、`onnx-runtime/` 留在根目录。
 
 - **显式请求 + 重启执行**：面板「首次接入」向导内嵌本实例身份卡/迁移卡/回滚入口，也提供

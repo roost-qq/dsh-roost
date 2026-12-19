@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve, extname, relative, sep } from 'node:p
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
-import { loadConfig, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, backgroundSettings, formatSpan, currentBotId } from './config.js';
+import { loadConfig, loadConfigForRecheck, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, backgroundSettings, formatSpan, currentBotId } from './config.js';
 import { callStatus } from './provider-health.js';
 import { redactText, redactValue, addSecretProvider } from './redact.js';
 import { configBundleNote } from './support-config.js';
@@ -1597,6 +1597,10 @@ export function apply(ctx) {
         log.warn(`确认提示没发出去：${e.message}`);
       }
     },
+    /** U62：发起时记 owner/botId；放行前直读盘复核并失败关闭 */
+    ownerOf: () => ownerId(),
+    readCfg: () => loadConfigForRecheck(),
+    botIdOf: () => currentBotId(),
   });
   const TYPING_EVERY_MS = 60_000;
   const PERSONA_MAP_MAX = 300;
@@ -2174,10 +2178,41 @@ export function apply(ctx) {
               log.warn(`危险命令已拒绝（${danger.key}）：会话 ${dChat || '(无)'} 没有可回确认的 QQ 窗口`);
               return `已拒绝：${danger.reason}。这类命令需要主人在 QQ 里确认，当前会话没有确认窗口。`;
             }
-            /** 批准与命令目标绑定：确认删临时目录不能顺带放行 rm -rf / */
-            if (confirmGate.consume(dChat, danger.key, danger.fingerprint)) return undefined;
-            confirmGate.ask(dChat, danger);
-            return `需要确认：${danger.reason}。已在 QQ 里问你，回复「确认」后这条命令才执行。`;
+            /**
+             * U62（D62-2）：确认只认主人私聊（c2c）——必须是当前主人的私聊会话且
+             * 发送者是主人本人（不接受未带真实发送者的自驱/定时轮）。群聊或非主人
+             * 触发直接拒绝、**不 ask、不建 pending**，否则群友一句话就能给主人塞
+             * 一条确认请求，甚至把确认提示按群 openid 错发成 c2c。
+             */
+            const dOwner = String(ownerId() || '').trim();
+            const dKind = normalizeKind(String(dSp?.payload?.chat?.kind || dMine?.kind || ''));
+            const dSender = String(dSp?.payload?.sender?.id ?? '').trim();
+            const ownerC2c = Boolean(dOwner)
+              && dKind === 'c2c'
+              && dChat === dOwner
+              && Boolean(dSender)
+              && dSender === dOwner;
+            if (!ownerC2c) {
+              log.warn(`危险命令已拒绝（${danger.key}）：会话 ${dChat || '(无)'} 不是主人私聊（owner=${dOwner ? 'set' : 'empty'} kind=${dKind || '?'} sender=${dSender ? 'set' : 'empty'}）`);
+              audit({ op: 'approval.deny', note: 'danger owner-c2c-required' });
+              return `需要确认：${danger.reason}。危险命令确认只在主人私聊（c2c）生效，需主人在私聊里重新发起。`;
+            }
+            /**
+             * 批准与命令目标绑定：确认删临时目录不能顺带放行 rm -rf /。
+             * U62（D62-1）：consume 放行前现读盘配置并复核开关 / 主人 / botId /
+             * 指纹，返回 { ok, code }；任何一项变化都失效拒绝并写审计（不重新 ask）。
+             */
+            const verdict = confirmGate.consume(dChat, danger.key, danger.fingerprint);
+            if (verdict?.ok) return undefined;
+            const verdictCode = String(verdict?.code || '');
+            if (verdictCode && verdictCode !== 'E_SETTLED' && verdictCode !== 'E_EXPIRED') {
+              log.warn(`危险命令确认复核未通过（${verdictCode}）：${danger.key}`);
+              audit({ op: 'approval.deny', note: `danger ${verdictCode}` });
+              return `这条确认已失效（${verdictCode}：安全开关、主人身份或配置在执行前变了），请重新发起。`;
+            }
+            /** 确认提示固定私聊 ownerId()（不是当前群 chatId） */
+            confirmGate.ask(dOwner, danger);
+            return `需要确认：${danger.reason}。已在主人私聊里问你，回复「确认」后这条命令才执行。`;
           }
         }
         /**
@@ -7793,6 +7828,8 @@ export function apply(ctx) {
   const profileConfirm = createProfileConfirm({
     send: (payload) => sendOut(payload),
     ownerOf: () => ownerId(),
+    /** U62（D62-3）：结算时现读当前主人与 `selfExpression.<kind>.confirm` 复核 */
+    confirmOn: (kind) => cfg.selfExpression?.[kind]?.confirm === true,
     log: (m) => log.warn(m),
   });
 
@@ -15012,14 +15049,29 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 扩展 `/v1/message` 的 id 一律 `api-<ext>-…`。它不是真人在 QQ 里回的
        * 确认：全放开 scope 之后，拿到 message:write 的扩展本就能自己发一句
        * 「确认」把自己刚发起的危险命令放行，这里必须把来源卡死。
+       *
+       * U62（D62-2）：只认主人的 c2c 私聊 + 发送者就是当前主人；群聊、非主人、
+       * 扩展来源一律返回 false / 照常聊天，pending 保留。回执只在成功消费时发。
        */
       const fromApi = /^api-/i.test(String(payload?.id ?? ''));
-      if (!fromApi && confirmGate.onMessage(chat.chatId, said)) {
+      const confirmSender = String(payload?.sender?.id ?? '').trim();
+      const confirmOwner = String(ownerId() || '').trim();
+      if (!fromApi
+        && String(chat.kind) === 'c2c'
+        && confirmSender
+        && confirmOwner
+        && confirmSender === confirmOwner
+        && confirmGate.onMessage(chat.chatId, said, {
+          senderId: confirmSender,
+          kind: String(chat.kind),
+          fromApi,
+          ownerNow: confirmOwner,
+        })) {
         try {
           sendOut({
-            scene: chat.scene,
-            kind: chat.kind,
-            target: chat.chatId,
+            scene: 'c2c',
+            kind: 'c2c',
+            target: confirmOwner,
             text: '好，下一条同类命令我执行。',
           })?.catch?.(() => {});
         } catch { /* 回执发不出去也不影响批准 */ }
@@ -15058,6 +15110,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       const said = String(payload?.text ?? '');
       const req = profileConfirm.take(said);
       if (req) {
+        /** U62（D62-3）：复核失败（换主人/关确认开关）不结算，回执并清掉请求 */
+        if (req.ok === false) {
+          replyToOwner({ text: req.message || '这条确认已失效，需要重新发起。' });
+          audit({ op: 'selfexpr.confirm', note: `${req.kind || 'profile'} ${req.code || 'deny'}` });
+          return;
+        }
         await applyConfirmedProfile(req);
         return;
       }
@@ -15182,7 +15240,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 判据是**消息自己的 bucket**（插件给的），不猜——群里的 owner
        * 不算，必须是一对一私聊，否则可能把主动消息发到群里。
        */
-      if (isPrivateKind(chat.kind) && bucket === 'owner') learnedOwner = chat.chatId;
+      /**
+       * U62（§2.9）：扩展 `/v1/message` 的 `api-` 消息不是真人——即使它自报
+       * bucket owner 也不许把它的 id 学成主人私聊（与 U61 的 api- 排除同口径）。
+       */
+      if (isPrivateKind(chat.kind)
+        && bucket === 'owner'
+        && !/^api-/i.test(String(payload?.id ?? ''))) learnedOwner = chat.chatId;
 
       // 告诉 AI 谁在说话（软提醒，每轮现读）
       /**
