@@ -3526,8 +3526,8 @@ test('扩展页管理 + 跟随主题：偏好放行 ext key，个性化页能排
   assert.equal(/new Set\(ALL_TABS\)/.test(src.slice(src.indexOf('function readUiPref'), src.indexOf('function writeUiPref'))), false,
     'readUiPref 不能再拿静态清单卡掉扩展页')
   /** PersonalizeTab 接 extPages，扩展页并进分组列表 */
-  assert.match(src, /function PersonalizeTab\(\{ uiPref, setPrefs, toast, extPages = \[\], initialGroup = 'self' \}\)/)
-  assert.match(src, /h\(PersonalizeTab, \{\s*uiPref, setPrefs, toast, extPages,\s*initialGroup: tabHint && tabHint\.tab === 'personalize' \? tabHint\.sub : null,\s*\}\)/,
+  assert.match(src, /function PersonalizeTab\(\{ uiPref, setPrefs, toast, extPages = \[\], initialGroup = 'self', rootRef = null \}\)/)
+  assert.match(src, /h\(PersonalizeTab, \{\s*uiPref, setPrefs, toast, extPages, rootRef,\s*initialGroup: tabHint && tabHint\.tab === 'personalize' \? tabHint\.sub : null,\s*\}\)/,
     '调用点要把 extPages 传进个性化页（U65-1 起同时传 initialGroup 让菜单落到目标组）')
   assert.match(src, /const groupIds = g\.tabs\.concat\(groupExt\.map\(\(\[id\]\) => id\)\)/,
     '扩展页要和静态页一起参与组内排序/隐藏')
@@ -3541,7 +3541,7 @@ test('扩展页管理 + 跟随主题：偏好放行 ext key，个性化页能排
   assert.match(src, /'--card-fill': String\(cardFill == null \? '' : cardFill\)\.replace\(\/var\\\(--accent\\\)\/g, resolved\)/,
     '卡片底里的 var(--accent) 要换成解析后的实际值，iframe 里取不到宿主变量')
   /** 个性化页有开关 */
-  assert.match(src, /label: '扩展页面跟随主题'[\s\S]*?onToggle: \(\) => patch\(\{ extTheme: uiPref\.extTheme !== true \}\)/,
+  assert.match(src, /label: '扩展页面跟随主题'[\s\S]*?onToggle: \(\) => patchAppearance\(\{ extTheme: eff\.extTheme !== true \}\)/,
     '个性化页要有扩展跟主题的开关')
 })
 

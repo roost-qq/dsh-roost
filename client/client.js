@@ -389,6 +389,53 @@ window.__ModuleLoader__.load({
 .roost-pf-color{width:44px;height:30px;padding:2px;border:1px solid var(--line);border-radius:8px;
   background:var(--field);cursor:pointer}
 .roost-pf-alpha{width:150px;accent-color:var(--accent);cursor:pointer}
+/* 外观实时预览（U65-2）：未应用提示条 + 顶部样例卡；颜色全走令牌/变量，不写死 hex */
+.roost-appearance-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 10px;padding:10px 12px;
+  border:1px solid var(--line);border-radius:10px;background:var(--field)}
+.roost-appearance-bar.is-dirty{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--field))}
+.roost-appearance-state{font-weight:650;color:var(--dsw-alias-label-primary,inherit)}
+.roost-appearance-bar.is-dirty .roost-appearance-state{color:var(--accent)}
+.roost-appearance-tip{flex:1 1 220px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
+.roost-appearance-actions{display:flex;gap:8px;flex-wrap:wrap}
+.roost-appearance-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.roost-appearance-preview{--ap-accent:var(--roost-accent,var(--accent));margin:0 0 14px;padding:12px 14px;
+  border:1px solid var(--line);border-radius:12px;background:var(--roost-card-fill,var(--card-fill));
+  color:var(--dsw-alias-label-primary,inherit);box-shadow:var(--shadow-card)}
+@media (prefers-color-scheme: light){
+  .roost-appearance-preview{--ap-accent:var(--roost-accent-light,var(--roost-accent,var(--accent)))}
+}
+.roost-ap-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px;
+  font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
+.roost-ap-title{font-weight:650;color:var(--dsw-alias-label-primary,inherit)}
+.roost-ap-card{display:flex;flex-direction:column;gap:9px;padding:11px 12px;border:1px solid var(--line-soft);
+  border-radius:10px;background:color-mix(in srgb,var(--ap-accent) 6%,transparent)}
+.roost-ap-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.roost-ap-label{font-weight:650;font-size:12.5px}
+.roost-ap-pill{padding:2px 9px;border-radius:999px;font-size:11.5px;color:var(--ap-accent);
+  border:1px solid color-mix(in srgb,var(--ap-accent) 40%,transparent);
+  background:color-mix(in srgb,var(--ap-accent) 12%,transparent)}
+.roost-ap-text{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary,inherit)}
+.roost-ap-actions{display:flex;gap:8px;flex-wrap:wrap}
+.roost-ap-btn{display:inline-flex;align-items:center;justify-content:center;padding:6px 12px;border-radius:8px;
+  border:1px solid var(--line);font-size:12.5px;white-space:nowrap;background:transparent;
+  transition:background .16s ease,transform .16s ease}
+.roost-ap-primary{border-color:transparent;background:var(--ap-accent);font-weight:600;
+  color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-bg-base,inherit))}
+.roost-ap-switch{position:relative;display:inline-flex;width:34px;height:18px;border-radius:999px;
+  background:color-mix(in srgb,var(--ap-accent) 28%,var(--field));border:1px solid var(--line)}
+.roost-ap-switch::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;
+  background:var(--ap-accent);transition:transform .16s ease}
+.roost-ap-switch[data-on="1"]::after{transform:translateX(16px)}
+@container (max-width: 420px){
+  .roost-appearance-bar{align-items:flex-start}
+  .roost-appearance-tip{flex-basis:100%}
+  .roost-appearance-actions{width:100%}
+  .roost-appearance-actions button{flex:1 1 auto}
+  .roost-ap-row{align-items:flex-start}
+}
+@media (prefers-reduced-motion:reduce){
+  .roost-ap-btn,.roost-ap-switch::after{transition:none}
+}
 /* 首次接入向导：全屏遮罩，窄侧栏里也要能滚、不能把按钮挤出屏幕 */
 /* 垂直也居中：卡片贴顶会在大屏上留下半屏空白，看着像没加载完 */
 .roost-wizard{display:flex;align-items:center;justify-content:center;width:100%;height:100%;overflow:auto;padding:20px;box-sizing:border-box}
@@ -27912,6 +27959,117 @@ window.__ModuleLoader__.load({
             const alpha = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 50;
             return { color, alpha };
         }
+        /**
+         * U65-2 外观预览：根节点自管的 3 个变量与 2 个类（`applyPreviewToRoot` 只碰这些）。
+         * `appearanceVarsOf` 的输出与改造前 RoostPage 的 rootStyle/rootClass 逐字节一致。
+         */
+        const APPEARANCE_VAR_KEYS = Object.freeze(['--roost-accent', '--roost-accent-light', '--roost-card-fill']);
+        const APPEARANCE_CLASS_KEYS = Object.freeze(['no-anim', 'card-transparent']);
+        /**
+         * 卡片底色公式（唯一一份）：透明度越高越透明，CSS 拼的是不透明度。
+         * 跟随主题时强调色以默认 50% 不透明度时的 4% 为基准按比例缩放；
+         * 全透明直接给 transparent，避免浮点残留。颜色已由 readCardBg 限定为 hex。
+         */
+        function cardFillOf(cardBg) {
+            const cardPref = readCardBg(cardBg);
+            const opacity = 100 - cardPref.alpha;
+            const fill = cardPref.alpha === 100
+                ? 'transparent'
+                : cardPref.color
+                    ? `color-mix(in srgb, ${cardPref.color} ${opacity}%, transparent)`
+                    : `color-mix(in srgb,var(--accent) ${Math.round(8 * opacity) / 100}%,color-mix(in srgb,var(--dsw-alias-bg-l1, color-mix(in srgb,currentColor 5%,transparent)) ${opacity}%,transparent))`;
+            return { cardPref, fill };
+        }
+        /** 预览卡/根节点共用的外观变量与类增量；不传 enabled 项，默认全空 */
+        function appearanceVarsOf(pref, opts = null) {
+            const p = pref && typeof pref === 'object' ? pref : {};
+            const accent = accentOf(p.accent);
+            const { cardPref, fill: cardFill } = cardFillOf(p.cardBg);
+            const style = {};
+            if (accent.dark) {
+                style['--roost-accent'] = accent.dark;
+                style['--roost-accent-light'] = accent.light;
+            }
+            /** 默认值（跟随主题 + 50%）不注入，让顶部 CSS 的 --card-fill 独自兜底 */
+            if (cardPref.color || cardPref.alpha !== 50)
+                style['--roost-card-fill'] = cardFill;
+            const classes = [];
+            if (p.anim === false)
+                classes.push('no-anim');
+            if (cardPref.alpha === 100)
+                classes.push('card-transparent');
+            const base = opts && opts.baseStyle && typeof opts.baseStyle === 'object' ? opts.baseStyle : null;
+            return { style: base ? { ...base, ...style } : style, classes };
+        }
+        /**
+         * 直接向根节点增删自己管理的 3 个变量与 2 个类：
+         * 不动宿主令牌/其他内联样式；无 DOM / rootEl 为空时静默跳过不抛。
+         */
+        function applyPreviewToRoot(rootEl, vars, classes) {
+            if (!rootEl)
+                return;
+            try {
+                const style = rootEl.style;
+                if (style) {
+                    const set = (k, v) => {
+                        if (typeof style.setProperty === 'function')
+                            style.setProperty(k, v);
+                        else
+                            style[k] = v;
+                    };
+                    const del = (k) => {
+                        if (typeof style.removeProperty === 'function')
+                            style.removeProperty(k);
+                        else if (typeof style.setProperty === 'function')
+                            style.setProperty(k, '');
+                        else {
+                            try {
+                                delete style[k];
+                            }
+                            catch {
+                                style[k] = '';
+                            }
+                        }
+                    };
+                    const next = vars && typeof vars === 'object' ? vars : {};
+                    for (const k of APPEARANCE_VAR_KEYS) {
+                        if (Object.prototype.hasOwnProperty.call(next, k) && next[k] != null && next[k] !== '')
+                            set(k, String(next[k]));
+                        else
+                            del(k);
+                    }
+                }
+                const want = new Set((Array.isArray(classes) ? classes : []).filter((c) => APPEARANCE_CLASS_KEYS.includes(c)));
+                const cl = rootEl.classList;
+                if (cl && typeof cl.add === 'function' && typeof cl.remove === 'function') {
+                    const add = APPEARANCE_CLASS_KEYS.filter((c) => want.has(c));
+                    const remove = APPEARANCE_CLASS_KEYS.filter((c) => !want.has(c));
+                    if (add.length)
+                        cl.add(...add);
+                    if (remove.length)
+                        cl.remove(...remove);
+                }
+                else if (typeof rootEl.className === 'string' || rootEl.className == null) {
+                    const cur = String(rootEl.className || '').split(/\s+/).filter(Boolean);
+                    const out = cur.filter((c) => !APPEARANCE_CLASS_KEYS.includes(c));
+                    for (const c of APPEARANCE_CLASS_KEYS)
+                        if (want.has(c))
+                            out.push(c);
+                    rootEl.className = out.join(' ');
+                }
+            }
+            catch { /* 无 DOM / 假 React 测试环境静默跳过 */ }
+        }
+        /** 卡片背景局部合并：与 readCardBg 同口径（hex 白名单、alpha 取整夹 0–100） */
+        function mergeCardBg(base, patch) {
+            const cur = readCardBg(base);
+            const p = patch && typeof patch === 'object' ? patch : {};
+            const has = (k) => Object.prototype.hasOwnProperty.call(p, k);
+            return readCardBg({
+                color: has('color') ? p.color : cur.color,
+                alpha: has('alpha') ? p.alpha : cur.alpha,
+            });
+        }
         /** 扩展自带页面是否跟随面板主题：默认关，存量页面样式一个不动 */
         const readExtTheme = (v) => v === true;
         function readUiPref() {
@@ -27951,6 +28109,10 @@ window.__ModuleLoader__.load({
             }
             catch { /* 存不了就只活这一页 */ }
         }
+        /** 恢复默认用的全新 6 字段对象（与 readUiPref 的 empty 同形状，不改持久化口径） */
+        const defaultUiPrefs = () => ({
+            hidden: [], order: {}, accent: 'host', anim: true, cardBg: { color: '', alpha: 50 }, extTheme: false,
+        });
         /**
          * 要隐藏哪些页。**返回"要藏的"集合**，名字按语义取（旧方案曾叫
          * `visibleTabIds` 却返回隐藏集，容易写反，这里改掉）。
@@ -28529,17 +28691,39 @@ window.__ModuleLoader__.load({
          * 所有状态都在 `RoostPage`（`uiPref` / `setPrefs`），本组件只负责画和改——
          * 放自己 state 里会出现「本页变了、导航和颜色没变」。
          */
-        function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self' }) {
+        function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self', rootRef = null }) {
             const [editGroup, setEditGroup] = useState(() => (NAV_GROUPS.some((x) => x.id === initialGroup) ? initialGroup : 'self'));
             /** 去个性化管理：再次进入时同步到目标页所在组（不让 tabHint 变了还停在旧组） */
             useEffect(() => {
                 if (initialGroup && NAV_GROUPS.some((x) => x.id === initialGroup))
                     setEditGroup(initialGroup);
             }, [initialGroup]);
+            /**
+             * 外观草稿（U65-2）：`null`=未改动；只活在本组件里，不写盘也不让 RoostPage 重渲染。
+             * 控件值读 `draft ?? uiPref`；预览直接写 `.roost-root` 的变量/类。
+             */
             const [draft, setDraft] = useState(null);
+            /** 导出/导入 JSON 的文本草稿（原 `draft` 改名，语义不变） */
+            const [jsonDraft, setJsonDraft] = useState(null);
+            const eff = draft ?? uiPref;
+            const dirty = draft !== null;
+            const committedRef = useRef(uiPref);
+            committedRef.current = uiPref;
+            /** 把根节点同步成给定偏好的外观（取消/卸载恢复已提交值，不是简单删键） */
+            const restoreRoot = (pref) => {
+                const v = appearanceVarsOf(pref);
+                applyPreviewToRoot(rootRef && rootRef.current, v.style, v.classes);
+            };
+            /** 外部（父级 setPrefs / 恢复默认 / 导入）改动 uiPref 后丢弃草稿并还原根节点 */
+            useEffect(() => {
+                setDraft(null);
+                restoreRoot(uiPref);
+            }, [uiPref]);
+            /** 切页/卸载：还原已提交外观，避免未应用变量泄漏到其他页 */
+            useEffect(() => () => { restoreRoot(committedRef.current); }, []);
             const g = NAV_GROUPS.find((x) => x.id === editGroup) || NAV_GROUPS[1];
             const hidden = new Set(uiPref.hidden || []);
-            const cardBg = readCardBg(uiPref.cardBg);
+            const cardBg = readCardBg(eff.cardBg);
             /**
              * 当前的扩展页：按 `nav.group` 归到所属分组，和静态页一起排/一起藏。
              * 只认这一刻真实存在的扩展——偏好里卸载后残留的 `ext:*` 不会出现在列表里。
@@ -28554,12 +28738,47 @@ window.__ModuleLoader__.load({
             };
             /** 本组全部页签：静态声明 + 扩展页；扩展页接在后面 */
             const groupIds = g.tabs.concat(groupExt.map(([id]) => id));
-            /** 每次改动都清掉 04 的草稿：否则先编辑过 textarea、再动 01/02/03，
+            /** 每次改动都清掉 04 的 JSON 草稿：否则先编辑过 textarea、再动 01/02/03，
              *  下面那段 JSON 会停在改之前的样子，用户以为没生效 */
-            const patch = (next) => { setDraft(null); setPrefs((prev) => ({ ...prev, ...next })); };
+            const clearJsonDraft = () => { setJsonDraft(null); };
+            /**
+             * 外观改动（U65-2）：只更新本地草稿 + 直接写根节点预览，
+             * 不调用 setPrefs、不写 localStorage、不触发 RoostPage 重渲染。
+             */
+            const patchAppearance = (next) => {
+                const base = draft ?? uiPref;
+                const merged = { ...base, ...next };
+                if (next && Object.prototype.hasOwnProperty.call(next, 'cardBg')) {
+                    merged.cardBg = mergeCardBg(base.cardBg, next.cardBg);
+                }
+                setJsonDraft(null);
+                setDraft(merged);
+                const v = appearanceVarsOf(merged);
+                applyPreviewToRoot(rootRef && rootRef.current, v.style, v.classes);
+            };
+            /** 应用：把完整草稿一次提交给 RoostPage（写盘由父级 uiPref effect 做一次） */
+            const applyDraft = () => {
+                if (draft === null)
+                    return;
+                const next = draft;
+                setJsonDraft(null);
+                setPrefs(next);
+                setDraft(null);
+                restoreRoot(next);
+                toast('已应用');
+            };
+            /** 取消：丢弃草稿并把根节点恢复为**已提交** uiPref 的外观（不写盘） */
+            const cancelDraft = () => {
+                if (draft === null)
+                    return;
+                setDraft(null);
+                restoreRoot(uiPref);
+            };
             /** 上下移：以「当前可见顺序」为基准重写这一组的 order，隐藏页接在后面 */
             const move = (id, dir) => {
+                clearJsonDraft();
                 setDraft(null);
+                restoreRoot(uiPref);
                 setPrefs((prev) => moveTabInGroup(prev, g, groupIds, id, dir));
             };
             const toggleHidden = (id) => {
@@ -28568,7 +28787,9 @@ window.__ModuleLoader__.load({
                     return;
                 }
                 const wasHidden = hidden.has(id);
+                clearJsonDraft();
                 setDraft(null);
+                restoreRoot(uiPref);
                 setPrefs((prev) => {
                     const cur = prev.hidden || [];
                     return { ...prev, hidden: wasHidden ? cur.filter((x) => x !== id) : [...cur, id] };
@@ -28579,14 +28800,17 @@ window.__ModuleLoader__.load({
                     : `「${labelOf(id)}」已从导航隐藏，Alt+K 还能找到`);
             };
             const resetAll = () => {
+                const defs = defaultUiPrefs();
+                setJsonDraft(null);
                 setDraft(null);
-                setPrefs({ hidden: [], order: {}, accent: 'host', anim: true, cardBg: { color: '', alpha: 50 }, extTheme: false });
-                toast('已恢复默认（只重置这一页的五项）');
+                setPrefs(defs);
+                restoreRoot(defs);
+                toast('已恢复默认（只重置这一页的五项；外观改动已重置）');
             };
             /** 导入：**逐字段校验，坏字段丢字段**，不整份拒绝 */
             const importJson = () => {
                 let raw = null;
-                const text = draft === null ? JSON.stringify(uiPref) : draft;
+                const text = jsonDraft === null ? JSON.stringify(uiPref) : jsonDraft;
                 try {
                     raw = JSON.parse(text);
                 }
@@ -28616,12 +28840,36 @@ window.__ModuleLoader__.load({
                 }
                 setPrefs(next);
                 setDraft(null);
+                setJsonDraft(null);
+                restoreRoot(next);
                 toast('已导入（坏字段会被丢掉，不会整份失败）');
             };
             /* 组内列表：先按用户顺序排，再渲染每一行 */
             const ids = orderTabs(g, groupIds, uiPref);
             const visibleIds = orderTabs(g, groupIds.filter((x) => !hidden.has(x)), uiPref);
+            /** 样例卡自身 inline style 与根节点同源（都来自 appearanceVarsOf） */
+            const preview = appearanceVarsOf(eff);
             return h('div', null, 
+            /**
+             * 外观实时预览（U65-2）：常驻状态条 + 应用/取消。
+             * 「预览中（未应用）」只在有草稿时高亮；未改动时两个按钮禁用。
+             */
+            h('div', {
+                className: 'roost-appearance-bar' + (dirty ? ' is-dirty' : ''),
+                role: 'status', 'aria-live': 'polite',
+            }, h('span', { className: 'roost-appearance-state' }, dirty ? '预览中（未应用）' : '当前外观已生效'), h('span', { className: 'roost-appearance-tip' }, '强调色、卡片背景与动效会先即时预览；点「应用」才保存，取消恢复已应用外观；切页会丢弃未应用草稿。'), h('div', { className: 'roost-appearance-actions' }, h('button', {
+                type: 'button', className: 'roost-btn roost-btn-primary',
+                disabled: !dirty, onClick: applyDraft,
+            }, '应用'), h('button', {
+                type: 'button', className: 'roost-btn',
+                disabled: !dirty, onClick: cancelDraft,
+            }, '取消'))), 
+            /** 小号样例卡：样式颜色全走令牌/变量，纯装饰不抢读屏 */
+            h('div', {
+                className: 'roost-appearance-preview',
+                'aria-hidden': 'true',
+                style: preview.style,
+            }, h('div', { className: 'roost-ap-head' }, h('span', { className: 'roost-ap-title' }, '外观预览样例'), h('span', null, '强调色 · 卡片底 · 动效')), h('div', { className: 'roost-ap-card' }, h('div', { className: 'roost-ap-row' }, h('span', { className: 'roost-ap-label' }, '分节标题'), h('span', { className: 'roost-ap-pill' }, '药丸标签')), h('p', { className: 'roost-ap-text' }, '这是一段说明文字：强调色会落在主按钮、药丸、开关与焦点环上，卡片底展示当前颜色与透明度。'), h('div', { className: 'roost-ap-actions' }, h('span', { className: 'roost-ap-btn roost-ap-primary' }, '主操作'), h('span', { className: 'roost-ap-btn' }, '次操作')), h('div', { className: 'roost-ap-row' }, h('span', { className: 'roost-ap-label' }, '开关'), h('span', { className: 'roost-ap-switch', 'data-on': eff.anim !== false ? '1' : '0' })))), 
             /* 01 菜单顺序与显示 */
             h(Sec, { n: '01', title: '菜单顺序与显示' }, h('div', { className: 'roost-note' }, '隐藏只是从这里拿掉入口，功能照常运行；要真关某个功能，去「权限」页改开关。'
                 + '顺序只影响组内，一级分组不跟着变。扩展页跟着它声明的分组一起排、一起藏。'), h('div', { className: 'roost-pf-grp' }, NAV_GROUPS.map((x) => h('button', {
@@ -28657,60 +28905,60 @@ window.__ModuleLoader__.load({
                 + '这几个值都算过对比度；「跟随宿主」会跟 DSH 的深浅主题自己变。'), h('div', { className: 'roost-swatches' }, ACCENT_PRESETS.map((a) => h('button', {
                 key: a.id, type: 'button',
                 className: 'roost-swatch' + (a.id === 'host' ? ' host' : ''),
-                'data-on': uiPref.accent === a.id ? '1' : '0',
-                'aria-pressed': uiPref.accent === a.id ? 'true' : 'false',
+                'data-on': eff.accent === a.id ? '1' : '0',
+                'aria-pressed': eff.accent === a.id ? 'true' : 'false',
                 title: a.label, 'aria-label': a.label,
-                onClick: () => patch({ accent: a.id }),
-            }, h('span', { style: a.dark ? { background: a.dark } : null })))), h('div', { className: 'roost-note' }, '当前：' + accentOf(uiPref.accent).label
-                + (uiPref.accent === 'host' ? '（跟随 DSH 主题）' : `（${accentOf(uiPref.accent).dark}）`))), 
+                onClick: () => patchAppearance({ accent: a.id }),
+            }, h('span', { style: a.dark ? { background: a.dark } : null })))), h('div', { className: 'roost-note' }, '当前：' + accentOf(eff.accent).label
+                + (eff.accent === 'host' ? '（跟随 DSH 主题）' : `（${accentOf(eff.accent).dark}）`))), 
             /* 03 卡片背景 */
             h(Sec, { n: '03', title: '卡片背景' }, h('div', { className: 'roost-note' }, '所有页的分节共用这一张卡片底（含本页）。颜色与透明度分开设：'
                 + '「跟随主题」沿用宿主底色 + 强调色淡混，默认透明度 50%。'), h(GRow, {
                 label: '背景颜色',
-                hint: '只改卡片底，不动文字与主题；选完立刻生效',
+                hint: '只改卡片底，不动文字与主题；即时预览，点「应用」后保存',
             }, h('input', {
                 type: 'color', className: 'roost-pf-color',
                 value: /^#[0-9a-f]{6}$/i.test(cardBg.color) ? cardBg.color : '#ffffff',
                 'aria-label': '卡片背景颜色',
-                onChange: (e) => patch({ cardBg: { ...cardBg, color: e.target.value } }),
+                onChange: (e) => patchAppearance({ cardBg: { color: e.target.value } }),
             }), h('button', {
                 type: 'button', className: 'roost-btn',
-                onClick: () => patch({ cardBg: { ...cardBg, color: '' } }),
+                onClick: () => patchAppearance({ cardBg: { color: '' } }),
             }, '跟随主题')), h(GRow, {
                 label: '透明度',
                 hint: '0% 完全不透明，100% 全透明；默认 50%',
             }, h('input', {
                 type: 'range', min: 0, max: 100, step: 5, className: 'roost-pf-alpha',
                 value: cardBg.alpha, 'aria-label': '卡片背景透明度',
-                onChange: (e) => patch({ cardBg: { ...cardBg, alpha: Number(e.target.value) } }),
+                onChange: (e) => patchAppearance({ cardBg: { alpha: Number(e.target.value) } }),
             }), h('span', { className: 'roost-g-unit' }, `${cardBg.alpha}%`)), h(GRow, {
                 label: '扩展页面跟随主题',
-                hint: '打开后，扩展自带的页面会收到面板的强调色与卡片底色；扩展自己的 CSS 要用这些变量才会变',
+                hint: '打开后，扩展自带的页面会收到面板的强调色与卡片底色（点「应用」后生效）；扩展自己的 CSS 要用这些变量才会变',
             }, h(Switch, {
-                on: uiPref.extTheme === true, label: '扩展页面跟随主题',
-                title: uiPref.extTheme === true ? '已跟随' : '关闭（扩展用自己原来的样式）',
-                onToggle: () => patch({ extTheme: uiPref.extTheme !== true }),
+                on: eff.extTheme === true, label: '扩展页面跟随主题',
+                title: eff.extTheme === true ? '已跟随（应用后生效）' : '关闭（扩展用自己原来的样式）',
+                onToggle: () => patchAppearance({ extTheme: eff.extTheme !== true }),
             }))), 
             /* 04 动效 */
             h(Sec, { n: '04', title: '动效' }, h(GRow, {
                 label: '界面动画',
                 hint: '分节入场、切页淡入、指示呼吸圈、按钮回弹；关掉之后全部静止',
             }, h(Switch, {
-                on: uiPref.anim !== false, label: '界面动画',
-                onToggle: (v) => patch({ anim: v }),
+                on: eff.anim !== false, label: '界面动画',
+                onToggle: (v) => patchAppearance({ anim: v }),
             }))), 
             /* 05 导出与导入 */
             h(Sec, { n: '05', title: '导出与导入' }, h('div', { className: 'roost-note' }, '偏好只存在这台浏览器。换电脑时把下面这段复制走，粘回来点「导入」。'), h('textarea', {
                 className: 'roost-g-area',
                 style: { minHeight: 96, fontFamily: 'ui-monospace,Menlo,Consolas,monospace', fontSize: 11.5 },
-                value: draft === null ? JSON.stringify(uiPref, null, 2) : draft,
-                onChange: (e) => setDraft(e.target.value),
+                value: jsonDraft === null ? JSON.stringify(uiPref, null, 2) : jsonDraft,
+                onChange: (e) => setJsonDraft(e.target.value),
                 spellCheck: false, 'aria-label': '偏好 JSON',
             }), h('div', { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' } }, h('button', { type: 'button', className: 'roost-btn', onClick: resetAll }, '恢复默认'), h('button', {
                 type: 'button', className: 'roost-btn',
                 onClick: () => {
                     const text = JSON.stringify(uiPref, null, 2);
-                    setDraft(null);
+                    setJsonDraft(null);
                     /** `typeof` 而不是 `navigator?.`：无 navigator 的环境里后者会抛 */
                     try {
                         if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -28838,6 +29086,8 @@ window.__ModuleLoader__.load({
             const ctxItemRefs = useRef({});
             const ctxFocusedRef = useRef('');
             const scrollBodyRef = useRef(null);
+            /** 根节点 ref：个性化页外观预览直接改它的 3 个变量/2 个类（不触发整页重渲染） */
+            const rootRef = useRef(null);
             const setTab = useCallback((id) => {
                 /** 切页时右键菜单自动关闭，避免菜单悬在已经换了的页上 */
                 setCtxMenu(null);
@@ -30027,32 +30277,16 @@ window.__ModuleLoader__.load({
              *
              * 写在 `.roost-root` 的 inline style 上——CSS 里的 `--accent` 与
              * `--roost-card-fill` 读的就是这几个变量（见顶部 CSS）。
+             * 变量/类与个性化页实时预览共用 `appearanceVarsOf`（输出与旧值逐字节一致）。
              */
             const accent = accentOf(uiPref.accent);
-            const cardPref = readCardBg(uiPref.cardBg);
-            /** 偏好存的是「透明度」（越高越透明），CSS 拼色要的是「不透明度」 */
-            const opacity = 100 - cardPref.alpha;
-            /**
-             * 颜色已在 readCardBg 里限定为 hex，这里只拼进 color-mix，不留注入口。
-             * 跟随主题时强调色以默认 50% 不透明度时的 4% 为基准按比例缩放：
-             * 不缩放则拉到透明仍留一层色，缩错基准又和默认值对不上。
-             * 全透明直接给 transparent，不走 color-mix，避免任何浮点残留。
-             */
-            const cardFill = cardPref.alpha === 100
-                ? 'transparent'
-                : cardPref.color
-                    ? `color-mix(in srgb, ${cardPref.color} ${opacity}%, transparent)`
-                    : `color-mix(in srgb,var(--accent) ${Math.round(8 * opacity) / 100}%,color-mix(in srgb,var(--dsw-alias-bg-l1, color-mix(in srgb,currentColor 5%,transparent)) ${opacity}%,transparent))`;
-            /** 默认值（跟随主题 + 50%）不注入，让顶部 CSS 的 --card-fill 独自兜底 */
-            const rootStyle = {
-                ...(accent.dark ? { '--roost-accent': accent.dark, '--roost-accent-light': accent.light } : {}),
-                ...((cardPref.color || cardPref.alpha !== 50) ? { '--roost-card-fill': cardFill } : {}),
-            };
+            const appearance = appearanceVarsOf(uiPref);
+            const rootStyle = appearance.style;
+            /** 扩展页主题快照还要原始 cardFill 串（与旧口径同源，单一公式在 cardFillOf） */
+            const cardFill = cardFillOf(uiPref.cardBg).fill;
             const finalStyle = Object.keys(rootStyle).length ? rootStyle : undefined;
             /** 全透明时连描边和投影也撤掉，否则只剩一圈边框，看着像没透明 */
-            const rootClass = 'roost-root'
-                + (uiPref.anim === false ? ' no-anim' : '')
-                + (cardPref.alpha === 100 ? ' card-transparent' : '');
+            const rootClass = ['roost-root', ...appearance.classes].join(' ');
             /**
              * 首次接入向导：新装 / 升级后 `needed=true`，整棵面板树都不挂，
              * 只留全屏向导（照 aurabot `showWizard ? h(Wizard) : null` 的做法）。
@@ -30060,14 +30294,14 @@ window.__ModuleLoader__.load({
              * 跳过后后端仍返回 needed=false，但概览页会把未接入状态一直显示着。
              */
             if (st?.wizard?.needed) {
-                return h('div', { className: rootClass, style: finalStyle }, h(SetupWizard, {
+                return h('div', { className: rootClass, style: finalStyle, ref: rootRef }, h(SetupWizard, {
                     st,
                     toast,
                     onDone: loadStatus,
                     reload: loadStatus,
                 }));
             }
-            return h('div', { className: rootClass, style: finalStyle }, h('div', { className: 'roost-head' }, h('div', { className: 'roost-head-inner' }, 
+            return h('div', { className: rootClass, style: finalStyle, ref: rootRef }, h('div', { className: 'roost-head' }, h('div', { className: 'roost-head-inner' }, 
             /**
              * 标题行：左边标题，右边两个开关。
              *
@@ -30216,7 +30450,7 @@ window.__ModuleLoader__.load({
             }) : null, 
             /** 个性化：偏好状态在 RoostPage（`uiPref`），这里只传下去 */
             tab === 'personalize' ? h(PersonalizeTab, {
-                uiPref, setPrefs, toast, extPages,
+                uiPref, setPrefs, toast, extPages, rootRef,
                 initialGroup: tabHint && tabHint.tab === 'personalize' ? tabHint.sub : null,
             }) : null, tab === 'setup' ? h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }) : null, 
             /** A6：接入提成正门；隐藏页 setup 与 ?tab=setup 深链原样保留，两边同一份内容 */
@@ -30684,6 +30918,11 @@ window.__ModuleLoader__.load({
         exports.readUiPref = readUiPref;
         exports.PROTECTED_TABS = PROTECTED_TABS;
         exports.ACCENT_PRESETS = ACCENT_PRESETS;
+        /** U65-2 外观实时预览：纯函数 + 个性化页组件导出给单测 */
+        exports.appearanceVarsOf = appearanceVarsOf;
+        exports.applyPreviewToRoot = applyPreviewToRoot;
+        exports.mergeCardBg = mergeCardBg;
+        exports.PersonalizeTab = PersonalizeTab;
         /** 扩展页主题快照（D1/D2）纯函数 + 令牌清单，导出给单测 */
         exports.EXT_THEME_TOKENS = EXT_THEME_TOKENS;
         exports.extThemeVarsOf = extThemeVarsOf;
