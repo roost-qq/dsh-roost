@@ -1086,6 +1086,25 @@ export function dueDaysOf(journal, { at = Date.now(), hour = REVIEW_DEFAULTS.due
   return { day: '', pending: [] };
 }
 
+/**
+ * 落盘冲突重放的纯编排（158 §5.5 / T20）：同步调 `apply(attempt)`；返回 `ok !== false`
+ * 即成功；否则调 `reload()` 重读盘并重放同一批动作，最多 `attempts` 次（默认 3）。
+ * **不重调模型**——模型结果在 `apply` 闭包里，重放只重做写盘。所有 IO 由调用方注入。
+ */
+export function replayReviewWrites({ apply, reload = null, attempts = 3 }: any = {}) {
+  const max = Number(attempts) > 0 ? Math.floor(Number(attempts)) : 3;
+  if (typeof apply !== 'function') return { ok: false, reason: 'no-apply' };
+  let last: any = null;
+  for (let i = 0; i < max; i += 1) {
+    try { last = apply(i); } catch (e: any) {
+      last = { ok: false, reason: String(e?.message ?? e) };
+    }
+    if (!last || last.ok !== false) return last;
+    try { if (typeof reload === 'function') reload(); } catch { /* reload 失败交给下一次 apply 自己报错 */ }
+  }
+  return last || { ok: false, reason: 'apply-failed' };
+}
+
 /* ---------------- 落盘动作计划（纯映射，不做 IO） ---------------- */
 
 const PROFILE_FIELD_MAP = [

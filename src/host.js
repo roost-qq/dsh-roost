@@ -35,7 +35,7 @@ import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache } from './media-cache.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
-import { resolvePolicy, dangerOf, BUCKETS, defaultStore } from './capabilities.js';
+import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
 import { FEATURES, FEATURE_HOME, visibleFeatures, visibleGroups, readFeatures, readSettings, rawFeature, forcedDenyTools, patchForFeature, cannotEnable, featureDef, kindOf, normalizeSetting, isOff, isOn } from './features.js';
 /** 自动引用回复要不要挂、引用谁（纯函数，见文件头的「为什么抽出来」） */
 import { pickQuoteRef } from './quote-auto.js';
@@ -131,7 +131,9 @@ import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaRefs } from './persona-refs.js';
 import { createPersonaTeach, TEACH_REMINDER, isEligibleBucket as isTeachEligibleBucket, isSupportedTeachKind } from './persona-teach.js';
-import { createStabilityStore, buildReport, chatHashOf, resolveGuardConfig, judgeTeachStep, judgePersonaAnchorWrite, } from './persona-stability.js';
+import { createStabilityStore, buildReport, chatHashOf, resolveGuardConfig, judgeTeachStep, judgePersonaAnchorWrite, guardProfileWrite, STABILITY_PROFILE_FIELDS, } from './persona-stability.js';
+import { createReviewStore, createShortTermStore } from './memory-review-store.js';
+import { REVIEW_DEFAULTS, REVIEW_LIMITS, selectReviewWindow, pickCatchUpChat, normalizeReviewPlan, buildReviewPrompt, planReviewWrites, budgetTake, markAttempted, markIdle, recordBadBatch, clearBadBatch, isIdleAt, replayReviewWrites, } from './memory-review.js';
 import { createMemeStore, MEME_LIMITS } from './memes.js';
 import { detect as detectAiFlavor, describe as describeAiFlavor } from './ai-flavor.js';
 import { createPersonaRepo, scanPersona } from './persona-repo.js';
@@ -144,7 +146,7 @@ import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
 import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT, shapeTool, loadDefineTool, BG_TOOLS } from './tools.js';
 /** 167 工具定义折叠 B1（默认关）：开启后才创建 loader；关闭时零行为、零定时器 */
-import { createToolLoader } from './tool-loader.js';
+import { createToolLoader, estimateSavedTokens, TOOL_LOADER_MANIFEST } from './tool-loader.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
@@ -180,6 +182,12 @@ import { createRoostHostChannel, createChannelRegistry } from './channel.js';
 import { createActionRunner } from './outbound-actions.js';
 import { createCapabilityClient } from './roost-capabilities.js';
 import { registerRoostTools } from './roost-tools.js';
+/** 170：统一异步任务与子智能体委派 B2（默认关，opt-in；独立台账 delegation/tasks.json） */
+import { createDelegationStore } from './delegation-store.js';
+import { createDelegationRuntime, buildReviewPrompt as buildDelegationReviewPrompt } from './delegation-runtime.js';
+import { registerTaskTool, resolveTaskActor, isForcedDelegationActive, planForcedMainDeny, rankOfBucket, TASK_TURN_HINT, } from './delegation-tool.js';
+import { createRoundGuard, roundStep, TASK_TOOL_NAME } from './delegation-model.js';
+import { RAW_SUBAGENT_DENY } from './subagent-bridge.js';
 import { createRoostHost, protocolAlive } from './roost-host.js';
 import { createPayloadBuilder, buildRendered, skipInboundImagePrepare } from './roost-payload.js';
 import { observeFieldsOf } from './roost-observe.js';
@@ -400,7 +408,7 @@ import { classifyExtension, classifyScript, summarizeHealth } from './ext-health
  * `memory_search`。所以这两个工具要映射到 `QUOTA_DEFAULTS.memory`，
  * 否则 `table()['memory_search']` 查不到，`memory` 配额配了也不生效。
  */
-const MEMORY_TOOLS = new Set(['memory_search', 'memory_note']);
+const MEMORY_TOOLS = new Set(['memory_search', 'memory_note', 'memory_review']);
 /**
  * 工具名 → 配额项名。
  *
@@ -898,7 +906,7 @@ export function apply(ctx) {
          *
          * @returns {{ok:true, off:Function, names:string[]}|{ok:false, nothing?:boolean, reason:string}|null}
          */
-        function planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra = [], extraAllow = [] }) {
+        function planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra = [], forceMain = false, keepReadOnly = false, extraAllow = [] }) {
             try {
                 if (!capStore.enabled())
                     return null;
@@ -953,7 +961,11 @@ export function apply(ctx) {
                  * 整批收走——即使能力页手改 allow 也绕不过这道 deny-first。
                  */
                 const bgDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
-                const forced = [...new Set([...forcedDenyTools(cfg, capNow, pool), ...(capNow.forceDeny || []), ...subDefaultDeny, ...bgDeny])];
+                /** 170：强制委派主会话收走本机/MCP/执行/原始子代理（按实际 schema 算，不列未知名） */
+                const mainDeny = forceMain
+                    ? [...new Set([...planForcedMainDeny(pool, { keepReadOnly }), ...RAW_SUBAGENT_DENY.filter((n) => pool.includes(n))])]
+                    : [];
+                const forced = [...new Set([...forcedDenyTools(cfg, capNow, pool), ...(capNow.forceDeny || []), ...subDefaultDeny, ...bgDeny, ...mainDeny])];
                 /**
                  * 20:42「群友能否用 chat_look 做成能力页开关，默认关」：
                  * 打开时把 chat_look 补进**非 owner 档位**的白名单。放在策略层而不是
@@ -1045,7 +1057,7 @@ export function apply(ctx) {
                 return null;
             }
         }
-        function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, extraAllow = [] }) {
+        function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }) {
             const t = agent?.ctx?.tools;
             if (!t || typeof t.restrict !== 'function') {
                 return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
@@ -1083,12 +1095,33 @@ export function apply(ctx) {
                 }
             }
             /**
+             * 170：review 验收轮只保留任务工具 `roost_task`（模型最终文本由 host 走正常审核/回话）。
+             * 放在 noTools 之后、能力策略之前；任何其它工具（含 qq_send/本机工具）一律 deny。
+             */
+            if (reviewOnly) {
+                try {
+                    const list = typeof t.schemas === 'function' ? t.schemas() : [];
+                    const names = (Array.isArray(list) ? list : [])
+                        .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
+                        .filter(Boolean);
+                    if (!names.length)
+                        return { ok: false, reason: 'review 轮读不到工具清单（schema 为空）' };
+                    const deny = names.filter((n) => n !== TASK_TOOL_NAME);
+                    const off = deny.length ? t.restrict({ deny }) : () => { };
+                    qqToolRegistry.setDenied(agent, deny);
+                    return { ok: true, off: qqToolRegistry.wrapRestore(agent, off), names: deny };
+                }
+                catch (e) {
+                    return { ok: false, reason: `${e?.message || e}（review 工具限制失败）` };
+                }
+            }
+            /**
              * 先试能力策略。没启用 / 算不出来 → `null` → 继续走下面的旧逻辑。
              *
              * 位置放在这里而不是调用方，是因为四个调用点（普通回话 / 主动搭话 ×2 /
              * 凌晨巩固）都需要同一套语义，漏一个就是"某条路上权限静默失效"。
              */
-            const capPlan = planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra, extraAllow });
+            const capPlan = planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra, forceMain, keepReadOnly, extraAllow });
             if (capPlan)
                 return capPlan;
             /**
@@ -1135,7 +1168,22 @@ export function apply(ctx) {
             const subDefaultDeny = SUBSCRIPTION_TOOLS.filter((n) => !subExtra.has(n));
             /** F2 B2：非 owner 或后台开关关闭时，后台任务两工具整批收走 */
             const bgDefaultDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
-            const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...subDefaultDeny], extraNames);
+            /** 170：旧路（未启用能力策略）同样按实际 schema 收走主会话本机/MCP/执行/原始子代理 */
+            const mainDeny = (() => {
+                if (!forceMain)
+                    return [];
+                try {
+                    const list = typeof t.schemas === 'function' ? t.schemas() : [];
+                    const names = (Array.isArray(list) ? list : [])
+                        .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
+                        .filter(Boolean);
+                    return [...new Set([...planForcedMainDeny(names, { keepReadOnly }), ...RAW_SUBAGENT_DENY.filter((n) => names.includes(n))])];
+                }
+                catch {
+                    return [];
+                }
+            })();
+            const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...mainDeny, ...subDefaultDeny], extraNames);
             /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
             const deny = protectOutputTools([...new Set([...base, ...(extra.ok ? extra.deny : [])])], { denyExtra, forceDeny: forced });
             if (!deny.length)
@@ -1565,6 +1613,18 @@ export function apply(ctx) {
          * 但它们要等 apply() 跑完才可能触发，那时这里已经赋好值了。
          */
         let turnQueue = null;
+        /**
+         * 170：统一异步任务运行时（默认关不创建；首次 enabled 时惰性建）。
+         * 独立台账 `dataDir()/delegation/tasks.json`，不复用 bg-*；review token/round guard 按会话 id 索引。
+         */
+        let delegationRuntime = null;
+        let delegationStore = null;
+        let delegationResetArmed = false;
+        const taskReviewTokens = new Map();
+        const taskGuards = new Map();
+        const taskReviewGuards = new Map();
+        const taskToolMounts = new WeakMap();
+        const taskToolOffs = [];
         /**
          * 能力策略（面板「能力」页）。
          *
@@ -3267,6 +3327,48 @@ export function apply(ctx) {
         const loaderPreknown = (agent) => {
             const l = toolLoaderOf(agent);
             return l ? l.deferredNames() : [];
+        };
+        /** 171 B3：当前活着的 loader 集合，给 /status 聚合已加载组与估算节省（默认关为空） */
+        const activeToolLoaders = new Set();
+        /**
+         * 171 B3：/status 的 additive `toolLoader` 字段。
+         * 默认关返回 `{enabled:false}`（最小影响）；开启后汇总活跃 loader 的已加载组，
+         * 并复用 `estimateSavedTokens()` 纯函数算估算节省，不新增路由。
+         */
+        const toolLoaderStatus = () => {
+            const on = cfg.chat?.toolLoader?.enabled === true;
+            if (!on)
+                return { enabled: false };
+            const loadedGroups = [];
+            for (const l of activeToolLoaders) {
+                try {
+                    for (const g of l.allLoadedGroups()) {
+                        if (!loadedGroups.includes(g))
+                            loadedGroups.push(g);
+                    }
+                }
+                catch { /* 单个 loader 状态异常不影响 /status */ }
+            }
+            loadedGroups.sort();
+            return {
+                enabled: true,
+                resident: TOOL_LOADER_MANIFEST.always.length,
+                deferred: TOOL_LOADER_MANIFEST.deferred.length,
+                loadedGroups,
+                savedTokens: estimateSavedTokens(loadedGroups),
+            };
+        };
+        /**
+         * 171 B2：提示词/标记能力用的工具名集合。
+         * 折叠开启时把 manifest 里尚未注册的 deferred 工具也并入，否则 907 段会
+         * 少教 qq_who/qq_search/autotelic_propose；默认关返回原 `registeredToolNames`。
+         */
+        const promptToolNames = (agent) => {
+            const base = registeredToolNames(agent);
+            const l = toolLoaderOf(agent);
+            if (!l || !base)
+                return base;
+            return new Set([...base, ...l.deferredNames()]);
         };
         /**
          * 167：把 `agent` 的 `ctx.tools.register` 包一层代理。
@@ -6422,6 +6524,852 @@ export function apply(ctx) {
                 });
             }
         };
+        /* ---------------- 169 B2：记忆整理（memory-review 运行时接线） ---------------- */
+        /**
+         * 现读 `memory.review` 配置（带默认与夹紧；面板改完下一轮生效）。
+         * config.ts 的 `normalizeMemoryReview` 已归一化，这里再兜一次是为了测试夹具/热改对象。
+         */
+        const reviewCfgOf = () => {
+            const m = cfg.memory || {};
+            const r = m.review && typeof m.review === 'object' && !Array.isArray(m.review) ? m.review : {};
+            const st = r.shortTerm && typeof r.shortTerm === 'object' && !Array.isArray(r.shortTerm)
+                ? r.shortTerm : (typeof r.shortTerm === 'boolean' ? { enabled: r.shortTerm } : {});
+            const num = (v, dft, min, max) => {
+                if (v === undefined || v === null || v === '' || typeof v === 'boolean')
+                    return dft;
+                const n = Number(v);
+                return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dft;
+            };
+            return {
+                enabled: r.enabled !== false,
+                tool: r.tool !== false,
+                catchUp: r.catchUp !== false,
+                dailyBatches: Math.floor(num(r.dailyBatches, REVIEW_DEFAULTS.dailyBatches, 0, 100)),
+                maxLines: Math.floor(num(r.maxLines, REVIEW_DEFAULTS.maxLines, 10, 160)),
+                maxChars: Math.floor(num(r.maxChars, REVIEW_DEFAULTS.maxChars, 1000, 20000)),
+                privateWindowHours: num(r.privateWindowHours, REVIEW_DEFAULTS.privateWindowHours, 1, 48),
+                groupWindowHours: num(r.groupWindowHours, REVIEW_DEFAULTS.groupWindowHours, 1, 168),
+                catchUpMinLines: Math.floor(num(r.catchUpMinLines, REVIEW_DEFAULTS.catchUpMinLines, 5, 160)),
+                catchUpCooldownHours: num(r.catchUpCooldownHours, REVIEW_DEFAULTS.catchUpCooldownHours, 1, 48),
+                catchUpWindowHours: num(r.catchUpWindowHours, REVIEW_LIMITS.catchUpWindowHours, 1, 168),
+                toolCooldownMinutes: num(r.toolCooldownMinutes, 10, 0, 1440),
+                shortTerm: {
+                    enabled: st.enabled !== false,
+                    inject: st.inject !== false,
+                    hours: num(st.hours, REVIEW_DEFAULTS.shortTermHours, 0.1, 48),
+                    chars: Math.floor(num(st.chars, REVIEW_DEFAULTS.shortTermChars, 40, 400)),
+                },
+            };
+        };
+        /** 主开关 + memory.review.enabled（单一写者：true=新路径，false=旧 consolidate 路径） */
+        const reviewOn = () => cfg.memory?.enabled !== false && reviewCfgOf().enabled;
+        /** 跨日补跑/状态文件路径均按 dataDir 隔离（多 bot 天然分目录） */
+        const reviewStore = createReviewStore({
+            file: join(dataDir(), 'memory-review-state.json'),
+            lockFile: join(dataDir(), 'memory-review.lock'),
+            log: (m) => log.warn(m),
+            now: () => Date.now(),
+        });
+        const shortTermStore = createShortTermStore({
+            file: join(dataDir(), 'short-term.json'),
+            log: (m) => log.warn(m),
+            now: () => Date.now(),
+            ttlHours: reviewCfgOf().shortTerm.hours,
+            chars: reviewCfgOf().shortTerm.chars,
+        });
+        const reviewDayKey = (ts) => {
+            const d = new Date(Number(ts) > 0 ? Number(ts) : Date.now());
+            const p = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+        };
+        const reviewIsGroup = (kind) => {
+            const k = String(kind ?? '').trim().toLowerCase();
+            return k === 'group' || k === 'guild';
+        };
+        const reviewKindOf = (chatId) => {
+            const cid = String(chatId ?? '');
+            if (!cid)
+                return '';
+            try {
+                const k = turnScenes.get(cid)?.kind;
+                if (k)
+                    return String(k);
+            }
+            catch { }
+            try {
+                const k = sessions.entry(cid)?.kind;
+                if (k)
+                    return String(k);
+            }
+            catch { }
+            return cid === String(ownerId() || '') ? 'c2c' : '';
+        };
+        const reviewOwnerIds = () => {
+            const out = [];
+            try {
+                const o = String(ownerId() || '').trim();
+                if (o)
+                    out.push(o);
+            }
+            catch { }
+            for (const x of (Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [])) {
+                const s = String(x ?? '').trim();
+                if (s)
+                    out.push(s);
+            }
+            return out;
+        };
+        const reviewIsOwner = (id) => {
+            const n = String(id ?? '').trim().toLowerCase().replace(/^@+/, '');
+            if (!n)
+                return false;
+            return reviewOwnerIds().some((x) => String(x).toLowerCase().replace(/^@+/, '') === n);
+        };
+        /** 取账本行（优先 gap：带 uid/eventId/self；账本不可用回退 journal 今日/昨日 chat user 行） */
+        const gatherReviewRows = (chatId) => {
+            let rows = [];
+            let source = 'ledger';
+            try {
+                if (typeof ledgerRead?.gap === 'function') {
+                    const raw = ledgerRead.gap({ chatId, limit: 100 }) || [];
+                    rows = raw.map((r) => ({
+                        at: Number(r.at) || 0,
+                        uid: String(r.uid ?? ''),
+                        name: String(r.who ?? ''),
+                        self: r.self === true,
+                        text: String(r.text ?? ''),
+                        kind: String(r.kind ?? ''),
+                        seq: Number(r.seq) || 0,
+                        eventId: String(r.eventId ?? ''),
+                        journalId: String(r.eventId ?? ''),
+                    }));
+                }
+            }
+            catch {
+                rows = [];
+            }
+            if (!rows.length) {
+                source = 'journal';
+                rows = [];
+                const nowMs = Date.now();
+                for (const d of [reviewDayKey(nowMs), reviewDayKey(nowMs - 86_400_000)]) {
+                    let list = [];
+                    try {
+                        list = journal.byDay(d) || [];
+                    }
+                    catch {
+                        list = [];
+                    }
+                    for (const r of list) {
+                        if (String(r.chatId || '') !== chatId)
+                            continue;
+                        if (r.kind !== 'chat' || r.role !== 'user')
+                            continue;
+                        rows.push({
+                            at: Number(r.at) || 0, uid: '', name: String(r.sender ?? ''), self: false,
+                            text: String(r.text ?? ''), kind: 'chat', seq: 0,
+                            eventId: String(r.id ?? ''), journalId: String(r.id ?? ''),
+                        });
+                    }
+                }
+                rows.sort((a, b) => a.at - b.at);
+                rows = rows.map((r, i) => ({ ...r, seq: i + 1 }));
+            }
+            /** 过滤：空行 / 自己 / 命令 / 系统卡（保留 bot 行由 selectReviewWindow 处理） */
+            const noise = (r) => {
+                const t = String(r?.text ?? '').trim();
+                if (!t)
+                    return true;
+                if (r?.self === true)
+                    return true;
+                if (r?.kind === 'notice' || r?.kind === 'system')
+                    return true;
+                if (/^\/\S/.test(t))
+                    return true;
+                if (/^【系统/.test(t) || /^\s*\[系统\]/.test(t))
+                    return true;
+                return false;
+            };
+            return { rows: rows.filter((r) => !noise(r)), source };
+        };
+        /** 去掉已 attempted 游标 ≤ 的旧行与 idle 区间行（B1 状态 schema：seq 游标） */
+        const filterReviewPending = (rows, { state, day, chatId }) => {
+            const attempted = Number(state?.processed?.[day]?.attempted?.[chatId] || 0);
+            return (Array.isArray(rows) ? rows : []).filter((r) => {
+                const seq = Number(r?.seq) || 0;
+                if (attempted > 0 && seq > 0 && seq <= attempted)
+                    return false;
+                if (seq > 0 && isIdleAt(state, { day, chatId, seq }))
+                    return false;
+                return true;
+            });
+        };
+        /** U43 facts 护栏（158 §8.2）：仅 stability 开 && mode!=='off' && guard.facts===true 才传 */
+        const reviewFactsGuard = () => {
+            try {
+                if (!stabilityOn())
+                    return null;
+                const g = resolveGuardConfig(cfg.stability);
+                if (!g.enabled || g.mode === 'off' || g.facts !== true)
+                    return null;
+                return { ...g };
+            }
+            catch {
+                return null;
+            }
+        };
+        /**
+         * 落盘计划执行（同步、可重放，无 await）：由 host 闭包直接调 memory/profiles/chatProfiles/graph。
+         * 返回 `{ok:false}` 只表示 memory.add 落盘失败（交给 replayReviewWrites 重读重放）。
+         */
+        function applyReviewPlan(plan, ctxPlan) {
+            const stats = {
+                facts: 0, updated: 0, degraded: 0, profiles: 0, autoTags: 0, relations: 0,
+                chat: false, shortTerm: false, suppressed: 0, skipped: 0,
+            };
+            const out = { ok: true, stats };
+            let actions = [];
+            try {
+                actions = planReviewWrites(plan, ctxPlan).actions || [];
+            }
+            catch {
+                return { ok: true, stats };
+            }
+            const nowMs = Number(ctxPlan?.now) > 0 ? Number(ctxPlan.now) : Date.now();
+            const chatId = String(ctxPlan?.chatId ?? '');
+            const aliases = Array.isArray(ctxPlan?.aliases) ? ctxPlan.aliases : aliasesOf(chatId);
+            const factsGuard = reviewFactsGuard();
+            let episodeId = null;
+            for (const a of actions) {
+                try {
+                    if (a.type === 'fact.add' || a.type === 'fact.update' || a.type === 'fact.outdated') {
+                        const opts = { ...(a.opts || {}), at: a.at };
+                        if (factsGuard) {
+                            opts.stabilityGuard = { ...factsGuard };
+                            opts.now = nowMs;
+                        }
+                        if (opts.src && typeof opts.src === 'object')
+                            opts.src = { ...opts.src, at: a.at };
+                        if (a.type !== 'fact.add' && a.old) {
+                            try {
+                                const sup = memory.supersede(chatId, a.old, {
+                                    at: a.at,
+                                    ...(opts.status ? { status: opts.status } : {}),
+                                    ...(a.type === 'fact.update' && a.text ? { by: a.text } : {}),
+                                });
+                                if (!sup?.ok) {
+                                    stats.degraded += 1;
+                                    if (a.type === 'fact.outdated' && !a.text)
+                                        continue;
+                                }
+                                else if (a.clearOldFollowUp) {
+                                    try {
+                                        memory.clearFollowUp(chatId, a.old, aliases);
+                                    }
+                                    catch { }
+                                }
+                            }
+                            catch {
+                                stats.degraded += 1;
+                            }
+                        }
+                        if (a.text) {
+                            const ok = memory.add(chatId, a.text, a.scope, opts);
+                            if (ok === false) {
+                                out.ok = false;
+                                out.reason = 'save-failed';
+                                return out;
+                            }
+                            if (a.type === 'fact.add')
+                                stats.facts += 1;
+                            else
+                                stats.updated += 1;
+                            if (a.followUp && typeof a.followUp === 'object' && Number(a.followUp.at) > 0) {
+                                try {
+                                    memory.setFollowUp(chatId, a.text, {
+                                        at: Number(a.followUp.at),
+                                        question: String(a.followUp.question || ''),
+                                    }, a.scope, aliases);
+                                }
+                                catch { }
+                            }
+                        }
+                        else if (a.clearOldFollowUp && a.old) {
+                            try {
+                                memory.clearFollowUp(chatId, a.old, aliases);
+                            }
+                            catch { }
+                        }
+                        continue;
+                    }
+                    if (a.type === 'profile.note') {
+                        /** 158 §6.2：`profiles.enabled` 默认 false —— 仅 true 时写人物档案 */
+                        if (cfg.profiles?.enabled !== true) {
+                            stats.skipped += 1;
+                            continue;
+                        }
+                        const fields = a.fields && typeof a.fields === 'object' ? a.fields : {};
+                        const aliasIn = String(fields.alias || '');
+                        const genFields = {};
+                        for (const f of ['impression', 'tips', 'dislikes', 'style', 'persona']) {
+                            if (Object.prototype.hasOwnProperty.call(fields, f))
+                                genFields[f] = String(fields[f] ?? '');
+                        }
+                        let writeFields = { ...genFields };
+                        let guardPlan = null;
+                        const gcfg = (() => { try {
+                            return stabilityOn() ? resolveGuardConfig(cfg.stability) : null;
+                        }
+                        catch {
+                            return null;
+                        } })();
+                        if (gcfg && gcfg.enabled && gcfg.mode !== 'off') {
+                            try {
+                                const rowsP = profiles.recent(0) || [];
+                                const row = rowsP.find((r) => String(r?.key ?? '').trim().toLowerCase() === String(a.key || '').trim().toLowerCase()) || null;
+                                const oldFields = {};
+                                const incoming = {};
+                                for (const f of STABILITY_PROFILE_FIELDS) {
+                                    oldFields[f] = String(row?.[f] ?? '');
+                                    incoming[f] = String(genFields[f] ?? '');
+                                }
+                                const anchor = stabilityStore.getAnchor('profiles', a.key) || null;
+                                guardPlan = guardProfileWrite({
+                                    key: a.key,
+                                    oldFields,
+                                    incoming,
+                                    ownerFields: Array.isArray(row?.ownerFields) ? row.ownerFields : [],
+                                    anchorFields: anchor?.fields && typeof anchor.fields === 'object' ? anchor.fields : null,
+                                    guard: gcfg,
+                                    events: (() => { try {
+                                        return stabilityStore.read().events || [];
+                                    }
+                                    catch {
+                                        return [];
+                                    } })(),
+                                    at: nowMs,
+                                    actor: 'memory-review',
+                                });
+                                if (guardPlan?.active) {
+                                    for (const f of Object.keys(genFields)) {
+                                        const v = String(guardPlan.write?.[f] ?? '');
+                                        if (v)
+                                            writeFields[f] = v;
+                                        else
+                                            delete writeFields[f];
+                                    }
+                                }
+                            }
+                            catch {
+                                guardPlan = null;
+                                writeFields = { ...genFields };
+                            }
+                        }
+                        const noteArgs = {
+                            who: a.who || a.openid,
+                            openid: a.openid,
+                            impression: writeFields.impression || '',
+                            tips: writeFields.tips || '',
+                            dislikes: writeFields.dislikes || '',
+                            style: writeFields.style || '',
+                            persona: writeFields.persona || '',
+                            ...(aliasIn ? { alias: aliasIn } : {}),
+                            ...(Array.isArray(a.sources) && a.sources.length ? { sources: a.sources } : {}),
+                            aliases: Array.isArray(a.aliases) ? a.aliases : aliases,
+                            current: chatId,
+                        };
+                        try {
+                            profiles.note(noteArgs);
+                        }
+                        catch { }
+                        stats.profiles += 1;
+                        if (guardPlan?.active) {
+                            for (const ev of guardPlan.events || []) {
+                                try {
+                                    stabilityRecord(ev);
+                                }
+                                catch { }
+                            }
+                            for (const au of guardPlan.audits || []) {
+                                try {
+                                    audit({ chatId: 'panel', peer: 'system', peerId: 'memory-review', ...au });
+                                }
+                                catch { }
+                            }
+                        }
+                        continue;
+                    }
+                    if (a.type === 'profile.autoTag') {
+                        if (cfg.profiles?.enabled !== true) {
+                            stats.skipped += 1;
+                            continue;
+                        }
+                        try {
+                            profiles.addAutoTag(a.key, a.tag, { isOwner: a.isOwner === true });
+                            stats.autoTags += 1;
+                        }
+                        catch { }
+                        continue;
+                    }
+                    if (a.type === 'relation.episode') {
+                        try {
+                            const ep = graph.addEpisode({
+                                at: a.at, chatId: a.chatId, text: a.text, journalId: a.journalId || null,
+                            });
+                            episodeId = ep?.id ?? ep ?? null;
+                        }
+                        catch { }
+                        continue;
+                    }
+                    if (a.type === 'relation.add' || a.type === 'relation.update' || a.type === 'relation.invalidate') {
+                        const scopeChat = a.scope === 'global' ? '' : String(chatId);
+                        const als = aliasesOf(scopeChat);
+                        try {
+                            if (a.type === 'relation.invalidate') {
+                                graph.closeEdge({ src: a.src, rel: a.rel, dst: a.dst, at: a.at, chatId: scopeChat, aliases: als });
+                                stats.relations += 1;
+                                continue;
+                            }
+                            if (graph.isSuppressed?.({ src: a.src, rel: a.rel, dst: a.dst, chatId: scopeChat, aliases: als })) {
+                                stats.suppressed += 1;
+                                continue;
+                            }
+                            if (a.type === 'relation.update' && graph.hasActive?.(a.src, a.rel, { chatId: scopeChat, aliases: als })) {
+                                graph.closeEdge({ src: a.src, rel: a.rel, at: a.at, chatId: scopeChat, aliases: als });
+                            }
+                            if (graph.addEdge({ src: a.src, rel: a.rel, dst: a.dst, at: a.at, chatId: scopeChat, episodeId })) {
+                                stats.relations += 1;
+                            }
+                        }
+                        catch { }
+                        continue;
+                    }
+                    if (a.type === 'chat.save') {
+                        try {
+                            const r = chatProfiles.save(a.chatId, a.patch, { source: 'auto' });
+                            if (r?.ok)
+                                stats.chat = true;
+                        }
+                        catch { }
+                        continue;
+                    }
+                    if (a.type === 'shortTerm.set') {
+                        try {
+                            const r = shortTermStore.set(a.chatId, {
+                                text: a.text, at: a.at, through: a.through, chars: ctxPlan?.shortTermChars,
+                            });
+                            if (r?.ok)
+                                stats.shortTerm = true;
+                        }
+                        catch { }
+                        continue;
+                    }
+                }
+                catch {
+                    stats.degraded += 1;
+                }
+            }
+            return out;
+        }
+        /** 单会话整理核心（不拿锁：由 runReview / runCatchUp 外层统一单飞） */
+        const reviewCore = async ({ chatId = '', kind = '', source = 'tool', dry = false } = {}) => {
+            if (!reviewOn())
+                return { ok: false, message: '对话中整理关着（当前走旧版凌晨整理）', reason: 'disabled' };
+            const nowMs = Date.now();
+            const rc = reviewCfgOf();
+            const cid = String(chatId || '').trim();
+            if (!cid)
+                return { ok: false, message: '没找到要整理的会话' };
+            const knd = String(kind || '').trim() || reviewKindOf(cid);
+            const day = reviewDayKey(nowMs);
+            const state = reviewStore.load();
+            if (source === 'tool') {
+                const lastChatAt = Number(state.lastReviewByChat?.[cid] || 0);
+                const cdMs = rc.toolCooldownMinutes * 60_000;
+                if (lastChatAt > 0 && cdMs > 0 && nowMs - lastChatAt < cdMs) {
+                    return { ok: false, message: '刚整理过，稍后再试', reason: 'cooldown' };
+                }
+            }
+            const collected = gatherReviewRows(cid);
+            const pendingRows = filterReviewPending(collected.rows, { state, day, chatId: cid });
+            const hours = reviewIsGroup(knd) ? rc.groupWindowHours : rc.privateWindowHours;
+            const window = selectReviewWindow(pendingRows, {
+                now: nowMs, kind: knd, hours, maxLines: rc.maxLines, maxChars: rc.maxChars,
+            });
+            if (!window.length) {
+                if (dry) {
+                    return {
+                        ok: true, dry: true, chatId: cid, kind: knd, source, rows: 0,
+                        sourceKind: collected.source, message: '没有需要整理的新发言',
+                    };
+                }
+                return { ok: true, chatId: cid, message: '没有需要整理的新发言', added: 0 };
+            }
+            const chars = window.reduce((n, r) => n + Array.from(String(r.text ?? '')).length, 0);
+            if (dry) {
+                const pOpts = {
+                    now: nowMs, day, kind: knd, botName: String(cfg.botName || cfg.name || '我'),
+                    rows: window,
+                    chatImpression: chatProfiles.get(cid),
+                    chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+                    existingFacts: (() => {
+                        const out = [];
+                        try {
+                            const full = memory.listFull(cid, aliasesOf(cid));
+                            for (const it of [...(full?.global || []), ...(full?.chat || [])]) {
+                                if (!it || it.until)
+                                    continue;
+                                out.push({ id: out.length + 1, at: it.at, speaker: it.speaker || '', text: it.text });
+                                if (out.length >= 60)
+                                    break;
+                            }
+                        }
+                        catch { }
+                        return out;
+                    })(),
+                    profilesEnabled: cfg.profiles?.enabled === true,
+                    shortTermEnabled: rc.shortTerm.enabled,
+                    followUpEnabled: cfg.memory?.followUp?.enabled === true,
+                };
+                let promptChars = 0;
+                try {
+                    promptChars = buildReviewPrompt(pOpts).length;
+                }
+                catch { }
+                const today0 = day;
+                const used = state.batches?.day === today0 ? Number(state.batches?.count || 0) : 0;
+                return {
+                    ok: true, dry: true, chatId: cid, kind: knd, source,
+                    rows: window.length, chars, promptChars,
+                    firstAt: window[0]?.at || 0, lastAt: window[window.length - 1]?.at || 0,
+                    sourceKind: collected.source,
+                    budget: { usedToday: used, dailyBatches: rc.dailyBatches },
+                };
+            }
+            /** 模型可用性预检：不可用不扣预算、不写状态（158 §12.2） */
+            try {
+                const cchat = String(cfg.memory?.consolidateChat || 'consolidate');
+                const eff = modelStateOf(cchat, 'c2c').effective;
+                const issue = await modelAvailability.modelIssue(eff);
+                if (issue)
+                    return { ok: false, message: '现在没法整理（模型不可用），稍后再试', reason: 'model' };
+            }
+            catch { /* 预检异常不拦主流程，由后续 generate 的真实报错兜底 */ }
+            /** 预算先落盘再调模型（158 §5.4 / T16） */
+            const bkind = source === 'manual' ? 'manual' : (source === 'catchUp' ? 'catchUp' : 'tool');
+            const taken = budgetTake(state, { now: nowMs, limit: rc.dailyBatches, kind: bkind });
+            if (!taken.ok)
+                return { ok: false, message: '今天的整理次数用完了', reason: 'budget' };
+            let reserved = taken.state;
+            if (bkind === 'manual')
+                reserved = { ...reserved, reviewAttemptAt: nowMs };
+            if (source === 'tool') {
+                reserved = {
+                    ...reserved,
+                    lastReviewByChat: { ...(reserved.lastReviewByChat || {}), [cid]: nowMs },
+                };
+            }
+            try {
+                reviewStore.save(reserved);
+            }
+            catch {
+                return { ok: false, message: '状态写不下去，稍后再试', reason: 'state' };
+            }
+            const followOk = followUpAllowed(cid, aliasesOf(cid), (Array.isArray(cfg.memory?.followUp?.allowChats) ? cfg.memory.followUp.allowChats : []));
+            const profilesText = (() => {
+                if (cfg.profiles?.enabled !== true)
+                    return '';
+                try {
+                    const rowsP = profiles.recent(6) || [];
+                    return rowsP.map((r) => {
+                        const parts = [];
+                        if (r.impression)
+                            parts.push(`印象：${r.impression}`);
+                        if (r.tips)
+                            parts.push(`相处：${r.tips}`);
+                        if (r.dislikes)
+                            parts.push(`雷区：${r.dislikes}`);
+                        if (r.style)
+                            parts.push(`说话：${r.style}`);
+                        if (r.persona)
+                            parts.push(`性格：${r.persona}`);
+                        return parts.length ? `· ${r.name || r.key}：${parts.join('；')}` : '';
+                    }).filter(Boolean).join('\n');
+                }
+                catch {
+                    return '';
+                }
+            })();
+            const existingFacts = (() => {
+                const out = [];
+                try {
+                    const full = memory.listFull(cid, aliasesOf(cid));
+                    for (const it of [...(full?.global || []), ...(full?.chat || [])]) {
+                        if (!it || it.until)
+                            continue;
+                        out.push({ id: out.length + 1, at: it.at, speaker: it.speaker || '', text: it.text });
+                        if (out.length >= 60)
+                            break;
+                    }
+                }
+                catch { }
+                return out;
+            })();
+            const prompt = buildReviewPrompt({
+                now: nowMs, day, kind: knd,
+                botName: String(cfg.botName || cfg.name || '我'),
+                rows: window,
+                chatImpression: chatProfiles.get(cid),
+                chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+                existingFacts,
+                profilesEnabled: cfg.profiles?.enabled === true,
+                profilesText,
+                shortTermEnabled: rc.shortTerm.enabled,
+                followUpEnabled: cfg.memory?.followUp?.enabled === true && followOk,
+            });
+            let raw;
+            try {
+                raw = await backgroundGenerate(prompt, { source: 'roost-memory-review' });
+            }
+            catch (e) {
+                try {
+                    const cur = reviewStore.load();
+                    reviewStore.save({
+                        ...cur,
+                        lastReview: { at: Date.now(), chatId: cid, source, ok: false, added: 0 },
+                    });
+                }
+                catch { }
+                const unavailable = e instanceof ModelUnavailable || e?.code === 'MODEL_UNAVAILABLE';
+                return {
+                    ok: false,
+                    message: unavailable ? '现在没法整理（模型不可用），稍后再试' : '整理没跑成，稍后再试',
+                    reason: unavailable ? 'model' : 'generate',
+                };
+            }
+            const baseCtx = {
+                rows: window,
+                kind: knd,
+                chatId: cid,
+                now: nowMs,
+                ownerIds: reviewOwnerIds(),
+                isOwner: (id) => reviewIsOwner(id),
+                peerUid: isPrivateKind(knd) ? cid : '',
+                ownerId: String(ownerId() || ''),
+                forgotten: (id) => { try {
+                    return !forgetFilter.remembers(String(id || ''));
+                }
+                catch {
+                    return false;
+                } },
+                groupMemory: cfg.memory?.groupMemory !== false,
+                chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+                shortTermEnabled: rc.shortTerm.enabled,
+                shortTermHours: rc.shortTerm.hours,
+                shortTermChars: rc.shortTerm.chars,
+                followUpEnabled: cfg.memory?.followUp?.enabled === true && followOk,
+                followUpAllowed: followOk,
+            };
+            const norm = normalizeReviewPlan(raw, baseCtx);
+            if (!norm.ok) {
+                const firstIndex = Number(window[0]?.seq || 0);
+                try {
+                    const cur = reviewStore.load();
+                    const bb = recordBadBatch(cur, { day, chatId: cid, firstIndex });
+                    let after = bb.state;
+                    if (bb.skip) {
+                        after = markAttempted(after, { day, chatId: cid, entries: window });
+                        after = markIdle(after, { day, chatId: cid, entries: window });
+                    }
+                    after = { ...after, lastReview: { at: Date.now(), chatId: cid, source, ok: false, added: 0 } };
+                    reviewStore.save(after);
+                }
+                catch { }
+                return {
+                    ok: false,
+                    message: norm.plan ? '整理结果没看懂，稍后再试' : '整理结果没看懂，稍后再试',
+                    reason: 'badBatch',
+                };
+            }
+            const planCtx = {
+                now: nowMs, chatId: cid, kind: knd, day, source,
+                rows: window,
+                aliasesOf,
+                profileRows: (() => { try {
+                    return profiles.recent(0) || [];
+                }
+                catch {
+                    return [];
+                } })(),
+                chatImpressionEnabled: cfg.memory?.chatImpression !== false,
+                chatRow: chatProfiles.get(cid),
+                shortTermEnabled: rc.shortTerm.enabled,
+                shortTermHours: rc.shortTerm.hours,
+                shortTermChars: rc.shortTerm.chars,
+                ownerIds: reviewOwnerIds(),
+                isOwner: (id) => reviewIsOwner(id),
+                forgotten: (id) => { try {
+                    return !forgetFilter.remembers(String(id || ''));
+                }
+                catch {
+                    return false;
+                } },
+            };
+            /** 同步 applyReviewPlan + memory 冲突重读重放（最多 3 次，不重调模型） */
+            const applied = replayReviewWrites({
+                apply: () => applyReviewPlan(norm.plan, planCtx),
+                reload: () => { try {
+                    memory.reload();
+                }
+                catch { } },
+                attempts: 3,
+            });
+            try {
+                const cur = reviewStore.load();
+                const firstIndex = Number(window[0]?.seq || 0);
+                let after = markAttempted(cur, { day, chatId: cid, entries: window });
+                after = clearBadBatch(after, { day, chatId: cid, firstIndex });
+                after = {
+                    ...after,
+                    lastReview: {
+                        at: Date.now(), chatId: cid, source,
+                        ok: applied?.ok !== false,
+                        added: Number(applied?.stats?.facts || 0) + Number(applied?.stats?.updated || 0),
+                    },
+                };
+                reviewStore.save(after);
+            }
+            catch { }
+            if (applied?.ok === false)
+                return { ok: false, message: '整理结果没存上，稍后再试', reason: 'apply' };
+            const st = applied?.stats || {};
+            const added = Number(st.facts || 0);
+            const updated = Number(st.updated || 0);
+            return {
+                ok: true,
+                added,
+                updated,
+                profiles: Number(st.profiles || 0),
+                chat: Boolean(st.chat),
+                shortTerm: Boolean(st.shortTerm),
+                relations: Number(st.relations || 0),
+                count: window.length,
+                message: added || updated || st.profiles || st.chat || st.shortTerm || st.relations
+                    ? `整理好了：新增 ${added} 条事实、更新 ${updated} 条、档案 ${Number(st.profiles || 0)} 条`
+                    : '没有需要整理的新发言',
+            };
+        };
+        /** 对外的单飞入口（工具/手动共用）：锁忙时返回「正在整理」不扣预算 */
+        const runReview = async (req = {}) => {
+            try {
+                const r = await reviewStore.withReviewLock(() => reviewCore(req));
+                if (!r.ok)
+                    return { ok: false, message: '正在整理', reason: 'busy', busy: true };
+                return r.value;
+            }
+            catch (e) {
+                return { ok: false, message: '整理失败了，稍后再试', reason: 'error' };
+            }
+        };
+        /** 补漏核心（调用方已持锁）：冷却/日预算/候选阈值/单会话优先 */
+        const catchUpCore = async () => {
+            const nowMs = Date.now();
+            const rc = reviewCfgOf();
+            if (!reviewOn() || rc.catchUp === false)
+                return { ok: false, skipped: 'disabled' };
+            if (rc.dailyBatches <= 0)
+                return { ok: false, skipped: 'budget-off' };
+            const state = reviewStore.load();
+            const cdMs = rc.catchUpCooldownHours * 3600_000;
+            const lastAt = Math.max(Number(state.lastConsolidate?.at || 0), Number(state.reviewAttemptAt || 0));
+            if (lastAt > 0 && nowMs - lastAt < cdMs)
+                return { ok: false, skipped: 'cooldown' };
+            const today = reviewDayKey(nowMs);
+            const used = state.batches?.day === today ? Number(state.batches?.count || 0) : 0;
+            if (used >= rc.dailyBatches)
+                return { ok: false, skipped: 'budget' };
+            const since = nowMs - rc.catchUpWindowHours * 3600_000;
+            const groups = [];
+            const consider = (cid, kindHint) => {
+                if (!cid)
+                    return;
+                const knd = String(kindHint || '') || reviewKindOf(cid);
+                const collected = gatherReviewRows(cid);
+                const pending = filterReviewPending(collected.rows, { state, day: today, chatId: cid });
+                const win = selectReviewWindow(pending, {
+                    now: nowMs, kind: knd, hours: rc.catchUpWindowHours, maxLines: 999, maxChars: 1e9,
+                });
+                if (!win.length)
+                    return;
+                groups.push({ chatId: cid, kind: knd, count: win.length, lastAt: win[win.length - 1].at || 0 });
+            };
+            let cands = [];
+            try {
+                cands = ledgerRead?.reviewCandidates?.({ since, now: nowMs }) || [];
+            }
+            catch {
+                cands = [];
+            }
+            if (Array.isArray(cands) && cands.length) {
+                for (const c of cands.slice(0, 12))
+                    consider(String(c.chatId || ''), String(c.kind || ''));
+            }
+            else {
+                const ids = new Set();
+                for (const d of [today, reviewDayKey(nowMs - 86_400_000)]) {
+                    let list = [];
+                    try {
+                        list = journal.byDay(d) || [];
+                    }
+                    catch {
+                        list = [];
+                    }
+                    for (const r of list) {
+                        const cid = String(r.chatId || '');
+                        if (cid)
+                            ids.add(cid);
+                    }
+                }
+                for (const cid of [...ids].slice(0, 12))
+                    consider(cid, '');
+            }
+            const picked = pickCatchUpChat(groups, {
+                now: nowMs,
+                minLines: rc.catchUpMinLines,
+                cooldownHours: rc.catchUpCooldownHours,
+                lastByChat: state.lastReviewByChat || {},
+            });
+            if (!picked)
+                return { ok: true, message: '没有需要整理的新发言', skipped: 'no-candidate' };
+            return reviewCore({
+                chatId: picked.chatId,
+                kind: picked.kind || reviewKindOf(picked.chatId),
+                source: 'catchUp',
+            });
+        };
+        const runCatchUp = async () => {
+            if (paused())
+                return { ok: false, skipped: 'paused' };
+            if (!reviewOn() || reviewCfgOf().catchUp === false)
+                return { ok: false, skipped: 'disabled' };
+            if (reviewCfgOf().dailyBatches <= 0)
+                return { ok: false, skipped: 'budget-off' };
+            if (cfg.debug === true)
+                return { ok: false, skipped: 'debug' };
+            try {
+                const r = await reviewStore.withReviewLock(() => catchUpCore());
+                if (!r.ok)
+                    return { ok: false, skipped: 'busy' };
+                return r.value;
+            }
+            catch (e) {
+                log.warn(`记忆整理补漏失败：${e?.message ?? e}`);
+                return { ok: false, skipped: 'error' };
+            }
+        };
+        /** 15 分钟 tick：受 paused/总开关/review 开关/catchUp 开关控制（与巩固 10min tick 独立） */
+        timers.every(() => { if (paused())
+            return; runCatchUp().catch(() => { }); }, 15 * 60_000, '记忆整理补漏');
         const consolidate = createConsolidate({
             journal,
             graph,
@@ -6441,6 +7389,8 @@ export function apply(ctx) {
             profilesEnabled: () => cfg.profiles?.enabled === true,
             /** U43 批 B：L3 人物档案自动写入步长/锚点限幅（关闭态零行为） */
             stabilityGuard: stabilityConsolidateGuard,
+            /** 169 B2：单写者——review 开着时旧 consolidate 瘦身去双写 */
+            legacyWrites: () => !reviewOn(),
             /** E2 待跟进：开关实时读 cfg（面板改了不用重启） */
             followUpEnabled: () => cfg.memory?.followUp?.enabled === true,
             /** 相关链接：默认关；开着时巩固结束后多调一次模型判「同一实体的不同事」 */
@@ -6693,6 +7643,17 @@ export function apply(ctx) {
                         `三元组 ${r.triples}、约定 ${r.agreements}、撤销 ${r.revoked || 0}、` +
                         `摘要 ${r.digests}（${r.mode}）` +
                         (r.self ? '、写了自述' : r.selfSkip ? `、自述没写（${r.selfSkip}）` : ''));
+                    /** 169 B2：记最近巩固时刻到 review 状态，catchUp 冷却与刚跑完的巩固互不重复（158 §5.3） */
+                    try {
+                        if (reviewOn()) {
+                            const rs = reviewStore.load();
+                            reviewStore.save({
+                                ...rs,
+                                lastConsolidate: { day, at: Date.now(), added: Number(r.agreements || 0) },
+                            });
+                        }
+                    }
+                    catch { }
                 }
                 else {
                     log.warn(`巩固 ${day} 没跑成：${r.reason}`);
@@ -8104,6 +9065,14 @@ export function apply(ctx) {
              * pending 都在那一侧；**没注册处理器时它只记一条 debug，不产生行为**，
              * 所以这一步是纯加法，现有链路一点不变。
              */
+            /** 170：可选任务通知事件交给委派运行时按 notice 状态机调度（默认无此事件） */
+            if (name === 'ROOST_TASK_NOTICE') {
+                try {
+                    ensureDelegation()?.deliverNotice?.(data);
+                }
+                catch { }
+                return;
+            }
             if (name === 'INTERACTION_CREATE') {
                 interactionRouter.dispatch(data);
                 return;
@@ -10032,8 +11001,23 @@ export function apply(ctx) {
              * `recentMax`（默认 1800）填过了，不能再塞进 `dyn` 那 480 的字数池——
              * 塞进去会被 `fitBudget` 一刀砍掉九成，补齐等于没补。剩下三块继续共享 `dyn`。
              */
+            /**
+             * 169 B2（158 §5.7）：短期印象只注入易变段（不碰 system prompt 缓存前缀），
+             * 仅私聊且 through 在 hours 内新鲜；独立一段，不占 `dyn` 480 字池（同 recentSec）。
+             */
+            let shortTermSec = '';
+            try {
+                const stCfg = reviewCfgOf().shortTerm;
+                const kindNow = String(chat?.kind || turnScenes.get(chatId)?.kind || '');
+                if (reviewOn() && stCfg.enabled && stCfg.inject && chatId && isPrivateKind(kindNow)) {
+                    const row = shortTermStore.get(chatId, Date.now(), stCfg.hours);
+                    if (row && row.text)
+                        shortTermSec = `【近期印象】\n${oneLine(String(row.text).slice(0, stCfg.chars))}`;
+                }
+            }
+            catch { }
             const dynBody = fitBudget([hitSec, eventsSec, idxSec], recallBudgets().dyn, '\n');
-            return [recentSec, dynBody].filter(Boolean).join('\n');
+            return [recentSec, shortTermSec, dynBody].filter(Boolean).join('\n');
         }
         /**
          * 两段拼起来（调试接口和面板用；真正注入是分开走的，别在这里合并回去）。
@@ -11776,6 +12760,379 @@ export function apply(ctx) {
         /**
          * 挂人格 + 权限上下文（每个 agent 只挂一次，内容每轮现读）
          */
+        /* ---------------- 170 统一异步任务与子智能体委派 B2（默认关，opt-in） ---------------- */
+        /**
+         * 本轮受到委派的 actor 快照（必须来自本轮经核验的文字消息；不信任模型参数）。
+         */
+        function taskActorForTurn(agent, payload, chat, bucket, sid) {
+            const user = String(payload?.sender?.id ?? '').trim();
+            const text = String(payload?.text ?? '');
+            const sidStr = String(sid ?? agent?.session?.id ?? '');
+            if (!sidStr || !user || !text.trim())
+                return null;
+            const kind = String(chat?.kind ?? '');
+            return {
+                sid: sidStr,
+                room: String(chat?.chatId ?? ''),
+                sessionKey: String(chat?.sessionKey ?? chat?.chatId ?? ''),
+                kind,
+                chatKind: kind,
+                user,
+                bucket: String(bucket ?? ''),
+                rank: rankOfBucket(bucket),
+                fromVerifiedTextMessage: true,
+                agent,
+                review: null,
+            };
+        }
+        /** 工具执行时的 actor：review token 优先，否则 speaker 里本轮可核验来源 */
+        function taskActorForTool(agent, chat) {
+            try {
+                return resolveTaskActor({ agent, speaker, reviewTokens: taskReviewTokens, fallbackChat: chat });
+            }
+            catch {
+                return null;
+            }
+        }
+        /** 当前 agent 对应的 round guard（review 轮优先，其次普通回合） */
+        function taskGuardOfAgent(agent) {
+            const sid = String(agent?.session?.id ?? '');
+            if (!sid)
+                return null;
+            return taskReviewGuards.get(sid) || taskGuards.get(sid) || null;
+        }
+        /** 降级一次性提示：经 sendOut 发给主人（群/其他人不广播；日志只记原因码） */
+        function delegationNotifyDegrade(info) {
+            const reason = String(info?.reason ?? '').slice(0, 80);
+            log.warn(`子智能体服务不可用，已降级为直接工具：${reason || 'unavailable'}`);
+            try {
+                const target = String(ownerId() || '').trim();
+                if (!target)
+                    return;
+                const payload = {
+                    scene: 'c2c',
+                    kind: 'c2c',
+                    target,
+                    text: '当前宿主不支持后台子任务，已退回当前会话直接工具处理。',
+                    requestId: `delegation-degrade:${Date.now()}`,
+                };
+                void Promise.resolve(sendOut(payload)).catch(() => { });
+            }
+            catch { /* 提示发不出去也不影响主链路 */ }
+        }
+        /**
+         * 委派运行时懒初始化（仅 `cfg.chat.subagent.enabled === true` 时创建并 load）。
+         * 默认关：不建目录/台账、不探测宿主、不起定时器；台账按 bot 目录隔离。
+         */
+        function ensureDelegation() {
+            if (cfg.chat?.subagent?.enabled !== true) {
+                if (delegationRuntime) {
+                    try {
+                        delegationRuntime.resetDegradation();
+                    }
+                    catch { }
+                }
+                return null;
+            }
+            if (delegationRuntime)
+                return delegationRuntime;
+            try {
+                delegationStore = createDelegationStore({
+                    file: join(dataDir(), 'delegation', 'tasks.json'),
+                    scope: subscriptionIdentityOf(),
+                    log,
+                    now: () => Date.now(),
+                });
+                delegationRuntime = createDelegationRuntime({
+                    cfg: () => cfg,
+                    store: delegationStore,
+                    log,
+                    now: () => Date.now(),
+                    generate: (task) => buildDelegationReviewPrompt(task),
+                    wake: (req) => wakeTaskReview(req),
+                    eligible: (task) => taskEligible(task),
+                    hostCaps: {
+                        getSubagents: () => {
+                            try {
+                                return ctx.get?.('subagents') ?? ctx.subagents ?? null;
+                            }
+                            catch {
+                                return null;
+                            }
+                        },
+                        parentOf: () => null,
+                        workRoot: () => join(dataDir(), 'delegation'),
+                        interruptChild: (child, why) => {
+                            try {
+                                const sub = ctx.get?.('subagents') ?? ctx.subagents;
+                                sub?.interrupt?.(child, { kind: 'user' });
+                                sub?.cancel?.(child, { kind: 'user' });
+                                const ag = ctx.get?.('agents')?.get?.(child);
+                                ag?.cancel?.({ kind: 'user' });
+                            }
+                            catch { /* 尽力而为 */ }
+                        },
+                        recordUsage: (u) => { void Promise.resolve(recordSessionTurn(u)).catch(() => { }); },
+                        audit: (entry) => audit(entry),
+                        degradeNotice: (info) => delegationNotifyDegrade(info),
+                    },
+                });
+                const loaded = delegationRuntime.load();
+                log.info(`任务委派已初始化（台账 ${loaded?.tasks?.length ?? 0} 条，未自动重跑）`);
+            }
+            catch (e) {
+                log.warn(`任务委派初始化失败：${e?.message ?? e}`);
+                delegationRuntime = null;
+            }
+            return delegationRuntime;
+        }
+        /** 挂 `roost_task`（仅 enabled；幂等，每 agent 只挂一次；挂失败下一轮可重试） */
+        function ensureTaskTool(agent, chat) {
+            if (!agent || cfg.chat?.subagent?.enabled !== true)
+                return Promise.resolve({ ok: false, skipped: true });
+            const existing = taskToolMounts.get(agent);
+            if (existing)
+                return existing;
+            const p = (async () => {
+                try {
+                    const rt = ensureDelegation();
+                    if (!rt)
+                        return { ok: false, reason: 'runtime-unavailable' };
+                    const r = await registerTaskTool({
+                        agent,
+                        runtime: rt,
+                        runtimeOf: () => delegationRuntime,
+                        cfgOf: () => cfg,
+                        actorOf: () => taskActorForTool(agent, chat),
+                        guardOf: () => taskGuardOfAgent(agent),
+                        log: (m) => log.warn(m),
+                    });
+                    if (r?.ok) {
+                        log.info(`任务工具已挂上：${(r.names || []).join('、')}`);
+                        if (typeof r.off === 'function')
+                            taskToolOffs.push(r.off);
+                    }
+                    else {
+                        log.warn(`任务工具没挂上：${r?.reason || '未知原因'}`);
+                        taskToolMounts.delete(agent);
+                    }
+                    return r;
+                }
+                catch (e) {
+                    taskToolMounts.delete(agent);
+                    log.warn(`任务工具挂载异常：${e?.message ?? e}`);
+                    return { ok: false, reason: e?.message ?? String(e) };
+                }
+            })();
+            taskToolMounts.set(agent, p);
+            return p;
+        }
+        /** 每轮委派策略（默认关零副作用；enabled 才初始化/探测） */
+        function delegationTurnPolicy(agent, payload, chat, bucket, sid) {
+            const base = { forced: false, keepReadOnly: false, supported: false, degraded: false, actor: null };
+            if (cfg.chat?.subagent?.enabled !== true) {
+                /** 170：关开关时解除降级，重新开启后重新探测（不自动在运行中反复重试） */
+                if (delegationRuntime && !delegationResetArmed) {
+                    delegationResetArmed = true;
+                    try {
+                        delegationRuntime.resetDegradation();
+                    }
+                    catch { }
+                }
+                return base;
+            }
+            delegationResetArmed = false;
+            try {
+                const rt = ensureDelegation();
+                if (!rt)
+                    return base;
+                const info = typeof rt.checkSupport === 'function' ? rt.checkSupport() : (rt.supportInfo?.() || rt.supportInfo);
+                const supported = Boolean(info?.supported);
+                const actor = taskActorForTurn(agent, payload, chat, bucket, sid);
+                const keepReadOnly = cfg.chat?.subagent?.keepReadOnly === true;
+                const forced = supported && isForcedDelegationActive({ cfg, actor, supported, kind: chat?.kind });
+                return { forced, keepReadOnly, supported, degraded: !supported, actor };
+            }
+            catch (e) {
+                log.warn(`委派判定失败（按未启用处理）：${e?.message ?? e}`);
+                return base;
+            }
+        }
+        /** 通知失格判定（review 唤醒前/claim 前复验） */
+        function taskEligible(task) {
+            try {
+                if (cfg.chat?.subagent?.enabled !== true)
+                    return { ok: false, reason: 'disabled' };
+                if (!task || !task.room || !task.sid)
+                    return { ok: false, reason: 'stale' };
+                const curSid = String(sessions.get(String(task.room)) || '');
+                if (!curSid || curSid !== String(task.sid))
+                    return { ok: false, reason: 'stale' };
+                const sub = cfg.chat?.subagent || {};
+                const bucket = String(task.bucket ?? '');
+                const allowedBucket = bucket === 'owner' || (sub.allowAdmin === true && bucket === 'admin');
+                if (!allowedBucket)
+                    return { ok: false, reason: 'stale' };
+                const kind = String(task.chatKind || 'c2c');
+                if (kind === 'group' && sub.allowInGroup !== true)
+                    return { ok: false, reason: 'stale' };
+                const owner = String(ownerId() || '');
+                if (kind === 'c2c' && bucket === 'owner' && owner && String(task.user ?? '') && String(task.user) !== owner) {
+                    return { ok: false, reason: 'stale' };
+                }
+                return { ok: true };
+            }
+            catch {
+                return { ok: false, reason: 'stale' };
+            }
+        }
+        /** runtime 唤醒回调：同 lane 排队，review 轮只留 roost_task；busy/disabled 返回给状态机 */
+        async function wakeTaskReview(req) {
+            const task = req?.task || {};
+            const el = taskEligible(task);
+            if (!el.ok)
+                return el;
+            if (!turnQueue || typeof turnQueue.push !== 'function')
+                return { ok: false, reason: 'busy' };
+            if (turnQueue.isBusy(task.room))
+                return { ok: false, reason: 'busy' };
+            let outcome = null;
+            const pushed = turnQueue.push(String(task.room), async () => {
+                try {
+                    outcome = await runTaskReviewTurn(task, String(req?.prompt ?? ''));
+                }
+                catch (e) {
+                    outcome = { ok: false, reason: 'error', message: String(e?.message ?? e).slice(0, 120) };
+                }
+            }, { label: `task-review:${task.id}`, deadline: Date.now() + 180_000 });
+            if (!pushed?.accepted)
+                return { ok: false, reason: pushed?.reason === 'disposed' ? 'disabled' : 'busy' };
+            try {
+                await pushed.promise;
+            }
+            catch {
+                return { ok: false, reason: 'error' };
+            }
+            if (outcome?.ok)
+                return { ok: true };
+            return {
+                ok: false,
+                reason: outcome?.reason || 'error',
+                message: String(outcome?.message || '').slice(0, 120),
+            };
+        }
+        /**
+         * review 轮：复用真实会话/同一排队 lane，只给 `roost_task`（token 只允许当前 taskId 的
+         * accept/rework），模型最终文本走 applyMemoryMarkers → 审核 → postReply；沉默不发、不写用户日记。
+         */
+        async function runTaskReviewTurn(task, prompt) {
+            const el = taskEligible(task);
+            if (!el.ok)
+                return el;
+            const kind = String(task.chatKind || 'c2c');
+            const chat = {
+                chatId: String(task.room),
+                sessionKey: String(task.sessionKey || task.room),
+                kind,
+                name: '',
+                preset: kind === 'group' ? 'roost-social' : 'roost-private',
+                aliases: [],
+            };
+            let reviewSid = '';
+            let cut = null;
+            try {
+                const { agent, sessionId } = await agentFor(chat);
+                reviewSid = String(sessionId || agent?.session?.id || '');
+                await ensureTaskTool(agent, chat);
+                if (reviewSid) {
+                    taskReviewGuards.set(reviewSid, createRoundGuard());
+                    taskReviewTokens.set(reviewSid, {
+                        taskId: String(task.id),
+                        room: chat.chatId,
+                        sessionKey: chat.sessionKey,
+                        kind,
+                        chatKind: kind,
+                        user: String(task.user ?? ''),
+                        bucket: String(task.bucket || 'owner'),
+                        rank: Number.isFinite(Number(task.rank)) ? Number(task.rank) : 0,
+                        login: String(task.login ?? ''),
+                    });
+                }
+                cut = restrictTurnTools(agent, { mode: 'all', bucket: 'owner', chatId: chat.chatId, reviewOnly: true });
+                if (!cut?.ok)
+                    return { ok: false, reason: 'error', message: 'review 轮工具限制未落地' };
+                const reviewPrompt = String(prompt || buildDelegationReviewPrompt(task));
+                let raw = '';
+                try {
+                    raw = await turns.run(agent, reviewPrompt, {
+                        source: { kind: 'roost-task-review', taskId: String(task.id) },
+                        timeoutMs: Math.max(10, Number(cfg.chat?.subagent?.reviewTimeoutSec) || 120) * 1000,
+                        retryEmptyThinking: false,
+                    });
+                }
+                catch (e) {
+                    return { ok: false, reason: 'error', message: String(e?.message ?? e).slice(0, 120) };
+                }
+                const rawText = String(raw ?? '');
+                if (!rawText.trim())
+                    return { ok: true, silent: true };
+                let reply = rawText;
+                try {
+                    const applied = applyMemoryMarkers(rawText, chat.chatId, '', chat.kind, 'task-review', () => ({ bucket: 'owner', chatId: chat.chatId, kind: chat.kind, aliases: aliasesOf(chat.chatId) }));
+                    if (applied && typeof applied.text === 'string')
+                        reply = applied.text;
+                }
+                catch { /* 标记处理失败不吞掉回复 */ }
+                if (!reply.trim() || /^<<\s*skip\s*>>\s*$/i.test(reply.trim()))
+                    return { ok: true, silent: true };
+                const reviewed = await reviewer.review({
+                    text: guardOutbound(reply, chat),
+                    scene: sceneOfChat(chat),
+                    chatId: chat.chatId,
+                });
+                if (reviewed?.decision === 'blocked')
+                    return { ok: true, blocked: true };
+                const outText = String(reviewed?.after ?? reply);
+                const channelPayload = {
+                    id: `task-review:${task.id}`,
+                    target: chat.chatId,
+                    chat: { chatId: chat.chatId, kind: chat.kind },
+                    sender: { id: String(task.user ?? '') },
+                    __channel: {
+                        send: async (text, extra = {}) => {
+                            const ch = channels.active();
+                            if (!ch || typeof ch.send !== 'function')
+                                return { ok: false, message: '发送通道不可用' };
+                            return await ch.send({
+                                scene: chat.kind === 'group' ? 'group' : 'c2c',
+                                kind: chat.kind,
+                                target: chat.chatId,
+                                text: String(text ?? ''),
+                                requestId: String(extra?.requestId || `task-review:${task.id}`),
+                                senderId: String(task.user ?? ''),
+                                bucket: 'owner',
+                            });
+                        },
+                    },
+                };
+                await postReply(channelPayload, outText, true, { requestId: `task-review:${task.id}:main` });
+                return { ok: true };
+            }
+            catch (e) {
+                log.warn(`任务验收轮失败：${String(e?.message ?? e).slice(0, 120)}`);
+                return { ok: false, reason: 'error', message: String(e?.message ?? e).slice(0, 120) };
+            }
+            finally {
+                try {
+                    cut?.off?.();
+                }
+                catch { }
+                if (reviewSid) {
+                    taskReviewTokens.delete(reviewSid);
+                    taskReviewGuards.delete(reviewSid);
+                }
+            }
+        }
         function mount(agent, chat) {
             /**
              * 已挂载过的 agent：把最新的 chat **原地**灌进首挂时捕获的那个对象，
@@ -11810,6 +13167,20 @@ export function apply(ctx) {
                     ttlMinutes: tl.ttlMinutes,
                     now: () => Date.now(),
                     getRegistry: () => agent?.ctx?.tools,
+                    /** 171 B3：加载/回收时打 log.info（deferred/resident/loaded/savedTokens 估算） */
+                    onEvent: (ev) => {
+                        try {
+                            if (ev?.type === 'loaded') {
+                                const stNow = ev.status || toolLoader?.status?.() || {};
+                                const loaded = Array.isArray(ev.groups) ? ev.groups.join('、') : '';
+                                log.info(`工具折叠：加载组 ${loaded || '（无新增）'}（${Number(ev.tools?.length ?? 0)} 个），已加载 ${stNow.loadedGroups?.length ?? 0} 组，估算节省 ~${Number(stNow.savedTokens ?? 0)} tokens`);
+                            }
+                            else if (ev?.type === 'disposed') {
+                                log.info(`工具折叠：回收 ${Number(ev.released ?? 0)} 个动态注册工具`);
+                            }
+                        }
+                        catch { /* 日志失败不影响工具 */ }
+                    },
                     /** `load_tools` 执行时按当前轮权限复核（与 restrictTurnTools / planByCapabilities 同判据） */
                     getPolicy: () => {
                         const snap = loaderPolicies.get(agent) || null;
@@ -11819,7 +13190,9 @@ export function apply(ctx) {
                         const store = capStore.enabled() ? capStore.get() : null;
                         const extraAllow = Array.isArray(snap?.extraAllow) ? snap.extraAllow : [];
                         const subDefault = SUBSCRIPTION_TOOLS.filter((n) => !extraAllow.includes(n));
-                        const forced = [...forcedDenyTools(cfg, store, null), ...(store?.forceDeny || []), ...subDefault];
+                        /** 171 B2：后台工具与 restrictTurnTools 同判据（非主人或开关关时整批 deny） */
+                        const bgDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
+                        const forced = [...forcedDenyTools(cfg, store, null), ...(store?.forceDeny || []), ...subDefault, ...bgDeny];
                         let personaTools = snap?.personaTools;
                         if (personaTools === undefined) {
                             try {
@@ -11843,6 +13216,7 @@ export function apply(ctx) {
                     },
                 });
                 toolLoaders.set(agent, toolLoader);
+                activeToolLoaders.add(toolLoader);
             }
             const regAgent = toolLoader ? deferringAgent(agent, toolLoader) : agent;
             if (toolLoader) {
@@ -11853,7 +13227,8 @@ export function apply(ctx) {
                         const off = agent.ctx.tools.register(shapeTool(def, defineTool));
                         if (typeof off === 'function')
                             offs.push(off);
-                        log.info('工具折叠已启用：常驻核心与 load_tools，其余按组加载');
+                        const st0 = toolLoader.status();
+                        log.info(`工具折叠已启用：常驻 ${st0.resident} 个 + load_tools，延迟 ${st0.deferred} 个，估算省 ~${st0.savedTokens} tokens`);
                     }
                     catch (e) {
                         log.warn(`load_tools 没挂上：${e?.message ?? e}`);
@@ -11865,6 +13240,7 @@ export function apply(ctx) {
                     }
                     catch { }
                     toolLoaders.delete(agent);
+                    activeToolLoaders.delete(toolLoader);
                 });
             }
             /**
@@ -12024,6 +13400,12 @@ export function apply(ctx) {
                             return { ok: false, message: '没找到这条后台任务' };
                         return { ok: true, changed: r.changed, task: r.task };
                     },
+                    /** 169 B2：`memory_review` 工具适配器（execute 已验 owner/开关/单轮一次；这里只传会话） */
+                    memoryReview: (req) => runReview({
+                        chatId: String(req?.chatId ?? ''),
+                        kind: String(req?.kind ?? ''),
+                        source: 'tool',
+                    }),
                     log: (m) => log.warn(m),
                 })
                     .then((r) => {
@@ -12057,7 +13439,7 @@ export function apply(ctx) {
              * 同一道判断（双保险），所以把注册收窄撤掉即可，行为边界不变。
              */
             registerMenuTool({
-                agent,
+                agent: regAgent,
                 rpc: (m, p) => roost.rpc(m, p),
                 cfgOf: () => cfg,
                 sidOf: () => agent?.session?.id || '',
@@ -12103,7 +13485,7 @@ export function apply(ctx) {
                     };
                 };
                 registerProfileTools({
-                    agent,
+                    agent: regAgent,
                     /** 三项全注册；开没开由 `precheck()` 每轮现读 `cfgOf()` 判 */
                     kinds: ['sign', 'name', 'avatar'],
                     requestConfirm: (req) => profileConfirm.ask(req),
@@ -13248,7 +14630,9 @@ export function apply(ctx) {
                         mounted: qqToolRegistry.mountedOf(agent),
                         denied: qqToolRegistry.deniedOf(agent),
                         /** 注册清单只作跨版本兜底；本轮能不能用由 denied 决定 */
-                        registeredNames: registeredToolNames(agent),
+                        registeredNames: promptToolNames(agent),
+                        /** 171 B2：折叠开启时把可加载的 deferred 名单交给提示词，默认关为空数组 */
+                        deferredNames: toolLoaderOf(agent)?.deferredNames() || [],
                         ttsEnabled: cfg.tts?.enabled === true,
                         /** 想久了先用 qq_send 说一句：跟群聊插话同一个开关，热读；走 isOff 认字符串 "false" */
                         longThinkHint: !isOff(cfg.roostHost?.merge?.steerInGroup),
@@ -13420,7 +14804,7 @@ export function apply(ctx) {
                             picks: roostRef?.connected === true,
                             caps: markerCaps({
                                 kind: sc?.kind || '',
-                                tools: usableToolNames(registeredToolNames(agent), qqToolRegistry.deniedOf(agent)),
+                                tools: usableToolNames(promptToolNames(agent), qqToolRegistry.deniedOf(agent)),
                                 connected: roostRef?.connected === true,
                                 canWriteFacts: cur?.bucket === 'owner',
                                 /**
@@ -13711,6 +15095,15 @@ export function apply(ctx) {
              * 开头 —— 提前登记会让「首挂半路抛错」的 agent 永久停半挂状态（工具、人格、
              * 权限上下文都缺一块），而且日志里看不出来。
              */
+            /**
+             * 170：enabled 时挂 `roost_task`（默认关不注册；异步挂载由 handleTurn 再 await 一次）。
+             */
+            try {
+                void ensureTaskTool(agent, chat);
+            }
+            catch (e) {
+                log.warn(`任务工具挂载触发失败：${e?.message ?? e}`);
+            }
             mountedChat.set(agent, chat);
             /**
              * **不能在这里调 `ctx.onTeardown`。**
@@ -13944,6 +15337,18 @@ export function apply(ctx) {
                 mount(agent, chat);
                 /** 工具是异步挂的：等挂完再开这一轮，否则第一轮拿到的工具清单是空的 */
                 await qqToolRegistry.waitFor(agent);
+                /**
+                 * 170：每轮委派策略（默认关零副作用）；enabled 时惰性初始化运行时并确保任务工具已挂。
+                 */
+                let delegationTurn = { forced: false, keepReadOnly: false, supported: false, degraded: false, actor: null };
+                try {
+                    delegationTurn = delegationTurnPolicy(agent, payload, chat, bucket, sid);
+                    if (cfg.chat?.subagent?.enabled === true)
+                        await ensureTaskTool(agent, chat);
+                }
+                catch (e) {
+                    log.warn(`委派接线失败（按未启用处理）：${e?.message ?? e}`);
+                }
                 // 主人自己说话了 → 主动搭话重新排期
                 if (isPrivateKind(chat.kind))
                     speakUp.noteOwner(chat.chatId);
@@ -13968,6 +15373,9 @@ export function apply(ctx) {
                     payload,
                     bucket,
                     system: payload.system || '',
+                    chatId: chat.chatId,
+                    chatKind: chat.kind,
+                    sessionKey: chat.sessionKey,
                     lookCalls: 0,
                     /** 这一轮 `lookup_meme` 已经查了几次（上限固定 3，轮末随 speaker 清） */
                     memeCalls: 0,
@@ -14119,7 +15527,34 @@ export function apply(ctx) {
                         return false;
                     }
                 })();
-                if (capStore.enabled() || mode === 'chat' || personaTools || subExtraAllow.length > 0 || subToolsRegistered) {
+                /** 170：已挂过 roost_task 后即使热关开关也把它收走（默认关不出现新工具） */
+                const taskToolsRegistered = (() => {
+                    try {
+                        const names = registeredToolNames(agent);
+                        return Boolean(names && names.has(TASK_TOOL_NAME));
+                    }
+                    catch {
+                        return false;
+                    }
+                })();
+                if (delegationTurn.forced) {
+                    /**
+                     * 170：强制委派生效——主会话收走本机/网络/MCP/本机执行/原始子代理工具，
+                     * 只留 QQ 沟通/记忆/图库/只读框架查询 + roost_task（keepReadOnly 才留只读探索）。
+                     */
+                    try {
+                        const r = restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow, forceMain: true, keepReadOnly: delegationTurn.keepReadOnly });
+                        if (r.ok)
+                            restore = r.off;
+                        else if (!r.nothing) {
+                            log.warn(`强制委派收工具失败：${r.reason}。这一轮会拿到比预期更多的工具`);
+                        }
+                    }
+                    catch (e) {
+                        log.warn(`强制委派收工具失败：${e?.message || e}。这一轮会拿到比预期更多的工具`);
+                    }
+                }
+                else if (capStore.enabled() || mode === 'chat' || personaTools || subExtraAllow.length > 0 || subToolsRegistered || taskToolsRegistered) {
                     try {
                         const r = restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow });
                         if (r.ok)
@@ -14370,6 +15805,9 @@ export function apply(ctx) {
                     if (dyn)
                         text = `${dyn}\n\n${text}`;
                 }
+                /** 170：强制委派主轮短提示（仅 forced 时注入，不常驻 system，避免缓存抖动） */
+                if (delegationTurn.forced)
+                    text = `${TASK_TURN_HINT}\n\n${text}`;
                 /**
                  * 上次收在哪（第 1 条：对话收尾）。
                  *
@@ -14422,6 +15860,9 @@ export function apply(ctx) {
                         /** 结构化回执：本轮各类型成功/失败段计数（只给最后一段的 qq_send 汇总用） */
                         sentTypes: [], failedTypes: [],
                     });
+                    /** 170：每轮独立任务 round guard（默认关不建） */
+                    if (cfg.chat?.subagent?.enabled === true)
+                        taskGuards.set(sidTurn, createRoundGuard());
                 }
                 /**
                  * U34 批 2：模型/工具阶段——只有这个阶段允许新消息打断（见判定矩阵）。
@@ -14448,6 +15889,15 @@ export function apply(ctx) {
                             const tag = parseInterruptibleTag(`${String(info?.thinking ?? '')}\n${String(info?.text ?? '')}`);
                             if (tag === false)
                                 turnControl.markInterruptible(tcKey, false);
+                        }
+                        catch { }
+                        try {
+                            const g = sidTurn ? taskGuards.get(sidTurn) : null;
+                            if (g) {
+                                roundStep(g);
+                                if (g.stopped)
+                                    turnAbort.abort();
+                            }
                         }
                         catch { }
                     },
@@ -14875,6 +16325,11 @@ export function apply(ctx) {
                 }
                 if (sid)
                     speaker.delete(sid);
+                try {
+                    if (sid)
+                        taskGuards.delete(sid);
+                }
+                catch { }
                 /** 切人格提示只活一轮：下一句普通聊天不能再带着它 */
                 keywordNote.delete(chat.chatId);
                 /** 换人格提示每个会话只消费一次；5 分钟后整体过期 */
@@ -14937,6 +16392,11 @@ export function apply(ctx) {
             resolveKey: (chatId) => sessions.get(chatId) || chatId,
             log: (m) => log.info(m),
         });
+        /**
+         * 170：enabled 时在插件激活阶段初始化委派运行时并 load 恢复（不重跑；默认关不创建、不读写）。
+         */
+        if (cfg.chat?.subagent?.enabled === true)
+            ensureDelegation();
         /** 人格按 chatId 查表，排队壳直接用原入口，不需要再包一层全局开关 */
         const inboundShell = createInboundShell({
             q: turnQueue,
@@ -16932,6 +18392,8 @@ export function apply(ctx) {
                         qqTools: safe('qqTools', () => qqToolRegistry.summary(), {
                             ok: false, failedCount: 0, sessionCount: 0, names: [], reason: '', sessions: [],
                         }),
+                        /** 171 B3：工具定义折叠状态（additive；默认关仅 `{enabled:false}`，不新增路由） */
+                        toolLoader: safe('toolLoader', () => toolLoaderStatus(), { enabled: false }),
                         /** 框架外接协议：拉到几个方法、其中几个是插件新工具、有没有刷新失败 */
                         roostCapabilities: safe('roostCapabilities', () => ({
                             count: caps?.list?.().length ?? 0,
@@ -18203,7 +19665,10 @@ export function apply(ctx) {
                             case 'capabilities.preview': {
                                 const store = capStore.get();
                                 const cur = currentPool();
-                                const pool = cur.pool;
+                                /** 171 B2/B3：折叠开启时把尚未注册的 deferred 名并入试算池，面板才不会误报失效 */
+                                const tlOn = cfg.chat?.toolLoader?.enabled === true;
+                                const deferredNames = tlOn ? [...TOOL_LOADER_MANIFEST.deferred] : [];
+                                const pool = withExtraPool(cur.pool, deferredNames);
                                 const chatId = String(arg?.chatId || '');
                                 /**
                                  * 默认算**全部五档 + 兜底档**。
@@ -18241,6 +19706,16 @@ export function apply(ctx) {
                                     chatId,
                                     results,
                                     danger,
+                                    /** 171 B3：工具折叠的 additive 展示信息（默认关仅 `{enabled:false}`） */
+                                    toolLoader: tlOn
+                                        ? {
+                                            enabled: true,
+                                            resident: TOOL_LOADER_MANIFEST.always.length,
+                                            deferred: TOOL_LOADER_MANIFEST.deferred.length,
+                                            residentNames: [...TOOL_LOADER_MANIFEST.always],
+                                            deferredNames: [...TOOL_LOADER_MANIFEST.deferred],
+                                        }
+                                        : { enabled: false },
                                 });
                             }
                             /**
@@ -21079,6 +22554,22 @@ export function apply(ctx) {
                             last: consolidate.status(),
                             due: consolidate.dueDay({ hour: Number(cfg.memory?.consolidateHour) || 4 }),
                             hour: Number(cfg.memory?.consolidateHour) || 4,
+                            /** 169 B2：混合式整理状态（面板状态卡/测试读；无新增 GET 路由） */
+                            review: (() => {
+                                const rs = reviewStore.load();
+                                const rc = reviewCfgOf();
+                                const today = reviewDayKey(Date.now());
+                                const used = rs.batches?.day === today ? Number(rs.batches?.count || 0) : 0;
+                                return {
+                                    enabled: reviewOn(),
+                                    usedToday: used,
+                                    dailyBatches: rc.dailyBatches,
+                                    last: rs.lastReview || { at: 0, chatId: '', source: '', ok: true, added: 0 },
+                                    catchUpAt: Number(rs.reviewAttemptAt || 0),
+                                    badBatches: Object.keys(rs.badBatches || {}).length,
+                                    shortTerm: { enabled: rc.shortTerm.enabled, inject: rc.shortTerm.inject },
+                                };
+                            })(),
                         });
                     }
                     /**
@@ -21091,6 +22582,44 @@ export function apply(ctx) {
                         return send(res, 409, { ok: false, message: '总开关关着，先打开再手动触发' });
                     const body = await readBody(req);
                     const r = await consolidate.run({ day: String(body?.day || ''), dry: Boolean(body?.dry) });
+                    return send(res, 200, r);
+                }),
+                /**
+                 * 169 B2（158 §9.4）：手动整理一次记忆（`POST /memory/review`）。
+                 *
+                 * route() 自动过面板栅栏；`masterOff()` 409（与 /consolidate 一致）；
+                 * 缺省对当前会话（lastScene/lastChat/主人私聊）；`dry:true` 只回取料/计划摘要
+                 * 不写盘不调模型；并发返回 `{ok:false,message:'正在整理'}`。
+                 */
+                route('/memory/review', async (req, res) => {
+                    if (String(req.method || 'GET').toUpperCase() !== 'POST') {
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    }
+                    if (masterOff())
+                        return send(res, 409, { ok: false, message: '总开关关着，先打开再手动触发' });
+                    const body = await readBody(req);
+                    const dry = body?.dry === true;
+                    let chatId = String(body?.chatId || '').trim();
+                    let kind = String(body?.kind || '').trim();
+                    if (!chatId) {
+                        const cur = lastScene?.chatId || lastChat || '';
+                        if (cur) {
+                            chatId = String(cur);
+                            kind = kind || String(lastScene?.kind || turnScenes.get(chatId)?.kind || '');
+                        }
+                    }
+                    if (!chatId) {
+                        const o = String(ownerId() || '').trim();
+                        if (o) {
+                            chatId = o;
+                            kind = kind || 'c2c';
+                        }
+                    }
+                    if (!chatId)
+                        return send(res, 200, { ok: false, message: '没找到要整理的会话' });
+                    if (!reviewOn())
+                        return send(res, 200, { ok: false, message: '对话中整理关着（当前走旧版凌晨整理）' });
+                    const r = await runReview({ chatId, kind, source: 'manual', dry });
                     return send(res, 200, r);
                 }),
                 /**
@@ -27652,6 +29181,22 @@ export function apply(ctx) {
                  *   `webserver: duplicate exact route "/roost/api/status"`
                  * `mountOffs` 是 mount() 挂上去的权限上下文，也要一起清。
                  */
+                /** 170：停服清理委派运行时（活跃任务置 interrupted、清定时器、中止子会话） */
+                try {
+                    delegationRuntime?.dispose();
+                }
+                catch { }
+                try {
+                    for (const off of taskToolOffs.splice(0))
+                        off?.();
+                }
+                catch { }
+                try {
+                    taskGuards.clear();
+                    taskReviewGuards.clear();
+                    taskReviewTokens.clear();
+                }
+                catch { }
                 for (const off of [toolGuardOff, ...offs, ...mountOffs]) {
                     try {
                         off?.();

@@ -1242,8 +1242,12 @@ test('对齐：后端每条路由在前端都有入口', async () => {
    * F2 B2（168）：`/background/tasks` 已由记忆页「后台任务」卡片接入（列表/取消），
    * 从豁免表移除。
    */
+  /**
+   * 169 B2（记忆整理混合式重做）：`/memory/review` 后端先落地（手动整理一次），
+   * 面板按钮按任务书留到 B3；B3 接入后必须从这张表移除（同上面 rules）。
+   */
   const NO_PANEL_ENTRY = [
-    '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file',
+    '/channels', '/stickers/manage', '/stickers/delete', '/stickers/file', '/memory/review',
   ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);

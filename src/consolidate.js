@@ -26,6 +26,7 @@ import { RE_CORRECTION, MIN_BOT_LINES } from './self.js';
 import { isRevocation, isIdentityFact, isPoliteRevocation } from './journal-bridge.js';
 import { canonicalKey } from './profiles.js';
 import { guardProfileWrite, resolveGuardConfig, STABILITY_PROFILE_FIELDS } from './persona-stability.js';
+import { dueDaysOf } from './memory-review.js';
 /**
  * C1：一次 run 里同一个会话最多补几批、整轮最多调几次模型。
  *
@@ -444,7 +445,9 @@ export function parseChatProfile(raw, { max = 120 } = {}) {
     }
     return Object.keys(out).length ? out : null;
 }
-export function buildPrompt({ day, chatName, items, revocation = null, facts = [], profiles = null, followUp = false, chatImpression = false, chatImpressionChars = 120 }) {
+export function buildPrompt({ day, chatName, items, revocation = null, facts = [], profiles = null, followUp = false, chatImpression = false, chatImpressionChars = 120, legacyWrites = true }) {
+    /** 169 B2（158 §6）：`legacyWrites=false` 时瘦身——不再向模型要 agreements/closed/profiles/chat */
+    const legacy = legacyWrites !== false;
     const factLines = (Array.isArray(facts) ? facts : [])
         .map((f) => String(f ?? '').trim()).filter(Boolean)
         .slice(0, MAX_PROMPT_FACTS)
@@ -454,7 +457,7 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
      * 整个 prompt 与未上线前逐字节一致——否则等于给所有默认用户改了
      * 巩固提示词（模型输出会跟着变，属于静默回归）。
      */
-    const withProfiles = Boolean(profiles?.enabled);
+    const withProfiles = legacy && Boolean(profiles?.enabled);
     /**
      * 群印象（030）：同样**可选**、同样默认不拼。
      *
@@ -462,13 +465,13 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
      * prompt 与未上线前**逐字节一致**——否则等于给所有默认用户改了巩固提示词，
      * 模型输出形状跟着变，属于静默回归（和 D7 的 profiles 同一个理由）。
      */
-    const withChat = chatImpression === true;
+    const withChat = legacy && chatImpression === true;
     /** 字数上限进 prompt 时夹一下：模型照着写，超了这边也会截 */
     const chatMax = Math.max(1, Math.round(Number(chatImpressionChars) || 120));
     const fmt = [
         '{"summary":"...","ranks":[["id","level"]],"compress":[{"id":"...","digest":"..."}],',
         ' "triples":[{"s":"...","rel":"...","o":"...","scope":"global"}],',
-        ` "agreements":["...", {"text":"...","op":"update","old":"..."${followUp ? ',"followUp":{"inDays":4,"question":"问一句结果"}' : ''}}],"closed":[]`,
+        ...(legacy ? [` "agreements":["...", {"text":"...","op":"update","old":"..."${followUp ? ',"followUp":{"inDays":4,"question":"问一句结果"}' : ''}}],"closed":[]`] : []),
         revocation ? ',"revoked":[]' : '',
         /** dislikes 用方括号表示可选——写进模板当必填会诱导模型硬凑雷区 */
         withProfiles ? ',"profiles":[{"who":"显示名","openid":"拿不到就留空","impression":"一小句","tips":"一小句","dislikes":"（可选，没有就不写这个键）"}]' : '',
@@ -499,32 +502,34 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
         '   · scope=chat：只在这个群成立的（群友的绰号、群内梗、小圈子关系）',
         '   · rel 用两三个字的动词或名词（住在/喜欢/叫/生日是/工作在/养了/认识）',
         '   · 没有可抽的就给空数组',
-        '5. agreements：里面出现的"约定 / 答应 / 说好要办的事"，一条一句；没有就给空数组。',
-        '   若这一天里**改了以前记下的约定**、或**以前的约定已经不算了**，那一条改写成对象：',
-        '   {"text":"新约定","op":"update"|"outdated","old":"旧说法里能唯一定位它的几个字"}。',
-        '   · op=update：旧约定换成新说法 → 按 old 找到那一条作废，再记下新的',
-        '   · op=outdated：旧约定不再成立、也没有新值 → 只作废，不记新的',
-        '   · 其余照旧给字符串（= 新增）。old 找不到、或匹配到多条时我不会猜，一律按新增处理；',
-        '     所以拿不准就写字符串，宁可多留一条，也不要误作废。',
-        /**
-         * 可信度：只教模型认「转述」这一种，不教它认「猜的」。
-         *
-         * 转述是最常见的失真来源（"张三说他下周三出差"被记成"主人下周三出差"），
-         * 而"猜的"应当由程序按来源判定，不该让模型给自己的输出打分。
-         */
-        '   · 若这条约定**不是你亲耳听当事人说的**（是别人转述、或记录里说"某某说他…"），',
-        '     在对象里加 "status":"hearsay"；是本人说的、或拿不准，就**不要写**这个键（默认当本人说的）。',
-        /**
-         * 待跟进（E2，默认关）：只教"有明确时点"的那一类，不教它给每件事排提醒。
-         * 关着时这段整块不出现，prompt 与未上线前逐字节一致。
-         */
-        ...(followUp ? [
-            '   · 这条约定如果**有该问结果的时点**（他答应下周三前给答复、他下周考试、他这周去面试），',
-            '     在对象里加 "followUp":{"inDays":4,"question":"问一句答复"}；没有就不写这个键。',
-            '     · inDays 从今天算起（明天=1），最多 365；question 一句话、20 字以内，写"问什么"不是"问不问"',
-            '     · 只在**真有时点**时写：长期习惯、泛泛的喜好不要加，否则会天天追问',
+        ...(legacy ? [
+            '5. agreements：里面出现的"约定 / 答应 / 说好要办的事"，一条一句；没有就给空数组。',
+            '   若这一天里**改了以前记下的约定**、或**以前的约定已经不算了**，那一条改写成对象：',
+            '   {"text":"新约定","op":"update"|"outdated","old":"旧说法里能唯一定位它的几个字"}。',
+            '   · op=update：旧约定换成新说法 → 按 old 找到那一条作废，再记下新的',
+            '   · op=outdated：旧约定不再成立、也没有新值 → 只作废，不记新的',
+            '   · 其余照旧给字符串（= 新增）。old 找不到、或匹配到多条时我不会猜，一律按新增处理；',
+            '     所以拿不准就写字符串，宁可多留一条，也不要误作废。',
+            /**
+             * 可信度：只教模型认「转述」这一种，不教它认「猜的」。
+             *
+             * 转述是最常见的失真来源（"张三说他下周三出差"被记成"主人下周三出差"），
+             * 而"猜的"应当由程序按来源判定，不该让模型给自己的输出打分。
+             */
+            '   · 若这条约定**不是你亲耳听当事人说的**（是别人转述、或记录里说"某某说他…"），',
+            '     在对象里加 "status":"hearsay"；是本人说的、或拿不准，就**不要写**这个键（默认当本人说的）。',
+            /**
+             * 待跟进（E2，默认关）：只教"有明确时点"的那一类，不教它给每件事排提醒。
+             * 关着时这段整块不出现，prompt 与未上线前逐字节一致。
+             */
+            ...(followUp ? [
+                '   · 这条约定如果**有该问结果的时点**（他答应下周三前给答复、他下周考试、他这周去面试），',
+                '     在对象里加 "followUp":{"inDays":4,"question":"问一句答复"}；没有就不写这个键。',
+                '     · inDays 从今天算起（明天=1），最多 365；question 一句话、20 字以内，写"问什么"不是"问不问"',
+                '     · 只在**真有时点**时写：长期习惯、泛泛的喜好不要加，否则会天天追问',
+            ] : []),
+            '6. closed：以前答应过、今天明显已经办完的约定，给 [{"s":"主语","rel":"约定","o":"那件事"}]；没有就给空数组',
         ] : []),
-        '6. closed：以前答应过、今天明显已经办完的约定，给 [{"s":"主语","rel":"约定","o":"那件事"}]；没有就给空数组',
         /**
          * D7 第 8 项：把「对一个人的印象」交给每天这次巩固顺带提炼。
          * 不另开一次模型调用（凌晨一天一次的成本不变），也不放在消息热链路上。
@@ -561,7 +566,7 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
         '',
         '输出格式（严格按这个键名）：',
         fmt,
-        ...(factLines.length
+        ...(legacy && factLines.length
             ? ['', '—— 你已经记得的事（判断 update / outdated 时对照；old 要从这里摘） ——', ...factLines]
             : []),
         ...(withProfiles && Array.isArray(profiles?.lines) && profiles.lines.length
@@ -665,7 +670,13 @@ onChatProfile = null,
  * 宿主提供 `{ config(), events(), anchorOf(key), recordEvent(ev), audit(entry) }`；
  * 纯函数 `guardProfileWrite` 负责计算，事件/审计失败吞掉不影响巩固。
  */
-stabilityGuard = null } = {}) {
+stabilityGuard = null, 
+/**
+ * 169 B2（158 §6.2）：瘦身开关。缺省 `true` 保旧行为/旧单测；
+ * host 传 `() => !reviewEnabled()`（面板切换不用重启）。每次 `run` 开头取一次快照，
+ * 整轮按快照执行——避免面板切换瞬间同一轮里一半写一半不写。
+ */
+legacyWrites = true } = {}) {
     /**
      * D7：开关判据留在 host（config 是唯一真相），这里只认「有没有实例 + 开没开」。
      * 传函数是为了运行时改配置能立刻生效，不用重启 DSH。
@@ -690,6 +701,9 @@ stabilityGuard = null } = {}) {
             ? chatImpressionChars() : chatImpressionChars));
         return Number.isFinite(n) && n > 0 ? n : 120;
     };
+    /** 169 B2：瘦身判据（每次 run/apply 现读一次；callable 由宿主按 review.enabled 动态给） */
+    const legacyOn = () => (typeof legacyWrites === 'function'
+        ? legacyWrites() !== false : legacyWrites !== false);
     /**
      * 相关链接的整轮判定（默认关）。
      *
@@ -822,6 +836,8 @@ stabilityGuard = null } = {}) {
         if (running)
             return { ok: false, reason: '上一次巩固还没跑完' };
         running = true;
+        /** 169 B2：整轮按开头快照执行（瘦身去双写，单调者语义） */
+        const legacy = legacyOn();
         const stats = {
             ok: true,
             day: target,
@@ -972,12 +988,14 @@ stabilityGuard = null } = {}) {
                             modelCalls += 1;
                             const prompt = buildPrompt({
                                 day: target, chatName, items, revocation,
-                                facts: factsForPrompt(chatId),
-                                profiles: profilesForPrompt(),
-                                followUp: fuOn(),
+                                facts: legacy ? factsForPrompt(chatId) : [],
+                                profiles: legacy ? profilesForPrompt() : null,
+                                followUp: legacy ? fuOn() : false,
                                 /** 030：关着时不拼 `chat` 契约，prompt 与未上线前逐字节一致 */
-                                chatImpression: ciOn(),
+                                chatImpression: legacy ? ciOn() : false,
                                 chatImpressionChars: ciChars(),
+                                /** 169 B2：瘦身时不拼 agreements/closed/profiles/chat */
+                                legacyWrites: legacy,
                             });
                             let raw = await generate(prompt);
                             plan = parseJsonLoose(raw);
@@ -1019,7 +1037,7 @@ stabilityGuard = null } = {}) {
                      * 分批的后果：同一个群一天跑多批时，后一批覆盖前一批（非空覆盖），
                      * 这是借鉴项目的既有行为，不在这里合并累积。
                      */
-                    if (plan && ciOn() && !dry && typeof onChatProfile === 'function') {
+                    if (legacy && plan && ciOn() && !dry && typeof onChatProfile === 'function') {
                         let isGroup = false;
                         try {
                             isGroup = isGroupChatId(chatId) === true;
@@ -1046,7 +1064,7 @@ stabilityGuard = null } = {}) {
                             }
                         }
                     }
-                    const res = apply({ day: target, chatId, list: window, plan, dry, revocation });
+                    const res = apply({ day: target, chatId, list: window, plan, dry, revocation, legacyWrites: legacy });
                     for (const k of ['ranked', 'compressed', 'triples', 'agreements', 'closed', 'revoked', 'digests', 'suppressed', 'fallback', 'outdated', 'updated', 'profiles', 'followUps']) {
                         stats[k] += res[k] || 0;
                     }
@@ -1290,7 +1308,9 @@ stabilityGuard = null } = {}) {
             return { enabled: true, lines: [] };
         }
     }
-    function apply({ day, chatId, list, plan, dry, revocation = null }) {
+    function apply({ day, chatId, list, plan, dry, revocation = null, legacyWrites: legacyArg = null } = {}) {
+        /** 169 B2：瘦身分支——只留 ranks/compress/triples/revoked，不写 agreements/profiles/chat/closed */
+        const legacy = typeof legacyArg === 'boolean' ? legacyArg : legacyOn();
         const out = { ranked: 0, compressed: 0, triples: 0, agreements: 0, closed: 0, revoked: 0, digests: 0, suppressed: 0, agreementOps: [], fallback: 0, outdated: 0, updated: 0, profiles: 0, followUps: 0 };
         const byId = new Map(list.map((r) => [r.id, r]));
         const at = list.length ? list[list.length - 1].at : now();
@@ -1409,140 +1429,141 @@ stabilityGuard = null } = {}) {
             out.triples += triples.length;
         }
         /* 4. 约定 → 长期事实（D6：比对旧记忆，op=add/update/outdated） */
-        const agreements = Array.isArray(plan?.agreements) ? plan.agreements : [];
-        const factsNow = factsForApply(chatId);
-        for (const a of agreements) {
-            const item = normalizeAgreement(a);
-            if (!item.text)
-                continue;
-            const preview = planAgreementOp(item, factsNow);
-            out.agreementOps.push(preview);
-            /** dry-run 只算不写：把每条会怎么处置摆出来，面板/CLI 能直接看 */
-            if (dry) {
-                out.agreements += item.op === 'outdated' ? 0 : 1;
-                if (fuOn() && item.followUp)
-                    out.followUps += 1;
-                continue;
-            }
-            /**
-             * 约定也有墓碑。删掉的那条如果又从日记里被抽出来，
-             * 会同时污染 facts 和图谱两个地方，所以两边都得先问一句。
-             *
-             * `aliases` 必须带：墓碑可能立在**新**键上（用户在新会话里删的），
-             * 而巩固是按**旧**键跑（昨天的日记还在旧键下）。
-             * 不带的话查不到墓碑，约定被原样写回来，读路径带别名又能读出来——
-             * 用户看到的就是「删了又长回来」。
-             */
-            if (graph?.isSuppressed?.({ src: '主人', rel: '约定', dst: item.text.slice(0, 40), chatId, aliases: aliasesOf(chatId) })) {
-                out.suppressed += 1;
-                continue;
-            }
-            /**
-             * 真实处置的**终极护栏**在 `memory.supersede()`：命中 0 条 / 多条都不猜。
-             * 预览说能作废、真跑却不敢时一律退化成新增，绝不误作废一条无关的事实。
-             */
-            if (preview.will === 'supersede') {
-                /**
-                 * `status` 一起递进去：`memory.supersede()` 会拦住"听说的顶掉本人说的"。
-                 * 拦下来在这里退化成新增（新信息不丢），而不是静默关掉一条真事实。
-                 */
-                const r = memory?.supersede?.(chatId, item.old, { at, status: item.status });
-                if (!r?.ok) {
-                    out.fallback += 1;
-                    out.agreementOps[out.agreementOps.length - 1] = {
-                        ...preview, will: 'add', reason: `护栏拦下：${r?.why || '没有 supersede 接口'}`,
-                    };
-                    if (item.op === 'outdated')
-                        continue;
-                }
-                else if (item.op === 'outdated') {
-                    out.outdated += 1;
+        const agreements = legacy && Array.isArray(plan?.agreements) ? plan.agreements : [];
+        const factsNow = legacy ? factsForApply(chatId) : [];
+        if (legacy)
+            for (const a of agreements) {
+                const item = normalizeAgreement(a);
+                if (!item.text)
+                    continue;
+                const preview = planAgreementOp(item, factsNow);
+                out.agreementOps.push(preview);
+                /** dry-run 只算不写：把每条会怎么处置摆出来，面板/CLI 能直接看 */
+                if (dry) {
+                    out.agreements += item.op === 'outdated' ? 0 : 1;
+                    if (fuOn() && item.followUp)
+                        out.followUps += 1;
                     continue;
                 }
-                else {
-                    out.updated += 1;
+                /**
+                 * 约定也有墓碑。删掉的那条如果又从日记里被抽出来，
+                 * 会同时污染 facts 和图谱两个地方，所以两边都得先问一句。
+                 *
+                 * `aliases` 必须带：墓碑可能立在**新**键上（用户在新会话里删的），
+                 * 而巩固是按**旧**键跑（昨天的日记还在旧键下）。
+                 * 不带的话查不到墓碑，约定被原样写回来，读路径带别名又能读出来——
+                 * 用户看到的就是「删了又长回来」。
+                 */
+                if (graph?.isSuppressed?.({ src: '主人', rel: '约定', dst: item.text.slice(0, 40), chatId, aliases: aliasesOf(chatId) })) {
+                    out.suppressed += 1;
+                    continue;
+                }
+                /**
+                 * 真实处置的**终极护栏**在 `memory.supersede()`：命中 0 条 / 多条都不猜。
+                 * 预览说能作废、真跑却不敢时一律退化成新增，绝不误作废一条无关的事实。
+                 */
+                if (preview.will === 'supersede') {
+                    /**
+                     * `status` 一起递进去：`memory.supersede()` 会拦住"听说的顶掉本人说的"。
+                     * 拦下来在这里退化成新增（新信息不丢），而不是静默关掉一条真事实。
+                     */
+                    const r = memory?.supersede?.(chatId, item.old, { at, status: item.status });
+                    if (!r?.ok) {
+                        out.fallback += 1;
+                        out.agreementOps[out.agreementOps.length - 1] = {
+                            ...preview, will: 'add', reason: `护栏拦下：${r?.why || '没有 supersede 接口'}`,
+                        };
+                        if (item.op === 'outdated')
+                            continue;
+                    }
+                    else if (item.op === 'outdated') {
+                        out.outdated += 1;
+                        continue;
+                    }
+                    else {
+                        out.updated += 1;
+                    }
+                }
+                /**
+                 * 约定**不能跨群**，这条以前是错的。
+                 *
+                 * 原来写死 `scope='global'` + `chatId: ''`，于是群里的约定
+                 * （「替某人喊话给某个群」「群主要求用 Markdown 回复」）会出现在
+                 * **每一个**会话里——包括私聊主动搭话的提示词。实际后果是模型
+                 * 在私聊里对着「替 X 喊话 Y」这种只有群里才有意义的事做决策，
+                 * 自己都觉得别扭，最后往往选择不说。
+                 *
+                 * 全局可见是有意为之的只有**身份事实**（他是谁、住在哪）；
+                 * 「答应过要办的事」天然属于说这句话的那个会话。
+                 *
+                 * `chatId` 为空时（老日记没有归属）退回全局：宁可放错位置，
+                 * 也不要因为拿不到 id 就把一条约定静默丢掉。
+                 */
+                /** A3：容量满会挤掉一条；被挤的是刚写这条时，账本里要留痕 */
+                const dropped = [];
+                memory.add(chatId, `约定：${item.text.slice(0, 160)}`, chatId ? 'chat' : 'global', {
+                    dropped,
+                    status: item.status,
+                    /**
+                     * 出处必须符合 `memory.js` 的契约：`journalId` 是**消息 id**
+                     * （拿它调 `/r/context?aroundId=` 能翻回原文），不是摘要行 id。
+                     * 摘要行 `day:<日期>` 在 journal 里也是一行，但不是原文消息，
+                     * 拿它去翻会定位到摘要本身，事后核不出来这句话是谁说的。
+                     */
+                    src: {
+                        journalId: String(list[list.length - 1]?.id || ''),
+                        eventIds: list.slice(-20).map((r) => r.id),
+                        at,
+                    },
+                    /**
+                     * 同一份出处同时作为**证据**落进账本（2026-11-23，P0）。
+                     *
+                     * 约定每天巩固都可能被再抽一次——「周末看电影」今天记、明天又提，
+                     * 这应该是 reinforce（证据+1、更牢），而不是每次当新事实写。
+                     *
+                     * 形状**对齐 Hindsight 的 ObservationEvidence**：`journalId` =
+                     * 它的 memory_id（可回查原文），`quote` = 原文引用（它的 exact
+                     * quote 契约，可核验）。`detail` 只留摘要。
+                     * quote 取日记里提到这句约定的那条（short/截断到 120 字），
+                     * 不是抄整段日记——正文仍在 journal，这里只留能核到出处的一句。
+                     */
+                    evidence: {
+                        kind: 'consolidate',
+                        journalId: String(list[list.length - 1]?.id || ''),
+                        quote: (() => {
+                            const needle = item.text.slice(0, 12);
+                            const hit = [...list].reverse().find((r) => String(r?.text || '').includes(needle));
+                            return String(hit?.text || list[list.length - 1]?.text || '').slice(0, 120);
+                        })(),
+                        detail: `day:${day} / ${list.length} 条日记`,
+                        at,
+                    },
+                });
+                graph?.addEdge?.({ src: '主人', rel: '约定', dst: item.text.slice(0, 40), at, chatId });
+                if (dropped.length)
+                    log(`容量满，挤掉了 ${dropped.length} 条：${dropped.map((x) => String(x).slice(0, 20)).join('；')}`);
+                out.agreements += 1;
+                /**
+                 * 待跟进（E2，默认关）：约定带「该问结果的时点」就顺手挂上。
+                 *
+                 * 用**刚写进去的那串原文**做键（`约定：…`），不靠模型回述——
+                 * 模型回述一定会改写几个字，按文本找必然找不到，跟进静默丢失。
+                 */
+                if (fuOn() && item.followUp) {
+                    try {
+                        const r = memory?.setFollowUp?.(chatId, `约定：${item.text.slice(0, 160)}`, item.followUp, chatId ? 'chat' : 'global', aliasesOf(chatId));
+                        if (r?.ok)
+                            out.followUps += 1;
+                        else
+                            log(`待跟进没挂上：${r?.message || '未知原因'}`);
+                    }
+                    catch (e) {
+                        log(`设待跟进失败：${e?.message || e}`);
+                    }
                 }
             }
-            /**
-             * 约定**不能跨群**，这条以前是错的。
-             *
-             * 原来写死 `scope='global'` + `chatId: ''`，于是群里的约定
-             * （「替某人喊话给某个群」「群主要求用 Markdown 回复」）会出现在
-             * **每一个**会话里——包括私聊主动搭话的提示词。实际后果是模型
-             * 在私聊里对着「替 X 喊话 Y」这种只有群里才有意义的事做决策，
-             * 自己都觉得别扭，最后往往选择不说。
-             *
-             * 全局可见是有意为之的只有**身份事实**（他是谁、住在哪）；
-             * 「答应过要办的事」天然属于说这句话的那个会话。
-             *
-             * `chatId` 为空时（老日记没有归属）退回全局：宁可放错位置，
-             * 也不要因为拿不到 id 就把一条约定静默丢掉。
-             */
-            /** A3：容量满会挤掉一条；被挤的是刚写这条时，账本里要留痕 */
-            const dropped = [];
-            memory.add(chatId, `约定：${item.text.slice(0, 160)}`, chatId ? 'chat' : 'global', {
-                dropped,
-                status: item.status,
-                /**
-                 * 出处必须符合 `memory.js` 的契约：`journalId` 是**消息 id**
-                 * （拿它调 `/r/context?aroundId=` 能翻回原文），不是摘要行 id。
-                 * 摘要行 `day:<日期>` 在 journal 里也是一行，但不是原文消息，
-                 * 拿它去翻会定位到摘要本身，事后核不出来这句话是谁说的。
-                 */
-                src: {
-                    journalId: String(list[list.length - 1]?.id || ''),
-                    eventIds: list.slice(-20).map((r) => r.id),
-                    at,
-                },
-                /**
-                 * 同一份出处同时作为**证据**落进账本（2026-11-23，P0）。
-                 *
-                 * 约定每天巩固都可能被再抽一次——「周末看电影」今天记、明天又提，
-                 * 这应该是 reinforce（证据+1、更牢），而不是每次当新事实写。
-                 *
-                 * 形状**对齐 Hindsight 的 ObservationEvidence**：`journalId` =
-                 * 它的 memory_id（可回查原文），`quote` = 原文引用（它的 exact
-                 * quote 契约，可核验）。`detail` 只留摘要。
-                 * quote 取日记里提到这句约定的那条（short/截断到 120 字），
-                 * 不是抄整段日记——正文仍在 journal，这里只留能核到出处的一句。
-                 */
-                evidence: {
-                    kind: 'consolidate',
-                    journalId: String(list[list.length - 1]?.id || ''),
-                    quote: (() => {
-                        const needle = item.text.slice(0, 12);
-                        const hit = [...list].reverse().find((r) => String(r?.text || '').includes(needle));
-                        return String(hit?.text || list[list.length - 1]?.text || '').slice(0, 120);
-                    })(),
-                    detail: `day:${day} / ${list.length} 条日记`,
-                    at,
-                },
-            });
-            graph?.addEdge?.({ src: '主人', rel: '约定', dst: item.text.slice(0, 40), at, chatId });
-            if (dropped.length)
-                log(`容量满，挤掉了 ${dropped.length} 条：${dropped.map((x) => String(x).slice(0, 20)).join('；')}`);
-            out.agreements += 1;
-            /**
-             * 待跟进（E2，默认关）：约定带「该问结果的时点」就顺手挂上。
-             *
-             * 用**刚写进去的那串原文**做键（`约定：…`），不靠模型回述——
-             * 模型回述一定会改写几个字，按文本找必然找不到，跟进静默丢失。
-             */
-            if (fuOn() && item.followUp) {
-                try {
-                    const r = memory?.setFollowUp?.(chatId, `约定：${item.text.slice(0, 160)}`, item.followUp, chatId ? 'chat' : 'global', aliasesOf(chatId));
-                    if (r?.ok)
-                        out.followUps += 1;
-                    else
-                        log(`待跟进没挂上：${r?.message || '未知原因'}`);
-                }
-                catch (e) {
-                    log(`设待跟进失败：${e?.message || e}`);
-                }
-            }
-        }
         /* 4.5 D7：熟人小档案 —— 每天巩固顺带提炼，天级写入，不进消息热链路 */
-        if (profOn()) {
+        if (legacy && profOn()) {
             const ppl = Array.isArray(plan?.profiles) ? plan.profiles : [];
             const sg = stabilityGuard && typeof stabilityGuard === 'object' ? stabilityGuard : null;
             for (const p of ppl) {
@@ -1660,7 +1681,7 @@ stabilityGuard = null } = {}) {
             }
         }
         /* 5. 办完的约定 → 关掉活边（不删，valid_to 打上时间） */
-        const closed = Array.isArray(plan?.closed) ? plan.closed : [];
+        const closed = legacy && Array.isArray(plan?.closed) ? plan.closed : [];
         for (const c of closed) {
             const s = String(c?.s ?? '').trim();
             const rel = String(c?.rel ?? '约定').trim();
@@ -1760,18 +1781,30 @@ stabilityGuard = null } = {}) {
      * @returns {string} 要巩固的日期；不用跑就空串
      */
     function dueDay({ hour = 4, at = now() } = {}) {
-        const d = new Date(at);
-        if (d.getHours() < hour)
+        /**
+         * 169 B2（158 §5.6）：跨日补跑——不再只看昨天且「昨天没人说话就停」。
+         * 沿用 B1 `dueDaysOf` 口径：hour 前返回空；从 `maxBack`（常量 14 天）前扫到昨天，
+         * 空天跳过，返回最早一个还有未摘要会话的日期；超 14 天不再自动补（backlog 仍可 90 天）。
+         */
+        try {
+            const r = dueDaysOf(journal, { at, hour, maxBack: 14 });
+            return r?.day || '';
+        }
+        catch {
+            /** 兜底保持旧判据（极端异常不让定时器崩） */
+            const d = new Date(at);
+            if (d.getHours() < hour)
+                return '';
+            const target = yesterdayOf(at);
+            const rows = journal.byDay(target);
+            if (!rows.length)
+                return '';
+            const chats = new Set(rows.map((r) => r.chatId || ''));
+            for (const cid of chats)
+                if (!done(target, cid))
+                    return target;
             return '';
-        const target = yesterdayOf(at);
-        const rows = journal.byDay(target);
-        if (!rows.length)
-            return '';
-        const chats = new Set(rows.map((r) => r.chatId || ''));
-        for (const cid of chats)
-            if (!done(target, cid))
-                return target;
-        return '';
+        }
     }
     return {
         run,

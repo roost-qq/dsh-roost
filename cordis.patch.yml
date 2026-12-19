@@ -120,3 +120,65 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+
+    # 170（B2，opt-in 默认关）：子智能体委派用的两个独立子级 preset（不继承父级人格/QQ 工具）。
+    # - roost-subagent：后台任务 host 档，仅本机文件/命令 + 压缩，无 QQ 人格、无 QQ 出站、
+    #   无 subagent 工具（禁止子级再派）。
+    # - roost-subagent-workspace：workspace 档，只做文本处理，不带本机文件/命令工具。
+    # ⚠️ 改完需重启 DSH 才加载新 preset（宿主只在加载 patch 时读 preset 配置）；
+    #    若宿主未加载或忽略 agentPreset，运行时会按 PRESET_UNAVAILABLE 降级并一次性提示，
+    #    不静默回退继承父级 preset。
+    - id: preset-roost-subagent
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: roost-subagent
+        name: Roost · 子智能体
+        description: 后台任务执行用：无 QQ 人格，只带本机文件/命令工具
+        order: 62
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search          # 若本机 DSH 未装该包会启动失败；待真机确认后再保留
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config: { sampleOverCapGlobResults: false }
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate: { compaction: true, toolResultPruner: true }
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                config: { thresholdRatio: 0.3, retainRatio: 0.16 }
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config: { thresholdChars: 8192, headChars: 4096, tailChars: 1024 }
+
+    - id: preset-roost-subagent-workspace
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: roost-subagent-workspace
+        name: Roost · 工作区任务
+        description: 工作区档后台子任务：仅文本处理，无本机文件/命令/网络工具
+        order: 63
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate: { compaction: true, toolResultPruner: true }
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                config: { thresholdRatio: 0.3, retainRatio: 0.16 }
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config: { thresholdChars: 8192, headChars: 4096, tailChars: 1024 }

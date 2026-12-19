@@ -21,6 +21,7 @@
  * 上一轮的教训：功能写好了没人调 = 死代码。所以"没装上"必须看得见。
  */
 import { MEME_TOOL_LIMITS } from './memes.js';
+import { REVIEW_TOOL_NAME, REVIEW_TOOL_DESCRIPTION } from './memory-review.js';
 /** 记住解析结果，避免每次 mount 都 import 一次 */
 let defineToolCache;
 /**
@@ -509,7 +510,7 @@ export const PERSONA_REFS_HINT = '仅在需要核对自身外貌 / 对方发图�
  * @param {() => {bucket:string, chatId:string, aliases?:string[]}} o.callerOf  当前这一轮是谁在说
  * @param {() => object} o.cfgOf
  */
-export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null }) {
+export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, memoryReview = null }) {
     /** 当前调用者的档位、所属会话、以及这个会话的别名键 */
     const caller = () => {
         const s = callerOf?.() || {};
@@ -1269,6 +1270,62 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
         }
         : null;
     /**
+     * 169 B2：对话中按需整理记忆（`memory_review`，158 §4.7 / §5.1）。
+     *
+     * 只注入 `memoryReview` 适配器时才存在（老测试夹具不传 → 工具清单逐字不变）。
+     * 注册条件看 `cfg.memory.review`：主开关/工具开关/批次>0/总开关/会话工具开关；
+     * 权限在 execute 期按当轮 caller 再验（仅 owner，同 memory_note 纵深防御），
+     * 每轮最多 1 次挂在 `turnRef.reviewCalls`（随轮结束清）。
+     */
+    const reviewOn = (() => {
+        const c = cfgOf?.() || {};
+        const r = c.memory?.review && typeof c.memory.review === 'object' ? c.memory.review : {};
+        return Boolean(memoryReview) && allowMemory && c.memory?.tools !== false
+            && c.memory?.enabled !== false && c.chat?.tools !== false
+            && r.enabled !== false && r.tool !== false
+            && Number(r.dailyBatches ?? 12) > 0;
+    })();
+    const review = typeof memoryReview === 'function' ? {
+        name: REVIEW_TOOL_NAME,
+        description: REVIEW_TOOL_DESCRIPTION,
+        parameters: {},
+        output: {
+            schema: { type: 'object', additionalProperties: true },
+            /** 同 memory_search：必须是内容块数组，字符串会让 DSH 的 content.some 炸掉 */
+            render: (_args, value) => [{ type: 'text', text: JSON.stringify(value ?? null) }],
+        },
+        async execute() {
+            const me = caller();
+            if (me.bucket !== 'owner')
+                return { ok: false, message: '只有主人能让整理记忆' };
+            const c = cfgOf?.() || {};
+            const r = c.memory?.review && typeof c.memory.review === 'object' ? c.memory.review : {};
+            if (c.memory?.enabled === false)
+                return { ok: false, message: '记忆功能关着' };
+            if (r.enabled === false)
+                return { ok: false, message: '对话中整理关着' };
+            if (r.tool === false)
+                return { ok: false, message: '整理工具关着' };
+            if (Number(r.dailyBatches ?? 12) <= 0)
+                return { ok: false, message: '自动整理关着（每天批次为 0）' };
+            if (!me.chatId)
+                return { ok: false, message: '不知道是哪个会话' };
+            if (me.turnRef) {
+                const used = Number(me.turnRef.reviewCalls) || 0;
+                if (used >= 1)
+                    return { ok: false, message: '本轮已经整理过了' };
+                me.turnRef.reviewCalls = used + 1;
+            }
+            try {
+                const out = await memoryReview({ chatId: me.chatId, kind: me.kind, source: 'tool' });
+                return out && typeof out === 'object' ? out : { ok: false, message: '整理没跑成，稍后再试' };
+            }
+            catch {
+                return { ok: false, message: '现在没法整理，稍后再试' };
+            }
+        },
+    } : null;
+    /**
      * 按功能开关挑要挂哪几个。
      *
      * 记忆工具和翻记录是**两个开关**：记忆关着时她照样该知道「群里刚才聊了什么」，
@@ -1278,6 +1335,8 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
     const defs = [];
     if (allowMemory && cfg.memory?.tools !== false) {
         defs.push(search, note);
+        if (review && reviewOn)
+            defs.push(review);
         if (meme)
             defs.push(meme);
     }
@@ -1383,8 +1442,8 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
  * @returns {Promise<{ok:boolean, names:string[], reason?:string, off?:Function}>}
  *   失败**不抛错**——工具是增强，装不上不能让整轮对话挂掉；但必须把原因带出去。
  */
-export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, log = () => { }, }) {
-    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement, personaRefs, memeLookup, bgList, bgCancel });
+export async function registerMemoryTools({ agent, journal, graphOf, callerOf, cfgOf, contextOf = null, ledgerOf = null, sessionOf = null, allowMemory = true, extMemory = null, personaSupplement = null, personaRefs = null, memeLookup = null, bgList = null, bgCancel = null, memoryReview = null, log = () => { }, }) {
+    const defs = buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf, ledgerOf, sessionOf, allowMemory, extMemory, personaSupplement, personaRefs, memeLookup, bgList, bgCancel, memoryReview });
     const registry = agent?.ctx?.tools;
     if (!registry?.register) {
         /**
@@ -1471,4 +1530,4 @@ export async function registerMemoryTools({ agent, journal, graphOf, callerOf, c
  * 的默认行为。完整可延迟 `Def` 的构造由各 `build*ToolDefs()` 负责，注册前统一经
  * `shapeTool(def, defineTool)` 产出可注册对象（本文件已导出，见上）。
  */
-export { LOAD_TOOL_NAME, TOOL_LOADER_ALWAYS, TOOL_LOADER_GROUPS, TOOL_LOADER_MANIFEST, TOOL_LOADER_DEFAULTS, buildToolLoaderManifest, buildCatalogText, buildLoadToolDef, validateLoaderGroups, } from './tool-loader.js';
+export { LOAD_TOOL_NAME, TOOL_LOADER_ALWAYS, TOOL_LOADER_RESERVED_ALWAYS, TOOL_LOADER_GROUPS, TOOL_LOADER_MANIFEST, TOOL_LOADER_DEFAULTS, TOOL_LOADER_TOKEN_ESTIMATES, buildToolLoaderManifest, buildCatalogText, buildLoadToolDef, validateLoaderGroups, isAlwaysTool, estimateToolTokens, estimateSavedTokens, } from './tool-loader.js';

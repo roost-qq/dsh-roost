@@ -27,6 +27,7 @@ import { RE_CORRECTION, MIN_BOT_LINES } from './self.js';
 import { isRevocation, isIdentityFact, isPoliteRevocation } from './journal-bridge.js';
 import { canonicalKey } from './profiles.js';
 import { guardProfileWrite, resolveGuardConfig, STABILITY_PROFILE_FIELDS } from './persona-stability.js';
+import { dueDaysOf } from './memory-review.js';
 
 /**
  * C1：一次 run 里同一个会话最多补几批、整轮最多调几次模型。
@@ -450,7 +451,9 @@ export function parseChatProfile(raw, { max = 120 } = {}) {
   return Object.keys(out).length ? out : null;
 }
 
-export function buildPrompt({ day, chatName, items, revocation = null, facts = [], profiles = null, followUp = false, chatImpression = false, chatImpressionChars = 120 }) {
+export function buildPrompt({ day, chatName, items, revocation = null, facts = [], profiles = null, followUp = false, chatImpression = false, chatImpressionChars = 120, legacyWrites = true }) {
+  /** 169 B2（158 §6）：`legacyWrites=false` 时瘦身——不再向模型要 agreements/closed/profiles/chat */
+  const legacy = legacyWrites !== false;
   const factLines = (Array.isArray(facts) ? facts : [])
     .map((f) => String(f ?? '').trim()).filter(Boolean)
     .slice(0, MAX_PROMPT_FACTS)
@@ -460,7 +463,7 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
    * 整个 prompt 与未上线前逐字节一致——否则等于给所有默认用户改了
    * 巩固提示词（模型输出会跟着变，属于静默回归）。
    */
-  const withProfiles = Boolean(profiles?.enabled);
+  const withProfiles = legacy && Boolean(profiles?.enabled);
   /**
    * 群印象（030）：同样**可选**、同样默认不拼。
    *
@@ -468,13 +471,13 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
    * prompt 与未上线前**逐字节一致**——否则等于给所有默认用户改了巩固提示词，
    * 模型输出形状跟着变，属于静默回归（和 D7 的 profiles 同一个理由）。
    */
-  const withChat = chatImpression === true;
+  const withChat = legacy && chatImpression === true;
   /** 字数上限进 prompt 时夹一下：模型照着写，超了这边也会截 */
   const chatMax = Math.max(1, Math.round(Number(chatImpressionChars) || 120));
   const fmt = [
     '{"summary":"...","ranks":[["id","level"]],"compress":[{"id":"...","digest":"..."}],',
     ' "triples":[{"s":"...","rel":"...","o":"...","scope":"global"}],',
-    ` "agreements":["...", {"text":"...","op":"update","old":"..."${followUp ? ',"followUp":{"inDays":4,"question":"问一句结果"}' : ''}}],"closed":[]`,
+    ...(legacy ? [` "agreements":["...", {"text":"...","op":"update","old":"..."${followUp ? ',"followUp":{"inDays":4,"question":"问一句结果"}' : ''}}],"closed":[]`] : []),
     revocation ? ',"revoked":[]' : '',
     /** dislikes 用方括号表示可选——写进模板当必填会诱导模型硬凑雷区 */
     withProfiles ? ',"profiles":[{"who":"显示名","openid":"拿不到就留空","impression":"一小句","tips":"一小句","dislikes":"（可选，没有就不写这个键）"}]' : '',
@@ -505,32 +508,34 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
     '   · scope=chat：只在这个群成立的（群友的绰号、群内梗、小圈子关系）',
     '   · rel 用两三个字的动词或名词（住在/喜欢/叫/生日是/工作在/养了/认识）',
     '   · 没有可抽的就给空数组',
-    '5. agreements：里面出现的"约定 / 答应 / 说好要办的事"，一条一句；没有就给空数组。',
-    '   若这一天里**改了以前记下的约定**、或**以前的约定已经不算了**，那一条改写成对象：',
-    '   {"text":"新约定","op":"update"|"outdated","old":"旧说法里能唯一定位它的几个字"}。',
-    '   · op=update：旧约定换成新说法 → 按 old 找到那一条作废，再记下新的',
-    '   · op=outdated：旧约定不再成立、也没有新值 → 只作废，不记新的',
-    '   · 其余照旧给字符串（= 新增）。old 找不到、或匹配到多条时我不会猜，一律按新增处理；',
-    '     所以拿不准就写字符串，宁可多留一条，也不要误作废。',
-    /**
-     * 可信度：只教模型认「转述」这一种，不教它认「猜的」。
-     *
-     * 转述是最常见的失真来源（"张三说他下周三出差"被记成"主人下周三出差"），
-     * 而"猜的"应当由程序按来源判定，不该让模型给自己的输出打分。
-     */
-    '   · 若这条约定**不是你亲耳听当事人说的**（是别人转述、或记录里说"某某说他…"），',
-    '     在对象里加 "status":"hearsay"；是本人说的、或拿不准，就**不要写**这个键（默认当本人说的）。',
-    /**
-     * 待跟进（E2，默认关）：只教"有明确时点"的那一类，不教它给每件事排提醒。
-     * 关着时这段整块不出现，prompt 与未上线前逐字节一致。
-     */
-    ...(followUp ? [
-      '   · 这条约定如果**有该问结果的时点**（他答应下周三前给答复、他下周考试、他这周去面试），',
-      '     在对象里加 "followUp":{"inDays":4,"question":"问一句答复"}；没有就不写这个键。',
-      '     · inDays 从今天算起（明天=1），最多 365；question 一句话、20 字以内，写"问什么"不是"问不问"',
-      '     · 只在**真有时点**时写：长期习惯、泛泛的喜好不要加，否则会天天追问',
+    ...(legacy ? [
+      '5. agreements：里面出现的"约定 / 答应 / 说好要办的事"，一条一句；没有就给空数组。',
+      '   若这一天里**改了以前记下的约定**、或**以前的约定已经不算了**，那一条改写成对象：',
+      '   {"text":"新约定","op":"update"|"outdated","old":"旧说法里能唯一定位它的几个字"}。',
+      '   · op=update：旧约定换成新说法 → 按 old 找到那一条作废，再记下新的',
+      '   · op=outdated：旧约定不再成立、也没有新值 → 只作废，不记新的',
+      '   · 其余照旧给字符串（= 新增）。old 找不到、或匹配到多条时我不会猜，一律按新增处理；',
+      '     所以拿不准就写字符串，宁可多留一条，也不要误作废。',
+      /**
+       * 可信度：只教模型认「转述」这一种，不教它认「猜的」。
+       *
+       * 转述是最常见的失真来源（"张三说他下周三出差"被记成"主人下周三出差"），
+       * 而"猜的"应当由程序按来源判定，不该让模型给自己的输出打分。
+       */
+      '   · 若这条约定**不是你亲耳听当事人说的**（是别人转述、或记录里说"某某说他…"），',
+      '     在对象里加 "status":"hearsay"；是本人说的、或拿不准，就**不要写**这个键（默认当本人说的）。',
+      /**
+       * 待跟进（E2，默认关）：只教"有明确时点"的那一类，不教它给每件事排提醒。
+       * 关着时这段整块不出现，prompt 与未上线前逐字节一致。
+       */
+      ...(followUp ? [
+        '   · 这条约定如果**有该问结果的时点**（他答应下周三前给答复、他下周考试、他这周去面试），',
+        '     在对象里加 "followUp":{"inDays":4,"question":"问一句答复"}；没有就不写这个键。',
+        '     · inDays 从今天算起（明天=1），最多 365；question 一句话、20 字以内，写"问什么"不是"问不问"',
+        '     · 只在**真有时点**时写：长期习惯、泛泛的喜好不要加，否则会天天追问',
+      ] : []),
+      '6. closed：以前答应过、今天明显已经办完的约定，给 [{"s":"主语","rel":"约定","o":"那件事"}]；没有就给空数组',
     ] : []),
-    '6. closed：以前答应过、今天明显已经办完的约定，给 [{"s":"主语","rel":"约定","o":"那件事"}]；没有就给空数组',
     /**
      * D7 第 8 项：把「对一个人的印象」交给每天这次巩固顺带提炼。
      * 不另开一次模型调用（凌晨一天一次的成本不变），也不放在消息热链路上。
@@ -567,7 +572,7 @@ export function buildPrompt({ day, chatName, items, revocation = null, facts = [
     '',
     '输出格式（严格按这个键名）：',
     fmt,
-    ...(factLines.length
+    ...(legacy && factLines.length
       ? ['', '—— 你已经记得的事（判断 update / outdated 时对照；old 要从这里摘） ——', ...factLines]
       : []),
     ...(withProfiles && Array.isArray(profiles?.lines) && profiles.lines.length
@@ -673,7 +678,13 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * 宿主提供 `{ config(), events(), anchorOf(key), recordEvent(ev), audit(entry) }`；
    * 纯函数 `guardProfileWrite` 负责计算，事件/审计失败吞掉不影响巩固。
    */
-  stabilityGuard = null }: any = {}) {
+  stabilityGuard = null,
+  /**
+   * 169 B2（158 §6.2）：瘦身开关。缺省 `true` 保旧行为/旧单测；
+   * host 传 `() => !reviewEnabled()`（面板切换不用重启）。每次 `run` 开头取一次快照，
+   * 整轮按快照执行——避免面板切换瞬间同一轮里一半写一半不写。
+   */
+  legacyWrites = true }: any = {}) {
   /**
    * D7：开关判据留在 host（config 是唯一真相），这里只认「有没有实例 + 开没开」。
    * 传函数是为了运行时改配置能立刻生效，不用重启 DSH。
@@ -698,6 +709,9 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
       ? chatImpressionChars() : chatImpressionChars));
     return Number.isFinite(n) && n > 0 ? n : 120;
   };
+  /** 169 B2：瘦身判据（每次 run/apply 现读一次；callable 由宿主按 review.enabled 动态给） */
+  const legacyOn = () => (typeof legacyWrites === 'function'
+    ? legacyWrites() !== false : legacyWrites !== false);
 
   /**
    * 相关链接的整轮判定（默认关）。
@@ -814,6 +828,8 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     const target = String(day || yesterdayOf(t));
     if (running) return { ok: false, reason: '上一次巩固还没跑完' };
     running = true;
+    /** 169 B2：整轮按开头快照执行（瘦身去双写，单调者语义） */
+    const legacy = legacyOn();
 
     const stats: any = {
       ok: true,
@@ -964,12 +980,14 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
               modelCalls += 1;
               const prompt = buildPrompt({
                 day: target, chatName, items, revocation,
-                facts: factsForPrompt(chatId),
-                profiles: profilesForPrompt(),
-                followUp: fuOn(),
+                facts: legacy ? factsForPrompt(chatId) : [],
+                profiles: legacy ? profilesForPrompt() : null,
+                followUp: legacy ? fuOn() : false,
                 /** 030：关着时不拼 `chat` 契约，prompt 与未上线前逐字节一致 */
-                chatImpression: ciOn(),
+                chatImpression: legacy ? ciOn() : false,
                 chatImpressionChars: ciChars(),
+                /** 169 B2：瘦身时不拼 agreements/closed/profiles/chat */
+                legacyWrites: legacy,
               });
               let raw = await generate(prompt);
               plan = parseJsonLoose(raw);
@@ -1010,7 +1028,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
            * 分批的后果：同一个群一天跑多批时，后一批覆盖前一批（非空覆盖），
            * 这是借鉴项目的既有行为，不在这里合并累积。
            */
-          if (plan && ciOn() && !dry && typeof onChatProfile === 'function') {
+          if (legacy && plan && ciOn() && !dry && typeof onChatProfile === 'function') {
             let isGroup = false;
             try { isGroup = isGroupChatId(chatId) === true; } catch { isGroup = false; }
             const cp = isGroup ? parseChatProfile(plan.chat, { max: ciChars() }) : null;
@@ -1030,7 +1048,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
             }
           }
 
-          const res = apply({ day: target, chatId, list: window, plan, dry, revocation });
+          const res = apply({ day: target, chatId, list: window, plan, dry, revocation, legacyWrites: legacy });
           for (const k of ['ranked', 'compressed', 'triples', 'agreements', 'closed', 'revoked', 'digests', 'suppressed', 'fallback', 'outdated', 'updated', 'profiles', 'followUps']) {
             stats[k] += res[k] || 0;
           }
@@ -1272,7 +1290,9 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     }
   }
 
-  function apply({ day, chatId, list, plan, dry, revocation = null }) {
+  function apply({ day, chatId, list, plan, dry, revocation = null, legacyWrites: legacyArg = null }: any = {}) {
+    /** 169 B2：瘦身分支——只留 ranks/compress/triples/revoked，不写 agreements/profiles/chat/closed */
+    const legacy = typeof legacyArg === 'boolean' ? legacyArg : legacyOn();
     const out: any = { ranked: 0, compressed: 0, triples: 0, agreements: 0, closed: 0, revoked: 0, digests: 0, suppressed: 0, agreementOps: [], fallback: 0, outdated: 0, updated: 0, profiles: 0, followUps: 0 };
     const byId = new Map(list.map((r) => [r.id, r]));
     const at = list.length ? list[list.length - 1].at : now();
@@ -1385,9 +1405,9 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     }
 
     /* 4. 约定 → 长期事实（D6：比对旧记忆，op=add/update/outdated） */
-    const agreements = Array.isArray(plan?.agreements) ? plan.agreements : [];
-    const factsNow = factsForApply(chatId);
-    for (const a of agreements) {
+    const agreements = legacy && Array.isArray(plan?.agreements) ? plan.agreements : [];
+    const factsNow = legacy ? factsForApply(chatId) : [];
+    if (legacy) for (const a of agreements) {
       const item: any = normalizeAgreement(a);
       if (!item.text) continue;
       const preview = planAgreementOp(item, factsNow);
@@ -1522,7 +1542,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     }
 
     /* 4.5 D7：熟人小档案 —— 每天巩固顺带提炼，天级写入，不进消息热链路 */
-    if (profOn()) {
+    if (legacy && profOn()) {
       const ppl = Array.isArray(plan?.profiles) ? plan.profiles : [];
       const sg = stabilityGuard && typeof stabilityGuard === 'object' ? stabilityGuard : null;
       for (const p of ppl) {
@@ -1627,7 +1647,7 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
     }
 
     /* 5. 办完的约定 → 关掉活边（不删，valid_to 打上时间） */
-    const closed = Array.isArray(plan?.closed) ? plan.closed : [];
+    const closed = legacy && Array.isArray(plan?.closed) ? plan.closed : [];
     for (const c of closed) {
       const s = String(c?.s ?? '').trim();
       const rel = String(c?.rel ?? '约定').trim();
@@ -1724,14 +1744,25 @@ export function createConsolidate({ journal, graph, memory, self = null, generat
    * @returns {string} 要巩固的日期；不用跑就空串
    */
   function dueDay({ hour = 4, at = now() }: any = {}) {
-    const d = new Date(at);
-    if (d.getHours() < hour) return '';
-    const target = yesterdayOf(at);
-    const rows = journal.byDay(target);
-    if (!rows.length) return '';
-    const chats = new Set(rows.map((r) => r.chatId || ''));
-    for (const cid of chats) if (!done(target, cid)) return target;
-    return '';
+    /**
+     * 169 B2（158 §5.6）：跨日补跑——不再只看昨天且「昨天没人说话就停」。
+     * 沿用 B1 `dueDaysOf` 口径：hour 前返回空；从 `maxBack`（常量 14 天）前扫到昨天，
+     * 空天跳过，返回最早一个还有未摘要会话的日期；超 14 天不再自动补（backlog 仍可 90 天）。
+     */
+    try {
+      const r = dueDaysOf(journal, { at, hour, maxBack: 14 });
+      return r?.day || '';
+    } catch {
+      /** 兜底保持旧判据（极端异常不让定时器崩） */
+      const d = new Date(at);
+      if (d.getHours() < hour) return '';
+      const target = yesterdayOf(at);
+      const rows = journal.byDay(target);
+      if (!rows.length) return '';
+      const chats = new Set(rows.map((r) => r.chatId || ''));
+      for (const cid of chats) if (!done(target, cid)) return target;
+      return '';
+    }
   }
 
   return {
