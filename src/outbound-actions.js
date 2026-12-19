@@ -725,6 +725,8 @@ ensureQuota = null, } = {}) {
     requestId = '', senderId = '', bucket = '', onSent = () => { }, 
     /** B3a：已发消息记录来源（main / qq_send / proactive / ext）；缺省按 requestId 推断 */
     sentSource = '', 
+    /** 系统通知/模板回执/委派回执等：整条豁免出站去重并重置基准 */
+    dedupeExempt = false, 
     /**
      * 剩下没解构的键。**别删**：这个函数是「宿主传一个对象、这边解构」的
      * 形状，漏收一个键的后果是**静默失效**（传了等于没传，不报错不写日志）。
@@ -957,12 +959,31 @@ ensureQuota = null, } = {}) {
         /** 3. 发正文（含 Markdown / keyboard / 静默） */
         let r = { ok: true, sent: false };
         const skipOnly = wantSkip && !body.trim();
+        /** 本轮动作里带媒体（图/语音/文件/卡片）或模型标记 → 整条豁免去重，避免吞掉重复发的图/语音 */
+        const hasMarker = actions.length > 0;
+        const hasMedia = hasMarker || actions.some((a) => ['inlineImage', 'imageAlone', 'voice', 'say', 'file', 'card'].includes(a?.type));
+        const exemptAll = dedupeExempt === true || extra?.dedupeExempt === true;
         if (!skipOnly && (body.trim() || silenceMs > 0)) {
             r = await ch.send({
                 scene, kind, target, text: body, msgId, receivedAt, eventId, isWakeup, requestId,
                 markdown: true, keyboard, silenceMs, messageReference,
+                /**
+                 * 去重元信息：rawText 用已摘标记的正文（不把 `<<image: #3>>` 占位符/本地路径
+                 * 带进载荷），标记豁免由 hasMedia 承担；URL/代码/引用仍能在 rawText 里识别。
+                 */
+                rawText: String(body ?? ''),
+                hasMedia,
+                dedupeExempt: exemptAll,
             });
-            if (r?.ok) {
+            /**
+             * `skipped:'duplicate'` 是**按重复跳过**，不是发出去：
+             * 不记 recentSent / sent-context（否则 173 的已发短窗会把没发出去的话当已发），
+             * 也不算这一轮真的回了话（onSent 不调）。
+             */
+            if (r?.ok && r.skipped === 'duplicate') {
+                log('出站去重：本条与最近发送重复，已跳过（不记已发）');
+            }
+            else if (r?.ok) {
                 r.sent = true;
                 /** 存四态 kind：撤回频道消息要带 guild/dm，否则会打到群/单聊撤回端点 */
                 if (r.id) {
@@ -1051,6 +1072,8 @@ ensureQuota = null, } = {}) {
                 const rc = await ch.send({
                     scene, kind, target, card: a.card, markdown: false,
                     msgId, receivedAt, eventId, isWakeup,
+                    hasMedia: true,
+                    dedupeExempt: true,
                 });
                 if (rc?.ok)
                     onSent();
@@ -1108,6 +1131,8 @@ ensureQuota = null, } = {}) {
                         scene, kind, target,
                         text: box ? `![图片${box}](${url})` : `![](${url})`,
                         markdown: true, msgId, receivedAt, eventId, isWakeup,
+                        hasMedia: true,
+                        dedupeExempt: true,
                     });
                     /**
                      * 这条消息**只有图**：官方拒 markdown 时通道的降级是「`plainOf()`
@@ -1151,8 +1176,8 @@ ensureQuota = null, } = {}) {
                     const sendAsText = async (why) => {
                         q?.undo?.();
                         log(`${why}，这句改发文字`);
-                        const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup });
-                        if (rt?.ok) {
+                        const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
+                        if (rt?.ok && rt?.skipped !== 'duplicate') {
                             mediaSent += 1;
                             onSent();
                         }
@@ -1215,14 +1240,14 @@ ensureQuota = null, } = {}) {
                      * 生产宿主总会注入 tts，这条是给旧调用方与测试替身的兜底。
                      */
                     log('没有语音合成通道，这句改发文字');
-                    const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup });
-                    if (rt?.ok) {
+                    const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
+                    if (rt?.ok && rt?.skipped !== 'duplicate') {
                         mediaSent += 1;
                         onSent();
                     }
                     continue;
                 }
-                if (sent?.ok) {
+                if (sent?.ok && sent?.skipped !== 'duplicate') {
                     mediaSent += 1;
                     onSent();
                     used(a);

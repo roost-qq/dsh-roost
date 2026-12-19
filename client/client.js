@@ -12822,7 +12822,7 @@ window.__ModuleLoader__.load({
              * 与撤回时限说明。这边再画一份就是两份 UI 写同一份 `config.qqTools`，
              * 谁也看不见对方改了什么——所以这里只留一行指路。
              */
-            const SAY = ['qqTools', 'closing', 'sendFile', 'chatDupSimilarity'];
+            const SAY = ['qqTools', 'closing', 'sendFile', 'chatDupSimilarity', 'chatDupThreshold', 'chatDupWindowSec', 'chatDupMinLen'];
             const QUEUE = ['steerInGroup', 'queueMax', 'queueMinBudgetSec'];
             /**
              * 兜底：`FEATURE_HOME` 以后新增的 talk 开关如果没被上面两个清单点到名，
@@ -12847,6 +12847,95 @@ window.__ModuleLoader__.load({
                     { label: '收尾与附件', ids: ['closing', 'sendFile'] },
                 ],
             }), 
+            /**
+             * U63 出站去重（`chat.outboundDedup`）：独立卡片，保存只写新键。
+             * 旧 `chat.dupSimilarity` 由配置层迁移清理（保存后不再落盘）。
+             */
+            (() => {
+                const dd = config?.chat?.outboundDedup || {};
+                const numOr = (v, d) => {
+                    const n = Number(v);
+                    return Number.isFinite(n) ? n : d;
+                };
+                const cur = {
+                    enabled: dd.enabled === true,
+                    threshold: numOr(dd.threshold, 0.45),
+                    windowSec: numOr(dd.windowSec, 600),
+                    minLen: numOr(dd.minLen, 8),
+                    maxCompare: numOr(dd.maxCompare, 3),
+                    maxChars: numOr(dd.maxChars, 2000),
+                    segmentDedupe: dd.segmentDedupe === true,
+                };
+                const saveDd = (patch) => {
+                    if (!saveCfg) {
+                        toast('配置还没读到，等一下再试');
+                        return;
+                    }
+                    saveCfg({ chat: { outboundDedup: { ...cur, ...patch } } });
+                };
+                return h('div', {
+                    className: 'roost-note',
+                    style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' },
+                }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 6 } }, '出站去重（默认关）'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } }, h('input', {
+                    type: 'checkbox', checked: cur.enabled,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => saveDd({ enabled: Boolean(e.target.checked) }),
+                }), '同一段别发两遍（长回合复述抑制）'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, fontSize: 12 } }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, '阈值（0.2–0.9）', h('input', {
+                    className: 'roost-input', type: 'number', min: 0.2, max: 0.9, step: 0.05, style: { width: 70 },
+                    value: cur.threshold,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => {
+                        const n = Number(e.target.value);
+                        if (!Number.isFinite(n))
+                            return toast('阈值填 0.2–0.9');
+                        saveDd({ threshold: Math.min(0.9, Math.max(0.2, n)) });
+                    },
+                }), '（推荐 0.45）')), h('details', { style: { marginTop: 8 } }, h('summary', { style: { fontSize: 12, cursor: 'pointer' } }, '高级：时间窗 / 最短长度 / 比较条数 / 同轮分段'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, fontSize: 12 } }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, '时间窗', h('input', {
+                    className: 'roost-input', type: 'number', min: 0, max: 3600, style: { width: 74 },
+                    value: cur.windowSec,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => {
+                        const n = Number(e.target.value);
+                        if (!Number.isFinite(n))
+                            return toast('时间窗填 0–3600 秒');
+                        saveDd({ windowSec: Math.min(3600, Math.max(0, Math.round(n))) });
+                    },
+                }), '秒（0=关）'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, '最短字数', h('input', {
+                    className: 'roost-input', type: 'number', min: 1, max: 20, style: { width: 58 },
+                    value: cur.minLen,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => {
+                        const n = Number(e.target.value);
+                        if (!Number.isFinite(n))
+                            return toast('最短字数填 1–20');
+                        saveDd({ minLen: Math.min(20, Math.max(1, Math.round(n))) });
+                    },
+                })), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, '比较条数', h('input', {
+                    className: 'roost-input', type: 'number', min: 1, max: 5, style: { width: 52 },
+                    value: cur.maxCompare,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => {
+                        const n = Number(e.target.value);
+                        if (!Number.isFinite(n))
+                            return toast('比较条数填 1–5');
+                        saveDd({ maxCompare: Math.min(5, Math.max(1, Math.round(n))) });
+                    },
+                })), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, '最长比较', h('input', {
+                    className: 'roost-input', type: 'number', min: 200, max: 4000, step: 100, style: { width: 66 },
+                    value: cur.maxChars,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => {
+                        const n = Number(e.target.value);
+                        if (!Number.isFinite(n))
+                            return toast('最长比较填 200–4000');
+                        saveDd({ maxChars: Math.min(4000, Math.max(200, Math.round(n))) });
+                    },
+                }), '字'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h('input', {
+                    type: 'checkbox', checked: cur.segmentDedupe,
+                    disabled: !saveCfg || Boolean(busy),
+                    onChange: (e) => saveDd({ segmentDedupe: Boolean(e.target.checked) }),
+                }), '同轮分段也去重（默认关）')), h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 6 } }, '短句、URL/代码、媒体/卡片、模型标记、引用、否定/数字改口一律放行；被拦不入已发记录。')));
+            })(), 
             /** 私聊「正在输入」与上游重试：后端真读，原来只能改 config.json */
             h('div', {
                 className: 'roost-note',

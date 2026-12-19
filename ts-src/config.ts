@@ -35,6 +35,13 @@ export { normalizeChatSubagent };
 import { BG_DEFAULT_KINDS, BG_KINDS } from './bg-tasks.js';
 /** U61：`security.approval` 段的默认值与夹取规则唯一来源（纯逻辑，不依赖本文件） */
 import { approvalSettingsOf } from './approval-relay.js';
+/** U63：出站去重阈值常量与夹值口径唯一来源（similar-text.ts 零依赖，不成环） */
+import {
+  SIMILAR_SOFT_DEFAULT,
+  SIMILAR_MIN_THRESHOLD,
+  SIMILAR_MAX_THRESHOLD,
+  clampSimilarThreshold,
+} from './similar-text.js';
 
 
 /** 数据根：默认 ~/.dsh/dsh-roost，可用 DSH_ROOST_DATA 覆盖（根目录本身，不受 botId 影响） */
@@ -428,11 +435,24 @@ export const DEFAULTS = {
      */
     typing: true,
     /**
-     * 出站近似去重（0 = 关，0.9 相当严）：同一目标短时间内发两条几乎一样的话，
-     * 只留第一条。挡的是「同一段被发两遍」，不是「这句话说过」——
-     * 只跟上一条比、只比十分钟内、短于 8 字的应答一律放行（见 outbound-dup.js）。
+     * U63 出站近似去重（默认关）：同一目标短时间内发两条几乎一样的话，只留第一条。
+     *
+     * 挡的是「同一段被发两遍」，不是「这句话说过」：每目标保留最近 K 条、
+     * 时间窗内比较；豁免句/被拦句不覆盖基准；短句、媒体/卡片/标记/引用/URL/代码、
+     * 否定或数字改口一律放行（见 similar-text.js / outbound-dup.js）。
+     * 旧键 `chat.dupSimilarity` 由 normalizeDedupeBeforeMerge 迁移：非 0 且未显式
+     * 配置 `outboundDedup.enabled` → `{enabled:true, threshold:clamp(旧值)}`，
+     * 归一键后旧键从配置里清除、不再落盘。
      */
-    dupSimilarity: 0,
+    outboundDedup: {
+      enabled: false,
+      threshold: SIMILAR_SOFT_DEFAULT,
+      windowSec: 600,
+      minLen: 8,
+      maxCompare: 3,
+      maxChars: 2000,
+      segmentDedupe: false,
+    },
     /** 一轮最多等多久（秒）：留余量给回话，别让用户干等 */
     turnTimeoutSec: 150,
     /**
@@ -3047,6 +3067,86 @@ export function normalizeChatToolLoader(loader) {
 }
 
 /**
+ * U63：`chat.outboundDedup` 的读盘 / 存盘兜底。
+ *
+ * `pruneTo` 只裁键不裁值：手写 `"enabled": "true"` / `threshold: 9` / `windowSec: -1`
+ * 会原样留在内存里，面板显示与实际行为对不上。这里统一归一：
+ *   · `enabled` / `segmentDedupe`：只认布尔或 `'true'`/`'false'` 字符串，其余回落 false；
+ *   · `threshold`：夹 0.2..0.9，非法/NaN 回落 0.45；
+ *   · `windowSec`：0..3600（0 等价关），非法回落 600；
+ *   · `minLen`：1..20，非法回落 8；
+ *   · `maxCompare`：1..5，非法回落 3；
+ *   · `maxChars`：200..4000，非法回落 2000。
+ * 只返回合法字段（未知字段丢弃）。就地改并返回同一个对象。
+ */
+export function normalizeChatOutboundDedup(dd) {
+  const box = dd && typeof dd === 'object' && !Array.isArray(dd) ? dd : {};
+  const bool = (v, d) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v !== 'string') return d;
+    const s = v.trim().toLowerCase();
+    if (s === 'true') return true;
+    if (s === 'false') return false;
+    return d;
+  };
+  const int = (v, d, min, max) => {
+    if (typeof v === 'boolean' || v === null || v === '' || typeof v === 'object') return d;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return d;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  box.enabled = bool(box.enabled, false);
+  box.threshold = clampSimilarThreshold(box.threshold);
+  box.windowSec = int(box.windowSec, 600, 0, 3600);
+  box.minLen = int(box.minLen, 8, 1, 20);
+  box.maxCompare = int(box.maxCompare, 3, 1, 5);
+  box.maxChars = int(box.maxChars, 2000, 200, 4000);
+  box.segmentDedupe = bool(box.segmentDedupe, false);
+  return box;
+}
+
+/**
+ * U63：合并 DEFAULTS 之前做旧键 `chat.dupSimilarity` 迁移并清理。
+ *
+ * 必须在 merge 前：`merge(DEFAULTS, saved)` 会把新键 `outboundDedup.enabled` 的
+ * 默认值 false 补进去，之后就分不清「新键是用户显式写的」还是「DEFAULTS 补的」。
+ *
+ * 口径：
+ *   · 旧键非 0 且 `outboundDedup.enabled` **未显式配置** → `enabled:true` +
+ *     `threshold: clamp(旧值)`（其它新字段保留）；
+ *   · 旧键 0 / 非法值 → 等价关（仍按新键默认/显式值）；
+ *   · 新键 `enabled` 显式存在 → 新键优先，旧键忽略；
+ *   · 无论哪种情况，旧键都从内存对象里删掉（DEFAULTS 也不再登记它，存盘时
+ *     `pruneTo` 自动清掉旧键）。
+ */
+function normalizeDedupeBeforeMerge(box: any) {
+  if (!box || typeof box !== 'object' || Array.isArray(box)) return box;
+  const chat = box.chat;
+  if (!chat || typeof chat !== 'object' || Array.isArray(chat)) return box;
+  const hasLegacy = Object.prototype.hasOwnProperty.call(chat, 'dupSimilarity');
+  const ddRaw = chat.outboundDedup;
+  const dd = ddRaw && typeof ddRaw === 'object' && !Array.isArray(ddRaw) ? { ...ddRaw } : {};
+  const explicitEnabled = ddRaw && typeof ddRaw === 'object' && !Array.isArray(ddRaw)
+    && Object.prototype.hasOwnProperty.call(ddRaw, 'enabled');
+  const legacyNum = Number(chat.dupSimilarity);
+  const legacyOn = hasLegacy && Number.isFinite(legacyNum) && legacyNum > 0;
+  const nextChat: any = { ...chat };
+  delete nextChat.dupSimilarity;
+  if (!explicitEnabled && legacyOn) {
+    nextChat.outboundDedup = {
+      ...dd,
+      enabled: true,
+      threshold: Math.min(SIMILAR_MAX_THRESHOLD, Math.max(SIMILAR_MIN_THRESHOLD, legacyNum)),
+    };
+  } else if (ddRaw !== undefined) {
+    nextChat.outboundDedup = dd;
+  } else {
+    delete nextChat.outboundDedup;
+  }
+  return { ...box, chat: nextChat };
+}
+
+/**
  * U40 批 A：`persona.teach` 读盘/存盘归一化（与 normalizeReview 同一口径：
  * 缺省/认不出的值按默认开，只有显式 `false` / `'false'` 才算关）。
  */
@@ -3332,6 +3432,8 @@ export function loadConfig() {
   migrateRetentionMode(saved);
   migrateChannel(saved);
   saved = normalizeSubagentBeforeMerge(saved);
+  /** U63：旧键 chat.dupSimilarity 迁移（非 0 且未显式配新 enabled → 开+阈值），并清旧键 */
+  saved = normalizeDedupeBeforeMerge(saved);
   const cfg = upgradeOldDefaults(merge(structuredClone(DEFAULTS), saved));
   normalizeChatGroup(cfg.group);
   normalizeChatCommandsCfg(cfg.commands);
@@ -3392,6 +3494,8 @@ export function loadConfig() {
   cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
   /** 167 B1：工具定义折叠配置读盘兜底（默认关；字符串/越界值归一） */
   cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+  /** U63：出站去重配置读盘兜底（默认关；阈值夹 0.2..0.9、窗口/长度/条数夹取） */
+  cfg.chat.outboundDedup = normalizeChatOutboundDedup(cfg.chat?.outboundDedup);
   /** U80：火山自定义复刻音色两键归一（截断 / 白名单；缺键回默认） */
   normalizeVolcanoVoice(cfg.tts);
   /** U61：敏感操作授权中继配置读盘兜底（缺键归一出默认、布尔/数值夹取） */
@@ -3668,7 +3772,9 @@ export function saveConfig(next) {
    * 前提是 DEFAULTS 覆盖所有合法字段。已核对真实配置：除了 `tokenSet`，
    * 没有任何 DEFAULTS 之外的路径。
    */
-  const safeNext = normalizeSubagentBeforeMerge(restoreMaskedSecrets(next, readRawConfig() || {}));
+  const safeNext = normalizeDedupeBeforeMerge(
+    normalizeSubagentBeforeMerge(restoreMaskedSecrets(next, readRawConfig() || {})),
+  );
   const merged = merge(structuredClone(DEFAULTS), safeNext);
   const cfg = coerceSecrets(pruneTo(DEFAULTS, merged));
   /** 存盘也归一化：非法值不落盘，面板下次读到的就是运行时的真实值 */
@@ -3679,6 +3785,8 @@ export function saveConfig(next) {
   cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
   /** 167 B1：存盘也归一化工具折叠配置（与 loadConfig 出口同一口径） */
   cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+  /** U63：存盘也归一化出站去重配置（与 loadConfig 出口同一口径；旧键已从 DEFAULTS 移除，pruneTo 清掉） */
+  cfg.chat.outboundDedup = normalizeChatOutboundDedup(cfg.chat?.outboundDedup);
   /** U80：存盘也归一化火山自定义复刻音色（与 loadConfig 出口同一口径） */
   normalizeVolcanoVoice(cfg.tts);
   /** U61：存盘也归一化敏感操作授权中继配置（与 loadConfig 出口同一口径） */

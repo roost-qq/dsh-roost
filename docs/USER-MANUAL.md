@@ -297,6 +297,44 @@
 
 ---
 
+## 出站近似去重（默认关）
+
+长回合里模型常把「我先看看」「我看了下」这类几乎一样的话分两条发出来。开启 `chat.outboundDedup.enabled` 后，通道层在四条出站路（主回复 / `qq_send` / 主动 `sendOut` / 扩展 `/v1/message`）唯一汇合点统一判重：同一目标短时间内与最近几条相似度达到阈值且没有改口冲突的，只留第一条，返回 `{ ok: true, skipped: 'duplicate' }` 并且**不记入已发记录**（`recentSent` / 已发短窗不会把没发出去的话当已发）。
+
+**默认关**（`enabled: false`），升级当天行为不变。开启后默认阈值 **0.45**（Jaccard，bigram 字符集合，大小写与标点/符号/空白归一化）。配置（面板「聊天 → 说话方式 → 出站去重」也能改）：
+
+| 键 | 默认 | 范围 | 说明 |
+|---|---|---|---|
+| `chat.outboundDedup.enabled` | `false` | 布尔 | 总开关；关着时发送路径与旧行为一致 |
+| `chat.outboundDedup.threshold` | `0.45` | `0.2–0.9` | 越大越严格（只挡几乎一字不差），非法/NaN 回 0.45 |
+| `chat.outboundDedup.windowSec` | `600` | `0–3600` | 只跟这段时间内发过的比；0 等价关 |
+| `chat.outboundDedup.minLen` | `8` | `1–20` | 归一化后短于这个字数不判重（「在的」「好」连发不拦） |
+| `chat.outboundDedup.maxCompare` | `3` | `1–5` | 每目标保留最近 K 条基准（A-B-A 也能命中 A） |
+| `chat.outboundDedup.maxChars` | `2000` | `200–4000` | 超长文本取头尾各半比较 |
+| `chat.outboundDedup.segmentDedupe` | `false` | 布尔 | 第二落点：同一轮相邻分段复述时保留前段不拼（默认关） |
+
+**豁免矩阵（命中任一项放行，且不参与比较、不覆盖既有基准）**：
+
+| 场景 | 原因 | 做法 |
+|---|---|---|
+| 短应答（「嗯」「好」「在的」「ok」） | `short` / `empty` | 归一化后 `< minLen` 或为空不判重；`minLen=1` 才参与 |
+| 纯表情/符号/空白 | `empty` | 归一化后为空直接放行 |
+| URL | `url` | 含 `http(s)://` / `qqbot-media://` / `file://` |
+| 代码 | `code` | 三连代码块或成对反引号 |
+| 模型标记 | `marker` | 含 `<<...>>`（`image` / `say` / `file` / `quote` / `at` / `face` 等） |
+| 引用/转发摘要 | `quote` | 以「（引用了这句：」等开头或 `<<quote:>>` |
+| 卡片/媒体 | `media` | `hasCard` / `hasMedia`（图/语音/文件/卡片整条豁免） |
+| 否定/数字改口 | `conflict` | 否定词个数不同或数字序列不同（「可以上 / 不可以上」「3 栋 / 4 栋」）一律不拦 |
+| 显式豁免（系统通知/模板回执/委派回执/同请求重试） | `exempt` | `dedupeExempt: true` / 同 `requestId` 重试：放行并**重置该目标基准** |
+
+**K 窗口与基准策略**：每目标最多保留最近 K=3 条窗口内基准（每目标 LRU 上限 512，防内存泄漏）；**被拦句不覆盖基准**，放行的正常句才滚动入基准；豁免句不覆盖既有基准（`dedupeExempt` 会重置）。`sendFile` / `sendVoice` 直打 `media.send`，不进入去重。
+
+**旧键迁移**：旧配置 `chat.dupSimilarity` 非 0 且未显式配置 `outboundDedup.enabled` 时，读盘解释为 `{ enabled: true, threshold: clamp(旧值, 0.2..0.9) }`；旧键 0 等价关；新键显式存在优先。归一/保存后新结构落盘，旧键清除（不再生效）。旧热读回调 `dupSimilarityOf` 在通道构造参数里保留兼容。
+
+**第二落点**：`turn.ts` 的 `mergeStepText` 在 `segmentDedupe: true` 时对相邻分段做同口径判重（复述保留前段不拼、真补充照常拼接），关闭路径逐字节不变；`awake.ts` / `memory.ts` 的相似度底层改为复用 `similar-text.ts`，各自阈值（0.55 / 0.75）与归一化预处理差异保持不变。
+
+---
+
 ## 面板
 
 | 标签 | 内容 |

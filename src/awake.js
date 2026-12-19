@@ -24,6 +24,7 @@ import { NEUTRAL } from './mood.js';
 // 跨天排期和私聊共用一份实现，两边的「额度用完推到明天」不能算出两个时间
 import { scheduleNextDay, silenceMsOf } from './speakup.js';
 import { writeJsonAtomic } from './atomic.js';
+import { similarText } from './similar-text.js';
 import { classifySendResult, newAttemptId, clearInflight, recoverInflight, } from './delivery-receipt.js';
 /**
  * 群白名单的 `enabled` 也走统一口径：`config.json` 里的 `awake.groups` 是
@@ -273,13 +274,10 @@ export function opportunities({ now = Date.now(), mood = {}, agreements = [], st
 /**
  * C1 防复读：两段主动文本像不像。
  *
- * 用**字符 bigram 的 Dice 系数**：中文短句没有空格可分，整句等值判断
- * 又挡不住「在干嘛」→「在干嘛呀」这种换个尾巴的复读。bigram 能给出
- * 连续程度而不是布尔值，阈值才有意义。
- * 阈值 0.55 借 aurabot `engine.js:755`（报告 §6.4）。
- *
- * 比较前先抹掉括号里的动作/神态和标点——「（伸懒腰）在干嘛」和「在干嘛」
- * 是同一句，不该因为加了动作就放过复读。
+ * 底层统一复用 `similar-text.ts` 的 `similarText`（bigram 集合 Jaccard）——
+ * 旧实现是 bigram Dice（可重复计数），两套数值不可比；这里只换底层算法口径，
+ * 阈值 0.55（借 aurabot `engine.js:755`）与「先抹掉括号动作和标点」的预处理
+ * 都保持不变（`compareKey` 仍在调用前跑）。
  */
 export const DUP_THRESHOLD = 0.55;
 function compareKey(s) {
@@ -288,32 +286,8 @@ function compareKey(s) {
         .replace(/[\s\p{P}\p{S}]/gu, '')
         .toLowerCase();
 }
-function bigrams(s) {
-    const t = compareKey(s);
-    if (!t)
-        return [];
-    const out = [];
-    for (let i = 0; i < t.length - 1; i += 1)
-        out.push(t.slice(i, i + 2));
-    return out.length ? out : [t];
-}
 export function textSimilarity(a, b) {
-    const A = bigrams(a);
-    const B = bigrams(b);
-    if (!A.length || !B.length)
-        return 0;
-    const pool = new Map();
-    for (const g of B)
-        pool.set(g, (pool.get(g) || 0) + 1);
-    let hit = 0;
-    for (const g of A) {
-        const n = pool.get(g) || 0;
-        if (n > 0) {
-            hit += 1;
-            pool.set(g, n - 1);
-        }
-    }
-    return (2 * hit) / (A.length + B.length);
+    return similarText(compareKey(a), compareKey(b));
 }
 /**
  * C1/C4：从现成数据里挑出给主动提示词的素材。

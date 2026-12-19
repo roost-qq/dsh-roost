@@ -43,6 +43,7 @@ import { dataDir } from './config.js';
 import { writeJsonAtomic } from './atomic.js';
 import { normalizeTags, matchTags } from './tags.js';
 import { maskPiiTextCount } from './pii-mask.js';
+import { conflictOf, jaccardSets } from './similar-text.js';
 
 /** 一条最多 200 字，每层最多 40 条（比原来的 20 条放宽，跨群后量会涨） */
 const FACT_MAX = 200;
@@ -779,9 +780,9 @@ export function brightnessOf(meta, now = Date.now()) {
  * 代价是它只看字面：语义改口（「搬到上海」vs「住在杭州」）它抓不到，
  * 那类要靠模型判定，别指望调阈值调出来。
  */
-export function bigramsOf(text) {
+export function bigramsOf(text): Set<string> {
   const s = String(text ?? '').replace(/\s+/g, '');
-  const out = new Set();
+  const out = new Set<string>();
   for (let i = 0; i + 1 < s.length; i += 1) out.add(s.slice(i, i + 2));
   if (!out.size && s) out.add(s);
   return out;
@@ -797,27 +798,22 @@ export function bigramsOf(text) {
  * 只查两件零成本的事：否定词个数、数字序列。宁可漏判（继续让模型
  * 用 `<<replace>>` 显式改口），也不能把相反的意思合成一条。
  */
-const NEG_WORDS = /[不没无非未勿否别]/g;
+/**
+ * U63：底层口径统一到 `similar-text.ts` 的 `conflictOf`（否定词计数 / 数字序列），
+ * 本导出保留原名供既有调用与测试使用；阈值与判据不变。
+ */
 export function conflicting(a, b) {
-  const x = String(a ?? '');
-  const y = String(b ?? '');
-  const nx = (x.match(NEG_WORDS) || []).length;
-  const ny = (y.match(NEG_WORDS) || []).length;
-  if (nx !== ny) return true;
-  const dx = x.match(/\d+(?:\.\d+)?/g) || [];
-  const dy = y.match(/\d+(?:\.\d+)?/g) || [];
-  if (dx.length !== dy.length) return true;
-  return dx.some((n, i) => n !== dy[i]);
+  return conflictOf(a, b);
 }
 
-/** 两句话有多像（0~1）。Jaccard：不看顺序、不看长度 */
+/**
+ * 两句话有多像（0~1）。U63 起底层 Jaccard 口径复用 `similar-text.ts` 的
+ * `jaccardSets`，但**保留本模块原归一化**（`bigramsOf` 只去空白，不剥标点/大小写）
+ * 与阈值 0.75 —— 记忆取代判据的既有锁定表（`supersede-pairs.test.js` /
+ * `retention-store.test.js`）依赖这一口径，不因统一底层函数改变行为。
+ */
 export function similarityOf(a, b) {
-  const A = bigramsOf(a);
-  const B = bigramsOf(b);
-  if (!A.size || !B.size) return 0;
-  let hit = 0;
-  for (const g of A) if (B.has(g)) hit += 1;
-  return hit / (A.size + B.size - hit);
+  return jaccardSets(bigramsOf(a), bigramsOf(b));
 }
 
 /**

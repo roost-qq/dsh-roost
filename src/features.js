@@ -337,27 +337,73 @@ export const FEATURES = [
     },
     {
         /**
-         * 出站近似去重（参照 mem0/aurabot 的 `chat.dupSimilarity`）。
+         * U63 出站近似去重（`chat.outboundDedup.enabled`，默认关）。
          *
-         * 值域是数字（0 = 关，0.85 / 0.95 = 相似度阈值），但这里用 `select` 暴露成
-         * 三档：直接让人填 0~1 的小数没有意义，用户心里想的是「关 / 宽松 / 严格」。
-         * select 写进去的是字符串（`'0.95'`），宿主侧 `Number(...) || 0` 两种都认。
+         * 旧版这里是一个 select 写 `chat.dupSimilarity`（0/0.85/0.95）；U63 起改成
+         * 独立开关 + 阈值/窗口/最短长度（同页高级项）。旧键由配置层迁移：
+         * 非 0 且未显式配置新 enabled → 开+阈值夹取，保存后旧键清除。
          *
-         * **默认 `'0'`（关）**：短句重复在正常对话里不少见（连说两次「马上」），
+         * **默认 `false`（关）**：短句重复在正常对话里不少见（连说两次「马上」），
          * 一旦被吞，用户会觉得她漏回消息，而这种 bug 极难复现。要开自己开。
          */
         id: 'chatDupSimilarity',
-        label: '同一段别发两遍',
-        desc: '长回合里她常把「我先看看」「我看了下」这类几乎一样的话发两条；开着会挡掉后一条（短句不挡、只跟上一条比、十分钟窗）',
+        label: '同一段别发两遍（出站去重）',
+        desc: '长回合里她常把「我先看看」「我看了下」这类几乎一样的话发两条；开着会挡掉后一条'
+            + '（默认阈值 0.45、最近 3 条/10 分钟窗、短句与媒体/标记/引用/改口不挡；默认关）',
         source: 'config',
-        path: ['chat', 'dupSimilarity'],
+        path: ['chat', 'outboundDedup', 'enabled'],
+        default: false,
+        requires: NONE,
+        affects: NONE,
+        offHint: '',
+        advanced: true,
+    },
+    {
+        id: 'chatDupThreshold',
+        label: '出站去重阈值（0.2–0.9）',
+        desc: '默认 0.45：越大越严格（只挡几乎一字不差），越小越容易挡住同义复述；否定/数字改口始终不挡',
+        source: 'config',
+        path: ['chat', 'outboundDedup', 'threshold'],
         kind: 'select',
         options: [
-            { value: 0, label: '关（保持现状）' },
-            { value: 0.85, label: '宽松：挡住几乎一样的整段' },
-            { value: 0.95, label: '严格：只挡一字不差' },
+            { value: 0.2, label: '0.20 很宽松（易误伤）' },
+            { value: 0.3, label: '0.30 宽松' },
+            { value: 0.45, label: '0.45 推荐' },
+            { value: 0.6, label: '0.60 较严' },
+            { value: 0.75, label: '0.75 严格' },
+            { value: 0.9, label: '0.90 极严（只挡一字不差）' },
         ],
-        default: 0,
+        default: 0.45,
+        requires: NONE,
+        affects: NONE,
+        offHint: '',
+        advanced: true,
+    },
+    {
+        id: 'chatDupWindowSec',
+        label: '出站去重时间窗（秒）',
+        desc: '只跟这段时间内发过的最近几条比（默认 600 秒 / 10 分钟；0 = 关）',
+        source: 'config',
+        path: ['chat', 'outboundDedup', 'windowSec'],
+        kind: 'number',
+        min: 0,
+        max: 3600,
+        default: 600,
+        requires: NONE,
+        affects: NONE,
+        offHint: '',
+        advanced: true,
+    },
+    {
+        id: 'chatDupMinLen',
+        label: '出站去重最短字数',
+        desc: '归一化后短于这个字数不判重（默认 8）；「在的」「好」这类短应答连发是自然的',
+        source: 'config',
+        path: ['chat', 'outboundDedup', 'minLen'],
+        kind: 'number',
+        min: 1,
+        max: 20,
+        default: 8,
         requires: NONE,
         affects: NONE,
         offHint: '',
@@ -889,7 +935,7 @@ export function cannotEnable(cfg = {}, store = {}, id) {
 export const FEATURE_GROUPS = [
     /** 运行态排最前：它决定后面所有开关生效不生效 */
     { id: 'run', label: '运行', ids: ['botEnabled', 'dryRun'] },
-    { id: 'talk', label: '怎么说话', ids: ['qqTools', 'qqRetract', 'quoteReply', 'quotePercent', 'stickers', 'voice', 'chatDupSimilarity'] },
+    { id: 'talk', label: '怎么说话', ids: ['qqTools', 'qqRetract', 'quoteReply', 'quotePercent', 'stickers', 'voice', 'chatDupSimilarity', 'chatDupThreshold', 'chatDupWindowSec', 'chatDupMinLen'] },
     { id: 'memory', label: '记不记得', ids: ['memory', 'memoryTools', 'memoryReview', 'graphAdjacent', 'chatTools', 'crossChatInGroup', 'chatLookForMembers', 'closing', 'compact', 'memoryLinks', 'memorySemantic'] },
     { id: 'queue', label: '消息来不及回的时候（高级）', ids: ['steerInGroup', 'queueMax', 'queueMinBudgetSec', 'chatInterrupt'] },
     { id: 'proactive', label: '会不会主动找你', ids: ['speakUp', 'awake'] },
@@ -937,6 +983,9 @@ export const FEATURE_HOME = {
     closing: 'talk',
     /** 出站去重：和「怎么说出去」同页（聊天 → 说话方式） */
     chatDupSimilarity: 'talk',
+    chatDupThreshold: 'talk',
+    chatDupWindowSec: 'talk',
+    chatDupMinLen: 'talk',
     sendFile: 'talk',
     steerInGroup: 'talk',
     queueMax: 'talk',

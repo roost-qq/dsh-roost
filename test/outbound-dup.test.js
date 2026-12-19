@@ -91,24 +91,24 @@ test('diceOf：完全一致 1、完全无关 0', () => {
 
 test('接线守门：通道层在发送前调用，且宿主把配置热读传进来', () => {
   const ch = readFileSync(new URL('../ts-src/channel.ts', import.meta.url), 'utf8');
-  assert.match(ch, /const dup = dedupe\.check\(String\(target\), t, \{ hasCard \}\)/, '要去重必须落在通道层');
+  assert.match(ch, /const dup = dedupe\.check\(String\(target\), t, \{/, '要去重必须落在通道层');
   assert.match(ch, /skipped: 'duplicate'/, '要能跟"发出去了"区分开');
+  assert.match(ch, /dedupeConfigOf/, '通道要接新配置热读（旧 dupSimilarityOf 仅兼容保留）');
   const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
-  assert.match(host, /dupSimilarityOf: \(\) => Number\(cfg\.chat\?\.dupSimilarity\) \|\| 0/, '配置要热读');
+  assert.match(host, /dedupeConfigOf: \(\) => cfg\.chat\?\.outboundDedup/, '配置要热读');
   const cfg = readFileSync(new URL('../ts-src/config.ts', import.meta.url), 'utf8');
-  assert.match(cfg, /dupSimilarity: 0/, '默认必须是关');
+  assert.match(cfg, /outboundDedup: \{[\s\S]*?enabled: false/, '默认必须是关');
 });
 
-test('面板开关：注册成 select 三档，默认「关」，值走 chat.dupSimilarity', () => {
+test('面板开关：注册成新键（开关 + 阈值），默认「关」，值走 chat.outboundDedup', () => {
   const feat = readFileSync(new URL('../ts-src/features.ts', import.meta.url), 'utf8')
   const i = feat.indexOf("id: 'chatDupSimilarity'")
   assert.ok(i > 0, '要在功能注册表里，否则面板看不到')
-  const block = feat.slice(i, i + 900)
-  assert.match(block, /path: \['chat', 'dupSimilarity'\]/, '写的必须是去重那个配置')
-  assert.match(block, /kind: 'select'/, '三档用 select，不让人手填 0~1 的小数')
-  assert.match(block, /default: 0,/, '默认关（数字，和 DEFAULTS 同型）')
-  assert.match(block, /value: 0\.95/, '至少要有严格档')
-  /** 字符串值也要能被宿主读成数字（select 写的是 '0.95'） */
-  assert.equal(Number('0.95') || 0, 0.95);
-  assert.equal(Number('0') || 0, 0, 'select 回写字符串时也要读成 0');
+  const block = feat.slice(i, i + 1200)
+  assert.match(block, /path: \['chat', 'outboundDedup', 'enabled'\]/, '写的必须是新去重开关')
+  assert.match(block, /default: false,/, '默认关（布尔，和 DEFAULTS 同型）')
+  assert.match(block, /id: 'chatDupThreshold'/, '阈值有独立控件')
+  assert.match(block, /path: \['chat', 'outboundDedup', 'threshold'\]/, '阈值写新结构')
+  assert.match(block, /value: 0\.45/, '推荐档 0.45')
+  assert.match(block, /value: 0\.9/, '严格档 0.9')
 })

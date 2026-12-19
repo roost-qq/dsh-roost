@@ -1615,6 +1615,8 @@ export function apply(ctx) {
             rescueEnabled: () => cfg.chat?.rescueFromThinking === true,
             /** 长程任务活动窗口：同样热读，关着时完全走老的 150s 路径 */
             longTask: () => cfg.chat?.longTask,
+            /** U63 第二落点：同轮分段合并去重配置热读（`outboundDedup.segmentDedupe`，默认关） */
+            dedupeConfigOf: () => cfg.chat?.outboundDedup,
         });
         /**
          * 一轮/看门狗上限。长程任务开时按 hardCap 放宽——若还按 idleSec+60，
@@ -8270,7 +8272,8 @@ export function apply(ctx) {
             if (!target || !text)
                 return;
             try {
-                sendOut({ scene: 'c2c', kind: 'c2c', target, text })?.catch?.(() => { });
+                /** 固定模板回执：显式豁免出站去重并重置基准（U63） */
+                sendOut({ scene: 'c2c', kind: 'c2c', target, text, dedupeExempt: true })?.catch?.(() => { });
             }
             catch { /* 回执发不出去不影响已经改了这件事 */ }
         }
@@ -8406,8 +8409,11 @@ export function apply(ctx) {
                      * `/v1/message` 走 `postReply`——四条最后都掉进 `send`。
                      */
                     dryRunOf: () => dryRunOn(),
-                    /** 出站近似去重阈值（默认 0 = 关）：四条出站路在通道层统一拦 */
-                    dupSimilarityOf: () => Number(cfg.chat?.dupSimilarity) || 0,
+                    /**
+                     * U63 出站近似去重配置热读（`chat.outboundDedup`，默认关）：
+                     * 四条出站路在通道层统一拦；旧 `dupSimilarity` 由配置层迁移成新结构。
+                     */
+                    dedupeConfigOf: () => cfg.chat?.outboundDedup,
                     /**
                      * 总开关。`judge()` 与 `sendOut()` 之外的最后一道：盖住「模型在跑、
                      * 主人才关掉」那段在途窗口——那一轮不经过 `judge()`，也不一定经过
@@ -8963,6 +8969,7 @@ export function apply(ctx) {
                             const k = String(msgEvt?.chat?.kind ?? 'c2c');
                             void Promise.resolve(sendOut({
                                 scene: k === 'group' ? 'group' : 'c2c', kind: k, target: keyId, text: replyText,
+                                dedupeExempt: true,
                             })).catch(() => { });
                         }
                         catch { /* 回执发不出去不影响取消 */ }
@@ -10363,6 +10370,8 @@ export function apply(ctx) {
                 target: owner,
                 text,
                 requestId: attemptId,
+                /** 后台任务完成回执是系统固定模板：豁免出站去重并重置基准（U63） */
+                dedupeExempt: true,
             }),
         });
         /**
@@ -10409,6 +10418,8 @@ export function apply(ctx) {
                         target: targetId,
                         text,
                         ...(scene === 'group' ? { hasGroupAuthz } : {}),
+                        /** 订阅推送是系统定时内容：豁免出站去重并重置基准（U63） */
+                        dedupeExempt: true,
                     });
                     const mid = r?.id ?? r?.messageId;
                     return { ok: !r?.pending && !!r?.ok, ids: !r?.pending && r?.ok && mid ? [String(mid)] : [] };
@@ -15717,6 +15728,7 @@ export function apply(ctx) {
                             kind: 'c2c',
                             target: confirmOwner,
                             text: '好，下一条同类命令我执行。',
+                            dedupeExempt: true,
                         })?.catch?.(() => { });
                     }
                     catch { /* 回执发不出去也不影响批准 */ }
