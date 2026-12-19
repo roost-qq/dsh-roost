@@ -11,6 +11,7 @@
  *     queued→cancelled，**不自动重跑**、不重发在途通知；
  *   · 完成回执复用 U15（`delivery-receipt.ts`）：先落盘 `inflight` 再调用
  *     `notify`，按 `classifySendResult` 落终态（`unknown` 永不重发）；
+ *     `background.notifyTimer`（默认 `'failures'`）只对 `origin:'timer'` 生效；
  *   · 隐私：台账只存标量元数据与脱敏摘要；审计只记 id/kind/status/时间/
  *     耗时/错误码，不记 prompt、正文、模型输出。
  *
@@ -457,6 +458,17 @@ export function createBgRunner(opts = {}) {
         const bg = cfg();
         const owner = String(ownerOf() || '').trim();
         if (bg.notifyOnDone !== true || !owner || !notifyFn) {
+            await markNotifySkipped(cur);
+            return;
+        }
+        /**
+         * 195：定时任务（`origin:'timer'`）按 `background.notifyTimer` 静音：
+         * `'failures'`（默认）仅跳过 done、失败仍走原路径；`'all'` 全发（等同旧行为）；
+         * `'none'` done/failed 都跳过。手动/面板等非 timer origin 完全不受影响。
+         * 放在 notifyOnDone/owner/notifyFn 之后、限流与认领之前：跳过不占通知频次、不写 inflight。
+         */
+        const timerPolicy = bg.notifyTimer === 'all' || bg.notifyTimer === 'none' ? bg.notifyTimer : 'failures';
+        if (cur.origin === 'timer' && (timerPolicy === 'none' || (timerPolicy === 'failures' && cur.status === 'done'))) {
             await markNotifySkipped(cur);
             return;
         }

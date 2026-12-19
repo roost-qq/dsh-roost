@@ -149,6 +149,12 @@ export const DEFAULTS = {
     keepTerminalDays: 7,
     keepTerminalMax: 200,
     notifyOnDone: true,
+    /**
+     * 定时任务（`origin:'timer'`）终态回执策略（195）：`'failures'`（默认，仅失败通知）/
+     * `'all'`（等价旧统一行为）/ `'none'`（全静默）；只影响 timer，手动/面板等 origin 不受影响。
+     * 非法或缺失由 `backgroundSettings()` 归一为 `'failures'`。
+     */
+    notifyTimer: 'failures',
     notifyMaxChars: 180,
     notifyMaxPerHour: 6,
     kinds: [...BG_DEFAULT_KINDS],
@@ -2912,6 +2918,12 @@ export function backgroundSettings(value) {
     if (!Number.isFinite(n)) return fallback;
     return Math.min(hi, Math.max(lo, Math.round(n)));
   };
+  const notifyTimer = (() => {
+    if (typeof raw.notifyTimer !== 'string') return 'failures';
+    const s = raw.notifyTimer.trim().toLowerCase();
+    if (s === 'failures' || s === 'all' || s === 'none') return s;
+    return 'failures';
+  })();
   let kinds = BG_DEFAULT_KINDS.slice();
   if (Array.isArray(raw.kinds)) {
     const seen = new Set<string>();
@@ -2935,6 +2947,7 @@ export function backgroundSettings(value) {
     keepTerminalDays: int(raw.keepTerminalDays, 1, 90, 7),
     keepTerminalMax: int(raw.keepTerminalMax, 10, 1000, 200),
     notifyOnDone: bool(raw.notifyOnDone, true),
+    notifyTimer,
     notifyMaxChars: int(raw.notifyMaxChars, 40, 600, 180),
     notifyMaxPerHour: int(raw.notifyMaxPerHour, 1, 60, 6),
     kinds,

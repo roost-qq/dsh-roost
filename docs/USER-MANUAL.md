@@ -279,7 +279,7 @@
 
 **旧键迁移**：147/155 老配置里 `chat.subagent.timeoutSec` 自动迁到 `reviewTimeoutSec`（新键优先，夹 10–600）；`maxPerTurn` 读入即丢弃（异步模式由 round guard 保证每轮单次 `start`，不再按「每轮最多 N 次」限流）。**显式 `false` 保持**：盘上写死的 `enabled: false` / `forceDelegate: false`（含字符串 `"false"`）原样保留，升级不会替老用户偷偷打开——只有缺失的键才取 B3b 新默认 `true`。
 
-**后台任务台账（定时巩固 / 定时备份）**：后台任务台账总开关是配置里的 `background.enabled`（**默认 `false`**），`background.kinds` 默认只含 `profile-rebuild` / `gist-impression` / `mind-refresh`，所以升级后定时巩固与定时备份仍走原来的同步路径、行为不变。想让这两项也进后台台账：把 `background.enabled` 设为 `true`，并在 `background.kinds` 里加上 `'consolidate'`（每日记忆巩固，含做梦）和/或 `'backup'`（定时备份）。开启后到点不再直接同步执行，而是作为后台任务入队（来源 `timer`）：面板「后台任务」卡能看到排队 / 运行 / 进度 / 终态并可取消，`background.notifyOnDone` 开时终态向主人私聊发一条回执；同一时段（巩固按天、备份按上次备份时间）重复的 10 分钟检查会去重，不会重复入队；失败进入终态后下一次检查仍会重试。若入队失败（例如队列已满 `queueMax`），当次会自动回退为同步执行，不会丢掉当天的巩固或备份。注意：巩固的内部请求不接受中途打断，取消 / 超时在本次巩固（或备份）请求返回后生效，由任务终态兜底；取消不退已写入的内容。
+**后台任务台账（定时巩固 / 定时备份）**：后台任务台账总开关是配置里的 `background.enabled`（**默认 `false`**），`background.kinds` 默认只含 `profile-rebuild` / `gist-impression` / `mind-refresh`，所以升级后定时巩固与定时备份仍走原来的同步路径、行为不变。想让这两项也进后台台账：把 `background.enabled` 设为 `true`，并在 `background.kinds` 里加上 `'consolidate'`（每日记忆巩固，含做梦）和/或 `'backup'`（定时备份）。开启后到点不再直接同步执行，而是作为后台任务入队（来源 `timer`）：面板「后台任务」卡能看到排队 / 运行 / 进度 / 终态并可取消，`background.notifyOnDone` 开时终态向主人私聊发一条回执；同一时段（巩固按天、备份按上次备份时间）重复的 10 分钟检查会去重，不会重复入队；失败进入终态后下一次检查仍会重试。若入队失败（例如队列已满 `queueMax`），当次会自动回退为同步执行，不会丢掉当天的巩固或备份。注意：巩固的内部请求不接受中途打断，取消 / 超时在本次巩固（或备份）请求返回后生效，由任务终态兜底；取消不退已写入的内容。**定时回执静音 `background.notifyTimer`（默认 `'failures'`）**：仅对 `origin='timer'` 的定时任务生效，默认定时巩固/备份成功不再半夜发主人私聊回执（`notify.state` 落 `skipped`），失败仍按原路径通知；设为 `'all'` 恢复成功/失败都通知（旧行为），设为 `'none'` 则定时任务成功/失败都静默。手动/面板等非 `timer` 来源的任务不受该项影响；`background.notifyOnDone=false` 仍优先于本项（总闸关闭时全不发），无主人、限流规则照旧。
 
 ---
 
