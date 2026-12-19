@@ -315,6 +315,20 @@ ${Object.entries<any>(REJECTION_LAYERS).map(([id, label], i) => `${i + 1}. \`${i
 
 两个示例都会被 \`test/ext-examples.test.js\` 真跑：发 \`initialize\` / \`tools/list\` / \`tools/call\`，
 断言工具真的能调。
+
+## 11. 面板只读接口：后台任务摘要
+
+面板「群与频道 → 群聊策略 → 所有群默认 → 后台任务」卡读取一条只读接口：
+
+- \`GET /roost/api/tasks\` —— 后台任务委派（\`roost_task\` 子会话）台账摘要。
+  - 鉴权：与所有面板接口同口径（宿主 webServer 准入 + 面板栅栏，非主人 403）。
+  - **只读**：仅 GET，其它方法 405；不提供任何写操作（派活 / 取消 / 验收都走聊天里的 \`roost_task\` 工具）。
+  - 响应：\`{ ok, active, rows }\`。\`active\` 为在跑任务数；\`rows\` 为脱敏摘要数组，
+    字段仅 \`id / state / created / endedAt / ms / notice\`（\`notice\` 只含 \`state / attempts\`），
+    活跃优先、最多 20 条。
+  - **绝不返回**目标（goal）、结果（result）、补充指令、子会话工作目录 / 路径、
+    正文、完整 chatId 或用户 openid、群号。需要详情请在聊天里用 \`roost_task status\`（限本人本会话）。
+  - 委派运行时未启用 / 不可用时返回 \`{ ok:true, active:0, rows:[] }\`，不报错、不建目录。
 `;
 }
 

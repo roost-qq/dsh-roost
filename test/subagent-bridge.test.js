@@ -93,10 +93,10 @@ test('T1 错误码常量齐全，fail 统一形状且不丢 0 毫秒', () => {
 
 /* ---------------- 配置默认 / 归一化 ---------------- */
 
-test('T2 DEFAULTS.chat.subagent 16 键默认块齐全且默认关（B1/B2 灰度）', () => {
+test('T2 DEFAULTS.chat.subagent 16 键默认块齐全且默认开（B3b 翻正）', () => {
   assert.deepEqual(DEFAULTS.chat.subagent, {
-    enabled: false,
-    forceDelegate: false,
+    enabled: true,
+    forceDelegate: true,
     agentPreset: 'roost-subagent',
     workspacePreset: 'roost-subagent-workspace',
     taskTimeoutMin: 30,
@@ -184,7 +184,7 @@ test('T3 normalizeChatSubagent：16 键缺省/非法回落、越界夹紧、新�
   });
   assert.deepEqual(low, {
     enabled: false,
-    forceDelegate: false,
+    forceDelegate: true, // B3b：'nope' 非法回落新默认 true；显式 enabled:'false' 仍保持 false
     agentPreset: 'roost-subagent',
     workspacePreset: 'roost-subagent-workspace',
     taskTimeoutMin: 1,
@@ -293,17 +293,20 @@ test('T4 旧配置迁移：缺键读归一出默认且不写盘；timeoutSec→r
   const dir3 = freshDir();
   saveConfig({ chat: { subagent: { enabled: 'false', timeoutSec: 'bad' } } });
   const cfg3 = loadConfig();
-  assert.deepEqual(cfg3.chat.subagent, DEFAULT_SUBAGENT_CFG, '缺项由 DEFAULTS 补齐且归一化');
+  // B3b：显式 false 保持，其余缺项由 DEFAULTS 补齐（不再整段等于 DEFAULT）
+  assert.equal(cfg3.chat.subagent.enabled, false, '显式 false 保持');
+  assert.deepEqual({ ...cfg3.chat.subagent, enabled: true }, DEFAULT_SUBAGENT_CFG,
+    '除显式 false 外，其余缺项由 DEFAULTS 补齐且归一化');
 });
 
 /* ---------------- feature 开关 ---------------- */
 
-test('T5 features.ts：chatSubagent 默认关、affects roost_task、文案/分组/归属齐全', () => {
+test('T5 features.ts：chatSubagent 默认开（B3b）、affects roost_task、文案/分组/归属齐全', () => {
   const def = featureDef('chatSubagent');
   assert.ok(def, 'FEATURES 缺 chatSubagent');
   assert.equal(def.source, 'config');
   assert.deepEqual(def.path, ['chat', 'subagent', 'enabled']);
-  assert.equal(def.default, false, '必须显式 default:false');
+  assert.equal(def.default, true, 'B3b 必须显式 default:true');
   assert.deepEqual(def.affects, ['roost_task']);
   assert.equal(def.staged, undefined, 'chatSubagent 是可见开关');
   assert.ok(def.label && def.desc && def.offHint, '中文文案要补全');
@@ -319,13 +322,13 @@ test('T5 features.ts：chatSubagent 默认关、affects roost_task、文案/分�
   assert.deepEqual(featureHomeGaps().missing, []);
   assert.deepEqual(featureHomeGaps().unknown, []);
 
-  assert.equal(readFeatures({}, {}).chatSubagent, false, '缺省必须视为关');
-  assert.equal(readFeatures({ chat: { subagent: { enabled: 'false' } } }, {}).chatSubagent, false);
+  assert.equal(readFeatures({}, {}).chatSubagent, true, 'B3b 缺省视为开');
+  assert.equal(readFeatures({ chat: { subagent: { enabled: 'false' } } }, {}).chatSubagent, false, '显式 false 保持');
   assert.equal(readFeatures({ chat: { subagent: { enabled: true } } }, {}).chatSubagent, true);
 
   const pool = ['roost_task', 'memory_search'];
-  assert.ok(forcedDenyTools(DEFAULTS, {}, pool).includes('roost_task'), '默认关要收走工具');
-  assert.ok(!forcedDenyTools({ chat: { subagent: { enabled: true } } }, {}, pool).includes('roost_task'));
+  assert.ok(!forcedDenyTools(DEFAULTS, {}, pool).includes('roost_task'), '默认开不收走工具');
+  assert.ok(forcedDenyTools({ chat: { subagent: { enabled: false } } }, {}, pool).includes('roost_task'), '显式关才收走工具');
   assert.deepEqual(forcedDenyTools(DEFAULTS, {}, ['memory_search']), [], '池里没有就不吐');
 });
 

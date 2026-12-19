@@ -14200,6 +14200,22 @@ window.__ModuleLoader__.load({
             /** 翻聊天记录设置弹窗：和「记忆星图」同范式，关掉就卸载 */
             const [lookOpen, setLookOpen] = useState(false);
             /**
+             * 174 B3b 卡 10b：最近任务摘要（只读，来自 GET /tasks）。null = 还没读到；
+             * 读失败静默落到 []，面板不因为这条可选接口崩掉。只在「所有群默认」页签可见时拉。
+             */
+            const [taskRows, setTaskRows] = useState([]);
+            useEffect(() => {
+                if (pageTab !== 'all')
+                    return;
+                let alive = true;
+                get('/tasks').then((r) => {
+                    if (alive)
+                        setTaskRows(Array.isArray(r?.rows) ? r.rows.slice(0, 5) : []);
+                }).catch(() => { if (alive)
+                    setTaskRows([]); });
+                return () => { alive = false; };
+            }, [pageTab]);
+            /**
              * 选中的群。**提到 hooks 之前**：下面的「临时安静」要按这个群拉状态，
              * 而 hooks 不能写在 `if (!config) return` 之后。
              */
@@ -14287,6 +14303,8 @@ window.__ModuleLoader__.load({
             const setMerge = (k, v) => put({ roostHost: { merge: { [k]: v } } });
             const setChat = (k, v) => put({ chat: { [k]: v } });
             const setLongTask = (k, v) => put({ chat: { longTask: { ...(chat.longTask || {}), [k]: v } } });
+            /** 174 B3b 卡 10b：后台任务执行细节，深合并写回 chat.subagent 的单个键 */
+            const setSubagent = (k, v) => put({ chat: { subagent: { ...(chat.subagent || {}), [k]: v } } });
             const setGroup = (k, v) => put({ group: { [k]: v } });
             /**
              * 覆写草稿。老档位 `mode: 'engaged'` **原样留着**，不在这里归一化：
@@ -14867,7 +14885,28 @@ window.__ModuleLoader__.load({
                      * 走了哪一层。不给的话「已经连着接了 6 次没人接」和「连聊已关闭」
                      * 只差一句 reason，看不出是哪道闸拦的；老记录没有 mode 就不显示。
                      */
-                    MODE_TAGS[d.mode] ? h('span', { className: 'roost-g-tag' }, MODE_TAGS[d.mode]) : null, h('span', null, d.reason || '（没写原因）'), h('span', { style: { opacity: 0.72 } }, d.text ? '「' + d.text + '」' : chatName(d.chatId))))), h('div', { className: 'roost-g-note' }, '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'))), pageTab === 'people'
+                    MODE_TAGS[d.mode] ? h('span', { className: 'roost-g-tag' }, MODE_TAGS[d.mode]) : null, h('span', null, d.reason || '（没写原因）'), h('span', { style: { opacity: 0.72 } }, d.text ? '「' + d.text + '」' : chatName(d.chatId))))), h('div', { className: 'roost-g-note' }, '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'))), 
+            /**
+             * 12（174 B3b）：后台任务。总开关在能力页（`chatSubagent`），这里调它的执行细节。
+             * 编号沿用本页跨页签全局连续（既有 01–11：all 01–09 / single 10 / decisions 11），
+             * 不改既有卡编号，故新卡为 12 并排在卡 11 之后；独立于页签始终可见（全局设置）。
+             * keepReadOnly 保留为配置项但不暴露面板（安全边界，不给面板开本机只读工具）。
+             */
+            h(GCard, {
+                n: '12', title: '后台任务',
+                desc: '把多步/本机任务交给后台子会话执行：主会话只聊天、派活与验收，宿主不支持时自动降级并提示一次。总开关（后台任务委派）在能力页；这里调的是它打开后的执行细节。',
+            }, h(GRow, { label: '强制委派（主会话不用本机工具）', hint: '打开后，委派可用时主会话只留 QQ / 记忆 / 任务工具，本机工具交给后台子会话；关掉则主会话保留本机工具但仍可派活' }, h(Switch, {
+                on: chat.subagent?.forceDelegate === true, label: '强制委派', disabled: busy,
+                onToggle: (v) => setSubagent('forceDelegate', v),
+            })), h(GRow, { label: '任务最长执行（分钟）', hint: '后台子任务的执行时限，默认 30 分钟；1–180' }, h(GNum, { value: chat.subagent?.taskTimeoutMin ?? 30, min: 1, max: 180, unit: '分钟', disabled: busy,
+                onSave: (v) => setSubagent('taskTimeoutMin', Math.round(v)) })), h(GRow, { label: '同时最多任务', hint: '全局在跑的后台任务上限，默认 6；1–12' }, h(GNum, { value: chat.subagent?.maxActive ?? 6, min: 1, max: 12, unit: '个', disabled: busy,
+                onSave: (v) => setSubagent('maxActive', Math.round(v)) })), h(GRow, { label: '每人最多同时任务', hint: '同一人同一会话的在跑上限，默认 2；1–4' }, h(GNum, { value: chat.subagent?.maxActivePerUser ?? 2, min: 1, max: 4, unit: '个', disabled: busy,
+                onSave: (v) => setSubagent('maxActivePerUser', Math.round(v)) })), h(GRow, { label: '群聊也允许委派（默认关，有本机命令风险）', hint: '默认只有主人私聊能派活；打开后群主也能在群里派，群成员仍不可用' }, h(Switch, {
+                on: chat.subagent?.allowInGroup === true, label: '群聊也允许', disabled: busy,
+                onToggle: (v) => setSubagent('allowInGroup', v),
+            })), h('div', { className: 'roost-g-note' }, '总开关在能力页（后台任务委派）；这里的改动下一轮生效。'
+                + '宿主不支持子智能体时自动降级为本机处理并一次性提示。'
+                + `最近 5 条任务（只读摘要）：${taskRows.length ? taskRows.map((t) => `${String(t.id || '').slice(-6)} ${t.state || ''}`).join('、') : '暂无'}`)), pageTab === 'people'
                 ? h(MemberFilterCard, { config, saveCfg, toast, chats })
                 : null, lookOpen
                 ? h(PageModal, { title: '翻聊天记录', onClose: () => setLookOpen(false) }, h(LookSettings, { config, put, busy }))

@@ -195,9 +195,9 @@ test('features：forcedDenyTools 只返回池子里真有的名字', () => {
   assert.deepEqual(deny, [], '池子里没有记忆工具，就不该吐那几个名字');
 
   // 不传 pool 时给全集，交给调用方按实际挂载过滤
-  // F1 批 1 / 166 B1：chatSubagent 默认关，affects 更新为 roost_task，全集里应带上它
+  // B3b：chatSubagent 默认开，roost_task 不再被收；只有 memory 关着，收它的三个工具
   const all = forcedDenyTools(cfg, {}).sort();
-  assert.deepEqual(all, ['memory_note', 'memory_review', 'memory_search', 'roost_task']);
+  assert.deepEqual(all, ['memory_note', 'memory_review', 'memory_search']);
 });
 
 // ---- 阶段 2：配置骨架（新功能开关先注册、功能分批上线）----

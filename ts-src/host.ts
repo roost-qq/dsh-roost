@@ -17735,6 +17735,64 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       }),
 
       /**
+       * 174 B3b：后台任务委派台账只读摘要（`GET /tasks`）。
+       *
+       * 与 `/background/tasks` 是两个不同的东西：这里读的是 `delegationRuntime`
+       * 的 `roost_task` 子会话台账（子智能体委派），不是 161 的本地队列 runner。
+       *
+       * 数据来自既有 `delegationRuntime` 实例（`listTasks()`），**不重建、不探测宿主、
+       * 不初始化**。运行时未启用/不可用时直接返回空，不报错也不建目录。
+       *
+       * 只返回脱敏摘要白名单：id / state / created / endedAt / ms / notice。
+       * 绝不返回 goal / result / instruction / 子级路径 / 完整 chatId / openid / room；
+       * notice 只取 state 与 attempts（不含 reason 文本）。活跃优先，最多 20 条。
+       * 仅 GET（其它方法 405），无任何写操作；走 route() 自动过 fence（非 owner 403）。
+       */
+      route('/tasks', (req, res) => {
+        if ((req.method || 'GET').toUpperCase() !== 'GET') {
+          return send(res, 405, { ok: false, message: '只读接口' });
+        }
+        const rt: any = delegationRuntime;
+        if (!rt || typeof rt.listTasks !== 'function') {
+          return send(res, 200, { ok: true, active: 0, rows: [] });
+        }
+        try {
+          const all = rt.listTasks();
+          const activeIds = new Set<string>(typeof rt.activeIds === 'function' ? rt.activeIds() : []);
+          const rows = (Array.isArray(all) ? all : [])
+            .filter((t: any) => t && typeof t === 'object')
+            .map((t: any) => ({
+              t,
+              active: activeIds.has(String(t.id ?? '')) ? 1 : 0,
+            }))
+            .sort((a: any, b: any) => (b.active - a.active)
+              || ((Number(b.t.created) || 0) - (Number(a.t.created) || 0)))
+            .slice(0, 20)
+            .map(({ t }: any) => {
+              const created = Number(t.created) > 0 ? Number(t.created) : 0;
+              const endedAt = Number(t.endedAt) > 0 ? Number(t.endedAt) : 0;
+              const notice = t.notice && typeof t.notice === 'object' ? t.notice : {};
+              return {
+                id: String(t.id ?? ''),
+                state: String(t.state ?? ''),
+                created,
+                endedAt,
+                ms: endedAt > 0 && created > 0 ? Math.max(0, endedAt - created) : 0,
+                notice: { state: String(notice.state ?? 'none'), attempts: Number(notice.attempts) || 0 },
+              };
+            });
+          return send(res, 200, {
+            ok: true,
+            active: typeof rt.activeCount === 'number' ? rt.activeCount : activeIds.size,
+            rows,
+          });
+        } catch {
+          // 台账读失败不把面板打挂，按空对待
+          return send(res, 200, { ok: true, active: 0, rows: [] });
+        }
+      }),
+
+      /**
        * F2 B2：后台任务取消（`POST /background/tasks/cancel {id}`）。
        *
        * 同样在 `route()` 里注册 → 自动过 fence（非 owner 403）；仅 POST（其它 405）。
