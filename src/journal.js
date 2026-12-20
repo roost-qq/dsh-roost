@@ -28,6 +28,7 @@ import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, unl
 import { dirname } from 'node:path';
 import { writeFileAtomic } from './atomic.js';
 import { indexText, indexTerms, queryTerms, matchExpr, passesCoverage, coverage, } from './tokenize.js';
+import { normalizeAbout } from './person-memories.js';
 export const LEVELS = ['critical', 'important', 'normal'];
 /**
  * 可信度三档（与 `memory.js` 的 status 同一套口径）。
@@ -300,6 +301,8 @@ function parseList(v) {
 function createSqliteStore(file, log) {
     let db = null;
     let broken = false;
+    /** 跨会话 sender 下推用的自定义 SQL 函数是否注册成功（老 Node 没有 db.function 时为 false） */
+    let normFn = false;
     /** `close()` 之后置 true：不许再懒打开（见 `open()`） */
     let closed = false;
     /**
@@ -353,6 +356,21 @@ function createSqliteStore(file, log) {
             db = new DatabaseSync(file);
             db.exec('PRAGMA journal_mode=WAL');
             db.exec('PRAGMA synchronous=NORMAL');
+            /**
+             * 123：把 sender 归一函数注册进 SQLite（与 person-memories 的
+             * `normalizeAbout` 同一个 JS 实现），供跨会话日记扫描把 sender 过滤
+             * 下推到 WHERE。不改 schema、不写库；老 Node 没有 `db.function` 时
+             * `normFn` 保持 false，查询自动退回 JS 过滤（结果一致）。
+             */
+            try {
+                if (typeof db.function === 'function') {
+                    db.function('roost_norm_sender', { deterministic: true }, (v) => normalizeAbout(v));
+                    normFn = true;
+                }
+            }
+            catch {
+                normFn = false;
+            }
             db.exec(`
         CREATE TABLE IF NOT EXISTS journal (
           id TEXT PRIMARY KEY,
@@ -1029,6 +1047,68 @@ function createSqliteStore(file, log) {
                 : `SELECT * FROM journal WHERE ${NOT_INVALIDATED_SQL} ORDER BY at DESC${all ? '' : ' LIMIT ?'}`;
             const args = keys.length ? (all ? keys : [...keys, n]) : all ? [] : [n];
             return d.prepare(sql).all(...args).map(normRow);
+        },
+        /**
+         * 123：跨会话日记扫描的 SQL 下推（只读）。
+         *
+         * 与旧路径 `listChat('', 0)` 后按 `normalizeAbout(sender)` 过滤**逐行等价**：
+         *   · 先按全库有效行总数判 `truncated = total > scanCap`，再只取最新
+         *     `scanCap` 行（与旧实现 `rows.length > cap` + `rows.slice(0, cap)` 同序）；
+         *   · sender 过滤在 SQL `WHERE` 里用 `roost_norm_sender(sender) IN (...)`，
+         *     函数就是 `normalizeAbout` 本身，大小写/前导 @/trim/截断口径零偏差；
+         *   · 缺表/老库/查询失败/没有自定义函数 → 退回 JS 过滤或空结果，不抛。
+         *
+         * @returns {{rows:any[], total:number, truncated:boolean}}
+         */
+        scanRecentBySenders(senders, opts = {}) {
+            const ids = [...new Set((Array.isArray(senders) ? senders : [senders])
+                    .map((v) => normalizeAbout(v)).filter(Boolean))];
+            const rawCap = Number(opts?.scanCap);
+            const cap = Number.isFinite(rawCap) && rawCap > 0 ? Math.trunc(rawCap) : 0;
+            const d = open();
+            if (!d)
+                return { rows: [], total: 0, truncated: false };
+            try {
+                const total = Number(d.prepare(`SELECT COUNT(*) c FROM journal WHERE ${NOT_INVALIDATED_SQL}`).get()?.c) || 0;
+                const truncated = cap > 0 && total > cap;
+                if (!ids.length)
+                    return { rows: [], total, truncated };
+                if (normFn) {
+                    const sql = cap > 0
+                        ? `SELECT * FROM (SELECT * FROM journal WHERE ${NOT_INVALIDATED_SQL} ORDER BY at DESC LIMIT ?)`
+                            + ` WHERE roost_norm_sender(sender) IN (${marks(ids.length)}) ORDER BY at DESC`
+                        : `SELECT * FROM journal WHERE ${NOT_INVALIDATED_SQL}`
+                            + ` AND roost_norm_sender(sender) IN (${marks(ids.length)}) ORDER BY at DESC`;
+                    const args = cap > 0 ? [cap, ...ids] : ids;
+                    return { rows: d.prepare(sql).all(...args).map(normRow), total, truncated };
+                }
+                const raw = cap > 0
+                    ? d.prepare(`SELECT * FROM journal WHERE ${NOT_INVALIDATED_SQL} ORDER BY at DESC LIMIT ?`).all(cap)
+                    : d.prepare(`SELECT * FROM journal WHERE ${NOT_INVALIDATED_SQL} ORDER BY at DESC`).all();
+                const set = new Set(ids);
+                return {
+                    rows: raw.filter((r) => set.has(normalizeAbout(r.sender))).map(normRow),
+                    total, truncated,
+                };
+            }
+            catch {
+                /** 表缺失 / 旧库 / 函数不可用：退回旧口径（全量取回后 JS 过滤） */
+                try {
+                    const raw = cap > 0
+                        ? d.prepare(`SELECT * FROM journal WHERE ${NOT_INVALIDATED_SQL} ORDER BY at DESC LIMIT ?`).all(cap)
+                        : d.prepare(`SELECT * FROM journal WHERE ${NOT_INVALIDATED_SQL} ORDER BY at DESC`).all();
+                    const set = new Set(ids);
+                    const total = Number(d.prepare(`SELECT COUNT(*) c FROM journal WHERE ${NOT_INVALIDATED_SQL}`).get()?.c) || 0;
+                    return {
+                        rows: raw.filter((r) => set.has(normalizeAbout(r.sender))).map(normRow),
+                        total, truncated: cap > 0 && total > cap,
+                    };
+                }
+                catch (e) {
+                    log(`日记跨会话扫描失败：${e?.message ?? e}`);
+                    return { rows: [], total: 0, truncated: false };
+                }
+            }
         },
         /**
          * 按会话统计条数。**只读**，不改任何东西。
@@ -1767,6 +1847,20 @@ function createJsonlStore(file, log) {
             // 同 SQLite 后端：0 / 负数 = 不限
             return n > 0 ? rows.slice(0, n) : rows;
         },
+        /** 123：跨会话日记扫描（JSONL 后端无 SQL，内存等价过滤） */
+        scanRecentBySenders(senders, opts = {}) {
+            const ids = new Set((Array.isArray(senders) ? senders : [senders])
+                .map((v) => normalizeAbout(v)).filter(Boolean));
+            const rawCap = Number(opts?.scanCap);
+            const cap = Number.isFinite(rawCap) && rawCap > 0 ? Math.trunc(rawCap) : 0;
+            const all = this.listChat('', 0);
+            const total = all.length;
+            const truncated = cap > 0 && total > cap;
+            const scanned = truncated ? all.slice(0, cap) : all;
+            if (!ids.size)
+                return { rows: [], total, truncated };
+            return { rows: scanned.filter((r) => ids.has(normalizeAbout(r.sender))), total, truncated };
+        },
         /** 同 SQLite 后端：按会话统计条数，只读 */
         scanChats() {
             const out = new Map();
@@ -2142,6 +2236,24 @@ export function createJournal({ file, embed = null, log = () => { }, now = () =>
          * 静默跳过（生产上表现为「说了不用了，她还在发表情包」）。
          */
         listChat: (chatId, limit = 500, aliases = []) => get().listChat(chatId, limit, aliases),
+        /**
+         * 123：跨会话日记扫描（只读，结果与 `listChat('', 0)` 后按 sender 过滤等价）。
+         * 返回 `{rows, total, truncated}`；老后端/假 store 没有该方法时按旧口径兜底。
+         */
+        scanRecentBySenders: (senders, opts = {}) => {
+            const s = get();
+            if (typeof s.scanRecentBySenders === 'function')
+                return s.scanRecentBySenders(senders, opts);
+            const ids = new Set((Array.isArray(senders) ? senders : [senders])
+                .map((v) => normalizeAbout(v)).filter(Boolean));
+            const rawCap = Number(opts?.scanCap);
+            const cap = Number.isFinite(rawCap) && rawCap > 0 ? Math.trunc(rawCap) : 0;
+            const all = s.listChat('', 0) || [];
+            const total = all.length;
+            const truncated = cap > 0 && total > cap;
+            const scanned = truncated ? all.slice(0, cap) : all;
+            return { rows: scanned.filter((r) => ids.has(normalizeAbout(r.sender))), total, truncated };
+        },
         /**
          * 时间线（`chat_look` 用）：只要 user/bot 行、排掉抹除行、支持 before 游标。
          * 同样必须显式把 `aliases` 往下传，否则「号码 → 多个 openid」的会话查不全。

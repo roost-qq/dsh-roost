@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeImageRefs, normalizeVolcanoVoice, normalizeSecurityApproval, normalizeResourceScope } from '../src/config.js';
+import { DEFAULTS, loadConfig, patchConfig, publicConfig, backgroundSettings, normalizeMediaCache, normalizeImageRefs, normalizeVolcanoVoice, normalizeSecurityApproval, normalizeResourceScope } from '../src/config.js';
 import { createDecider } from '../src/roost-decide.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
@@ -90,8 +90,7 @@ test('U68：extensions.resourceScope 默认段在 DEFAULTS 里，归一化夹取
   }
 });
 
-test('U80：火山复刻两键在 DEFAULTS 里，归一截断 120 / 白名单回落 / 幂等', () => {
-  assert.equal(DEFAULTS.tts.volcano.customVoiceType, '', '默认空串');
+test('U80：火山复刻两键在 DEFAULTS 里，归一截断 120 / 白名单回落 / 幂等', () => {  assert.equal(DEFAULTS.tts.volcano.customVoiceType, '', '默认空串');
   assert.equal(DEFAULTS.tts.volcano.customResourceId, 'seed-icl-2.0', '默认 2.0');
   const box = { volcano: { customVoiceType: `  ${'S'.repeat(150)}  `, customResourceId: 'bad' } };
   normalizeVolcanoVoice(box);
@@ -393,4 +392,46 @@ test('配置读写：旧配置缺键归一为默认且不主动写盘；盘上 "
   assert.equal(onDisk.roostHost.mediaCache.enabled, true);
   assert.equal(onDisk.roostHost.mediaCache.maxMB, 4096, '未显式提交的 maxMB 保留原值（经归一化）');
   assert.equal(onDisk.roostHost.mediaCache.ttlHours, 1);
+});
+
+test('206：background.dshJobs 默认 false、字符串/非法归一、读写不丢键且旧键行为不变', () => {
+  assert.equal(DEFAULTS.background.dshJobs, false, 'DEFAULTS 显式列出默认 false');
+  assert.equal(backgroundSettings(undefined).dshJobs, false);
+  assert.equal(backgroundSettings({ dshJobs: 'true' }).dshJobs, true);
+  assert.equal(backgroundSettings({ dshJobs: ' TRUE ' }).dshJobs, true);
+  assert.equal(backgroundSettings({ dshJobs: 'false' }).dshJobs, false);
+  assert.equal(backgroundSettings({ dshJobs: 'yes' }).dshJobs, false, '非法字符串回落 false');
+  assert.equal(backgroundSettings({ dshJobs: 1 }).dshJobs, false, '非布尔回落 false');
+  assert.equal(backgroundSettings({ dshJobs: 'nope' }).dshJobs, false);
+  const old = backgroundSettings({ enabled: 'true', notifyOnDone: 'false', notifyTimer: 'none' });
+  assert.equal(old.enabled, true);
+  assert.equal(old.notifyOnDone, false);
+  assert.equal(old.notifyTimer, 'none');
+  assert.equal(old.dshJobs, false, '旧键行为不变');
+
+  const dir = mkdtempSync(join(tmpdir(), 'roost-cfg-206-'));
+  const prevEnv = process.env.DSH_ROOST_DATA;
+  try {
+    process.env.DSH_ROOST_DATA = dir;
+    const file = join(dir, 'config.json');
+    writeFileSync(file, JSON.stringify({ background: { dshJobs: true } }, null, 2), 'utf8');
+    const c = loadConfig();
+    assert.equal(c.background.dshJobs, true, 'load 认 dshJobs:true');
+    assert.equal(c.background.enabled, false, '其余 background 键回落默认');
+    const p = patchConfig({ background: { notifyMaxPerHour: 9 } });
+    assert.equal(p.background.dshJobs, true, 'patch 不丢 dshJobs');
+    assert.equal(p.background.notifyMaxPerHour, 9);
+    const onDisk = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(onDisk.background.dshJobs, true, '落盘保留 dshJobs');
+    writeFileSync(file, JSON.stringify({ background: { dshJobs: ' TRUE ' } }, null, 2), 'utf8');
+    assert.equal(loadConfig().background.dshJobs, true, '手改字符串 TRUE 归一为 true');
+    writeFileSync(file, JSON.stringify({ background: { enabled: true } }, null, 2), 'utf8');
+    const c3 = loadConfig();
+    assert.equal(c3.background.dshJobs, false, '旧盘无该键默认 false');
+    assert.equal(c3.background.enabled, true, '旧键 enabled 原样保留');
+  } finally {
+    if (prevEnv === undefined) delete process.env.DSH_ROOST_DATA;
+    else process.env.DSH_ROOST_DATA = prevEnv;
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+  }
 });

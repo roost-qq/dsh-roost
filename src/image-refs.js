@@ -725,7 +725,7 @@ export function createImageRefs(opts = {}) {
             return { ok: false, reason: 'rebuild-unavailable' };
         let raw;
         try {
-            raw = await fn({ appid: ref.appid, fileid: ref.fileid, timeoutMs: 15000 });
+            raw = await fn({ appid: ref.appid, fileid: ref.fileid, timeoutMs: 15000, sha16: ref.sha16 });
         }
         catch (e) {
             return { ok: false, reason: mapFetchReason(e) };

@@ -252,6 +252,8 @@
 
 **数据位置**：任务台账在 `<数据目录>/delegation/tasks.json`（按机器人隔离，本地明文，权限同数据目录）；子会话在 DSH 的子智能体目录 / 侧栏里看；撤回消息标记在 `<数据目录>/delegation/recalled.json`（7 天保留）。
 
+**结果文件（`filename`，B4 半版）**：`roost_task` 的 `start` 可带 `filename`（纯文件名 ≤64 字，扩展名仅 `txt` / `md` / `csv`，不含路径 / 控制符 / Windows 保留名）。子任务**成功完成**时把通过校验后的最终文本结果（UTF-8）写入 `<数据目录>/delegation/files/<taskId>/<filename>`（目录 0700、文件 0600、≤2MB、已存在 / 符号链接 / 越界一律拒绝；落盘失败不改变任务成功终态）。**只落盘、不自动发送**——`status` / `accept` 和验收提示会给出相对路径 `delegation/files/<taskId>/<filename>`，需要发送时由对话轮按现有 `qq_send_file`（完整审核 / 配额 / 权限 / 大小规则）发送或主人手动取用。失败 / 取消 / 超时不落盘；协作任务（`task_collaborate` 等）未实现。
+
 **隐私**：派活的目标 / 要求会**发给配置的模型服务**执行，请勿放入不必要的敏感信息。子会话**不带 QQ 历史、不含 QQ 工具与人格**（两个子 preset 刻意不含人格 / 子智能体 / roost 工具），只有做任务需要的本机文件 / 命令能力。审计与日志只记任务 id / 状态 / 耗时，不写正文与完整 openid。
 
 **只读 `/tasks`**：面板通过 `GET /roost/api/tasks` 读最近 20 条脱敏摘要（字段仅 id / state / created / endedAt / ms / notice；notice 只含 state / attempts）。**绝不返回**目标、结果、补充指令、子级路径、正文、完整 chatId / openid / 群号；仅 GET、无写操作，非主人 403。需要详情在聊天里用 `roost_task status`（仍限本人本会话）。
@@ -280,6 +282,19 @@
 **旧键迁移**：147/155 老配置里 `chat.subagent.timeoutSec` 自动迁到 `reviewTimeoutSec`（新键优先，夹 10–600）；`maxPerTurn` 读入即丢弃（异步模式由 round guard 保证每轮单次 `start`，不再按「每轮最多 N 次」限流）。**显式 `false` 保持**：盘上写死的 `enabled: false` / `forceDelegate: false`（含字符串 `"false"`）原样保留，升级不会替老用户偷偷打开——只有缺失的键才取 B3b 新默认 `true`。
 
 **后台任务台账（定时巩固 / 定时备份）**：后台任务台账总开关是配置里的 `background.enabled`（**默认 `false`**），`background.kinds` 默认只含 `profile-rebuild` / `gist-impression` / `mind-refresh`，所以升级后定时巩固与定时备份仍走原来的同步路径、行为不变。想让这两项也进后台台账：把 `background.enabled` 设为 `true`，并在 `background.kinds` 里加上 `'consolidate'`（每日记忆巩固，含做梦）和/或 `'backup'`（定时备份）。开启后到点不再直接同步执行，而是作为后台任务入队（来源 `timer`）：面板「后台任务」卡能看到排队 / 运行 / 进度 / 终态并可取消，`background.notifyOnDone` 开时终态向主人私聊发一条回执；同一时段（巩固按天、备份按上次备份时间）重复的 10 分钟检查会去重，不会重复入队；失败进入终态后下一次检查仍会重试。若入队失败（例如队列已满 `queueMax`），当次会自动回退为同步执行，不会丢掉当天的巩固或备份。注意：巩固的内部请求不接受中途打断，取消 / 超时在本次巩固（或备份）请求返回后生效，由任务终态兜底；取消不退已写入的内容。**定时回执静音 `background.notifyTimer`（默认 `'failures'`）**：仅对 `origin='timer'` 的定时任务生效，默认定时巩固/备份成功不再半夜发主人私聊回执（`notify.state` 落 `skipped`），失败仍按原路径通知；设为 `'all'` 恢复成功/失败都通知（旧行为），设为 `'none'` 则定时任务成功/失败都静默。手动/面板等非 `timer` 来源的任务不受该项影响；`background.notifyOnDone=false` 仍优先于本项（总闸关闭时全不发），无主人、限流规则照旧。
+
+### DSH 后台作业镜像（默认关）
+
+配置键 `background.dshJobs`（布尔，**默认 `false`**，非法/缺失回落 `false`，布尔字符串 `'true'/'false'` 归一）。它把 DSH 自己的后台作业（`ctx.jobs`：bash/pwsh 等以 `run_in_background` 起的作业，不是上面的自建台账 / `roost_task` 委派）的**终态事件**只读镜像进 roost，供面板查看并给主人发一次回执；自建 `bgRunner` 与 `background/tasks.json` 完全不变，两类记录互不混用。
+
+- **前置与重启**：基于 DSH `0.3.0-rc.3` 的 jobs API；本仓 `cordis.patch.yml` 的 `preset-roost-private` 与 `preset-roost-social` 末尾已各挂一个 `tool-jobs`（`@deepseek-ai/dsh-tool-jobs`，`completionDelivery: quiet`），**改 preset 后必须重启 DSH 才生效**（无热切换）。挂上后该会话的模型会多出 `job_output` / `job_list` / `job_kill` 三个工具与 `tool-jobs` 提示词段，终端工具参数出现 `run_in_background`。
+- **默认关闭的影响（重要）**：`dshJobs:false` 只停 roost 桥接（不订阅 `ctx.jobs`、不写镜像、不发回执），**不会**从模型工具面移除上述三个 `job_*` 工具；`quiet` 也只是关闭空闲会话的自动开轮（followup），仍会向该会话 inbox 注入一条完成通知（下一次对话模型可能看到）。要彻底回到 6 工具基线，必须删除 `cordis.patch.yml` 中两段 `tool-jobs` 并重启 DSH。不想被镜像/回执时保持默认 `dshJobs:false` 即可。
+- **开启后做什么**：`dshJobs:true` 且宿主提供 `jobs.events.subscribe` 时订阅 `settled` 事件（`owner` 必须是 roost 私聊/群聊会话映射；桌面会话、子智能体会话、非 roost preset 的作业直接丢弃）；只镜终态：`completed→done`、`failed→failed`、`killed→cancelled`，`cause='teardown'`（会话销毁）忽略。镜像台账落 `<dataDir>/background/dsh-jobs.json`（per-bot 隔离、原子写、`schema v1`，**只存元数据与脱敏截断摘要**，不存输出环/结果正文/完整命令；备份整目录 `background` 不打包它，重启后保留历史）。
+- **回执口径**：只对 **owner 私聊**会话（`chatId === 主人 openid` 且私聊 preset）的 `done` / `failed` 发一次主人 c2c 完成/失败回执（复用 `background.notifyOnDone` 总闸与 `background.notifyMaxChars` / `notifyMaxPerHour` 限流，与自建 runner 各自独立计数小时窗）；群聊/非主人会话的作业只镜像不发私聊；`cancelled`、`teardown`、无主人、限流命中都不回执（通知态落 `skipped`）。同一 `jobId` 重复投递只记一条、只通知一次；发送失败/结果未知（`failed`/`unknown`）永不重发；重启后只保留终态历史，**不补发、不重跑**，遗留 `inflight` 标 `unknown`。
+- **面板**：人物页「后台任务」卡底部新增只读「DSH 后台作业镜像」区（来源 DSH、状态、时间、脱敏标签/详情、通知态），**无取消按钮**；`dshJobs.enabled=false` 且无历史时隐藏。状态/回执接口仍是 `GET /background/tasks`，只追加顶层 `dshJobs: { enabled, rows, total }`，旧字段与 `POST /background/tasks/cancel` 语义不变（DSH 作业 v1 不能经此取消）。
+- **隐私**：`label`（≤60）与 `detail`（≤200）均过 `redactText` 并截断后才落盘/展示；视图白名单不含 `chatKey`/`sessionId` 原值、`attemptId`；审计只记 `bg.dshjob.settled`（`id/kind/status/origin`）与失败/未知的 `bg.dshjob.notify`（`id/state`），不含命令正文、输出或 token。多机器人同进程归属待真机验证，单 bot 部署无歧义。
+- **回退（三处独立）**：① 配置改 `background.dshJobs:false`（重启插件或重载后停止订阅/镜像/回执，已有历史仍只读可见）；② 删除 `cordis.patch.yml` 两段 `tool-jobs` 并**重启 DSH**（移除模型工具面与 inbox 通知）；③ 代码侧 revert 桥接即可，不影响 `bgRunner` 与既有任务。镜像文件 `background/dsh-jobs.json` 可保留也可删除（不参与恢复）。
+- **真机未验**：DSH `0.3.0-rc.3` 实机上的 `ctx.get('jobs')` 可见性、`events.subscribe({owners:'scope'})` 覆盖面、`quiet` 与 inbox 注入/轮次冲突、取消/teardown/重启/多会话归属等 P1–P10 探针**尚未在真机执行**（需重启 DSH 的独立实例），当前仅仓库单测与静态断言；探针通过前请保持默认 `dshJobs:false`。
 
 ---
 
@@ -352,6 +367,8 @@
 | **设置** | 最上面是**更新**（本体 + 人格库）与模型默认值；下面是配置全文（JSON）+ 分节说明、危险操作与表情包 / 语音条设置，改完保存即热重载 |
 
 > 接入向导（七步一键流程）与账号迁移从按钮打开整页弹窗，不占页签栏；老版本记住的页签仍可直接打开。
+
+**人格补全（已教规则）**：人格编辑弹窗里的「已教规则（补全）」小节可在「当前人格 / 本群」间切换视角（只有群聊上下文才显示可用的「本群」，没有会话上下文时不显示，私聊或类型不明时禁用并说明）；选「本群」只读写该群补全，切回「当前人格」恢复原参数。「整份替换 / 清空」都先弹出内联二次确认条（写明将覆盖或清空哪个视角、不影响另一视角），确认前不发请求，取消零请求，确认后才提交。
 
 ### 人物页：不再记住某个人
 
@@ -524,7 +541,7 @@ GPL 再分发要带源码获取方式，不值得塞进仓库。所以 ffmpeg �
 
 ## 梗库与回复体检
 
-**梗库**（面板「表达 → 用词」）是全局词条：一条含标题、别名与解释，和人格世界书同一套「命中才注入」，区别是**不跟人设走**——换人格后梗库还在，适合记网络热梗、群内黑话。支持单条增删、批量导入与清空；每次最多注入两条，词条按 NFKC 归一化去重，拉丁词按词边界匹配（「tank」不会命中「thanks」）。除命中注入外，模型也可按需调用 `lookup_meme` 查询；支持拼音首字母（如 `pf` → 破防）与别名，每轮最多查 3 次。
+**梗库**（面板「表达 → 用词」）是全局词条：一条含标题、别名与解释，和人格世界书同一套「命中才注入」，区别是**不跟人设走**——换人格后梗库还在，适合记网络热梗、群内黑话。支持单条增删、批量导入与清空；每次最多注入两条，词条按 NFKC 归一化去重，拉丁词按词边界匹配（「tank」不会命中「thanks」）。除命中注入外，模型也可按需调用 `lookup_meme` 查询；支持拼音首字母（如 `pf` → 破防）与别名，每轮最多查 3 次。面板的「试查（只读）」区可直接试查匹配（命中词条、命中方式与分数），不改词条、不落盘，也不占模型每轮的查询次数。
 
 **回复体检**也在这页：贴一段文字，标出模板句式、套话收尾与语病的位置并给出理由。**只检测、不自动改写**——本模块的语气来源是人格正文，拿通用规则改写会覆盖你写的风格。单条规则命中不算结论，要累计权重过线才提示「像 AI 写的」。
 
@@ -808,6 +825,10 @@ node scripts/backup.mjs cancel                      # 反悔：取消待生效�
 直接覆盖会被盖掉。所以 `import` 只把文件校验后解到 `数据目录/.restore/`，
 **下次启动 dsh-roost 时、读配置之前**才换上；被换掉的旧文件留在
 `backups/pre-restore-<时间戳>/`，随时能找回。反悔就执行 `cancel`。
+**每次恢复（面板导入 / 本地整包恢复 / CLI `import`）前都会自动生成一份
+`before-restore` 快照**（落在 `backups/snapshots/before-restore-*`，内容为恢复前数据）；
+快照创建失败（磁盘满/写入失败/超限等）会**中止本次恢复**并返回错误，不写 `.restore/`
+与挂起标记，现有数据一个字节不动。
 
 SQLite（`journal.sqlite` / `graph.sqlite`）用只读连接的 `VACUUM INTO` 做一致性
 快照，运行中导出也不会拿到写了一半的页；恢复时旧的 `-wal` / `-shm` 会一起挪走，
@@ -1236,14 +1257,29 @@ stickers/
 
 > 需要框架 **1.2.6** 起（搜索结果与邻文都带绝对路径）。框架较旧时面板仍能显示目录与开关，但拿不到可直接发送的路径。
 
+### 入站图片缓存（`media-cache`）
+
+入站图片读缓存的配置在 `roostHost.mediaCache`（`enabled` 默认开、`maxMB` 默认 200、`ttlHours` 默认 24）；
+缓存目录 `<数据目录>/media-cache/` 不进备份，关掉后不读不写不建目录不清理。
+
+- **面板查看/清空**：「表达 → 图库」页底部「聊天图片」卡片里显示一行「媒体缓存：N 项 / X MB（上限 Y MB）」
+  （关闭时显示「媒体缓存：已关闭」），旁边「清空媒体缓存」按钮点一下先变成「确认清空媒体缓存」二次确认，
+  再点才真正清空；清空成功会 toast 并刷新状态，清空中按钮显示「清空中…」防重复点击。
+- **路由**：`GET /media-cache/status` 返回 `{ok:true, enabled, entries, count, totalBytes, maxBytes, maxFileBytes, ttlMs, maxEntries, hits, misses, evictions}`
+  （仅计数/容量/命中率，**不含** fileid、路径、URL 或内容；关闭时返回 `enabled:false` 与零值形状）；
+  `POST /media-cache/clear` 需 body `{confirm:true}`，否则 400 `{ok:false, message}`；成功 `{ok:true, removed}`；
+  缓存开关关闭时安全 no-op（`{ok:true, removed:0, enabled:false}`），不碰已有缓存目录。两条路由都是 owner-only（沿用面板既有鉴权）。
+
 ### 图片引用索引（`chatImageRefs`）
 
 除了上面那份「原图文件」，本插件还会把入站图片的**重建引用**记一份到本机索引 `<数据目录>/image-refs/index.json`（配置 `roostHost.imageRefs`，默认开、`ttlDays` 30 天、`maxEntries` 2000 条；设 `enabled:false` 完全不建目录、不读不写）。
 
 - **记什么**：只记 QQ 媒体域的 `appid`、`fileid`、图片内容 `sha1` 前 16 位（与 `images/<哈希>.<扩展名>` 文件名同源）、尺寸/字节数、入站时间、来源（顶层图 `self` / 引用图 `quote`）、同消息序号、相对图片路径；`chatId` 和 `msgId` 只以加盐哈希作为键，不落明文；不存 `rkey`、签名 query 或 URL 原件。
-- **隐私边界**：`fileid` 明文只存在本机 `index.json`（POSIX 0600），绝不出现在日志、异常、面板或模型工具输出里；面板/状态只显示「图片引用索引：N 条（可重建 M 条；已脱敏）」计数。需要彻底清除时直接删除 `<数据目录>/image-refs/` 目录即可，不影响聊天记录、账本或复话。
-- **当前能力**：这一版只在本地记录、**零网络**；框架还没有「按 `fileid` 取回历史图」的接口，所以过期图暂时只能保留引用、不能真的重建（接口就绪后才走注入的重建通道；本地 `images/` 图仍在时直接可用）。
-- **备份**：主索引 `image-refs/index.json` 会随备份带走（小、脱敏）；运行态 `image-refs/wal.jsonl` 与 `*.tmp` 不进备份包，恢复后按主索引继续累积。
+- **隐私边界**：`fileid` 明文只存在本机 `index.json`（POSIX 0600），绝不出现在日志、异常、面板或模型工具输出里；面板/状态只显示「图片引用索引：N 条（其中 M 条引用字段完整；索引仅本机保留，过期后不保证可找回；已脱敏）」这类计数（关闭时显示「已关闭」）。需要彻底清除时直接删除 `<数据目录>/image-refs/` 目录即可，不影响聊天记录、账本或复话。
+- **当前能力**：这一版只在本地记录、**零网络**；框架还没有「按 `fileid` 取回历史图」的接口，所以过期图暂时只能保留引用、不能远程重建（接口就绪后才走注入的重建通道；本地 `images/` 图仍在时直接可用）。
+- **本地账本回填（可选，零网络）**：仅当框架打开 `ledger.saveImages=true`（默认 **false**）且账本媒体目录仍在时有本地源。本机按 `sha1_16` 在 `<mediaDir>/<yyyymmdd>/<sha1_16>.<ext>`（`png/jpg/jpeg/gif/webp`）查找最新日期的普通文件，拒绝符号链接、超 20MB 或非图片，校验魔数与哈希后写回 `<数据目录>/images/`。它只读本机、**不联网**，不是 rkey 过期后的远程重建；账本目录被清理或从未开启留档就没有本地源。
+- **手动触发边界**：`POST /image-refs/rehydrate` 仅主人面板同源 / 本机调用（owner-only 栅栏），参数仅 `{chatId,msgId,slot}`，进程级限频（10 次/分钟、突发 2）并按路径合并并发；响应只含 `{ok}` 或 `{ok,reason}`，绝不返回路径、`fileid`、`chatId`/`msgId` 或索引条目，也不改索引。
+- **备份**：主索引 `image-refs/index.json` 会随备份带走（小、脱敏；**其中 `fileid` 明文随备份包边界不变，若上传云盘请知悉**）；运行态 `image-refs/wal.jsonl` 与 `*.tmp` 不进备份包，恢复后按主索引继续累积。
 - **与图缓存的区别**：`images/` 里的图 7 天后会被清理，而引用索引默认保留 30 天；`media-cache/` 不进备份，本索引的主快照进备份。
 
 ---

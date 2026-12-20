@@ -37,8 +37,9 @@ import { readJsonBody } from './http-body.js';
 import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivateKind, isChannelChat, isChannelEvent, stripSystemCards } from './inbound.js';
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
-import { createMediaCache } from './media-cache.js';
+import { createMediaCache, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES } from './media-cache.js';
 import { createImageRefs } from './image-refs.js';
+import { createLocalFallbackFetcher } from './image-local-fallback.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
@@ -219,7 +220,7 @@ import { observeFieldsOf } from './roost-observe.js';
 import { shrinkImage, prepareInboundImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
-import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
+import { listPersonMemories, normalizeMemPaging, MEMORIES_JOURNAL_SCAN_CAP } from './person-memories.js';
 /** U45 B2：按人「按记忆重写档案」纯逻辑（取材 / 单人口径 prompt / 覆盖计划） */
 import { collectSources, buildRebuildPrompt, planRebuild, parseRebuildJson, MIN_SOURCES } from './profile-rebuild.js';
 
@@ -370,6 +371,7 @@ import { createWsDeps } from './ws-deps.js';
 import { createDeliveryTrack } from './delivery.js';
 import { classifySendResult } from './delivery-receipt.js';
 import { createBgRunner } from './bg-runner.js';
+import { createDshJobsMirror } from './bg-dsh-jobs.js';
 import { dedupeKeyOf } from './bg-tasks.js';
 import { createQrRegistration, createManualRegistration, createRegistrationRegistry } from './registration.js';
 import { createLease, candidates } from './lease.js';
@@ -8021,6 +8023,24 @@ export function apply(ctx) {
     cfgOf: () => cfg,
     log: (m) => log.warn(`[roost-host] ${m}`),
   });
+  /**
+   * U67b P-3：本地账本回填 fetcher（零网络；只在缺图且索引命中时懒取
+   * `ledger.mediaPaths`，mediaDir 内存短缓存 60 秒、无定时器；失败降级
+   * `unsupported` 并只 warn 一次固定文案，不含 fileid/路径）。
+   */
+  const localImageFallback = createLocalFallbackFetcher({
+    rpc: (m, p, o) => roost.rpc(m, p, o),
+    log: (m) => log.warn(`[roost-host] ${m}`),
+  });
+  /** 缺图取回统一入口：本地回填与 197 的 sha 校验/原子写回共用同一路径 */
+  const rehydrateImageRef = (p) => imageRefs.rehydrate({ path: p, fetcher: localImageFallback });
+  /** U67b P-3 受限触发路由的进程级限频/单飞/响应 reason 白名单 */
+  let imageRehydrateTokens = 2;
+  let imageRehydrateRefillAt = Date.now();
+  const imageRehydrateInflight = new Map<string, Promise<any>>();
+  const IMAGE_REHYDRATE_REASONS = new Set([
+    'not-found', 'expired', 'deleted', 'timeout', 'unsupported', 'rebuild-unavailable', 'fetch-failed',
+  ]);
   /** 面板/状态用计数视图：绝不含 fileid / 路径 / 明文 chatId */
   const imageRefsStatus = () => {
     try {
@@ -10075,6 +10095,89 @@ export function apply(ctx) {
       dedupeExempt: true,
     }),
   });
+
+  /**
+   * F2 B3b（206）：DSH 后台作业只读镜像桥接（默认关，`background.dshJobs:false`）。
+   *
+   * **不把 `jobs` 写进 `inject`**：旧 DSH 没有该服务时插件仍能正常激活，这里用
+   * `ctx.get('jobs')` 可选获取（缺失只记一次 info，不警告不崩）。台账落
+   * `dataDir()/background/dsh-jobs.json`（per-bot 隔离、原子写、只镜终态；
+   * 备份 `background` 整目录已 skip）。仅当 `dshJobs===true` 且
+   * `events.subscribe` 可用时订阅 `{ owners: 'scope' }`；会话归属按
+   * `sessions.list()` 的 sessionId 反向映射过滤（桌面/子会话/非 roost preset
+   * 一律丢弃），回执只对 owner 私聊 c2c 复用 `sendOut` + U15 状态机。
+   */
+  const dshJobsMirror = createDshJobsMirror({
+    file: join(dataDir(), 'background', 'dsh-jobs.json'),
+    config: () => cfg,
+    now: () => Date.now(),
+    rand: () => Math.random().toString(36).slice(2),
+    log,
+    audit,
+    ownerOf: ownerId,
+    resolveOwner: (sessionId: any) => {
+      const sid = String(sessionId ?? '');
+      if (!sid) return null;
+      try {
+        const list = typeof sessions?.list === 'function' ? sessions.list() : [];
+        for (const e of Array.isArray(list) ? list : []) {
+          if (e && String(e.sessionId ?? '') === sid) {
+            return {
+              chatKey: String(e.chatId ?? ''),
+              preset: String(e.preset ?? ''),
+              kind: String(e.kind ?? ''),
+              sessionId: sid,
+            };
+          }
+        }
+      } catch { /* 映射读取失败按非 roost 会话丢弃 */ }
+      return null;
+    },
+    notify: async (rec: any, { attemptId, owner, text }: any) => sendOut({
+      scene: 'c2c',
+      kind: 'c2c',
+      target: owner,
+      text,
+      requestId: attemptId,
+      /** 系统固定模板回执：豁免出站去重并重置基准（U63，同 bgRunner） */
+      dedupeExempt: true,
+    }),
+  });
+  if (cfg.background?.dshJobs === true) {
+    const jobsSvc = typeof (ctx as any).get === 'function' ? (ctx as any).get('jobs') : null;
+    const eventsSvc = jobsSvc && typeof jobsSvc === 'object' ? jobsSvc.events : null;
+    const subscribeFn = eventsSvc && typeof eventsSvc.subscribe === 'function' ? eventsSvc.subscribe : null;
+    if (typeof subscribeFn === 'function') {
+      try {
+        const rawOff = subscribeFn.call(eventsSvc, { owners: 'scope' }, (evt: any) => {
+          try {
+            void dshJobsMirror.ingest(evt).catch((e: any) => {
+              log.warn(`DSH 作业镜像处理异常：${e?.message ?? e}`);
+            });
+          } catch (e: any) {
+            log.warn(`DSH 作业镜像处理异常：${e?.message ?? e}`);
+          }
+        });
+        const offFn = typeof rawOff === 'function'
+          ? rawOff
+          : (rawOff && typeof rawOff.off === 'function' ? () => rawOff.off()
+            : (rawOff && typeof rawOff.dispose === 'function' ? () => rawOff.dispose() : null));
+        if (offFn) {
+          dshJobsMirror.setSubscribed(true);
+          mountOffs.push(() => { try { offFn(); } catch {} });
+          log.info('DSH 作业镜像桥接已启用（background.dshJobs=true，订阅 jobs settled 事件）');
+        } else {
+          log.info('DSH 作业镜像桥接：jobs.events.subscribe 未返回取消句柄，已跳过订阅');
+        }
+      } catch (e: any) {
+        log.info(`DSH 作业镜像桥接订阅失败（已跳过，不影响其它功能）：${e?.message ?? e}`);
+      }
+    } else {
+      log.info('DSH 作业镜像桥接：当前 DSH 无 jobs 服务/events.subscribe（旧版本或未就绪），已跳过');
+    }
+  } else {
+    log.info('DSH 作业镜像桥接未启用（background.dshJobs=false），不订阅 jobs 事件');
+  }
 
   /**
    * 订阅中心 S2a（061）：三份持久化文件 + 常驻 hub。
@@ -12953,6 +13056,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           },
           parentOf: () => null,
           workRoot: () => join(dataDir(), 'delegation'),
+          filesRoot: () => join(dataDir(), 'delegation', 'files'),
           interruptChild: (child: any, why: any) => {
             try {
               const sub: any = ctx.get?.('subagents') ?? (ctx as any).subagents;
@@ -17285,12 +17389,39 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * 这里只负责「拿到一个 zip」，并把「来自哪个版本」翻成人话提醒——
      * 版本号不拦（`schema` 是硬门槛），但也不能一声不吭。
      */
-    const stageRestoreFrom = (zip) => {
+    /**
+     * U12 残余（G1-27）：恢复前先创建一份 `before-restore` 快照。
+     *
+     * 落点选在 `stageRestore()` 之前（有 host 上下文、还没写 `.restore/` 与
+     * `.restore-pending.json`）：快照失败就直接抛，绝不产生挂起标记，原数据
+     * 与暂存区一个字节不动；快照本身复用 `createSnapshot()` 的原子写/清单/
+     * 大小上限语义，不新造格式。
+     */
+    const snapshotBeforeRestore = async () => {
+      try {
+        const snapCfg = cfg?.backup?.snapshots || {};
+        return await createSnapshot({
+          root: dataDir(),
+          kind: 'before-restore',
+          version: ownVersion(),
+          botId: currentBotId() || '',
+          keep: snapCfg.keep,
+          maxBytes: snapCfg.maxBytes,
+        });
+      } catch (e: any) {
+        const err: any = new Error(`恢复前自动备份（before-restore 快照）失败，已中止恢复：${e?.message ?? e}`);
+        err.code = 'BEFORE_RESTORE_SNAPSHOT_FAILED';
+        throw err;
+      }
+    };
+    const stageRestoreFrom = async (zip) => {
+      const snap = await snapshotBeforeRestore();
       const r = stageRestore({ zip, root: dataDir() });
       return {
         ok: true,
         files: r.files,
         info: r.info,
+        snapshot: { id: snap.id, files: snap.files, bytes: snap.bytes },
         warn: versionGapText(r.info?.version, updater.own()),
         /**
          * 文案里必须写「重启后生效」和「现有数据没动」。
@@ -17298,6 +17429,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
          * 当初就是因为这个顾虑才把导入关在 CLI 里。
          */
         message: `已暂存 ${r.files} 个文件，重启 DSH 后生效。`
+          + `已先生成恢复前快照 ${snap.id}（快照失败会中止恢复）。`
           + '现有数据一个字节没动；真换上去时旧文件会留在 backups/pre-restore-*/。',
       };
     };
@@ -18161,10 +18293,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const limit = limitRaw !== null && Number.isFinite(limitNum)
           ? Math.min(200, Math.max(1, Math.floor(limitNum)))
           : 50;
+        const snap = bgRunner.snapshot({ status: status || undefined, limit });
+        const dshSnap = dshJobsMirror.snapshot({ status: status || undefined, limit });
         return send(res, 200, {
           ok: true,
           enabled: cfg.background?.enabled === true,
-          ...bgRunner.snapshot({ status: status || undefined, limit }),
+          ...snap,
+          /** 206 additive：DSH 作业只读镜像（旧字段原样保留；不可在此取消） */
+          dshJobs: {
+            enabled: dshJobsMirror.subscribed === true,
+            rows: dshSnap.rows,
+            total: dshSnap.total,
+          },
         });
       }),
 
@@ -22163,7 +22303,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            * 日记 sender 命中 key/openid/name 及 persons.aliases/names；
            * facts 取当前会话层 + 全局层里 meta.about 精确等于 key 的条。
            */
-          let memories = { list: [], total: 0, hasMore: false, offset: memOffset, limit: memLimit };
+          let memories: any = { list: [], total: 0, hasMore: false, offset: memOffset, limit: memLimit };
           try {
             const identities = new Set<string>();
             const addIdentity = (v) => { const s = String(v ?? '').trim(); if (s) identities.add(s); };
@@ -22176,8 +22316,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 for (const n of persons.namesOf(row.openid) || []) addIdentity(n);
               }
             } catch { /* 同上 */ }
+            /**
+             * 123：跨会话日记扫描下推 SQL（sender 过滤 + 最新 5000 行窗口），
+             * 与旧 `listChat('', 0)` 后内存过滤逐行等价；`truncated` 仍按
+             * 全库有效行数是否超过扫描上限判定（不因下推而变）。
+             */
             let journalRows = [];
-            try { journalRows = journal.listChat('', 0) || []; } catch { journalRows = []; }
+            let journalScanTruncated = false;
+            try {
+              const scan = journal.scanRecentBySenders([...identities], { scanCap: MEMORIES_JOURNAL_SCAN_CAP });
+              journalRows = scan.rows || [];
+              journalScanTruncated = scan.truncated === true;
+            } catch { journalRows = []; }
             let factsFull = { global: [], chat: [] };
             try { factsFull = memory.listFull(chatId, aliasesOf(chatId)) || factsFull; } catch { /* 缺事实只缺这一来源 */ }
             memories = listPersonMemories({
@@ -22189,6 +22339,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               limit: memLimit,
               offset: memOffset,
             });
+            if (journalScanTruncated && !memories.truncated) memories = { ...memories, truncated: true };
           } catch { /* 分页块挂了不拖垮详情其它栏 */ }
 
           /** 记忆栏：提到这个名字的日记（预演口径 touch:false，点开详情不算「被想起」） */
@@ -22308,8 +22459,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         try { for (const n of persons.namesOf(keyRaw) || []) addName(n); } catch {}
         try { for (const n of persons.namesOf(rowKey) || []) addName(n); } catch {}
         try { if (row.openid) for (const n of persons.namesOf(row.openid) || []) addName(n); } catch {}
+        /** 123：跨会话日记扫描下推 SQL（同 /person 口径，结果逐行等价） */
         let journalRows = [];
-        try { journalRows = journal.listChat('', 0) || []; } catch {}
+        let journalScanTruncated = false;
+        try {
+          const scan = journal.scanRecentBySenders([...namesSet], { scanCap: MEMORIES_JOURNAL_SCAN_CAP });
+          journalRows = scan.rows || [];
+          journalScanTruncated = scan.truncated === true;
+        } catch {}
         const factRows = [];
         const seenFacts = new Set<string>();
         const addFactRow = (f, scope) => {
@@ -22344,6 +22501,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           facts: factRows,
           journalRows,
         });
+        if (journalScanTruncated && !sources.truncated) sources.truncated = true;
         if (sources.items.length < MIN_SOURCES) {
           return send(res, 200, { ok: false, message: '关于 TA 的材料还太少（至少 3 条）' });
         }
@@ -24549,8 +24707,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const zip = join(dataDir(), 'backups', name);
         if (!existsSync(zip)) return send(res, 404, { ok: false, message: '这份备份已经不在了，刷新一下清单' });
         try {
-          return send(res, 200, stageRestoreFrom(zip));
-        } catch (e) {
+          return send(res, 200, await stageRestoreFrom(zip));
+        } catch (e: any) {
+          /** 恢复前快照失败：明确说中止了恢复，别伪装成备份格式问题 */
+          if (e?.code === 'BEFORE_RESTORE_SNAPSHOT_FAILED') {
+            return send(res, 500, { ok: false, message: e.message });
+          }
           /** 校验失败的原文直接给：认不出格式 / 路径不安全 / 没有 config.json 都在里面 */
           return send(res, 400, { ok: false, message: `这份备份没法恢复：${e?.message ?? e}` });
         }
@@ -24570,8 +24732,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           mkdirSync(tmpDir, { recursive: true });
           const bytes = await receiveToFile(req, tmp);
           if (!bytes) return send(res, 400, { ok: false, message: '没收到文件：先选一个 .zip 再点导入' });
-          return send(res, 200, stageRestoreFrom(tmp));
-        } catch (e) {
+          return send(res, 200, await stageRestoreFrom(tmp));
+        } catch (e: any) {
+          if (e?.code === 'BEFORE_RESTORE_SNAPSHOT_FAILED') {
+            return send(res, 500, { ok: false, message: e.message });
+          }
           return send(res, 400, { ok: false, message: `导入失败：${e?.message ?? e}` });
         } finally {
           /** 无论成败都不留：`.restore/` 已经拿到需要的东西，原包没用了 */
@@ -27978,7 +28143,88 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 不复制行规则、不改 `personas/<id>.md`；群键 sha256 由 store 内部处理。
        * 成功/失败都写审计，且审计只含动作/范围/人格 id/成败，**不含规则正文**。
        */
-      route('/personas/supplement', (req, res) => {
+      route('/personas/supplement', async (req, res) => {
+        /**
+         * 204（G1-27 U40 残余）：面板「整份替换 / 清空」二次确认后的写入。
+         * 复用同一路径的 POST（零新路由；GET 契约逐字不变），只调 store.apply 的
+         * replace / clear，审计与 remove/undo 同口径（不含规则正文）。
+         */
+        if (req.method === 'POST') {
+          const who = peerSummary(req[PEER]);
+          const b = await bodyOf(req);
+          const id = String(b?.id ?? '').trim();
+          const scope = String(b?.scope || 'persona');
+          const chatId = String(b?.chatId ?? '').trim();
+          const action = String(b?.action || '');
+          const content = String(b?.content ?? '');
+          const auditBase = {
+            op: `persona.supplement.${action === 'clear' ? 'clear' : 'replace'}`,
+            chatId: chatId || 'panel', peer: who.kind, peerId: who.id,
+          };
+          if (action !== 'replace' && action !== 'clear') {
+            audit({ ...auditBase, note: 'fail 400' });
+            return send(res, 400, { ok: false, message: 'action 只认 replace / clear' });
+          }
+          if (!id) {
+            audit({ ...auditBase, note: 'fail 400' });
+            return send(res, 400, { ok: false, message: '缺 id' });
+          }
+          if (!isSafePersonaId(id)) {
+            audit({ ...auditBase, note: 'fail 400' });
+            return send(res, 400, { ok: false, message: '非法的 id' });
+          }
+          if (scope !== 'persona' && scope !== 'group') {
+            audit({ ...auditBase, note: 'fail 400' });
+            return send(res, 400, { ok: false, message: '非法的 scope' });
+          }
+          if (scope === 'group' && !chatId) {
+            audit({ ...auditBase, note: 'fail 400' });
+            return send(res, 400, { ok: false, message: '群补全缺少 chatId' });
+          }
+          if (action === 'replace' && !content.trim()) {
+            audit({ ...auditBase, note: 'fail 400' });
+            return send(res, 400, { ok: false, message: '内容不能为空；要清空请用 clear' });
+          }
+          if (!personas.read(id)) {
+            audit({ ...auditBase, note: 'fail 404' });
+            return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+          }
+          let r;
+          try {
+            r = personaSupplementStore.apply({
+              personaId: id,
+              scope,
+              chatId: scope === 'group' ? chatId : '',
+              action,
+              ...(action === 'replace' ? { content } : {}),
+              actor: String(who.id || who.kind || 'panel'),
+            });
+          } catch (e: any) {
+            audit({ ...auditBase, note: `fail 500 scope=${scope} persona=${id}` });
+            return send(res, 500, { ok: false, message: `${action === 'clear' ? '清空' : '替换'}失败：${e?.message ?? e}` });
+          }
+          if (!r?.ok) {
+            audit({ ...auditBase, note: `fail 400 scope=${scope} persona=${id}` });
+            return send(res, 400, { ok: false, message: r?.message || '操作失败' });
+          }
+          const all = personaSupplementStore.readAll(id, chatId);
+          audit({ ...auditBase, note: `ok scope=${scope} persona=${id} changed=${r.changed ? 1 : 0}` });
+          stabilityRefreshSupplement(id, { chatId: scope === 'group' ? chatId : '', actor: 'panel', detail: action });
+          stabilityRecord({
+            layer: 'supplement', target: id, actor: 'panel', kind: 'write',
+            delta: { lines: 1 }, detail: action,
+          });
+          return send(res, 200, {
+            ok: true,
+            id,
+            scope,
+            action,
+            changed: r.changed === true,
+            supplement: all.supplement,
+            group: chatId ? all.group : '',
+            message: r.message,
+          });
+        }
         const who = peerSummary(req[PEER]);
         const u = new URL(req.url || '/', 'http://x');
         const id = String(u.searchParams.get('id') || '').trim();
@@ -28617,6 +28863,164 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         })
       }),
 
+      /**
+       * U14 残余（G1-27）：入站媒体缓存的只读状态与清空。
+       *
+       * owner-only 走 `route()` 既有栅栏；响应只给计数/容量/命中率，**绝不**
+       * 返回 `stats().dir` 或任何 fileid / 路径 / URL / 内容。关闭开关时
+       * status 给零值形状、clear 安全 no-op（不碰已有缓存目录）。
+       */
+      route('/media-cache/status', (req, res) => {
+        if (req.method !== 'GET') return send(res, 405, { ok: false, message: '只支持 GET' });
+        const enabled = cfg.roostHost?.mediaCache?.enabled !== false;
+        const maxMbRaw = Number(cfg.roostHost?.mediaCache?.maxMB);
+        const maxMB = Number.isFinite(maxMbRaw) && maxMbRaw > 0 ? Math.max(1, Math.min(4096, maxMbRaw)) : 200;
+        const ttlHRaw = Number(cfg.roostHost?.mediaCache?.ttlHours);
+        const ttlHours = Number.isFinite(ttlHRaw) && ttlHRaw > 0 ? Math.max(1, Math.min(720, ttlHRaw)) : 24;
+        const limits = {
+          maxBytes: Math.round(maxMB * 1024 * 1024),
+          maxFileBytes: DEFAULT_MAX_FILE_BYTES,
+          ttlMs: Math.round(ttlHours * 60 * 60 * 1000),
+          maxEntries: DEFAULT_MAX_ENTRIES,
+        };
+        if (!enabled) {
+          return send(res, 200, {
+            ok: true, enabled: false, entries: 0, count: 0, totalBytes: 0,
+            hits: 0, misses: 0, evictions: 0, ...limits,
+          });
+        }
+        try {
+          const st = mediaCache.stats();
+          const count = Math.max(0, Number(st?.count) || 0);
+          return send(res, 200, {
+            ok: true, enabled: true, entries: count, count,
+            totalBytes: Math.max(0, Number(st?.totalBytes) || 0),
+            maxBytes: Math.max(1, Number(st?.maxBytes) || limits.maxBytes),
+            maxFileBytes: Math.max(1, Number(st?.maxFileBytes) || limits.maxFileBytes),
+            ttlMs: Math.max(0, Number(st?.ttlMs) || limits.ttlMs),
+            maxEntries: Math.max(1, Number(st?.maxEntries) || limits.maxEntries),
+            hits: Math.max(0, Number(st?.hits) || 0),
+            misses: Math.max(0, Number(st?.misses) || 0),
+            evictions: Math.max(0, Number(st?.evictions) || 0),
+          });
+        } catch (e: any) {
+          return send(res, 200, {
+            ok: true, enabled: true, entries: 0, count: 0, totalBytes: 0,
+            hits: 0, misses: 0, evictions: 0, ...limits,
+            message: '媒体缓存状态暂时读不到（已脱敏）',
+          });
+        }
+      }),
+
+      route('/media-cache/clear', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const b = await bodyOf(req).catch(() => ({}));
+        if (b?.confirm !== true) {
+          return send(res, 400, { ok: false, message: '清空媒体缓存需要 confirm:true 确认' });
+        }
+        if (cfg.roostHost?.mediaCache?.enabled === false) {
+          return send(res, 200, { ok: true, removed: 0, enabled: false });
+        }
+        let removed = 0;
+        try { removed = Math.max(0, Number(mediaCache.clear()) || 0); } catch { removed = 0; }
+        try {
+          audit({ op: 'media-cache.clear', chatId: 'panel', peer: 'owner', note: `removed=${removed}` });
+        } catch { /* 审计失败不阻断清空结果 */ }
+        return send(res, 200, { ok: true, removed });
+      }),
+
+      /**
+       * U67b P-3：本地账本回填（仅主人 / 本机同源；`route()` 统一 owner 栅栏）。
+       *
+       * 参数严格白名单 `{ chatId, msgId, slot }`，不接受 path/url/fileid/appid。
+       * 响应只回 `{ ok:true }` 或 `{ ok:false, reason }`（绝不回传路径/fileid/
+       * 原始 chatId/msgId/entry）。单飞按 ref.path 合并并发；进程级令牌桶
+       * 10 次/分钟、突发 2，超限 429；不做自动重试。
+       */
+      route('/image-refs/rehydrate', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, reason: 'method-not-allowed' });
+        if (cfg.roostHost?.imageRefs?.enabled === false) {
+          return send(res, 200, { ok: false, reason: 'disabled' });
+        }
+        let b: any;
+        try {
+          b = await bodyOf(req);
+        } catch {
+          b = null;
+        }
+        if (!b || typeof b !== 'object' || Array.isArray(b)) {
+          return send(res, 400, { ok: false, reason: 'bad-params' });
+        }
+        const keys = Object.keys(b);
+        if (keys.some((k) => k !== 'chatId' && k !== 'msgId' && k !== 'slot')) {
+          return send(res, 400, { ok: false, reason: 'bad-params' });
+        }
+        const idOf = (v: any) => {
+          if (typeof v === 'string') return v.trim();
+          if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+          return '';
+        };
+        const chatId = idOf(b.chatId);
+        const msgId = idOf(b.msgId);
+        if (!chatId || chatId.length > 200 || !msgId || msgId.length > 200) {
+          return send(res, 400, { ok: false, reason: 'bad-params' });
+        }
+        let slot = NaN;
+        if (typeof b.slot === 'number') {
+          if (Number.isInteger(b.slot)) slot = b.slot;
+        } else if (typeof b.slot === 'string' && /^\d{1,4}$/.test(b.slot)) {
+          slot = Number(b.slot);
+        }
+        if (!Number.isInteger(slot) || slot < 1 || slot > 1000) {
+          return send(res, 400, { ok: false, reason: 'bad-params' });
+        }
+        /** 进程级令牌桶：10 次/分钟、突发 2（无定时器，按请求时间惰性补充） */
+        const nowMs = Date.now();
+        const elapsed = Math.max(0, nowMs - imageRehydrateRefillAt);
+        imageRehydrateTokens = Math.min(2, imageRehydrateTokens + elapsed * (10 / 60_000));
+        imageRehydrateRefillAt = nowMs;
+        if (imageRehydrateTokens < 1) {
+          return send(res, 429, { ok: false, reason: 'rate-limited' });
+        }
+        imageRehydrateTokens -= 1;
+
+        let ref: any = null;
+        try {
+          ref = imageRefs.lookup({ chatId, msgId, slot });
+        } catch {
+          ref = null;
+        }
+        if (!ref) return send(res, 200, { ok: false, reason: 'no-ref' });
+        const path = typeof ref.path === 'string' ? ref.path : '';
+        if (!path) return send(res, 200, { ok: false, reason: 'no-ref' });
+        if (!/^images\/[A-Za-z0-9._-]+$/.test(path) || path.includes('..')) {
+          return send(res, 200, { ok: false, reason: 'bad-path' });
+        }
+
+        let task = imageRehydrateInflight.get(path);
+        if (!task) {
+          task = (async () => {
+            try {
+              const r = await rehydrateImageRef(path);
+              if (r?.ok === true) return { ok: true };
+              const reason = typeof r?.reason === 'string' && IMAGE_REHYDRATE_REASONS.has(r.reason)
+                ? r.reason
+                : 'fetch-failed';
+              return { ok: false, reason };
+            } catch {
+              return { ok: false, reason: 'fetch-failed' };
+            }
+          })();
+          imageRehydrateInflight.set(path, task);
+          const done = () => {
+            if (imageRehydrateInflight.get(path) === task) imageRehydrateInflight.delete(path);
+          };
+          task.then(done, done);
+        }
+        const result = await task;
+        return send(res, 200, result);
+      }),
+
       route('/memes', async (req, res) => {
         if (req.method === 'GET') {
           return send(res, 200, { ok: true, entries: memeStore.list(), limits: MEME_LIMITS });
@@ -28654,6 +29058,49 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           return send(res, 400, { ok: false, message: 'action 只认 add / remove / clear / import' });
         } catch (e) {
           return send(res, 400, { ok: false, message: e.message, entries: memeStore.list() });
+        }
+      }),
+
+      /**
+       * 204（G1-27 U47 B3）：梗库面板「试查」——只读匹配，不改词条、不落盘、不记配额。
+       *
+       * 与 `lookup_meme` 同一评分口径（`lookupDetailed` + mode:'query'），但走面板
+       * owner-only 栅栏、不占模型每轮查询次数；响应只回白名单字段（不暴露 entry /
+       * 内部正则 / 路径 / mode）。
+       */
+      route('/memes/lookup', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const b = await bodyOf(req);
+        const rawQuery = b?.query;
+        if (typeof rawQuery !== 'string') return send(res, 400, { ok: false, message: 'query 必须是字符串' });
+        const query = rawQuery.trim();
+        if (!query) return send(res, 400, { ok: false, message: '要查什么词？给个词或拼音首字母' });
+        if (Array.from(query).length > 120) return send(res, 400, { ok: false, message: 'query 太长（最多 120 字）' });
+        let limit = 3;
+        if (b?.limit !== undefined && b?.limit !== null && b?.limit !== '') {
+          const n = Number(b.limit);
+          if (!Number.isFinite(n)) return send(res, 400, { ok: false, message: 'limit 必须是 1–5 的数字' });
+          limit = Math.max(1, Math.min(5, Math.trunc(n)));
+        }
+        try {
+          const hits = memeStore.lookupDetailed(query, { limit, mode: 'query' });
+          const allowedVia = ['exact', 'contains', 'initials', 'initials-contains', 'fuzzy'];
+          const rows = (Array.isArray(hits) ? hits : []).slice(0, limit).map((item: any) => {
+            const entry = item?.entry || {};
+            const key = String(entry.title ?? '').slice(0, MEME_LIMITS.title);
+            const text = String(entry.summary ?? '').slice(0, 300);
+            const score = Number(item?.score);
+            const via = allowedVia.includes(item?.match) ? item.match : 'contains';
+            return {
+              key,
+              ...(text ? { text } : {}),
+              score: Number.isFinite(score) ? score : 0,
+              via,
+            };
+          });
+          return send(res, 200, { ok: true, rows });
+        } catch {
+          return send(res, 500, { ok: false, message: '试查失败' });
         }
       }),
 
@@ -29014,6 +29461,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 现在统一登记在 `timers` 里，加定时器不必再回来补这一行。
        */
       try { bgRunner.clear(); } catch {}
+      /** 206：DSH 作业镜像桥接停机（取消订阅在 mountOffs；这里防在飞回调落盘/通知） */
+      try { dshJobsMirror.dispose(); } catch {}
       timers.clearAll();
       /** U68：宿主 teardown 释放全部扩展资源作用域（计时器 / 请求 / 订阅） */
       try { void getScopeRegistry().disposeAll('teardown'); } catch { /* 旁路 */ }

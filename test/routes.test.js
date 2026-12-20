@@ -438,6 +438,29 @@ test('梗库：/memes 能增删，导入失败不留半份', async () => {
   off?.();
 });
 
+/**
+ * 204（G1-27 U47 B3）：梗库面板只读试查路由。
+ * 只做接线/白名单/入参校验冒烟；完整矩阵在 test/panel-residuals-b16.test.js C1。
+ */
+test('梗库：POST /memes/lookup 只读试查已注册（GET 405、空 query 400、白名单字段）', async () => {
+  const { call, off } = await bootHost();
+  try {
+    await call('/memes', { method: 'POST', body: { action: 'add', entry: { title: '破防', summary: '被戳到痛处' } } });
+    const r = await call('/memes/lookup', { method: 'POST', body: { query: 'pf' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.rows[0].key, '破防');
+    assert.equal(r.json.rows[0].via, 'initials');
+    assert.ok(Object.keys(r.json.rows[0]).every((k) => ['key', 'text', 'score', 'via'].includes(k)), '行字段白名单');
+    assert.equal('mode' in r.json, false, '不暴露 mode');
+
+    const g = await call('/memes/lookup');
+    assert.equal(g.status, 405);
+    const empty = await call('/memes/lookup', { method: 'POST', body: { query: '   ' } });
+    assert.equal(empty.status, 400);
+  } finally { off?.(); }
+});
+
 /** 回复体检（AI 味）：只检测、不改写，所以路由只回位置与理由 */
 test('回复体检：/ai-flavor/check 回位置与结论，空文本 400', async () => {
   const { call, off } = await bootHost();
@@ -1274,6 +1297,13 @@ test('对齐：后端每条路由在前端都有入口', async () => {
      * 路由层有独立测试（`test/approval-relay.test.js` T61-18/19）。
      */
     '/approvals', '/approvals/resolve',
+    /**
+     * U67b P-3（205）：`POST /image-refs/rehydrate` 是主人本机/脚本手动触发的
+     * 本地账本回填入口；该卡是全局媒体卡拿不到 `{chatId,msgId,slot}`，本批
+     * 刻意不加面板按钮（避免硬造入口），由 `test/image-local-fallback.test.js`
+     * 覆盖参数/限频/单飞/脱敏。
+     */
+    '/image-refs/rehydrate',
   ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);

@@ -106,7 +106,7 @@ test('F2 TOKEN_ESTIMATES 补 memory_review / roost_task 实测值，且与 estim
   assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.memory_review, rvEst);
   assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.roost_task, taskEst);
   assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.memory_review, 67);
-  assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.roost_task, 315);
+  assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.roost_task, 345);
 });
 
 test('F3 isAlwaysTool：roost_task 常驻、memory_review 不常驻；旧 RESERVED_ALWAYS 不再承载判断', () => {
@@ -214,11 +214,11 @@ test('F9 ts-src/tool-loader.ts 无过期注释（39b32fc / 还没有 roost_task 
   assert.ok(!/always 7|常驻 7|7 个核心|46 个|8 组 39|7 always \+ 33|40 工具统计/.test(src));
 });
 
-test('F10 estimateSavedTokens：deferred 合计含 memory_review（67）不含 roost_task（315），status 8/40', () => {
+test('F10 estimateSavedTokens：deferred 合计含 memory_review（67）不含 roost_task（345），status 8/40', () => {
   const sum = TL.TOOL_LOADER_MANIFEST.deferred.reduce((a, n) => a + Number(TL.TOOL_LOADER_TOKEN_ESTIMATES[n]), 0);
   assert.equal(TL.estimateSavedTokens([]), sum);
   assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.memory_review, 67);
-  assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.roost_task, 315);
+  assert.equal(TL.TOOL_LOADER_TOKEN_ESTIMATES.roost_task, 345);
   const task = realTaskDef();
   assert.ok(TL.TOOL_LOADER_MANIFEST.always.includes(task.name));
   const loader = TL.createToolLoader();

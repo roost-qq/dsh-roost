@@ -285,7 +285,7 @@ export function createTaskTool({
       goal: { type: 'string', description: '任务要求/材料/验收标准；start/steer/rework 必填，resume/retry 可选作补充' },
       requirement: { type: 'string', description: 'goal 的别名（返工/补充要求）' },
       extra: { type: 'string', description: 'resume/retry 的补充说明（goal 的别名）' },
-      filename: { type: 'string', description: '保留字段（B2 只存台账，不自动发送文件）' },
+      filename: { type: 'string', description: '结果文件名（可选；纯文件名 ≤64 字，扩展名 txt/md/csv）。子任务成功时把最终文本落盘到 delegation/files/<taskId>/，只落盘不自动发送；可用 qq_send_file 或手动发送' },
       background: { type: 'string', description: '保留字段（后台执行提示，B2 忽略）' },
       longTask: { type: 'string', description: '保留字段（长任务提示，B2 忽略）' },
     },

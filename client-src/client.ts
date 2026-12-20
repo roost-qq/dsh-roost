@@ -5200,6 +5200,55 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * 204（G1-27 U40 残余）：补全面板「当前人格 / 本群」视角与 replace/clear 二次确认。
+     *
+     * 纯函数导出给单测：
+     *   · 没有 chatId 不显示「本群」；私聊/类型不明时禁用并说明；只有群聊上下文可用；
+     *   · persona 视角保持批 B 原参数（不带 chatId）；group 视角带 scope:'group' + chatId；
+     *   · 确认文案明确覆盖/清空的范围，且说明不动另一视角。
+     */
+    function supplementScopeView({ chatId, chatKind }: any = {}) {
+      const cid = String(chatId || '').trim()
+      if (!cid) {
+        return { showSwitch: false, groupEnabled: false, groupReason: '当前没有会话上下文', label: '当前人格' }
+      }
+      if (chatKind === 'group') return { showSwitch: true, groupEnabled: true, groupReason: '', label: '本群' }
+      return {
+        showSwitch: true,
+        groupEnabled: false,
+        groupReason: chatKind === 'c2c' ? '当前是私聊，没有本群补全' : '当前会话类型不明，本群补全不可用',
+        label: '本群',
+      }
+    }
+    function supplementScopeTitle(scope) {
+      return scope === 'group' ? '本群的补全' : '已教规则（补全）'
+    }
+    function supplementWriteBody({ action, id, scope = 'persona', chatId = '', line = '', content = '' }: any = {}) {
+      const pid = String(id || '')
+      const group = scope === 'group'
+      if (action === 'remove') {
+        return group ? { id: pid, scope: 'group', chatId, line } : { id: pid, scope: 'persona', line }
+      }
+      if (action === 'undo') {
+        return group ? { id: pid, scope: 'group', chatId } : { id: pid, scope: 'persona' }
+      }
+      const extra = action === 'replace' ? { content } : {}
+      return group
+        ? { id: pid, scope: 'group', chatId, action, ...extra }
+        : { id: pid, scope: 'persona', action, ...extra }
+    }
+    function supplementConfirmText({ kind, scope = 'persona', chatId = '', count = 0 }: any = {}) {
+      const where = scope === 'group'
+        ? `本群（${String(chatId || '').slice(0, 10)}${String(chatId || '').length > 10 ? '…' : ''}）`
+        : '当前人格'
+      const n = Number(count) > 0 ? `（当前 ${Number(count)} 条）` : ''
+      if (kind === 'clear') {
+        return `将清空${where}的全部补全${n}；只影响${where}，另一视角不动。`
+      }
+      return `将用输入内容整份覆盖${where}的补全${n}；只影响${where}，另一视角不动。`
+    }
+
     function HerTab({ config, personas, mem, chats, onPickChat, toast, save, reload, quick, repoSeed, feat, reloadCaps, busy }) {
       /** 编辑区正在打开的人格 id */
       const [editId, setEditId] = useState('')
@@ -5476,14 +5525,23 @@ window.__ModuleLoader__.load({
        */
       const [sup, setSup] = useState({ persona: [], group: [], supplement: '', groupText: '', loading: false })
       const [supBusy, setSupBusy] = useState(false)
-      const loadSupplement = useCallback(async (id) => {
+      /** 204（G1-27 U40 残余）：补全视角（persona/group）、破坏性动作二次确认与替换草稿 */
+      const [supScope, setSupScope] = useState('persona')
+      const [supConfirm, setSupConfirm] = useState(null)
+      const [supReplaceText, setSupReplaceText] = useState('')
+      const supScopeRef = useRef('persona')
+      const supScopeView = supplementScopeView({ chatId, chatKind: curChat?.kind || '' })
+      const supLines = supScope === 'group' ? sup.group : sup.persona
+      const loadSupplement = useCallback(async (id, scope = 'persona', cid = '') => {
         if (!id) {
           setSup({ persona: [], group: [], supplement: '', groupText: '', loading: false })
           return
         }
         setSup((s) => ({ ...s, loading: true }))
         try {
-          const r = await get('/personas/supplement?id=' + encodeURIComponent(id))
+          const r = scope === 'group'
+            ? await get('/personas/supplement?id=' + encodeURIComponent(id) + '&chatId=' + encodeURIComponent(cid))
+            : await get('/personas/supplement?id=' + encodeURIComponent(id))
           if (r?.ok === false) {
             setSup({ persona: [], group: [], supplement: '', groupText: '', loading: false })
             toast?.(r.message || '读不到已教规则')
@@ -5502,24 +5560,73 @@ window.__ModuleLoader__.load({
         }
       }, [])
       useEffect(() => { loadSupplement(editId) }, [editId, loadSupplement])
+      /** 换人格时回到「当前人格」视角，并清掉未确认的二次确认与替换草稿 */
+      useEffect(() => {
+        supScopeRef.current = 'persona'
+        setSupScope('persona')
+        setSupConfirm(null)
+        setSupReplaceText('')
+      }, [editId])
+      /** 选了「本群」视角后切换会话要跟着重拉该群补全；ref 挡住换人格那一次 */
+      useEffect(() => {
+        if (!editId || supScopeRef.current !== 'group') return
+        loadSupplement(editId, 'group', chatId)
+      }, [editId, chatId, loadSupplement])
+      const switchSupScope = (next) => {
+        const target = next === 'group' && supScopeView.groupEnabled ? 'group' : 'persona'
+        supScopeRef.current = target
+        setSupScope(target)
+        setSupConfirm(null)
+        if (editId) loadSupplement(editId, target, target === 'group' ? chatId : '')
+      }
       const removeSupplementLine = async (line) => {
         if (!editId) return
         setSupBusy(true)
         try {
-          const r = await post('/personas/supplement/remove', { id: editId, scope: 'persona', line })
+          const r = await post('/personas/supplement/remove', supplementWriteBody({
+            action: 'remove', id: editId, scope: supScope, chatId, line,
+          }))
           if (r?.ok === false) { toast?.(r.message || '没删掉'); return }
           toast?.('已删掉这条规则')
-          await loadSupplement(editId)
+          await loadSupplement(editId, supScope, supScope === 'group' ? chatId : '')
         } finally { setSupBusy(false) }
       }
       const undoSupplement = async () => {
         if (!editId) return
         setSupBusy(true)
         try {
-          const r = await post('/personas/supplement/undo', { id: editId, scope: 'persona' })
+          const r = await post('/personas/supplement/undo', supplementWriteBody({
+            action: 'undo', id: editId, scope: supScope, chatId,
+          }))
           if (r?.ok === false) { toast?.(r.message || '没有可撤销的记录'); return }
           toast?.(r.message || '已撤销上一次修改')
-          await loadSupplement(editId)
+          await loadSupplement(editId, supScope, supScope === 'group' ? chatId : '')
+        } finally { setSupBusy(false) }
+      }
+      /** 204：先亮内联确认条（不发请求），确认才发一次 POST，取消零请求 */
+      const askSupplement = (kind) => {
+        if (!editId || supBusy) return
+        setSupConfirm({ kind, scope: supScope, chatId: supScope === 'group' ? chatId : '' })
+      }
+      const cancelSupplement = () => setSupConfirm(null)
+      const confirmSupplement = async () => {
+        if (!editId || !supConfirm || supBusy) return
+        const { kind, scope, chatId: cid } = supConfirm
+        if (kind === 'replace' && !supReplaceText.trim()) { toast?.('要替换成什么？内容不能为空'); return }
+        setSupBusy(true)
+        try {
+          const r = kind === 'clear'
+            ? await post('/personas/supplement', supplementWriteBody({ action: 'clear', id: editId, scope, chatId: cid }))
+            : await post('/personas/supplement', supplementWriteBody({
+                action: 'replace', id: editId, scope, chatId: cid, content: supReplaceText,
+              }))
+          if (r?.ok === false) { toast?.(r.message || (kind === 'clear' ? '清空失败' : '替换失败')); return }
+          toast?.(r?.message || (kind === 'clear' ? '已清空' : '已替换'))
+          setSupConfirm(null)
+          if (kind === 'replace') setSupReplaceText('')
+          await loadSupplement(editId, scope, scope === 'group' ? cid : '')
+        } catch (e) {
+          toast?.((kind === 'clear' ? '清空失败：' : '替换失败：') + (e?.message || e))
         } finally { setSupBusy(false) }
       }
 
@@ -6664,18 +6771,43 @@ window.__ModuleLoader__.load({
                 ),
                 /**
                  * U40 批 B：已教规则（补全）只读小节。
-                 * 只读列表 + 单条「删掉」+「撤销最近一次」；不做自由文本编辑。
+                 * 只读列表 + 单条「删掉」+「撤销最近一次」；204 增补全视角切换与
+                 * 整份替换 / 清空的二次确认（确认前零请求）。
                  */
                 h('div', { style: { marginTop: 14, borderTop: '1px solid var(--line-soft)', paddingTop: 10 } },
-                  h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } }, '已教规则（补全）'),
+                  h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } },
+                    supplementScopeTitle(supScope)),
+                  supScopeView.showSwitch
+                    ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 4, flexWrap: 'wrap' } },
+                        h('button', {
+                          type: 'button', className: 'roost-btn',
+                          'aria-pressed': supScope === 'persona',
+                          disabled: supBusy,
+                          onClick: () => switchSupScope('persona'),
+                        }, '当前人格'),
+                        h('button', {
+                          type: 'button', className: 'roost-btn',
+                          'aria-pressed': supScope === 'group',
+                          disabled: supBusy || !supScopeView.groupEnabled,
+                          title: supScopeView.groupEnabled ? '只看这个群的补全' : supScopeView.groupReason,
+                          onClick: () => switchSupScope('group'),
+                        }, '本群'),
+                        !supScopeView.groupEnabled
+                          ? h('span', { className: 'roost-faint' }, supScopeView.groupReason)
+                          : supScope === 'group'
+                            ? h('span', { className: 'roost-faint' }, `只影响 ${curChatName || chatId}`)
+                            : null)
+                    : null,
                   h('div', { className: 'roost-note', style: { marginTop: 2, marginBottom: 6 } },
-                    '通过对话「现场教学」写入的长期约定（不改人格正文）。只能查看、单条删掉或撤销最近一次。'),
+                    supScope === 'group'
+                      ? `本群的补全：只在这个群生效的长期约定（不改人格正文）。当前看的是「${curChatName || chatId}」。`
+                      : '通过对话「现场教学」写入的长期约定（不改人格正文）。只能查看、单条删掉、撤销最近一次，或整份替换 / 清空（需二次确认）。'),
                   sup.loading
                     ? h('div', { className: 'roost-note' }, '读取中…')
-                    : sup.persona.length === 0
-                      ? h('div', { className: 'roost-note' }, '还没有教过规则')
+                    : supLines.length === 0
+                      ? h('div', { className: 'roost-note' }, supScope === 'group' ? '本群还没有教过规则' : '还没有教过规则')
                       : h('div', null,
-                          ...sup.persona.map((line, i) =>
+                          ...supLines.map((line, i) =>
                             h('div', {
                               key: 'sup-' + i + '-' + line,
                               style: { display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0', borderTop: '1px solid var(--line-soft)' },
@@ -6691,6 +6823,51 @@ window.__ModuleLoader__.load({
                       type: 'button', className: 'roost-btn', disabled: supBusy,
                       onClick: undoSupplement,
                     }, '撤销最近一次')),
+                  /**
+                   * 204（G1-27 U40 残余）：整份替换 / 清空的入口与自绘内联确认条。
+                   * 只读写当前视角（当前人格或本群）的补全，不碰人格正文，也不碰另一视角；
+                   * 点击入口只亮确认条（零请求），点取消零请求，点确认才发一次 POST；
+                   * 上面的列表保持只读，整份覆盖是独立动作，因此不会误改单条规则。
+                   */
+                  h('div', { style: { marginTop: 8, paddingTop: 8, borderTop: '1px dashed var(--line-soft)' } },
+                    h('div', { className: 'roost-note', style: { margin: 0, fontWeight: 650 } },
+                      supScope === 'group' ? '整份替换 / 清空本群补全' : '整份替换 / 清空当前人格补全'),
+                    h('textarea', {
+                      className: 'roost-input', style: { width: '100%', marginTop: 6, minHeight: 54 },
+                      placeholder: '整份替换内容（每行一条）；点「替换」后还要再确认一次',
+                      value: supReplaceText,
+                      onChange: (e) => { setSupReplaceText(e.target.value); setSupConfirm(null) },
+                    }),
+                    h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' } },
+                      h('button', {
+                        type: 'button', className: 'roost-btn',
+                        disabled: supBusy || !supReplaceText.trim(),
+                        onClick: () => askSupplement('replace'),
+                      }, '替换'),
+                      h('button', {
+                        type: 'button', className: 'roost-btn danger',
+                        disabled: supBusy || supLines.length === 0,
+                        onClick: () => askSupplement('clear'),
+                      }, '清空')),
+                    supConfirm
+                      ? h('div', {
+                          className: 'roost-note',
+                          style: { marginTop: 6, padding: '6px 8px', border: '1px solid var(--warn)', borderRadius: 6 },
+                        },
+                          h('div', null, supplementConfirmText({
+                            kind: supConfirm.kind, scope: supConfirm.scope,
+                            chatId: supConfirm.chatId, count: supScope === supConfirm.scope ? supLines.length : 0,
+                          })),
+                          h('div', { style: { display: 'flex', gap: 6, marginTop: 6 } },
+                            h('button', {
+                              type: 'button', className: 'roost-btn danger', disabled: supBusy,
+                              onClick: confirmSupplement,
+                            }, supConfirm.kind === 'clear' ? '确认清空' : '确认替换'),
+                            h('button', {
+                              type: 'button', className: 'roost-btn', disabled: supBusy,
+                              onClick: cancelSupplement,
+                            }, '取消')))
+                      : null),
                 ),
                 /**
                  * U43 批 A：人格稳定度只读小节（非编号 Sec，不参与页签编号）。
@@ -10838,6 +11015,8 @@ window.__ModuleLoader__.load({
 
         /**
          * F2 B2：后台任务小卡（列表/进度/取消/通知态）。
+         * 206（F2 B3b）：底部追加 DSH 后台作业只读区（来源 DSH、状态/时间/通知态，
+         * 无取消按钮）；`dshJobs.enabled=false` 且无历史时隐藏。
          * 不新增页签、不引组件库；沿用人物页既有 Sec/roost-item 样式。
          */
         h(Sec, { title: '后台任务', right: h('button', {
@@ -10889,6 +11068,37 @@ window.__ModuleLoader__.load({
                   : null,
               )))
               : h('div', { className: 'roost-empty' }, '还没有后台任务'),
+          bgTasks?.dshJobs && (bgTasks.dshJobs.enabled === true || (bgTasks.dshJobs.rows || []).length > 0)
+            ? h('div', { style: { marginTop: 10 } },
+                h('div', { className: 'roost-note', style: { marginBottom: 6 } },
+                  'DSH 后台作业镜像（来源 DSH · 只读终态历史 · 不可在此取消'
+                  + (bgTasks.dshJobs.enabled === true ? ' · 桥接已启用' : ' · 桥接未开启（background.dshJobs=false）')
+                  + '）：回执仅主人私聊。'),
+                (bgTasks.dshJobs.rows || []).length
+                  ? h('div', {}, (bgTasks.dshJobs.rows || []).map((j) => h('div', {
+                      key: 'dsh-' + String(j.id || ''),
+                      className: 'roost-item',
+                      style: { marginBottom: 4, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
+                    },
+                    h('span', { className: 'd roost-tl-chip' }, 'DSH'),
+                    h('span', { className: 't' }, String(j.label || j.kind || '后台作业')),
+                    h('span', { className: 'd roost-tl-chip' }, BG_STATUS_TEXT[j.status] || String(j.status || '')),
+                    h('span', { className: 'roost-muted', style: { fontSize: 10.5 } }, String(j.id || '').slice(0, 80)),
+                    j.detail
+                      ? h('span', { className: 'roost-muted', style: { fontSize: 11 } }, String(j.detail).slice(0, 120))
+                      : null,
+                    j.notify?.state
+                      ? h('span', { className: 'roost-muted', style: { fontSize: 11 } },
+                          `通知：${BG_NOTIFY_TEXT[j.notify.state] || String(j.notify.state)}`)
+                      : null,
+                    j.finishedAt || j.startedAt
+                      ? h('span', { className: 'roost-muted', style: { fontSize: 10.5 } },
+                          new Date(Number(j.finishedAt || j.startedAt)).toLocaleString('zh-CN'))
+                      : null,
+                  )))
+                  : h('div', { className: 'roost-muted', style: { fontSize: 11 } }, '还没有 DSH 后台作业记录'),
+              )
+            : null,
         ),
 
         h(Sec, {
@@ -24317,6 +24527,9 @@ window.__ModuleLoader__.load({
     function ChatMediaCard({ toast, n = '03' }) {
       const [info, setInfo] = useState(null)
       const [busy, setBusy] = useState('')
+      /** U14 残余：媒体缓存状态（只计数/容量，已脱敏）与清空中的防重标记 */
+      const [mc, setMc] = useState(null)
+      const [mcBusy, setMcBusy] = useState(false)
       /** 上限用字符串草稿：每敲一个字符就提交会把「2048→204」的中间态存进去 */
       const [cap, setCap] = useState('2048')
 
@@ -24329,8 +24542,33 @@ window.__ModuleLoader__.load({
         } catch (e) {
           setInfo({ ok: false, message: String(e?.message || e) })
         }
+        try {
+          const s = await get('/media-cache/status')
+          setMc(s && typeof s === 'object' ? s : { ok: false })
+        } catch {
+          setMc({ ok: false })
+        }
       }, [])
       useEffect(() => { load() }, [load])
+
+      /** 清空媒体缓存：按钮先二次确认（ConfirmLink），确认后才 POST；loading 防重 */
+      const clearMc = async () => {
+        if (mcBusy) return
+        setMcBusy(true)
+        try {
+          const r = await post('/media-cache/clear', { confirm: true })
+          if (r?.ok) {
+            toast(`已清空媒体缓存（移除 ${Math.max(0, Number(r.removed) || 0)} 项）`)
+            await load()
+          } else {
+            toast(r?.message || '清空媒体缓存失败')
+          }
+        } catch (e) {
+          toast('清空媒体缓存失败：' + (e?.message || e))
+        } finally {
+          setMcBusy(false)
+        }
+      }
 
       const open = async (which) => {
         setBusy(which)
@@ -24399,8 +24637,23 @@ window.__ModuleLoader__.load({
         dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'),
         info?.imageRefs && typeof info.imageRefs === 'object'
           ? h('div', { className: 'roost-note' },
-              `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（可重建 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条；已脱敏）`)
+              info.imageRefs.enabled === false
+                ? '图片引用索引：已关闭（不记录、不检索；已脱敏）'
+                : `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（其中 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条引用字段完整；索引仅本机保留，过期后不保证可找回；已脱敏）`)
           : null,
+        h('div', { className: 'roost-row', style: { alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { className: 'roost-note', style: { margin: 0 } },
+            !mc ? '媒体缓存：读取中…'
+              : mc.enabled === false ? '媒体缓存：已关闭'
+                : `媒体缓存：${Math.max(0, Number(mc.entries ?? mc.count) || 0)} 项 / ${(Math.max(0, Number(mc.totalBytes) || 0) / 1024 / 1024).toFixed(1)} MB（上限 ${Math.round(Math.max(0, Number(mc.maxBytes) || 0) / 1024 / 1024)} MB）`),
+          h(ConfirmLink, {
+            label: mcBusy ? '清空中…' : '清空媒体缓存',
+            confirmLabel: '确认清空媒体缓存',
+            danger: true,
+            disabled: mcBusy || !mc || mc.enabled === false || !mc.ok,
+            onConfirm: clearMc,
+          }),
+        ),
         info?.note ? h('div', { className: 'roost-note' }, info.note) : null,
         h('div', { className: 'roost-note' },
           '关掉只是不再存新图，已经存下的文件不会自动删。'),
@@ -26691,13 +26944,22 @@ window.__ModuleLoader__.load({
     /**
      * U58（093）：后端 `serviceState` → 面板徽章的短文本 / 颜色 / title。
      * `ok` 与无效输入返回 null（不画）；行上没有 `serviceState` 时由调用方回退旧字段。
-     * 文案与 092 §4.3 短文本一致；`title` 直接取服务端固定中文 `reason`（不含原始异常）。
+     * 文案与 092 §4.3 短文本一致；`title` 取服务端固定中文 `reason`（不含原始异常），
+     * 204：`hint` 非空时拼成 `reason · hint`（reason 空则只留 hint），总长 ≤160 码点；
+     * `hint` 空/非字符串时与旧输出逐字一致。
      */
     function serviceBadgeOf(st) {
       if (!st || typeof st !== 'object') return null
       const state = String(st.state || '')
       const code = String(st.code || '')
-      const title = String(st.reason || '')
+      const reason = String(st.reason || '')
+      const hint = typeof st.hint === 'string' ? st.hint.trim() : ''
+      let title = reason
+      if (hint) {
+        const joined = reason ? `${reason} · ${hint}` : hint
+        const cps = Array.from(joined)
+        title = cps.length > 160 ? cps.slice(0, 159).join('') + '…' : joined
+      }
       if (state === 'ok') return null
       if (state === 'broken') {
         const text = code === 'manifest_changed' ? '故障（清单被改）'
@@ -27322,6 +27584,8 @@ window.__ModuleLoader__.load({
       const [forkBusy, setForkBusy] = useState(false)
       /** 074：正在重试预热的扩展 id -> true（防连点；按 id 独立） */
       const [extRetrying, setExtRetrying] = useState({})
+      /** 204（G1-27 U58 残余）：broken 行「重试」的防连点标记，按行 key 独立 */
+      const [svcRetrying, setSvcRetrying] = useState({})
 
       const doFork = async () => {
         setForkBusy(true)
@@ -27387,6 +27651,24 @@ window.__ModuleLoader__.load({
           await load()
         } finally {
           setExtRetrying((m) => { const n = { ...m }; delete n[id]; return n })
+        }
+      }
+      /**
+       * 204（G1-27 U58 残余）：broken 行的「重试」——只重拉当前页已有列表数据，
+       * 复用现有函数（extensions.get / extensions.market.list；/status 随 market 刷新），
+       * 零新路由；点击期间按行禁用防连点，失败 toast。
+       */
+      const retryService = async (key) => {
+        if (svcRetrying[key]) return
+        setSvcRetrying((m) => ({ ...m, [key]: true }))
+        try {
+          const r = await load()
+          if (r?.ok === false) { toast(r.message || '刷新失败'); return }
+          if (showMarket) await loadMarket(true, marketFilters())
+        } catch (e) {
+          toast('刷新失败：' + (e?.message || e))
+        } finally {
+          setSvcRetrying((m) => { const n = { ...m }; delete n[key]; return n })
         }
       }
       /** 进扩展页就把市场拉出来，别让用户自己找「加载市场」按钮 */
@@ -27984,10 +28266,20 @@ window.__ModuleLoader__.load({
                       const offSuffix = scriptDisabledAtSuffix(x, scriptHealth)
                       if (svc && typeof svc === 'object') {
                         const b = serviceBadgeOf(svc)
-                        return b
-                          ? h('span', { className: 'd', style: { color: b.color }, title: b.title },
-                              ` · ${b.text}${svc.state === 'disabled' ? offSuffix : ''}`)
-                          : null
+                        if (!b) return null
+                        return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+                          h('span', { className: 'd', style: { color: b.color }, title: b.title },
+                            ` · ${b.text}${svc.state === 'disabled' ? offSuffix : ''}`),
+                          /** 204：仅 broken 行给「重试」，复用当前页刷新（零新路由） */
+                          svc.state === 'broken'
+                            ? h('button', {
+                                type: 'button', className: 'roost-btn',
+                                style: { fontSize: 11, padding: '0 6px', lineHeight: '18px' },
+                                title: '重新拉取当前页列表数据',
+                                disabled: svcRetrying[`script:${x.id}`] === true,
+                                onClick: () => retryService(`script:${x.id}`),
+                              }, svcRetrying[`script:${x.id}`] ? '重试中…' : '重试')
+                            : null)
                       }
                       return x.disabled
                         ? h('span', { className: 'd', style: { color: 'var(--bad)' } },
@@ -28366,12 +28658,23 @@ window.__ModuleLoader__.load({
                     if (svc && typeof svc === 'object') {
                       const b = serviceBadgeOf(svc)
                       if (!b) return null
-                      return h('span', {
-                        className: 'roost-warn-dot',
-                        style: { color: b.color, cursor: b.cfgLink ? 'pointer' : 'default' },
-                        title: b.title,
-                        onClick: b.cfgLink ? () => openCfg(x.id) : undefined,
-                      }, b.text)
+                      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+                        h('span', {
+                          className: 'roost-warn-dot',
+                          style: { color: b.color, cursor: b.cfgLink ? 'pointer' : 'default' },
+                          title: b.title,
+                          onClick: b.cfgLink ? () => openCfg(x.id) : undefined,
+                        }, b.text),
+                        /** 204：仅 broken 行给「重试」，复用当前页刷新（零新路由） */
+                        svc.state === 'broken'
+                          ? h('button', {
+                              type: 'button', className: 'roost-btn',
+                              style: { fontSize: 11, padding: '0 6px', lineHeight: '18px' },
+                              title: '重新拉取当前页列表数据',
+                              disabled: svcRetrying[`ext:${x.id}`] === true,
+                              onClick: () => retryService(`ext:${x.id}`),
+                            }, svcRetrying[`ext:${x.id}`] ? '重试中…' : '重试')
+                          : null)
                     }
                     return x.configStatus && x.configStatus.ok === false
                       ? h('span', {
@@ -30966,6 +31269,27 @@ window.__ModuleLoader__.load({
       const [checkText, setCheckText] = useState('')
       const [check, setCheck] = useState(null)
       const [busy, setBusy] = useState('')
+      /** 204（G1-27 U47 B3）：只读「试查」——走 POST /memes/lookup，不写词条/不落盘 */
+      const [lookupQ, setLookupQ] = useState('')
+      const [lookupRows, setLookupRows] = useState(null)
+      const [lookupBusy, setLookupBusy] = useState(false)
+      const LOOKUP_VIA = {
+        exact: '字面（完全）', contains: '字面（包含）', initials: '首字母',
+        'initials-contains': '首字母（包含）', fuzzy: '模糊',
+      }
+      const runLookup = async () => {
+        const query = String(lookupQ || '').trim()
+        if (!query) { setLookupRows(null); return }
+        setLookupBusy(true)
+        try {
+          const r = await post('/memes/lookup', { query, limit: 3 })
+          if (r?.ok === false) { setLookupRows(null); toast(r.message || '试查失败'); return }
+          setLookupRows(Array.isArray(r?.rows) ? r.rows : [])
+        } catch (e) {
+          setLookupRows(null)
+          toast('试查失败：' + (e?.message || e))
+        } finally { setLookupBusy(false) }
+      }
 
       const load = async () => {
         try {
@@ -31153,6 +31477,45 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'd', style: { marginLeft: 8 } }, x.note),
                   ),
                 )))
+            : null,
+        ),
+        /**
+         * 204（G1-27 U47 B3）：只读「试查」——与 lookup_meme 同一评分口径，但走面板
+         * 只读路由 `/memes/lookup`：不改词条、不落盘、不调写接口、不占模型轮配额。
+         */
+        h(Sec, { n: '05', title: '试查（只读）' },
+          h('div', { className: 'roost-note' },
+            '查一下某句话会命中哪些词条：展示命中词条、命中方式与分数。'
+            + '**只读**：不改词条、不落盘、不调用写接口，也不占模型每轮的查询次数。'),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' } },
+            h('input', {
+              className: 'roost-input', style: { flex: '1 1 200px' },
+              placeholder: '输入一句话或拼音首字母（如 破防 / pf）',
+              value: lookupQ,
+              onChange: (e) => { setLookupQ(e.target.value); setLookupRows(null) },
+              onKeyDown: (e) => { if (e.key === 'Enter') runLookup() },
+            }),
+            h('button', {
+              type: 'button', className: 'roost-btn',
+              disabled: lookupBusy || !lookupQ.trim(),
+              onClick: runLookup,
+            }, lookupBusy ? '试查中…' : '试查'),
+            lookupRows !== null
+              ? h('span', { className: 'roost-faint' }, `命中 ${lookupRows.length} 条`)
+              : null,
+          ),
+          lookupRows !== null
+            ? (lookupRows.length
+                ? h('div', { className: 'roost-list', style: { marginTop: 8 } },
+                    lookupRows.map((x, i) => h('div', { key: i, className: 'ext-row' },
+                      h('span', { className: 't' },
+                        h('span', { className: 'roost-code' }, String(x?.key || '')),
+                        h('span', { className: 'd', style: { marginLeft: 8 } },
+                          `${LOOKUP_VIA[x?.via] || String(x?.via || '未知')} · ${Number(x?.score) || 0} 分`),
+                        x?.text ? h('div', { className: 'd', style: { marginTop: 2 } }, String(x.text)) : null,
+                      ),
+                    )))
+                : h('div', { className: 'roost-empty', style: { marginTop: 8 } }, '没有命中词条。'))
             : null,
         ),
       )
@@ -36654,6 +37017,8 @@ window.__ModuleLoader__.load({
     exports.PublicUrlCard = PublicUrlCard
     exports.SetupWizard = SetupWizard
     exports.HerTab = HerTab
+    /** 204（G1-27 U47 B3）：梗库面板导出给假 DOM 契约测试（试查区只读） */
+    exports.MemesTab = MemesTab
     /** 5.2：排障页筛选的渲染测试要直接渲染它 */
     exports.LogsTab = LogsTab
     /** 频道发帖页：测试直接渲染，盯住「没数据也不白屏」和六张卡都在 */
@@ -36781,6 +37146,11 @@ window.__ModuleLoader__.load({
     exports.batchConfirmRowsOf = batchConfirmRowsOf
     exports.batchTierRowsOf = batchTierRowsOf
     exports.batchConfirmMessageOf = batchConfirmMessageOf
+    /** 204（G1-27）：补全面板视角/请求体/确认文案纯函数 */
+    exports.supplementScopeView = supplementScopeView
+    exports.supplementScopeTitle = supplementScopeTitle
+    exports.supplementWriteBody = supplementWriteBody
+    exports.supplementConfirmText = supplementConfirmText
     return module.exports
   },
 })
