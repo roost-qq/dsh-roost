@@ -29014,22 +29014,40 @@ window.__ModuleLoader__.load({
         /**
          * 导航右键菜单的项模型（纯函数，组件只按 id 分派动作）。
          *
-         * - 可见当前页：refresh / up / down / hide / personalize；
+         * - 可见当前页：refresh / up / down / copylink / opentab / hide / personalize；
          * - 可见非当前页：不含 refresh（「仅当前页」）；
-         * - 隐藏页当前标记：只给 unhide + personalize（不提供刷新）；
+         * - 隐藏页当前标记：unhide（若在 hidden）+ copylink / opentab + personalize（不提供刷新）；
          * - 保护页（PROTECTED_TABS）：hide 保留但 disabled，reason 说明「恢复入口，不能隐藏」；
          * - 单页组不出现 up/down，组首/组尾对应项 disabled；
-         * - context/setup 等不在分组里的历史页：只给去个性化管理。
+         * - context/setup 等不在分组里的历史页：copylink / opentab + 去个性化管理。
          *
-         * 不做改名 / 新开标签页 / 拷贝链接 / 置顶 / 一级分组菜单——这里没有对应项。
+         * copylink / opentab 由 `buildPanelLink(tabId, loc)` 决定可用性：不可链接
+         * （扩展页、未知/空 tab、缺 loc、opaque origin）仍显示但 disabled 带 reason。
+         * 这里只给菜单模型，不改名 / 不置顶 / 不做一级分组菜单（B1 范围）。
          */
-        function navMenuItemsOf({ tabId, groupId, prefs, groupTabs, activeTab } = {}) {
+        function navMenuItemsOf({ tabId, groupId, prefs, groupTabs, activeTab, loc } = {}) {
             const id = String(tabId || '');
+            const linkItemsOf = () => {
+                const built = buildPanelLink(id, loc);
+                const code = built.ok ? '' : built.reason;
+                const reason = built.ok ? '' : linkReasonText(code);
+                return [
+                    {
+                        id: 'copylink', label: '复制链接', disabled: !built.ok, reason, code,
+                        hint: '只复制页面链接，不带当前子页签/筛选',
+                    },
+                    {
+                        id: 'opentab', label: '在新标签页打开', disabled: !built.ok, reason, code,
+                        hint: '尽力而为：DSH 侧栏槽位可能不承载新窗口；失败可改用「复制链接」',
+                    },
+                ];
+            };
             const hiddenList = Array.isArray(prefs?.hidden) ? prefs.hidden : [];
             const isHidden = hiddenList.includes(id);
             if (isHidden) {
                 return [
                     { id: 'unhide', label: '恢复显示', disabled: false, reason: '' },
+                    ...linkItemsOf(),
                     { id: 'personalize', label: '去个性化管理', disabled: false, reason: '' },
                 ];
             }
@@ -29038,7 +29056,10 @@ window.__ModuleLoader__.load({
                 .filter((x) => typeof x === 'string');
             const i = vis.indexOf(id);
             if (i < 0) {
-                return [{ id: 'personalize', label: '去个性化管理', disabled: false, reason: '' }];
+                return [
+                    ...linkItemsOf(),
+                    { id: 'personalize', label: '去个性化管理', disabled: false, reason: '' },
+                ];
             }
             const items = [];
             if (activeTab === id)
@@ -29053,6 +29074,7 @@ window.__ModuleLoader__.load({
                     reason: i >= vis.length - 1 ? '已在组内可见末位' : '',
                 });
             }
+            items.push(...linkItemsOf());
             const prot = PROTECTED_TABS.includes(id);
             items.push({
                 id: 'hide', label: '隐藏此页', disabled: prot,
@@ -29090,6 +29112,187 @@ window.__ModuleLoader__.load({
                 y = Math.max(M, Math.min(y, Math.max(M, vh - mh - M)));
             }
             return { left: Math.round(x), top: Math.round(y) };
+        }
+        /**
+         * U65 B1：页签链接动作（复制链接 / 在新标签页打开）——纯函数，导出给单测。
+         *
+         * 设计约束（208 §1.2/§1.3）：
+         *   · 只生成页面级深链：`origin + pathname + ?tab=<canonical>`，**丢掉原地址
+         *     的全部 search 与 hash**（原始 URL 可能带 token/session/code/rkey/openid 等）；
+         *   · 可链接白名单：KNOWN_TABS（含 context 等正式/隐藏页）但 setup 归一到 connect，
+         *     老频道 key（LEGACY_CH_TABS）归一到 ch-api；扩展页 `ext:<id>` 拒绝；
+         *   · 复制优先 navigator.clipboard，失败降级离屏 textarea + execCommand('copy')，
+         *     再失败给明确 toast，不抛；
+         *   · 新标签页打开只走 `win.open(url, '_blank', 'noopener,noreferrer')`，不改地址栏、
+         *     不写 roost.tab、不改当前 tab；失败由调用方降级复制。
+         */
+        const LINK_REASON_TEXT = {
+            'ext-not-linkable': '扩展页没有可独立打开的页面链接（ext-not-linkable）',
+            'unknown-tab': '未知页签，无法生成页面链接（unknown-tab）',
+            'empty-tab': '缺少页签标识（empty-tab）',
+            'no-location': '当前环境读不到页面地址（no-location）',
+            'opaque-origin': '当前页面不是 http(s) 地址，无法生成可复制链接（opaque-origin）',
+        };
+        function linkReasonText(reason) {
+            return LINK_REASON_TEXT[reason] || `无法生成页面链接（${reason || 'unknown'}）`;
+        }
+        /**
+         * 归一化可链接页签：`{ ok:true, tab }` 或 `{ ok:false, reason }`。
+         * `setup` 是整页/弹窗入口，链接指向同一份内容的 `connect`；老频道四 key → `ch-api`。
+         */
+        function normalizeLinkTab(tabId) {
+            if (typeof tabId !== 'string' || !tabId.trim())
+                return { ok: false, reason: 'empty-tab' };
+            const raw = tabId.trim();
+            if (raw.startsWith('ext:'))
+                return { ok: false, reason: 'ext-not-linkable' };
+            if (raw === 'setup')
+                return { ok: true, tab: 'connect' };
+            const canonical = Object.prototype.hasOwnProperty.call(LEGACY_CH_TABS, raw)
+                ? 'ch-api'
+                : raw;
+            if (KNOWN_TABS.includes(canonical))
+                return { ok: true, tab: canonical };
+            return { ok: false, reason: 'unknown-tab' };
+        }
+        /**
+         * 构造页面级深链：严格 `${origin}${pathname || '/'}?tab=${encodeURIComponent(tab)}`。
+         * 原地址的查询串与 hash 一个字节都不进结果；opaque origin（`'null'`）拒绝。
+         */
+        function buildPanelLink(tabId, loc) {
+            const norm = normalizeLinkTab(tabId);
+            if (!norm.ok)
+                return norm;
+            if (!loc || typeof loc !== 'object')
+                return { ok: false, reason: 'no-location' };
+            const rawOrigin = typeof loc.origin === 'string' ? loc.origin.trim() : '';
+            if (!rawOrigin)
+                return { ok: false, reason: 'no-location' };
+            if (rawOrigin === 'null')
+                return { ok: false, reason: 'opaque-origin' };
+            if (!/^https?:\/\/[^/?#\s]+$/i.test(rawOrigin))
+                return { ok: false, reason: 'opaque-origin' };
+            const rawPath = typeof loc.pathname === 'string' && loc.pathname ? loc.pathname : '/';
+            /** pathname 正常不带 ?/#；即便测试/异常值带了，也绝不借道注入查询或 hash */
+            const pathOnly = rawPath.split(/[?#]/)[0] || '/';
+            const pathname = pathOnly.startsWith('/') ? pathOnly : '/' + pathOnly;
+            return { ok: true, url: `${rawOrigin}${pathname}?tab=${encodeURIComponent(norm.tab)}` };
+        }
+        /**
+         * 把页面深链写入剪贴板：clipboard API → 离屏 textarea + execCommand('copy') 降级。
+         * env 可注入 `{ navigator, document, toast }`（Node 单测）；不读剪贴板，不抛异常。
+         */
+        async function copyPanelLink(url, env = {}) {
+            const toast = env && typeof env.toast === 'function' ? env.toast : null;
+            const hasOwn = (k) => env && Object.prototype.hasOwnProperty.call(env, k);
+            const nav = hasOwn('navigator') ? env.navigator : (typeof navigator !== 'undefined' ? navigator : null);
+            const doc = hasOwn('document') ? env.document : (typeof document !== 'undefined' ? document : null);
+            const text = String(url == null ? '' : url);
+            let ok = false;
+            let method = 'none';
+            try {
+                const clip = nav && nav.clipboard;
+                if (clip && typeof clip.writeText === 'function') {
+                    await clip.writeText(text);
+                    ok = true;
+                    method = 'clipboard';
+                }
+            }
+            catch { /* 降级到旧式 textarea 复制 */ }
+            if (!ok && doc && typeof doc.createElement === 'function') {
+                let ta = null;
+                try {
+                    ta = doc.createElement('textarea');
+                    if (ta) {
+                        ta.value = text;
+                        if (typeof ta.setAttribute === 'function')
+                            ta.setAttribute('readonly', 'readonly');
+                        if (ta.style) {
+                            ta.style.position = 'fixed';
+                            ta.style.left = '-9999px';
+                            ta.style.top = '0';
+                            ta.style.opacity = '0';
+                        }
+                        const parent = doc.body || doc.documentElement || null;
+                        if (parent && typeof parent.appendChild === 'function')
+                            parent.appendChild(ta);
+                        if (typeof ta.select === 'function')
+                            ta.select();
+                        if (typeof doc.execCommand === 'function' && doc.execCommand('copy')) {
+                            ok = true;
+                            method = 'exec';
+                        }
+                    }
+                }
+                catch { /* 两级都失败：走明确失败提示 */ }
+                finally {
+                    try {
+                        if (ta) {
+                            if (ta.parentNode && typeof ta.parentNode.removeChild === 'function')
+                                ta.parentNode.removeChild(ta);
+                            else if (typeof ta.remove === 'function')
+                                ta.remove();
+                        }
+                    }
+                    catch { /* 清理失败不影响结果 */ }
+                }
+            }
+            if (toast) {
+                try {
+                    toast(ok ? '链接已复制' : '复制失败：请手动复制页面地址并加上 ?tab=…');
+                }
+                catch { /* toast 回调异常不外抛 */ }
+            }
+            return ok ? { ok: true, method } : { ok: false, method: 'none' };
+        }
+        /**
+         * 尝试在新标签页打开：只调用 `win.open(url, '_blank', 'noopener,noreferrer')`。
+         * 返回值 `popup = result === null` 仅作提示依据（带 noopener 时浏览器可能恒为 null）。
+         */
+        function openPanelLink(url, win, env = {}) {
+            const toast = env && typeof env.toast === 'function' ? env.toast : null;
+            let result = null;
+            let ok = false;
+            try {
+                if (win && typeof win.open === 'function') {
+                    result = win.open(String(url), '_blank', 'noopener,noreferrer');
+                    ok = true;
+                }
+            }
+            catch {
+                ok = false;
+            }
+            if (!ok)
+                return { ok: false };
+            if (toast) {
+                try {
+                    toast('已请求在新标签页打开；若没弹出，请允许弹窗或改用「复制链接」');
+                }
+                catch { /* toast 回调异常不外抛 */ }
+            }
+            return { ok: true, popup: result === null };
+        }
+        /** 取当前页面地址的最小副本（供菜单可用性 / 动作复用）；读不到返回 null */
+        function panelLocation() {
+            try {
+                const w = typeof window !== 'undefined' ? window : null;
+                const l = (w && w.location) ? w.location : (typeof location !== 'undefined' ? location : null);
+                if (!l)
+                    return null;
+                return { origin: String(l.origin || ''), pathname: String(l.pathname || '') };
+            }
+            catch {
+                return null;
+            }
+        }
+        /** 取注入的 window 供 openPanelLink 调用（Node 测试可换桩） */
+        function panelWindow() {
+            try {
+                return typeof window !== 'undefined' ? window : null;
+            }
+            catch {
+                return null;
+            }
         }
         /**
          * 两层导航：一级是分组（带图标），二级是组内页面。
@@ -30883,10 +31086,11 @@ window.__ModuleLoader__.load({
                去个性化管理（goTab('personalize', 组 id)）。 */
             const ctxGroup = ctxMenu ? (navGroupOf(ctxMenu.tabId, extPages) || null) : null;
             const ctxGroupTabs = ctxGroup ? tabsOfGroup(ctxGroup) : [];
+            const ctxLoc = panelLocation();
             const ctxItems = ctxMenu
                 ? navMenuItemsOf({
                     tabId: ctxMenu.tabId, groupId: ctxGroup ? ctxGroup.id : null,
-                    prefs: uiPref, groupTabs: ctxGroupTabs, activeTab,
+                    prefs: uiPref, groupTabs: ctxGroupTabs, activeTab, loc: ctxLoc,
                 })
                 : [];
             const ctxViewport = (() => {
@@ -30955,7 +31159,7 @@ window.__ModuleLoader__.load({
                 ctxFocusedRef.current = '';
                 setCtxMenu({ tabId: String(id), x, y, anchor, rect: rect || null });
             };
-            const runCtxMenuAction = (item) => {
+            const runCtxMenuAction = async (item) => {
                 if (!ctxMenu || !item || item.disabled)
                     return;
                 const menu = ctxMenu;
@@ -30997,6 +31201,29 @@ window.__ModuleLoader__.load({
                         return { ...prev, hidden: cur.filter((x) => x !== menu.tabId) };
                     });
                     toast(`「${name}」回到导航`);
+                    closeCtxMenu({ restoreFocus: true });
+                    return;
+                }
+                if (id === 'copylink' || id === 'opentab') {
+                    /** 动作时按当前 location 重新拼一次（菜单打开期间地址可能变）；仍只来自白名单 */
+                    const built = buildPanelLink(menu.tabId, panelLocation());
+                    if (!built.ok) {
+                        toast(linkReasonText(built.reason));
+                        closeCtxMenu({ restoreFocus: true });
+                        return;
+                    }
+                    if (id === 'copylink') {
+                        try {
+                            await copyPanelLink(built.url, { toast });
+                        }
+                        finally {
+                            closeCtxMenu({ restoreFocus: true });
+                        }
+                        return;
+                    }
+                    const opened = openPanelLink(built.url, panelWindow(), { toast });
+                    if (!opened.ok)
+                        await copyPanelLink(built.url, { toast });
                     closeCtxMenu({ restoreFocus: true });
                     return;
                 }
@@ -31523,7 +31750,7 @@ window.__ModuleLoader__.load({
                     tabIndex: item.disabled ? -1 : 0,
                     title: item.id === 'refresh'
                         ? '重新挂载本页（读取最新数据；页内未保存的输入会丢失）'
-                        : (item.disabled ? item.reason : item.label),
+                        : (item.disabled ? item.reason : (item.hint || item.label)),
                     ref: (el) => {
                         if (el)
                             ctxItemRefs.current[item.id] = el;
@@ -31766,6 +31993,11 @@ window.__ModuleLoader__.load({
         exports.moveTabInGroup = moveTabInGroup;
         exports.navMenuItemsOf = navMenuItemsOf;
         exports.menuPos = menuPos;
+        /** U65 B1 页签链接动作纯函数：归一化 / 拼深链 / 复制 / 新标签页，导出给单测 */
+        exports.normalizeLinkTab = normalizeLinkTab;
+        exports.buildPanelLink = buildPanelLink;
+        exports.copyPanelLink = copyPanelLink;
+        exports.openPanelLink = openPanelLink;
         exports.readUiPref = readUiPref;
         exports.PROTECTED_TABS = PROTECTED_TABS;
         exports.ACCENT_PRESETS = ACCENT_PRESETS;

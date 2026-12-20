@@ -14,7 +14,7 @@
 //   5. 组内排序：写 prefs.order[groupId]、导航顺序变化、边界禁用、
 //      PersonalizeTab.move 与菜单共用 moveTabInGroup；
 //   6. 触屏退化：COARSE_POINTER 为真时不弹、不 preventDefault、不报错；
-//   7. 刷新此页：正文 key overview → overview:1、tab 不变；源码契约（无外链/复制/重命名）。
+//   7. 刷新此页：正文 key overview → overview:1、tab 不变；源码契约（B1 链接动作限定、改名/置顶/外跳不做）。
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -414,19 +414,25 @@ test('纯函数：navMenuItemsOf 项序列 / 保护页与边界禁用，moveTabI
     ['awake', '主动搭话'], ['autotelic', '自驱'], ['memory', '记忆'], ['people', '人物'],
   ];
   const prefs = { hidden: [], order: {}, accent: 'host', anim: true, cardBg: { color: '', alpha: 50 }, extTheme: false };
+  const loc = { origin: 'https://panel.example', pathname: '/app/Harness/dsh/' };
 
-  const current = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'mood' });
-  assert.deepEqual(current.map((x) => x.id), ['refresh', 'up', 'down', 'hide', 'personalize']);
-  assert.deepEqual(current.map((x) => x.label), ['刷新此页', '上移', '下移', '隐藏此页', '去个性化管理']);
+  const current = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'mood', loc });
+  assert.deepEqual(current.map((x) => x.id),
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'hide', 'personalize']);
+  assert.deepEqual(current.map((x) => x.label),
+    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '隐藏此页', '去个性化管理']);
   for (const it of current) assert.equal(it.disabled, false, `${it.id} 在当前页中间位置应可用`);
 
-  const nonCurrent = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'her' });
-  assert.deepEqual(nonCurrent.map((x) => x.id), ['up', 'down', 'hide', 'personalize'], '非当前页不出现刷新此页');
+  const nonCurrent = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'her', loc });
+  assert.deepEqual(nonCurrent.map((x) => x.id),
+    ['up', 'down', 'copylink', 'opentab', 'hide', 'personalize'], '非当前页不出现刷新此页');
 
   const hiddenPrefs = { ...prefs, hidden: ['mood'] };
   const hiddenItems = mod.navMenuItemsOf({
-    tabId: 'mood', groupId: 'self', prefs: hiddenPrefs, groupTabs: selfTabs.filter(([id]) => id !== 'mood'), activeTab: 'mood',
+    tabId: 'mood', groupId: 'self', prefs: hiddenPrefs, groupTabs: selfTabs.filter(([id]) => id !== 'mood'), activeTab: 'mood', loc,
   });
+  assert.deepEqual(hiddenItems.map((x) => x.id), ['unhide', 'copylink', 'opentab', 'personalize'],
+    '隐藏页当前标记：恢复显示 + 链接两项 + 去个性化管理');
   assert.ok(hiddenItems.some((x) => x.id === 'unhide' && x.label === '恢复显示' && !x.disabled),
     '隐藏页当前标记要出现可用的「恢复显示」');
   assert.equal(hiddenItems.some((x) => x.id === 'hide'), false, '已隐藏不再给隐藏项');
@@ -434,17 +440,17 @@ test('纯函数：navMenuItemsOf 项序列 / 保护页与边界禁用，moveTabI
 
   const prot = mod.navMenuItemsOf({
     tabId: 'caps', groupId: 'power', prefs,
-    groupTabs: [['caps', '权限'], ['model', '模型'], ['deps', '依赖']], activeTab: 'caps',
+    groupTabs: [['caps', '权限'], ['model', '模型'], ['deps', '依赖']], activeTab: 'caps', loc,
   });
   const hideItem = prot.find((x) => x.id === 'hide');
   assert.equal(hideItem.disabled, true, '保护页不能隐藏');
   assert.match(hideItem.reason, /不能隐藏/, '禁用原因要说明是恢复入口');
   assert.equal(prot.find((x) => x.id === 'up').disabled, true, '组首上移禁用');
 
-  const last = mod.navMenuItemsOf({ tabId: 'people', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'people' });
+  const last = mod.navMenuItemsOf({ tabId: 'people', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'people', loc });
   assert.equal(last.find((x) => x.id === 'down').disabled, true, '组尾下移禁用');
   assert.equal(last.find((x) => x.id === 'up').disabled, false);
-  const single = mod.navMenuItemsOf({ tabId: 'overview', groupId: 'home', prefs, groupTabs: [['overview', '概览']], activeTab: 'overview' });
+  const single = mod.navMenuItemsOf({ tabId: 'overview', groupId: 'home', prefs, groupTabs: [['overview', '概览']], activeTab: 'overview', loc });
   assert.equal(single.some((x) => x.id === 'up' || x.id === 'down'), false, '单页组不出现上移/下移');
 
   /* moveTabInGroup：换位、隐藏页接后、边界返回原引用 */
@@ -509,7 +515,7 @@ test('PersonalizeTab：move 与菜单共用 moveTabInGroup，initialGroup 决定
 
 /* ---------------- 2. 渲染/触发 ---------------- */
 
-test('渲染/触发：mood 页签右键出现 role=menu 含 5 个 menuitem，一级分组不弹', async () => {
+test('渲染/触发：mood 页签右键出现 role=menu 含 7 个 menuitem，一级分组不弹', async () => {
   const s = await createSession({ tab: 'mood' });
   let tree = await s.render();
   assert.equal(findMenu(tree), undefined, '初始不该有菜单');
@@ -531,9 +537,11 @@ test('渲染/触发：mood 页签右键出现 role=menu 含 5 个 menuitem，一
   assert.equal(menu.props['aria-label'], '页签操作');
   assert.match(menu.props.className, /roost-ctx-menu/);
   const items = findMenuItems(tree);
-  assert.equal(items.length, 5, '5 项菜单');
-  assert.deepEqual(items.map((n) => n.props['data-action']), ['refresh', 'up', 'down', 'hide', 'personalize']);
-  assert.deepEqual(items.map(textOf), ['刷新此页', '上移', '下移', '隐藏此页', '去个性化管理']);
+  assert.equal(items.length, 7, '7 项菜单（含 B1 复制链接 / 新标签页打开）');
+  assert.deepEqual(items.map((n) => n.props['data-action']),
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'hide', 'personalize']);
+  assert.deepEqual(items.map(textOf),
+    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '隐藏此页', '去个性化管理']);
   for (const it of items) {
     assert.equal(it.type, 'button');
     assert.equal(it.props.type, 'button');
@@ -584,7 +592,9 @@ test('隐藏/恢复：写 hidden、导航消失、当前标记出「恢复显示
   const unhideBtn = menuActionItem(tree, 'unhide');
   assert.ok(unhideBtn, '隐藏标记右键应出现「恢复显示」');
   assert.equal(textOf(unhideBtn), '恢复显示');
-  assert.equal(findMenuItems(tree).length, 2, '隐藏标记只给恢复显示 + 去个性化管理');
+  assert.equal(findMenuItems(tree).length, 4, '隐藏标记：恢复显示 + 复制链接 / 在新标签页打开 + 去个性化管理');
+  assert.deepEqual(findMenuItems(tree).map((n) => n.props['data-action']),
+    ['unhide', 'copylink', 'opentab', 'personalize']);
   unhideBtn.props.onClick();
   tree = await s.render();
   assert.deepEqual(getPrefs().hidden, [], '恢复显示要从 hidden 移除');
@@ -804,7 +814,7 @@ test('触屏退化：COARSE_POINTER 为真时不弹菜单、不 preventDefault�
 
 /* ---------------- 7. 刷新与源码契约 ---------------- */
 
-test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码无外链/复制/重命名菜单项', async () => {
+test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码契约：B1 链接动作限定且改名/置顶/外跳不做', async () => {
   const s = await createSession({ tab: 'overview' });
   let tree = await s.render();
   let body = findScrollBody(tree);
@@ -831,21 +841,39 @@ test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码�
   assert.equal(findScrollBody(tree).props.key, 'overview:2');
   assert.equal(store['roost.tab'], 'overview');
 
-  /* 源码契约：本次菜单实现块里不做改名 / 新开标签页 / 拷贝链接 / 置顶 / 外跳。
-     注意整份 client.js 别处本来就有 window.open（接入向导、分享面板），
-     所以契约必须按**新增的右键菜单块**截取断言，不能全文件一刀切。 */
+  /* 源码契约（U65 B1 起）：菜单块明确做复制链接 / 新标签页打开，但必须限定：
+     · 链接只由 buildPanelLink 拼 origin + pathname + ?tab=（不读原地址 search/hash）；
+     · 打开只经 openPanelLink → win.open(url,'_blank','noopener,noreferrer')，菜单块不直接
+       调用 window.open，不写 location.href/hash，不拼 javascript:；
+     · 改名 / 置顶 / 固定到顶仍不做（B2/B3 另立）；菜单项保持 role=menuitem、不混入 role=tab。 */
   const blockStart = CLIENT_SRC.indexOf('const ctxGroup = ctxMenu ?');
   const blockEnd = CLIENT_SRC.indexOf('}, [ctxMenu]);', blockStart);
   const menuStart = CLIENT_SRC.indexOf("key: 'roost-ctx-menu'");
   const menuEnd = CLIENT_SRC.indexOf('提示条固定在底部', menuStart);
+  const linkStart = CLIENT_SRC.indexOf('const LINK_REASON_TEXT');
+  const linkEnd = CLIENT_SRC.indexOf('function panelWindow', linkStart);
   assert.ok(blockStart > 0 && blockEnd > blockStart, '找不到右键菜单逻辑块');
   assert.ok(menuStart > 0 && menuEnd > menuStart, '找不到右键菜单渲染块');
+  assert.ok(linkStart > 0 && linkEnd > linkStart, '找不到链接动作纯函数块');
   const menuCode = CLIENT_SRC.slice(blockStart, blockEnd) + CLIENT_SRC.slice(menuStart, menuEnd);
-  for (const bad of ['window.open', 'location.href', 'window.location', '复制链接', '拷贝链接', '重命名', 'rename', 'noopener']) {
-    assert.equal(menuCode.includes(bad), false, `右键菜单代码块不许出现「${bad}」`);
+  const linkCode = CLIENT_SRC.slice(linkStart, linkEnd);
+  assert.ok(menuCode.includes("id === 'copylink' || id === 'opentab'"), '菜单块明确分派 copylink / opentab');
+  assert.ok(CLIENT_SRC.includes("id: 'copylink'") && CLIENT_SRC.includes("label: '复制链接'"),
+    '页签菜单/隐藏标记模型含「复制链接」');
+  assert.ok(CLIENT_SRC.includes("id: 'opentab'") && CLIENT_SRC.includes("label: '在新标签页打开'"),
+    '页签菜单/隐藏标记模型含「在新标签页打开」');
+  assert.equal(menuCode.includes('window.open('), false, '菜单块不得直接 window.open（只经 openPanelLink）');
+  assert.match(linkCode, /win\.open\(String\(url\), '_blank', 'noopener,noreferrer'\)/,
+    '新标签页打开只允许固定 _blank + noopener,noreferrer');
+  assert.equal(/location\s*\.\s*(?:href|hash)\s*=/.test(menuCode + linkCode), false,
+    '不得写 location.href / location.hash 跳转或改 hash');
+  assert.equal(/javascript:/i.test(linkCode), false, '链接动作块不得拼接 javascript:');
+  assert.equal(/loc\s*\.\s*(?:search|hash)\b/.test(linkCode), false,
+    '链接构造不得读取/拼接原地址 search 或 hash');
+  for (const bad of ['重命名', 'rename', '置顶', '固定到顶']) {
+    assert.equal(menuCode.includes(bad), false, `B1 菜单代码块仍不许出现「${bad}」`);
   }
-  assert.equal(/id:\s*['"](?:rename|copy|pin|newtab|open)['"]/.test(menuCode), false);
-  assert.equal(/label:\s*['"](?:重命名|复制链接|在新标签页打开|固定到顶)['"]/.test(menuCode), false);
+  assert.equal(/id:\s*['"](?:rename|pin)['"]/.test(menuCode), false);
   assert.ok(CLIENT_SRC.includes("className: 'roost-ctx-menu'"), '菜单样式类在产物里');
   assert.ok(CLIENT_SRC.includes("role: 'menu'") && CLIENT_SRC.includes("role: 'menuitem'"), 'ARIA role 在产物里');
   assert.ok(CLIENT_SRC.includes("'aria-label': '页签操作'"));
