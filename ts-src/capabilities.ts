@@ -125,13 +125,51 @@ export const LEVEL_TO_BUCKET = {
 };
 
 /**
- * 默认策略。
+ * U64：旧群管 8 名 → 聚合 2 名的映射（仅在 `chat.groupTools.aggregate === true` 时生效）。
+ *
+ *   · 只读 4 个（info / members / mute_status / brief）→ `qq_group`；
+ *   · 主人写 4 个（mute / retract_other / ban_all / join_request）→ `qq_group_admin`。
+ * legacy 模式不改写任何配置（映射函数直接原样返回）。
+ */
+export const GROUP_TOOL_NAME_MIGRATION = Object.freeze({
+  qq_group_info: 'qq_group',
+  qq_group_members: 'qq_group',
+  qq_mute_status: 'qq_group',
+  qq_group_brief: 'qq_group',
+  qq_mute: 'qq_group_admin',
+  qq_retract_other: 'qq_group_admin',
+  qq_ban_all: 'qq_group_admin',
+  qq_join_request: 'qq_group_admin',
+});
+
+/**
+ * 把旧工具名（字符串或数组）归一成聚合名。
+ *
+ * `{ aggregate:false }`（默认）时**原样返回入参**（同引用），legacy 配置逐字节不变；
+ * `aggregate:true` 时数组去重保序（4 个旧写名合并成一个 `qq_group_admin`）。
+ */
+export function migrateToolNames(raw, { aggregate = false }: any = {}) {
+  if (!aggregate) return raw;
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (const item of raw) {
+      const mapped = typeof item === 'string' ? (GROUP_TOOL_NAME_MIGRATION[item] || item) : item;
+      if (!out.includes(mapped)) out.push(mapped);
+    }
+    return out;
+  }
+  if (typeof raw === 'string') return GROUP_TOOL_NAME_MIGRATION[raw] || raw;
+  return raw;
+}
+
+/** 默认策略。
  *
  * `allow: ['*']` 表示「pool 里全部」，展开时会被 PINNED_DENY 和 `newTools` 再削一次。
  * 其余档位是白名单——**没写 = 不给**（fail-closed）。
  */
-export function defaultStore() {
-  return {
+export function defaultStore(opts: any = {}) {
+  const aggregate = opts?.aggregate === true;
+  const base = {
     version: 1,
     /** `owner-only`：新工具默认给主人（`*` 直接包含）；`nobody`：`*` 只包含「见过的」工具 */
     newTools: 'owner-only',
@@ -214,6 +252,25 @@ export function defaultStore() {
      */
     forceDeny: [],
   };
+  return aggregate ? aggregateDefaultStore(base) : base;
+}
+
+/**
+ * U64：聚合模式的默认策略副本。
+ *
+ * 在 legacy 默认值上只改两处（其余字段逐字段相同）：
+ *   · `defaults.admin/member/unknown.allow` 里的 `qq_group_info` → `qq_group`；
+ *   · `danger` 里 4 个旧写名合并为 `qq_group_admin`（只读名不在 danger）。
+ */
+function aggregateDefaultStore(base: any) {
+  const out = structuredClone(base);
+  for (const b of ['admin', 'member', 'unknown']) {
+    if (Array.isArray(out.defaults?.[b]?.allow)) {
+      out.defaults[b].allow = migrateToolNames(out.defaults[b].allow, { aggregate: true });
+    }
+  }
+  out.danger = migrateToolNames(out.danger, { aggregate: true });
+  return out;
 }
 
 /**
@@ -553,8 +610,9 @@ export function touchSeen(seenTools: any = {}, pool = [], now = Date.now()) {
  * 容错读：坏 JSON / 缺字段都退回默认值，**不抛**。
  * 策略文件是用户可手改的，写坏了不能让机器人起不来。
  */
-export function normalizeStore(raw) {
-  const D = defaultStore();
+export function normalizeStore(raw, opts: any = {}) {
+  const aggregate = opts?.aggregate === true;
+  const D = defaultStore(aggregate ? { aggregate: true } : {});
   if (!raw || typeof raw !== 'object') return D;
 
   const out = { ...D, ...raw };
@@ -585,18 +643,43 @@ export function normalizeStore(raw) {
      * 若不退回默认值，`owner` 会变成空对象 → 继承低档 → **主人丢掉 `*`**，
      * 全权配置静默失效，而界面上只显示「主人不能用什么」。
      */
-    if (Array.isArray(v?.allow)) one.allow = v.allow;
+    if (Array.isArray(v?.allow)) one.allow = migrateToolNames(v.allow, { aggregate });
     else if (Array.isArray(d.allow)) one.allow = d.allow;
     // 两边都没有 → 不设 allow，靠 accumulateAllow 继承低档
-    if (Array.isArray(v?.deny) && v.deny.length) one.deny = v.deny;
+    if (Array.isArray(v?.deny) && v.deny.length) one.deny = migrateToolNames(v.deny, { aggregate });
     out.defaults[b] = one;
   }
   out.groups = raw.groups && typeof raw.groups === 'object' ? { ...D.groups, ...raw.groups } : D.groups;
-  out.chats = raw.chats && typeof raw.chats === 'object' ? raw.chats : {};
+  /**
+   * 群覆盖：聚合模式下把 `allowAdd` / `deny` 里的旧 8 名迁成聚合名；
+   * `chatOnly` / `label` 等原样保留。legacy 模式直接沿用原对象（逐字节不变）。
+   */
+  out.chats = raw.chats && typeof raw.chats === 'object'
+    ? (aggregate
+      ? Object.fromEntries(Object.entries(raw.chats).map(([cid, cv]: any) => {
+        if (!cv || typeof cv !== 'object' || Array.isArray(cv)) return [cid, cv];
+        const next = { ...cv };
+        if (Array.isArray(cv.allowAdd)) next.allowAdd = migrateToolNames(cv.allowAdd, { aggregate: true });
+        if (Array.isArray(cv.deny)) next.deny = migrateToolNames(cv.deny, { aggregate: true });
+        return [cid, next];
+      }))
+      : raw.chats)
+    : {};
   out.skills = { ...D.skills, ...(raw.skills && typeof raw.skills === 'object' ? raw.skills : {}) };
-  out.danger = Array.isArray(raw.danger) ? raw.danger : D.danger;
+  out.danger = Array.isArray(raw.danger)
+    ? migrateToolNames(raw.danger, { aggregate })
+    : D.danger;
   out.seen = {
-    tools: raw.seen?.tools && typeof raw.seen.tools === 'object' ? raw.seen.tools : {},
+    tools: (() => {
+      const t = raw.seen?.tools && typeof raw.seen.tools === 'object' ? raw.seen.tools : {};
+      if (!aggregate) return t;
+      const mapped: any = {};
+      for (const [k, v] of Object.entries(t)) {
+        const nk = GROUP_TOOL_NAME_MIGRATION[k] || k;
+        if (!Object.hasOwn(mapped, nk)) mapped[nk] = v;
+      }
+      return mapped;
+    })(),
     skills: raw.seen?.skills && typeof raw.seen.skills === 'object' ? raw.seen.skills : {},
     lastScan: Number.isFinite(raw.seen?.lastScan) ? raw.seen.lastScan : 0,
   };
@@ -613,7 +696,10 @@ export function normalizeStore(raw) {
   // 方案 C′：跨档硬否决是配置字段了，坏值一律退回空数组（fail-closed 的
   // 另一面 —— 这里宁可少挡，也不能让一个字符串把整份策略变成不可解析）。
   out.forceDeny = Array.isArray(raw.forceDeny)
-    ? [...new Set(raw.forceDeny.filter((x) => typeof x === 'string' && x))]
+    ? [...new Set(
+      (aggregate ? migrateToolNames(raw.forceDeny, { aggregate: true }) : raw.forceDeny)
+        .filter((x) => typeof x === 'string' && x),
+    )]
     : [];
   return out;
 }

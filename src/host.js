@@ -146,7 +146,7 @@ import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
 import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT, shapeTool, loadDefineTool, BG_TOOLS } from './tools.js';
 /** 167 工具定义折叠 B1（默认关）：开启后才创建 loader；关闭时零行为、零定时器 */
-import { createToolLoader, estimateSavedTokens, TOOL_LOADER_MANIFEST } from './tool-loader.js';
+import { createToolLoader, estimateSavedTokens, manifestForCfg } from './tool-loader.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
@@ -929,10 +929,14 @@ export function apply(ctx) {
                     log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${e?.message || e}）`);
                     return null;
                 }
-                // 顺手观察池子变化（新增/失效）。禁用时 observe 自己会跳过，这里不必再判。
-                capStore.observe(pool);
-                /** 167：工具折叠开启时把未注册的 deferred 名字也纳入本轮策略（默认关为空数组，行为不变） */
+                /**
+                 * 167：工具折叠开启时把未注册的 deferred 名字也纳入本轮策略（默认关为空数组，行为不变）。
+                 * U64：聚合模式下 deferred 名是 `qq_group` / `qq_group_admin`，观察池一并纳入，
+                 * 否则能力页「新增 / 失效」会把聚合名当从未见过。
+                 */
                 const extraNames = loaderPreknown(agent);
+                // 顺手观察池子变化（新增/失效）。禁用时 observe 自己会跳过，这里不必再判。
+                capStore.observe(extraNames.length ? [...new Set([...pool, ...extraNames])] : pool);
                 const poolSet = new Set(extraNames.length ? [...pool, ...extraNames] : pool);
                 /**
                  * 订阅中心 S2b：三工具默认不在 allow 里（进 deny），只有本轮 `extraAllow`
@@ -1652,7 +1656,12 @@ export function apply(ctx) {
          * 这是这条链路上最重要的一个决定：新功能默认关，只有显式建了
          * `capabilities.json`（面板上点「启用」）才接管收工具。
          */
-        const capStore = createCapabilityStore({ dir: dataDir(), log });
+        const capStore = createCapabilityStore({
+            dir: dataDir(),
+            log,
+            /** U64：仅聚合开启时迁移旧群管工具名；legacy 模式读取/写盘逐字节不变 */
+            aggregate: () => cfg.chat?.groupTools?.aggregate === true,
+        });
         /** 影子权限组：只在能力页未启用时存声明，启用时由下面的 handler 合进 seed。 */
         const extGroups = createExtGroups({ dir: sharedDir(), log });
         /**
@@ -3401,12 +3410,14 @@ export function apply(ctx) {
                 catch { /* 单个 loader 状态异常不影响 /status */ }
             }
             loadedGroups.sort();
+            /** U64：统计按当前配置的实例 manifest（legacy 与旧常量逐字段相等；aggregate 为 42/2 名） */
+            const manifest = manifestForCfg(cfg);
             return {
                 enabled: true,
-                resident: TOOL_LOADER_MANIFEST.always.length,
-                deferred: TOOL_LOADER_MANIFEST.deferred.length,
+                resident: manifest.always.length,
+                deferred: manifest.deferred.length,
                 loadedGroups,
-                savedTokens: estimateSavedTokens(loadedGroups),
+                savedTokens: estimateSavedTokens(loadedGroups, { manifest }),
             };
         };
         /**
@@ -13679,6 +13690,8 @@ export function apply(ctx) {
                 const tl = cfg.chat.toolLoader || {};
                 toolLoader = createToolLoader({
                     enabled: true,
+                    /** U64：按配置选择 manifest（默认 legacy 与旧常量逐字段相等；aggregate 为聚合 2 名） */
+                    manifest: manifestForCfg(cfg),
                     maxGroups: tl.maxGroups,
                     ttlTurns: tl.ttlTurns,
                     ttlMinutes: tl.ttlMinutes,
@@ -14105,8 +14118,10 @@ export function apply(ctx) {
                 qqToolRegistry.setReady(agent, registerQqTools({
                     agent: regAgent,
                     /**
-                     * 群管工具（`qq_group_info` / `qq_mute` / `qq_join_request` / `qq_group_members` /
-                     * `qq_mute_status` / `qq_retract_other` / `qq_ban_all`）。
+                     * 群管工具（U64：默认旧 8 个 `qq_group_info` / `qq_mute` / `qq_join_request` /
+                     * `qq_group_members` / `qq_mute_status` / `qq_retract_other` / `qq_ban_all` /
+                     * `qq_group_brief`；`chat.groupTools.aggregate:true` 时只注册聚合 `qq_group` +
+                     * `qq_group_admin`，见 group-tools.ts）。
                      * 传函数而不是实例：`groupAdmin` 依赖外接协议，可能这一刻还没连上，
                      * 工具内部每次现取，连上之后同一套工具立刻可用，不用重注册。
                      */
@@ -20446,7 +20461,9 @@ export function apply(ctx) {
                                 const cur = currentPool();
                                 /** 171 B2/B3：折叠开启时把尚未注册的 deferred 名并入试算池，面板才不会误报失效 */
                                 const tlOn = cfg.chat?.toolLoader?.enabled === true;
-                                const deferredNames = tlOn ? [...TOOL_LOADER_MANIFEST.deferred] : [];
+                                /** U64：预览池与统计按当前配置的实例 manifest（legacy 默认与旧常量相等） */
+                                const manifest = manifestForCfg(cfg);
+                                const deferredNames = tlOn ? [...manifest.deferred] : [];
                                 const pool = withExtraPool(cur.pool, deferredNames);
                                 const chatId = String(arg?.chatId || '');
                                 /**
@@ -20489,10 +20506,10 @@ export function apply(ctx) {
                                     toolLoader: tlOn
                                         ? {
                                             enabled: true,
-                                            resident: TOOL_LOADER_MANIFEST.always.length,
-                                            deferred: TOOL_LOADER_MANIFEST.deferred.length,
-                                            residentNames: [...TOOL_LOADER_MANIFEST.always],
-                                            deferredNames: [...TOOL_LOADER_MANIFEST.deferred],
+                                            resident: manifest.always.length,
+                                            deferred: manifest.deferred.length,
+                                            residentNames: [...manifest.always],
+                                            deferredNames: [...manifest.deferred],
                                         }
                                         : { enabled: false },
                                 });

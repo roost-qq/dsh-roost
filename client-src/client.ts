@@ -16130,6 +16130,20 @@ window.__ModuleLoader__.load({
         toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一条消息生效')
         if (reload) reload()
       }
+      /**
+       * U64 · 群管工具聚合开关：只写 `chat.groupTools.aggregate`（saveCfg 走
+       * `/config?mode=patch` 深合并，不会覆盖其它 chat 键；`legacyAlias` 不暴露，
+       * 属高级配置项、默认 false）。
+       */
+      const saveGt = async (on) => {
+        if (!saveCfg) {
+          toast('配置还没读到，等一下再试')
+          return
+        }
+        const r = await saveCfg({ chat: { groupTools: { aggregate: Boolean(on) } } })
+        toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一条消息生效')
+        if (reload) reload()
+      }
       const saveTlNum = async (key, raw, min, max) => {
         const n = Number(String(raw ?? '').trim())
         if (!Number.isFinite(n)) {
@@ -16638,6 +16652,35 @@ window.__ModuleLoader__.load({
                 tlInfoOn
                   ? `常驻 ${tli.resident} 个 · 延迟 ${tli.deferred} 个 · 当前已加载组：${loadedGroups.length ? loadedGroups.join('、') : '无'}${savedTokens != null ? ` · 估算节省 ~${savedTokens} tokens` : ''}`
                   : (tlOn ? '已开启：常驻核心与 load_tools，其余按组加载（刷新能力页后显示计数）' : '未开启：全部工具仍按原方式常驻注册（默认行为不变）')),
+            )
+          })(),
+          (() => {
+            const gt = config?.chat?.groupTools || {}
+            const gtOn = gt.aggregate === true
+            return h('div', { className: 'cap-group' },
+              h('div', { className: 'cap-group-t' }, '群管工具聚合'),
+              h('div', { className: 'roost-note' },
+                '默认关闭：群管仍是 8 个独立工具（qq_group_info / qq_mute / qq_group_members / qq_mute_status / '
+                + 'qq_retract_other / qq_ban_all / qq_join_request / qq_group_brief）。'
+                + '开启后只注册 2 个聚合工具：qq_group（只读：info / members / mute_status / brief，'
+                + '非主人只允许 info，brief 仅主人私聊）与 qq_group_admin（主人写：mute / retract_other / ban_all / join_request，'
+                + '入群申请列表 joinAction=list 仍对非主人开放）。'
+                + '能力页工具清单与默认档位会按聚合名显示；旧配置里的旧 8 名在聚合模式下自动归一为聚合名，'
+                + '关回本开关（aggregate:false）即无损回滚。高级项 legacyAlias 默认 false（仅聚合开启时可额外挂旧名薄壳）。'),
+              h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' } },
+                h('label', { style: { display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' } },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: gtOn,
+                    disabled: busy || !saveCfg,
+                    onChange: (e) => saveGt(Boolean(e.target.checked)),
+                  }),
+                  gtOn ? '已开启群管工具聚合（qq_group + qq_group_admin）' : '开启群管工具聚合'),
+              ),
+              h('div', { className: 'roost-note', style: { margin: 0 } },
+                gtOn
+                  ? '当前聚合模式：工具清单显示 qq_group / qq_group_admin；旧 8 名不再注册（legacyAlias:true 除外）。'
+                  : '当前旧版模式：8 个独立群管工具原样注册，行为与升级前一致。'),
             )
           })(),
           pool.length
