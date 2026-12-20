@@ -418,14 +418,14 @@ test('纯函数：navMenuItemsOf 项序列 / 保护页与边界禁用，moveTabI
 
   const current = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'mood', loc });
   assert.deepEqual(current.map((x) => x.id),
-    ['refresh', 'up', 'down', 'copylink', 'opentab', 'hide', 'personalize']);
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'hide', 'personalize']);
   assert.deepEqual(current.map((x) => x.label),
-    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '隐藏此页', '去个性化管理']);
+    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '重命名…', '隐藏此页', '去个性化管理']);
   for (const it of current) assert.equal(it.disabled, false, `${it.id} 在当前页中间位置应可用`);
 
   const nonCurrent = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'her', loc });
   assert.deepEqual(nonCurrent.map((x) => x.id),
-    ['up', 'down', 'copylink', 'opentab', 'hide', 'personalize'], '非当前页不出现刷新此页');
+    ['up', 'down', 'copylink', 'opentab', 'rename', 'hide', 'personalize'], '非当前页不出现刷新此页');
 
   const hiddenPrefs = { ...prefs, hidden: ['mood'] };
   const hiddenItems = mod.navMenuItemsOf({
@@ -515,7 +515,7 @@ test('PersonalizeTab：move 与菜单共用 moveTabInGroup，initialGroup 决定
 
 /* ---------------- 2. 渲染/触发 ---------------- */
 
-test('渲染/触发：mood 页签右键出现 role=menu 含 7 个 menuitem，一级分组不弹', async () => {
+test('渲染/触发：mood 页签右键出现 role=menu 含 8 个 menuitem，一级分组不弹', async () => {
   const s = await createSession({ tab: 'mood' });
   let tree = await s.render();
   assert.equal(findMenu(tree), undefined, '初始不该有菜单');
@@ -537,11 +537,11 @@ test('渲染/触发：mood 页签右键出现 role=menu 含 7 个 menuitem，一
   assert.equal(menu.props['aria-label'], '页签操作');
   assert.match(menu.props.className, /roost-ctx-menu/);
   const items = findMenuItems(tree);
-  assert.equal(items.length, 7, '7 项菜单（含 B1 复制链接 / 新标签页打开）');
+  assert.equal(items.length, 8, '8 项菜单（含 B1 复制链接/新标签页打开 + B2 重命名）');
   assert.deepEqual(items.map((n) => n.props['data-action']),
-    ['refresh', 'up', 'down', 'copylink', 'opentab', 'hide', 'personalize']);
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'hide', 'personalize']);
   assert.deepEqual(items.map(textOf),
-    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '隐藏此页', '去个性化管理']);
+    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '重命名…', '隐藏此页', '去个性化管理']);
   for (const it of items) {
     assert.equal(it.type, 'button');
     assert.equal(it.props.type, 'button');
@@ -814,7 +814,7 @@ test('触屏退化：COARSE_POINTER 为真时不弹菜单、不 preventDefault�
 
 /* ---------------- 7. 刷新与源码契约 ---------------- */
 
-test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码契约：B1 链接动作限定且改名/置顶/外跳不做', async () => {
+test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码契约：B1 链接动作 + B2 重命名限定（置顶/分组菜单不做）', async () => {
   const s = await createSession({ tab: 'overview' });
   let tree = await s.render();
   let body = findScrollBody(tree);
@@ -841,11 +841,11 @@ test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码�
   assert.equal(findScrollBody(tree).props.key, 'overview:2');
   assert.equal(store['roost.tab'], 'overview');
 
-  /* 源码契约（U65 B1 起）：菜单块明确做复制链接 / 新标签页打开，但必须限定：
+  /* 源码契约（U65 B1+B2 合入后）：菜单块明确做复制链接 / 新标签页打开 / 重命名（弹窗），但必须限定：
      · 链接只由 buildPanelLink 拼 origin + pathname + ?tab=（不读原地址 search/hash）；
      · 打开只经 openPanelLink → win.open(url,'_blank','noopener,noreferrer')，菜单块不直接
        调用 window.open，不写 location.href/hash，不拼 javascript:；
-     · 改名 / 置顶 / 固定到顶仍不做（B2/B3 另立）；菜单项保持 role=menuitem、不混入 role=tab。 */
+     · 置顶/固定到顶（B3）与一级分组菜单仍不做；菜单项保持 role=menuitem、不混入 role=tab。 */
   const blockStart = CLIENT_SRC.indexOf('const ctxGroup = ctxMenu ?');
   const blockEnd = CLIENT_SRC.indexOf('}, [ctxMenu]);', blockStart);
   const menuStart = CLIENT_SRC.indexOf("key: 'roost-ctx-menu'");
@@ -870,10 +870,11 @@ test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码�
   assert.equal(/javascript:/i.test(linkCode), false, '链接动作块不得拼接 javascript:');
   assert.equal(/loc\s*\.\s*(?:search|hash)\b/.test(linkCode), false,
     '链接构造不得读取/拼接原地址 search 或 hash');
-  for (const bad of ['重命名', 'rename', '置顶', '固定到顶']) {
-    assert.equal(menuCode.includes(bad), false, `B1 菜单代码块仍不许出现「${bad}」`);
+  for (const bad of ['置顶', '固定到顶']) {
+    assert.equal(menuCode.includes(bad), false, `B1+B2 菜单代码块仍不许出现「${bad}」`);
   }
-  assert.equal(/id:\s*['"](?:rename|pin)['"]/.test(menuCode), false);
+  assert.equal(/id:\s*['"](?:pin)['"]/.test(menuCode), false);
+  assert.ok(menuCode.includes("id === 'rename'") && CLIENT_SRC.includes('重命名页签') && CLIENT_SRC.includes("role: 'dialog'"), '重命名走弹窗（role=dialog）');
   assert.ok(CLIENT_SRC.includes("className: 'roost-ctx-menu'"), '菜单样式类在产物里');
   assert.ok(CLIENT_SRC.includes("role: 'menu'") && CLIENT_SRC.includes("role: 'menuitem'"), 'ARIA role 在产物里');
   assert.ok(CLIENT_SRC.includes("'aria-label': '页签操作'"));

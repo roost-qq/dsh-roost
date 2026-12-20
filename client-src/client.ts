@@ -606,8 +606,8 @@ window.__ModuleLoader__.load({
   background:color-mix(in srgb,var(--accent) 14%,transparent)}
 /* 二级页签右键菜单（U65-1）：fixed 挂在 RoostPage 根节点层（不进 .roost-scroll-body），
    坐标由 menuPos 按视口夹取；项高 ≥32px，禁用态只给 aria-disabled 保留说明。
-   只做 5 项：刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理；
-   改名、新开标签页、拷贝链接、置顶、一级分组菜单均不做（见 USER-MANUAL 面板段）。 */
+   U65-1 五项（刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理）+ U65 B2 重命名；
+   页签名走独立键 roost.ui.labels.v1，不改 roost.ui.v1。改名弹窗遮罩 z-index:100 高于菜单。 */
 .roost-ctx-menu{position:fixed;z-index:90;min-width:176px;max-width:min(240px,calc(100vw - 16px));
   padding:5px;border-radius:10px;border:1px solid var(--line);
   background:var(--dsw-alias-bg-layer-2,var(--surface));color:var(--dsw-alias-label-primary,inherit);
@@ -34047,6 +34047,136 @@ window.__ModuleLoader__.load({
     const UI_PREF_KEY = 'roost.ui.v1'
 
     /**
+     * U65 B2 页签重命名：只改导航显示名，不改 TABS.id / 路由 / 权限。
+     * 独立键 `roost.ui.labels.v1`，不动 `roost.ui.v1` 的 6 字段形状。
+     */
+    const UI_LABELS_KEY = 'roost.ui.labels.v1'
+    const TAB_LABEL_MAX = 12
+    const TAB_LABEL_MAX_ENTRIES = 64
+    const TAB_LABEL_MAX_BYTES = 2048
+    const TAB_LABEL_RESERVED = ['（已隐藏）', '（已固定）', '（固定）']
+    const TAB_LABEL_BAD_CHAR = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/
+
+    const hasOwn = (obj, key) => Boolean(obj) && typeof obj === 'object'
+      && Object.prototype.hasOwnProperty.call(obj, key)
+
+    /** 可改名范围：TABS 静态页 + 运行时 ext:<id>；context/setup 历史隐藏页不提供。 */
+    const isRenameableTabId = (id) => typeof id === 'string'
+      && (TABS.some(([x]) => x === id) || /^ext:[A-Za-z0-9_-]+$/.test(id))
+
+    const defaultStaticTabLabel = (id) => {
+      const hit = TABS.find(([x]) => x === id)
+      if (hit) return hit[1]
+      if (id === 'context') return '上下文'
+      if (id === 'setup') return '接入'
+      return ''
+    }
+
+    /** 校验显示名：≤12 Unicode 码点；trim；空/换行拒绝；控制符/bidi 拒绝；保留后缀拒绝。 */
+    function sanitizeTabLabel(raw) {
+      if (typeof raw !== 'string') return { ok: false, value: '', reason: 'empty' }
+      if (TAB_LABEL_BAD_CHAR.test(raw)) return { ok: false, value: '', reason: 'bad-char' }
+      const trimmed = raw.trim()
+      if (!trimmed) return { ok: false, value: '', reason: 'empty' }
+      const collapsed = trimmed.replace(/\s+/g, ' ')
+      if (TAB_LABEL_RESERVED.some((word) => collapsed.includes(word))) {
+        return { ok: false, value: '', reason: 'reserved' }
+      }
+      if ([...collapsed].length > TAB_LABEL_MAX) return { ok: false, value: '', reason: 'too-long' }
+      return { ok: true, value: collapsed, reason: '' }
+    }
+
+    const jsonByteLength = (value) => {
+      const text = typeof value === 'string' ? value : JSON.stringify(value)
+      try { return new TextEncoder().encode(text).length } catch { return text.length * 3 }
+    }
+
+    function normalizeTabLabels(rawMap) {
+      const out = {}
+      if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out
+      let count = 0
+      for (const key of Object.keys(rawMap)) {
+        if (count >= TAB_LABEL_MAX_ENTRIES) break
+        if (!isRenameableTabId(key)) continue
+        const res = sanitizeTabLabel(rawMap[key])
+        if (!res.ok) continue
+        const def = defaultStaticTabLabel(key)
+        if (def && res.value === def) continue
+        const probe = { ...out, [key]: res.value }
+        if (jsonByteLength(JSON.stringify({ v: 1, labels: probe })) > TAB_LABEL_MAX_BYTES) continue
+        out[key] = res.value
+        count += 1
+      }
+      return out
+    }
+
+    function readTabLabels() {
+      let raw = null
+      try { raw = JSON.parse(localStorage.getItem(UI_LABELS_KEY) || 'null') } catch { return {} }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== 1) return {}
+      if (!raw.labels || typeof raw.labels !== 'object' || Array.isArray(raw.labels)) return {}
+      return normalizeTabLabels(raw.labels)
+    }
+
+    function writeTabLabels(labels) {
+      const normalized = normalizeTabLabels(labels)
+      try {
+        if (!Object.keys(normalized).length) {
+          if (typeof localStorage.removeItem === 'function') localStorage.removeItem(UI_LABELS_KEY)
+          else localStorage.setItem(UI_LABELS_KEY, JSON.stringify({ v: 1, labels: {} }))
+          return true
+        }
+        const text = JSON.stringify({ v: 1, labels: normalized })
+        if (jsonByteLength(text) > TAB_LABEL_MAX_BYTES) return false
+        localStorage.setItem(UI_LABELS_KEY, text)
+        return true
+      } catch { return false }
+    }
+
+    function setTabLabel(labels, id, value, defaultLabel) {
+      const key = String(id == null ? '' : id)
+      const base = labels && typeof labels === 'object' && !Array.isArray(labels) ? labels : {}
+      if (!isRenameableTabId(key)) return base
+      const cur = hasOwn(base, key) ? base[key] : undefined
+      const def = defaultLabel === undefined ? defaultStaticTabLabel(key) : String(defaultLabel)
+      if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
+        if (cur === undefined) return base
+        const next = { ...base }
+        delete next[key]
+        return next
+      }
+      if (typeof value !== 'string') return base
+      const res = sanitizeTabLabel(value)
+      if (!res.ok) return base
+      if (def && res.value === def) {
+        if (cur === undefined) return base
+        const next = { ...base }
+        delete next[key]
+        return next
+      }
+      if (cur === res.value) return base
+      return { ...base, [key]: res.value }
+    }
+
+    function tabDisplayName(id, defaultLabel, labels) {
+      const key = String(id == null ? '' : id)
+      const fallback = String(defaultLabel == null ? key : defaultLabel)
+      if (!isRenameableTabId(key)) return fallback
+      if (!labels || typeof labels !== 'object' || Array.isArray(labels)) return fallback
+      if (!hasOwn(labels, key)) return fallback
+      const res = sanitizeTabLabel(labels[key])
+      return res.ok ? res.value : fallback
+    }
+
+    function hasCustomTabLabel(id, defaultLabel, labels) {
+      const key = String(id == null ? '' : id)
+      if (!labels || typeof labels !== 'object' || Array.isArray(labels)) return false
+      if (!hasOwn(labels, key)) return false
+      const res = sanitizeTabLabel(labels[key])
+      return res.ok && res.value !== String(defaultLabel == null ? '' : defaultLabel)
+    }
+
+    /**
      * 读偏好：**逐字段校验，坏字段丢字段**。
      *
      * 不整份拒绝的理由：用户手改 JSON 时最容易错一个逗号或一个引号，
@@ -34272,8 +34402,9 @@ window.__ModuleLoader__.load({
      * - context/setup 等不在分组里的历史页：copylink / opentab + 去个性化管理。
      *
      * copylink / opentab 由 `buildPanelLink(tabId, loc)` 决定可用性：不可链接
-     * （扩展页、未知/空 tab、缺 loc、opaque origin）仍显示但 disabled 带 reason。
-     * 这里只给菜单模型，不改名 / 不置顶 / 不做一级分组菜单（B1 范围）。
+     * （扩展页、未知/空 tab、缺 loc、opaque origin）仍显示但 disabled 带 reason；
+     * rename 仅对可改名页（静态 TABS 与 ext:<id>，不含 context/setup）出现。
+     * 这里只给菜单模型；置顶与一级分组菜单另属 B3。
      */
     function navMenuItemsOf({ tabId, groupId, prefs, groupTabs, activeTab, loc }: any = {}) {
       const id = String(tabId || '')
@@ -34324,6 +34455,9 @@ window.__ModuleLoader__.load({
         })
       }
       items.push(...linkItemsOf())
+      if (isRenameableTabId(id)) {
+        items.push({ id: 'rename', label: '重命名…', disabled: false, reason: '' })
+      }
       const prot = PROTECTED_TABS.includes(id)
       items.push({
         id: 'hide', label: '隐藏此页', disabled: prot,
@@ -34942,7 +35076,7 @@ window.__ModuleLoader__.load({
      * 所有状态都在 `RoostPage`（`uiPref` / `setPrefs`），本组件只负责画和改——
      * 放自己 state 里会出现「本页变了、导航和颜色没变」。
      */
-    function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self', rootRef = null }) {
+    function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self', rootRef = null, tabLabels = {}, onRename = null }) {
       const [editGroup, setEditGroup] = useState(() => (
         NAV_GROUPS.some((x) => x.id === initialGroup) ? initialGroup : 'self'
       ))
@@ -34983,10 +35117,10 @@ window.__ModuleLoader__.load({
       const groupExt = (Array.isArray(extPages) ? extPages : [])
         .filter((p) => p && p.id && (navGroupOf(`ext:${p.id}`, extPages)?.id || '') === g.id)
         .map((p) => [`ext:${p.id}`, String(p.nav?.label || p.name || p.id)])
-      /** tab key → 显示名：扩展页用它自己声明的 label，不显示 `ext:xxx` 裸 key */
+      /** tab key → 显示名：扩展页用它自己声明的 label，不显示 `ext:xxx` 裸 key；自定义名优先 */
       const labelOf = (id) => {
         const hit = groupExt.find(([x]) => x === id)
-        return hit ? hit[1] : tabLabel(id)
+        return tabDisplayName(id, hit ? hit[1] : tabLabel(id), tabLabels)
       }
       /** 本组全部页签：静态声明 + 扩展页；扩展页接在后面 */
       const groupIds = g.tabs.concat(groupExt.map(([id]) => id))
@@ -35176,7 +35310,16 @@ window.__ModuleLoader__.load({
                 h('button', {
                   type: 'button', title: '下移', 'aria-label': `把${name}下移`,
                   disabled: vi < 0 || vi >= visibleIds.length - 1, onClick: () => move(id, 1),
-                }, '↓')),
+                }, '↓'),
+                h('button', {
+                  type: 'button', title: '改名', 'aria-label': `给${name}改名`,
+                  disabled: typeof onRename !== 'function',
+                  onClick: (e) => {
+                    if (typeof onRename === 'function') {
+                      onRename(id, e && e.currentTarget ? e.currentTarget : null)
+                    }
+                  },
+                }, '改名')),
               h(Switch, {
                 on: !hidden.has(id), label: `${name}显示`, disabled: prot,
                 title: prot ? '受保护，不能隐藏' : (hidden.has(id) ? '已隐藏' : '显示中'),
@@ -35334,6 +35477,8 @@ window.__ModuleLoader__.load({
        * ——这类设置页最常见的假成功。
        */
       const [uiPref, setUiPref] = useState(readUiPref)
+      /** U65 B2：页签自定义显示名（独立键 `roost.ui.labels.v1`，仅用户动作才写盘） */
+      const [tabLabels, setTabLabels] = useState(readTabLabels)
       /**
        * 必须支持函数式更新：快速连点 ↑↓ 时两次 `setPrefs` 会落在同一批里，
        * 用 `{...uiPref, ...}` 的快照写法会让第二次覆盖第一次（改动静默丢失）。
@@ -35388,6 +35533,20 @@ window.__ModuleLoader__.load({
        * rect 只在键盘触发（getBoundingClientRect）时有值。
        */
       const [ctxMenu, setCtxMenu] = useState(null)
+      /** U65 B2 重命名弹窗：`{ tabId, anchor, defaultLabel }`；关闭后焦点还给 anchor */
+      const [renameTarget, setRenameTarget] = useState(null)
+      const [renameDraft, setRenameDraft] = useState('')
+      const [renameError, setRenameError] = useState('')
+      const renameInputRef = useRef(null)
+      /** 打开弹窗时聚焦并全选输入框；关闭后由 closeRenameDialog 归还焦点 */
+      useEffect(() => {
+        if (!renameTarget) return
+        const el = renameInputRef.current
+        try {
+          if (el && typeof el.focus === 'function') el.focus()
+          if (el && typeof el.select === 'function') el.select()
+        } catch { /* 焦点失败不影响弹窗 */ }
+      }, [renameTarget])
       /** 「刷新此页」计数：只改正文容器 key，强制当前页重新挂载（不改 tab） */
       const [refreshSeq, setRefreshSeq] = useState(0)
       const ctxMenuRef = useRef(null)
@@ -35464,10 +35623,26 @@ window.__ModuleLoader__.load({
        */
       const hiddenIds = hiddenTabIds(featOn, installedRows, installedReady, uiPref)
 
-      /** 静态页 + 扩展页，**已扣掉隐藏页**。只用于渲染导航，不改 `TABS` 本身 */
+      /** 默认显示名（TABS / 扩展页声明 / 隐藏页映射）；自定义名走 tabDisplayName */
+      const defaultTabName = (id) => {
+        const key = String(id ?? '')
+        if (key === 'context') return '上下文'
+        if (key === 'setup') return '接入'
+        if (key.startsWith('ext:')) {
+          const hit = (Array.isArray(extPages) ? extPages : [])
+            .find((p) => p && `ext:${p.id}` === key)
+          if (hit) return String(hit.nav?.label || hit.name || hit.id)
+        }
+        return tabLabel(key)
+      }
+      const tabDisplay = (id, fallback = undefined) => tabDisplayName(id, fallback ?? defaultTabName(id), tabLabels)
+
+      /** 静态页 + 扩展页 + 已扣掉隐藏页 + 自定义显示名。只用于渲染导航，不改 `TABS` 本身 */
       const dynamicTabs = (extPages.length
         ? TABS.concat(extPages.map((p) => [`ext:${p.id}`, p.nav.label]))
-        : TABS).filter(([id]) => !hiddenIds.has(id))
+        : TABS)
+        .filter(([id]) => !hiddenIds.has(id))
+        .map(([id, label]) => [id, tabDisplay(id, label)])
 
       /**
        * 某个一级分组里的页面，**按 `NAV_GROUPS[x].tabs` 声明的顺序**排，
@@ -35514,7 +35689,7 @@ window.__ModuleLoader__.load({
           .map((id) => [id, ({ context: '上下文', setup: '接入向导' })[id] || id])
         const off = TABS
           .filter(([id]) => hiddenIds.has(id) && !seen.has(id))
-          .map(([id, label]) => [id, label + '（已隐藏）'])
+          .map(([id, label]) => [id, tabDisplay(id, label) + '（已隐藏）'])
         return ordered.concat(ext, hidden, off)
       }
 
@@ -36082,7 +36257,7 @@ window.__ModuleLoader__.load({
           on: featOn || {},
           labelOfTab: (id) => {
             const hit = tabs.find(([x]) => x === id)
-            return hit ? hit[1] : tabLabel(id)
+            return hit ? hit[1] : tabDisplay(id)
           },
           groupOfTab: (id) => (navGroupOf(id, extPages)?.label || ''),
         })
@@ -36327,8 +36502,90 @@ window.__ModuleLoader__.load({
         const hit = ctxGroupTabs.find(([tid]) => tid === id)
         if (hit) return hit[1]
         const extHit = (Array.isArray(extPages) ? extPages : []).find((p) => p && `ext:${p.id}` === id)
-        if (extHit) return String(extHit.nav?.label || extHit.name || extHit.id)
-        return tabLabel(id)
+        if (extHit) return tabDisplay(id, String(extHit.nav?.label || extHit.name || extHit.id))
+        return tabDisplay(id)
+      }
+      const focusElementIfPossible = (el) => {
+        if (!el || el.isConnected === false || typeof el.focus !== 'function') return
+        try { el.focus() } catch { /* 触发元素已不在文档里就忽略 */ }
+      }
+      const closeRenameDialog = (restoreFocus = true) => {
+        const anchor = renameTarget && renameTarget.anchor ? renameTarget.anchor : null
+        setRenameTarget(null)
+        setRenameError('')
+        setRenameDraft('')
+        if (restoreFocus) focusElementIfPossible(anchor)
+      }
+      const openRenameDialog = (id, anchor) => {
+        const key = String(id == null ? '' : id)
+        if (!isRenameableTabId(key)) return
+        const def = defaultTabName(key)
+        setCtxMenu(null)
+        setRenameError('')
+        setRenameDraft(tabDisplayName(key, def, tabLabels))
+        setRenameTarget({ tabId: key, anchor: anchor || null, defaultLabel: def })
+      }
+      const renameErrorText = (reason, raw) => {
+        if (reason === 'empty') return '页签名不能为空'
+        if (reason === 'too-long') {
+          const n = [...String(raw || '').trim().replace(/\s+/g, ' ')].length
+          return `最多 12 个字（当前 ${n} 个）`
+        }
+        if (reason === 'bad-char') return '不能包含控制字符或双向控制字符'
+        if (reason === 'reserved') return '不能包含系统保留后缀（已隐藏/已固定/固定）'
+        return '这个名称不能用'
+      }
+      const applyRename = (rawValue) => {
+        if (!renameTarget) return
+        const id = renameTarget.tabId
+        const def = defaultTabName(id)
+        const value = typeof rawValue === 'string' ? rawValue : ''
+        const isReset = !value.trim()
+        let clean = ''
+        if (!isReset) {
+          const res = sanitizeTabLabel(value)
+          if (!res.ok) {
+            setRenameError(renameErrorText(res.reason, value))
+            return
+          }
+          clean = res.value
+        }
+        const targetValue = isReset ? def : clean
+        const g = navGroupOf(id, extPages)
+        if (g && targetValue) {
+          const extIds = (Array.isArray(extPages) ? extPages : [])
+            .filter((p) => p && p.id && (navGroupOf(`ext:${p.id}`, extPages)?.id || '') === g.id)
+            .map((p) => `ext:${p.id}`)
+          const groupIds = g.tabs.concat(extIds)
+          for (const other of groupIds) {
+            if (other === id) continue
+            if (tabDisplayName(other, defaultTabName(other), tabLabels) === targetValue) {
+              setRenameError('本组已有同名页签')
+              return
+            }
+          }
+        }
+        const next = setTabLabel(tabLabels, id, isReset ? '' : clean, def)
+        const persisted = writeTabLabels(next)
+        setTabLabels(next)
+        if (!persisted) toast('显示名已更新（本机保存不可用，仅本次生效）')
+        else if (isReset || clean === def) toast(`已恢复默认名「${def}」`)
+        else toast(`已将页签改名为「${clean}」`)
+        closeRenameDialog(true)
+      }
+      const onRenameDialogKeyDown = (e) => {
+        if (!e || !renameTarget) return
+        if (e.key === 'Escape') {
+          if (typeof e.preventDefault === 'function') e.preventDefault()
+          closeRenameDialog(true)
+          return
+        }
+        if (e.key === 'Enter') {
+          const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : ''
+          if (tag === 'BUTTON') return
+          if (typeof e.preventDefault === 'function') e.preventDefault()
+          applyRename(renameDraft)
+        }
       }
       const closeCtxMenu = (opts) => {
         const menu = ctxMenu
@@ -36385,6 +36642,11 @@ window.__ModuleLoader__.load({
           const groupIds = g.tabs.concat(extIds)
           setPrefs((prev) => moveTabInGroup(prev, g, groupIds, menu.tabId, id === 'up' ? -1 : 1))
           closeCtxMenu({ restoreFocus: true })
+          return
+        }
+        if (id === 'rename') {
+          if (!isRenameableTabId(menu.tabId)) return
+          openRenameDialog(menu.tabId, menu.anchor || null)
           return
         }
         if (id === 'hide') {
@@ -36547,6 +36809,87 @@ window.__ModuleLoader__.load({
         )
       }
 
+        /**
+         * 重命名弹窗（U65 B2）：菜单 rename 与个性化页「改名」按钮共用。
+         * 遮罩 z-index 100 高于右键菜单（90）；点击遮罩 / Esc 取消；Enter 保存。
+         */
+      const renameDialogView = renameTarget
+          ? (() => {
+              const def = renameTarget.defaultLabel || defaultTabName(renameTarget.tabId)
+              const hasCustom = hasCustomTabLabel(renameTarget.tabId, def, tabLabels)
+              const count = [...renameDraft].length
+              return h('div', {
+                className: 'cap-modal',
+                style: { zIndex: 100 },
+                onClick: () => closeRenameDialog(true),
+              },
+                h('div', {
+                  className: 'cap-modal-b',
+                  role: 'dialog',
+                  'aria-modal': 'true',
+                  'aria-labelledby': 'roost-rename-title',
+                  style: { width: 'min(420px,100%)' },
+                  onClick: (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation() },
+                  onKeyDown: onRenameDialogKeyDown,
+                },
+                  h('div', { className: 'cap-modal-h' },
+                    h('span', { className: 't', id: 'roost-rename-title' }, '重命名页签')),
+                  h('div', { className: 'cap-modal-c' },
+                    h('div', { className: 'roost-note', style: { marginBottom: 8 } },
+                      '仅改导航显示名，不改路由与功能；留空/恢复默认'),
+                    h('input', {
+                      ref: renameInputRef,
+                      className: 'roost-input',
+                      autoFocus: true,
+                      value: renameDraft,
+                      'aria-label': '页签显示名',
+                      placeholder: '留空保存 = 恢复默认',
+                      onFocus: (e) => {
+                        try {
+                          if (e && e.target && typeof e.target.select === 'function') e.target.select()
+                        } catch { /* 选中失败可手动选 */ }
+                      },
+                      onChange: (e) => {
+                        setRenameDraft(e && e.target ? String(e.target.value ?? '') : '')
+                        if (renameError) setRenameError('')
+                      },
+                    }),
+                    h('div', {
+                      style: {
+                        display: 'flex', justifyContent: 'space-between', gap: 8,
+                        marginTop: 8, alignItems: 'center', minHeight: 18,
+                      },
+                    },
+                      h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, `${count}/12`),
+                      renameError
+                        ? h('span', {
+                            role: 'alert',
+                            style: { color: 'var(--bad, #f85149)', fontSize: 11.5 },
+                          }, renameError)
+                        : null)),
+                  h('div', {
+                    className: 'cap-modal-s',
+                    style: {
+                      display: 'flex', gap: 8, justifyContent: 'flex-end',
+                      borderBottom: 0, borderTop: '1px solid var(--line-soft)',
+                    },
+                  },
+                    h('button', {
+                      type: 'button', className: 'roost-btn',
+                      onClick: () => closeRenameDialog(true),
+                    }, '取消'),
+                    h('button', {
+                      type: 'button', className: 'roost-btn',
+                      disabled: !hasCustom,
+                      onClick: () => applyRename(''),
+                    }, '恢复默认'),
+                    h('button', {
+                      type: 'button', className: 'roost-primary',
+                      onClick: () => applyRename(renameDraft),
+                    }, '保存'))))
+            })()
+        : null
+
       return h('div', { className: rootClass, style: finalStyle, ref: rootRef },
         h('div', { className: 'roost-head' },
           h('div', { className: 'roost-head-inner' },
@@ -36698,7 +37041,7 @@ window.__ModuleLoader__.load({
                     onKeyDown: (e) => onNavMenuKey(e, tab),
                   },
                     ({ context: '上下文', setup: '接入' })[tab]
-                    || ((TABS.find(([id]) => id === tab) || [])[1] ?? tab)
+                    || tabDisplay(tab)
                       + (hiddenIds.has(tab) ? '（已隐藏）' : '')))
               : null,
             ),
@@ -36727,9 +37070,10 @@ window.__ModuleLoader__.load({
           tab === 'summary' ? h(SummaryTab, {
             feat: capFeat, quick, toast, reload: loadFeatOnly, busy, onGo: goTab,
           }) : null,
-          /** 个性化：偏好状态在 RoostPage（`uiPref`），这里只传下去 */
+          /** 个性化：偏好状态在 RoostPage（`uiPref`），这里只传下去；改名共用同一弹窗 */
           tab === 'personalize' ? h(PersonalizeTab, {
-            uiPref, setPrefs, toast, extPages, rootRef,
+            uiPref, setPrefs, toast, extPages, rootRef, tabLabels,
+            onRename: (id, anchor) => openRenameDialog(id, anchor),
             initialGroup: tabHint && tabHint.tab === 'personalize' ? tabHint.sub : null,
           }) : null,
           tab === 'setup' ? h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }) : null,
@@ -36984,6 +37328,8 @@ window.__ModuleLoader__.load({
           ),
           ),
         ),
+
+        renameDialogView, // 重命名弹窗（仅展开时渲染）
 
         /**
          * 二级页签右键菜单（U65-1）：挂在根节点层、与页头/正文平级，
@@ -37309,6 +37655,12 @@ window.__ModuleLoader__.load({
     exports.copyPanelLink = copyPanelLink
     exports.openPanelLink = openPanelLink
     exports.readUiPref = readUiPref
+    /** U65 B2 页签重命名纯函数：校验 / 独立键读写 / 显示名解析 */
+    exports.sanitizeTabLabel = sanitizeTabLabel
+    exports.readTabLabels = readTabLabels
+    exports.writeTabLabels = writeTabLabels
+    exports.setTabLabel = setTabLabel
+    exports.tabDisplayName = tabDisplayName
     exports.PROTECTED_TABS = PROTECTED_TABS
     exports.ACCENT_PRESETS = ACCENT_PRESETS
     /** U65-2 外观实时预览：纯函数 + 个性化页组件导出给单测 */
