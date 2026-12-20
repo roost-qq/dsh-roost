@@ -29103,7 +29103,89 @@ export function apply(ctx) {
                  * 不复制行规则、不改 `personas/<id>.md`；群键 sha256 由 store 内部处理。
                  * 成功/失败都写审计，且审计只含动作/范围/人格 id/成败，**不含规则正文**。
                  */
-                route('/personas/supplement', (req, res) => {
+                route('/personas/supplement', async (req, res) => {
+                    /**
+                     * 204（G1-27 U40 残余）：面板「整份替换 / 清空」二次确认后的写入。
+                     * 复用同一路径的 POST（零新路由；GET 契约逐字不变），只调 store.apply 的
+                     * replace / clear，审计与 remove/undo 同口径（不含规则正文）。
+                     */
+                    if (req.method === 'POST') {
+                        const who = peerSummary(req[PEER]);
+                        const b = await bodyOf(req);
+                        const id = String(b?.id ?? '').trim();
+                        const scope = String(b?.scope || 'persona');
+                        const chatId = String(b?.chatId ?? '').trim();
+                        const action = String(b?.action || '');
+                        const content = String(b?.content ?? '');
+                        const auditBase = {
+                            op: `persona.supplement.${action === 'clear' ? 'clear' : 'replace'}`,
+                            chatId: chatId || 'panel', peer: who.kind, peerId: who.id,
+                        };
+                        if (action !== 'replace' && action !== 'clear') {
+                            audit({ ...auditBase, note: 'fail 400' });
+                            return send(res, 400, { ok: false, message: 'action 只认 replace / clear' });
+                        }
+                        if (!id) {
+                            audit({ ...auditBase, note: 'fail 400' });
+                            return send(res, 400, { ok: false, message: '缺 id' });
+                        }
+                        if (!isSafePersonaId(id)) {
+                            audit({ ...auditBase, note: 'fail 400' });
+                            return send(res, 400, { ok: false, message: '非法的 id' });
+                        }
+                        if (scope !== 'persona' && scope !== 'group') {
+                            audit({ ...auditBase, note: 'fail 400' });
+                            return send(res, 400, { ok: false, message: '非法的 scope' });
+                        }
+                        if (scope === 'group' && !chatId) {
+                            audit({ ...auditBase, note: 'fail 400' });
+                            return send(res, 400, { ok: false, message: '群补全缺少 chatId' });
+                        }
+                        if (action === 'replace' && !content.trim()) {
+                            audit({ ...auditBase, note: 'fail 400' });
+                            return send(res, 400, { ok: false, message: '内容不能为空；要清空请用 clear' });
+                        }
+                        if (!personas.read(id)) {
+                            audit({ ...auditBase, note: 'fail 404' });
+                            return send(res, 404, { ok: false, message: `没有「${id}」这个人格` });
+                        }
+                        let r;
+                        try {
+                            r = personaSupplementStore.apply({
+                                personaId: id,
+                                scope,
+                                chatId: scope === 'group' ? chatId : '',
+                                action,
+                                ...(action === 'replace' ? { content } : {}),
+                                actor: String(who.id || who.kind || 'panel'),
+                            });
+                        }
+                        catch (e) {
+                            audit({ ...auditBase, note: `fail 500 scope=${scope} persona=${id}` });
+                            return send(res, 500, { ok: false, message: `${action === 'clear' ? '清空' : '替换'}失败：${e?.message ?? e}` });
+                        }
+                        if (!r?.ok) {
+                            audit({ ...auditBase, note: `fail 400 scope=${scope} persona=${id}` });
+                            return send(res, 400, { ok: false, message: r?.message || '操作失败' });
+                        }
+                        const all = personaSupplementStore.readAll(id, chatId);
+                        audit({ ...auditBase, note: `ok scope=${scope} persona=${id} changed=${r.changed ? 1 : 0}` });
+                        stabilityRefreshSupplement(id, { chatId: scope === 'group' ? chatId : '', actor: 'panel', detail: action });
+                        stabilityRecord({
+                            layer: 'supplement', target: id, actor: 'panel', kind: 'write',
+                            delta: { lines: 1 }, detail: action,
+                        });
+                        return send(res, 200, {
+                            ok: true,
+                            id,
+                            scope,
+                            action,
+                            changed: r.changed === true,
+                            supplement: all.supplement,
+                            group: chatId ? all.group : '',
+                            message: r.message,
+                        });
+                    }
                     const who = peerSummary(req[PEER]);
                     const u = new URL(req.url || '/', 'http://x');
                     const id = String(u.searchParams.get('id') || '').trim();
@@ -29880,6 +29962,54 @@ export function apply(ctx) {
                     }
                     catch (e) {
                         return send(res, 400, { ok: false, message: e.message, entries: memeStore.list() });
+                    }
+                }),
+                /**
+                 * 204（G1-27 U47 B3）：梗库面板「试查」——只读匹配，不改词条、不落盘、不记配额。
+                 *
+                 * 与 `lookup_meme` 同一评分口径（`lookupDetailed` + mode:'query'），但走面板
+                 * owner-only 栅栏、不占模型每轮查询次数；响应只回白名单字段（不暴露 entry /
+                 * 内部正则 / 路径 / mode）。
+                 */
+                route('/memes/lookup', async (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, message: '只支持 POST' });
+                    const b = await bodyOf(req);
+                    const rawQuery = b?.query;
+                    if (typeof rawQuery !== 'string')
+                        return send(res, 400, { ok: false, message: 'query 必须是字符串' });
+                    const query = rawQuery.trim();
+                    if (!query)
+                        return send(res, 400, { ok: false, message: '要查什么词？给个词或拼音首字母' });
+                    if (Array.from(query).length > 120)
+                        return send(res, 400, { ok: false, message: 'query 太长（最多 120 字）' });
+                    let limit = 3;
+                    if (b?.limit !== undefined && b?.limit !== null && b?.limit !== '') {
+                        const n = Number(b.limit);
+                        if (!Number.isFinite(n))
+                            return send(res, 400, { ok: false, message: 'limit 必须是 1–5 的数字' });
+                        limit = Math.max(1, Math.min(5, Math.trunc(n)));
+                    }
+                    try {
+                        const hits = memeStore.lookupDetailed(query, { limit, mode: 'query' });
+                        const allowedVia = ['exact', 'contains', 'initials', 'initials-contains', 'fuzzy'];
+                        const rows = (Array.isArray(hits) ? hits : []).slice(0, limit).map((item) => {
+                            const entry = item?.entry || {};
+                            const key = String(entry.title ?? '').slice(0, MEME_LIMITS.title);
+                            const text = String(entry.summary ?? '').slice(0, 300);
+                            const score = Number(item?.score);
+                            const via = allowedVia.includes(item?.match) ? item.match : 'contains';
+                            return {
+                                key,
+                                ...(text ? { text } : {}),
+                                score: Number.isFinite(score) ? score : 0,
+                                via,
+                            };
+                        });
+                        return send(res, 200, { ok: true, rows });
+                    }
+                    catch {
+                        return send(res, 500, { ok: false, message: '试查失败' });
                     }
                 }),
                 /**
