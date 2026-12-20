@@ -9748,6 +9748,77 @@ export function apply(ctx) {
         function frameworkTakesCommands() {
             return Boolean(caps?.has?.('ext.command.reply'));
         }
+        /* ---------------- 198 · U56b-1 框架命令只读展示 ----------------
+           框架 `commands.list`（182 §1.3，只读 scope）不是旧框架都有的方法：先用能力表探测，
+           没有就静默降级 `available:false`。返回只做白名单字段映射/截断，不透传任意额外字段；
+           上限 500 与截断标记只影响展示，`total` 仍报框架总数。 */
+        const FRAMEWORK_COMMAND_CAP = 500;
+        let frameworkCommandsWarned = false;
+        function frameworkCommandsViewOf(payload) {
+            const data = payload && typeof payload === 'object' && !Array.isArray(payload)
+                ? (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) && !Array.isArray(payload.commands)
+                    ? payload.data : payload)
+                : {};
+            const rawList = Array.isArray(data.commands) ? data.commands : [];
+            const text = (v, max) => String(v ?? '').slice(0, max);
+            const rows = [];
+            const seen = new Set();
+            for (const it of rawList) {
+                if (!it || typeof it !== 'object' || Array.isArray(it))
+                    continue;
+                const name = text(it.name, 120);
+                if (!name)
+                    continue;
+                const pluginId = text(it.pluginId, 60);
+                const key = `framework:${pluginId || 'plugin'}:${name}`;
+                if (seen.has(key))
+                    continue;
+                seen.add(key);
+                const aliasRaw = it.aliasOf;
+                rows.push({
+                    key,
+                    name,
+                    pluginId,
+                    plugin: text(it.plugin, 60),
+                    source: String(it.source ?? ''),
+                    desc: text(it.desc, 160),
+                    usage: text(it.usage, 120),
+                    pattern: text(it.pattern, 120),
+                    section: text(it.section, 60),
+                    admin: it.admin === true,
+                    globalAdmin: it.globalAdmin === true,
+                    ownerOnly: it.ownerOnly === true,
+                    hidden: it.hidden === true,
+                    aliasOf: aliasRaw == null || aliasRaw === '' ? null : text(aliasRaw, 120),
+                });
+            }
+            const totalRaw = Number(data.total);
+            const total = Number.isFinite(totalRaw) && totalRaw >= 0 ? Math.floor(totalRaw) : rows.length;
+            const capRows = rows.slice(0, FRAMEWORK_COMMAND_CAP);
+            const truncated = rows.length > FRAMEWORK_COMMAND_CAP || total > capRows.length;
+            const view = { available: true, total: Math.max(total, rows.length), rows: capRows };
+            if (truncated)
+                view.truncated = true;
+            return view;
+        }
+        async function readFrameworkCommands() {
+            if (!caps?.has?.('commands.list'))
+                return { available: false, total: 0, rows: [] };
+            let r;
+            try {
+                r = await roost.rpc('commands.list', { includeHidden: true }, { timeout: 3000 });
+            }
+            catch (e) {
+                if (!frameworkCommandsWarned) {
+                    frameworkCommandsWarned = true;
+                    log.warn(`框架插件命令清单读取失败（已降级为只读说明）：${e?.message ?? e}`);
+                }
+                return { available: false, total: 0, rows: [] };
+            }
+            if (!r || typeof r !== 'object' || r.ok === false)
+                return { available: false, total: 0, rows: [] };
+            return frameworkCommandsViewOf(r);
+        }
         /** U56：命令冷却表（键 = 命令组合键 + 会话 + 用户），纯内存，重启清零 */
         const commandCooldowns = new Map();
         /**
@@ -25719,6 +25790,8 @@ export function apply(ctx) {
                 route('/panel/chat-commands', async (req, res) => {
                     if (req.method !== 'GET')
                         return send(res, 405, { ok: false, message: '只读接口' });
+                    /** 198：只追加顶层 frameworkCommands；既有 rows/framework/commands/revision 零改动 */
+                    const frameworkCommands = await readFrameworkCommands();
                     const disabled = Array.isArray(cfg.commands?.disabled) ? cfg.commands.disabled : [];
                     const legacyOff = new Set(disabled);
                     const overrides = normalizeOverrides(cfg.commands?.overrides);
@@ -25822,6 +25895,7 @@ export function apply(ctx) {
                             editable: false,
                             note: '框架插件命令由框架注册，本页不可改；重名由框架自动改名',
                         },
+                        frameworkCommands,
                     });
                 }),
                 /**
@@ -25914,7 +25988,8 @@ export function apply(ctx) {
                                 return fail(400, 'bad_request', 'key 必须是非空字符串');
                             }
                             key = rawBody.key.trim();
-                            if (!isValidOverrideKey(key)) {
+                            /** 198：framework: 键不是可写覆盖（形状合法但不进目录 → 404 unknown_command），不是 400 */
+                            if (!key.startsWith('framework:') && !isValidOverrideKey(key)) {
                                 return fail(400, 'bad_request', `key 不合法：${key}（应为 host:<命令名> 或 ext:<扩展id>:<命令名>）`);
                             }
                         }
@@ -25961,9 +26036,11 @@ export function apply(ctx) {
                             target = dir.get(key) || null;
                             if (!target) {
                                 const parsed = parseOverrideKey(key);
-                                const why = parsed?.source === 'ext'
-                                    ? `扩展 ${parsed.ownerId} 未安装或不支持进程内命令`
-                                    : '没有这个宿主命令';
+                                const why = key.startsWith('framework:')
+                                    ? '框架插件命令只读，不可在本页覆盖'
+                                    : parsed?.source === 'ext'
+                                        ? `扩展 ${parsed.ownerId} 未安装或不支持进程内命令`
+                                        : '没有这个宿主命令';
                                 return fail(404, 'unknown_command', `未知命令：${key}（${why}）`);
                             }
                         }

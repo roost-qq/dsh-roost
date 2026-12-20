@@ -25563,6 +25563,10 @@ window.__ModuleLoader__.load({
       useEffect(() => { loadView() }, [loadView])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
+      /** 198：框架命令只读视图（旧框架 available:false） */
+      const fwView = view?.frameworkCommands && typeof view.frameworkCommands === 'object' && !Array.isArray(view.frameworkCommands)
+        ? view.frameworkCommands : null
+      const fwRows = Array.isArray(fwView?.rows) ? fwView.rows : []
       const enabled = view?.enabled !== false
       const enabledCount = rows.filter((x) => !x.effectiveDisabled).length
       const report = view?.report || null
@@ -25844,6 +25848,40 @@ window.__ModuleLoader__.load({
         h(Sec, { n: '02', title: '框架插件命令（只读）' },
           h('div', { className: 'roost-note' },
             view?.framework?.note || '框架插件命令由框架注册，本页不可改；重名由框架自动改名'),
+          fwView?.available && fwRows.length
+            ? [
+                fwView.truncated
+                  ? h('div', { className: 'roost-note', style: { marginTop: 6 } },
+                      `只读展示前 ${fwRows.length} 条（框架共 ${fwView.total ?? fwRows.length} 条）`)
+                  : null,
+                h('div', { className: 'roost-list fw-commands', style: { marginTop: 8 } },
+                  fwRows.map((fwRow) => h('div', {
+                    key: fwRow.key, className: 'roost-item', style: { display: 'block', padding: '10px 0' },
+                  },
+                    h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                      h('span', { className: 'roost-mono', style: { fontWeight: 600 } }, `${view?.prefix || '/'}${fwRow.name}`),
+                      h(Pill, { tone: fwRow.source === 'core' ? '' : fwRow.source === 'ext' ? 'ok' : 'warn' },
+                        fwRow.source === 'core' ? '框架内核' : fwRow.source === 'ext' ? '扩展命令' : `框架插件${fwRow.plugin ? ' · ' + fwRow.plugin : ''}`),
+                      fwRow.ownerOnly ? h(Pill, { tone: 'warn' }, '仅主人') : null,
+                      fwRow.admin ? h(Pill, { tone: 'warn' }, '管理员以上') : null,
+                      fwRow.globalAdmin ? h(Pill, { tone: 'warn' }, '全局管理员') : null,
+                      fwRow.hidden ? h(Pill, null, '隐藏') : null,
+                      fwRow.aliasOf ? h(Pill, null, `别名 → ${fwRow.aliasOf}`) : null,
+                    ),
+                    fwRow.desc ? h('div', { className: 'd', style: { marginTop: 4 } }, fwRow.desc) : null,
+                    h('div', { className: 'd', style: { marginTop: 4, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                      fwRow.usage ? h('span', null, `用法：${fwRow.usage}`) : null,
+                      fwRow.pattern ? h('span', null, `匹配：${fwRow.pattern}`) : null,
+                      fwRow.pluginId ? h('span', { className: 'roost-faint' }, `插件 ${fwRow.pluginId}`) : null,
+                      fwRow.section ? h('span', { className: 'roost-faint' }, `分组 ${fwRow.section}`) : null,
+                      h('span', { className: 'roost-faint' }, '只读，本页不可改')),
+                  )),
+                ),
+              ]
+            : h('div', { className: 'roost-note', style: { marginTop: 6 } },
+                fwView?.available
+                  ? '框架暂未返回插件命令；以上为只读说明。'
+                  : '旧框架不支持读取插件命令（此区自动隐藏）；以上为只读说明。'),
           h('div', { className: 'roost-note', style: { marginTop: 6 } },
             '框架内核保留名（不可被别名占用）：' + ((view?.reserved || []).join('、') || '—')),
           h('div', { className: 'roost-note', style: { marginTop: 6 } },
