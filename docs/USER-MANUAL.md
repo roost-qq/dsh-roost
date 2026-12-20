@@ -214,7 +214,7 @@
 ```
 
 - **常驻 8 个**（开启折叠后始终注册，不用先加载）：7 个核心工具 `qq_send`、`qq_close`、`qq_send_file`、`qq_retract`、`chat_look`、`memory_search`、`memory_note`，加上 `roost_task`（后台任务委派；仅 `chat.subagent.enabled` 打开时注册，默认开，见「后台任务与子智能体」）；另加一个 `load_tools` 用来按组加载。开启后模型默认可见宿主工具从 48 个降到 9 个（常驻 8 + `load_tools`）。
-- **按组延迟加载的 8 组 40 个**：`group`（群管 8 个）、`sticker-gallery`（表情与图库 6 个）、`autotelic`（自驱工具 6 个）、`subscribe`（订阅中心 3 个）、`qq-extra`（QQ 扩展 5 个）、`memory-extra`（记忆扩展 6 个：新增 `memory_review` 按需整理记忆，仅主人且记忆整理开关开时可用）、`background`（后台任务 2 个：`bg_list` / `bg_cancel`，仅主人且后台任务开关打开时可用）、`self-expression`（自我表达 4 个：`qq_menu` 菜单文案 / `qq_sign` 简介 / `qq_name` 昵称 / `qq_avatar` 头像，执行时按配置开关与主人身份现判）。
+- **按组延迟加载的 8 组 40 个**：`group`（群管 8 个；开启 U64「群管工具聚合」后该组变为 `qq_group` / `qq_group_admin` 2 个，deferred 由 40→34、总工具由 48→42）、`sticker-gallery`（表情与图库 6 个）、`autotelic`（自驱工具 6 个）、`subscribe`（订阅中心 3 个）、`qq-extra`（QQ 扩展 5 个）、`memory-extra`（记忆扩展 6 个：新增 `memory_review` 按需整理记忆，仅主人且记忆整理开关开时可用）、`background`（后台任务 2 个：`bg_list` / `bg_cancel`，仅主人且后台任务开关打开时可用）、`self-expression`（自我表达 4 个：`qq_menu` 菜单文案 / `qq_sign` 简介 / `qq_name` 昵称 / `qq_avatar` 头像，执行时按配置开关与主人身份现判）。
 - **何时自动加载**：模型需要某组工具时调用 `load_tools({ groups: [...] })`，宿主按当前轮的权限档位 / 人格 `tools` / 能力策略复核后动态注册；下一步即可按加载到的工具定义调用（模型响应期间新注册的工具下一步生效）。
 - **保留上限**：展开状态按「会话 + 发言人」隔离，**3 轮 / 5 分钟**后过期（新消息推进轮次），同一会话最多 3 组（即最多同时保留 **3 组**；`maxGroups` 可调 1–8，`ttlTurns` 1–20，`ttlMinutes` 1–120）；轮末不主动卸载已加载工具，会话结束 / agent 回收时统一 `dispose()` 收回。
 - **模型兼容性**：默认 DeepSeek `deepseek-flash` 在 DSH 中声明 `toolUpdate: 'addition-only'`，可走增量工具声明；若当前模型未声明 `toolUpdate`（例如 `deepseek-v4-pro` 或未配置对应 compat 的第三方模型），DSH 会**退回全量工具表**（工具定义仍全部下发，`deferLoading` 被剥掉），模型仍可正常使用工具只是省不到 token。开启前请确认模型支持延迟工具。
@@ -380,6 +380,15 @@
 
 > 扩展没有「自己的页面」：它是 MCP server，协议里没有界面这一层。设置表单由面板按声明代画，这也是为什么字段必须先声明。
 
+### 扩展固定版本（pin）与来源边界
+
+- **固定 / 跟随**：已装扩展可把当前版本固定（记录在 `<dataDir>/ext-pins.json`，含版本号与 sha256），固定后「全部更新」会跳过它；被索引撤回时仍照旧撤回（固定不能挡住撤回）。解除固定即回到跟随最新。
+- **`install({ pin: true })`**：安装成功后自动按刚装版本与 sha256 固定。若宿主未提供固定存储或写盘失败，**安装本身仍成功**，返回结果与提示会写明「已装但未固定」及原因（`pin_unavailable` / `pin_write_failed` 等）。
+- **卸载清 pin**：卸载成功后只删除该扩展在 `ext-pins.json` 里的记录，其它扩展的固定项不受影响；重装默认跟随最新，不继承旧 pin（除非再次显式带 `pin: true`）。
+- **来源与生效边界**：
+  - 源码直装（`sourceKind: 'git'`）不参与市场索引更新检测（`detectUpdates` / `updateAvailable` 按 `kind: 'git'` 跳过，当前口径）；需要更新时请再次源码直装或在面板重装。
+  - inprocess 扩展 / 脚本引用的本地子模块文件变更**不会热重载**，需重启 DSH（或按面板提示重载）才生效。
+
 **自测**不经过 QQ，直接跑一轮 DSH 对话，验的是「会话建得起来、AI 回得来、回复取得回来」——链路里最容易坏的那段。QQ 那半边（收消息、发消息）它测不到，那部分出问题看「排障」页的日志。
 
 ### 扩展资源作用域（停用 / 卸载 / 重载回收）
@@ -473,6 +482,22 @@ GPL 再分发要带源码获取方式，不值得塞进仓库。所以 ffmpeg �
 - **每日额度**：全员禁言 10 次、撤回 100 次，超了当天不能再做，面板会显示剩余次数。
 - 面板「群管」页七块与这些工具是同一套能力；机器人不是管理员时，入群申请等块不显示。踢人只在面板操作，没有对应的模型工具。
 - 另有 `qq_group_brief`：主人在私聊里问「某群刚才聊了什么」时给一份摘要（谁在说、各说了几句），只读账本；要逐条原文或按关键词翻（`what=search` / `around`）用 `chat_look`。这两个不走群管接口。
+
+### 群管工具聚合（U64 · 默认关）
+
+`chat.groupTools = { aggregate: false, legacyAlias: false }` 控制群管工具以哪种形态暴露给模型，**默认关闭**（旧 8 名逐字段/逐行为不变，升级零变化）：
+
+| 形态 | 注册工具 | 说明 |
+|---|---|---|
+| legacy（默认 `aggregate:false`） | 上表 8 个独立工具 | 与升级前完全一致；能力页默认 allow 仅给 `qq_group_info`，`danger` 标 4 个写工具 |
+| aggregate（`aggregate:true`） | `qq_group`（只读 4 动作：`info` / `members` / `mute_status` / `brief`）+ `qq_group_admin`（主人写 4 动作：`mute` / `retract_other` / `ban_all` / `join_request`） | 旧 8 名不再注册；工具描述估算由旧 8 名约 1,046 estTokens 降到约 657（`estimateToolTokens` 口径） |
+
+- **读写分离**：`qq_group` 只读；非主人只能调 `action=info`，`members` / `mute_status` 仅主人（拒绝口径「这个得主人问」），`brief` 仍要求主人且私聊（owner + c2c 双判）。`qq_group_admin` 除 `join_request` 的 `joinAction=list`（保持现状对非主人可用）外，全部动作先判主人再校验参数。
+- **二级动作**：`join_request` 用 `joinAction: list / approve / decline`（默认 `list`）；缺/未知 `action`、缺参、多传不适用参数（如 `retract_other` 传 `seconds`）都会在调后端前返回 `{ok:false, message}` 中文说明。
+- **能力页默认档位**：聚合开启时默认 allow 里的 `qq_group_info` 映射为 `qq_group`，`danger` 的 4 个写名合并为 `qq_group_admin`；旧 `capabilities.json` 里的旧 8 名在聚合模式下读取/归一化时自动迁移（只读 4 名→`qq_group`、写 4 名→`qq_group_admin`），`groups.match` 的 `qq_group*` 通配继续命中；legacy 模式不改写配置，回退无损。面板「能力」页「工具清单」一节有「群管工具聚合」开关（只写 `chat.groupTools.aggregate`）。
+- **粒度损失**：能力页自定义「给 member 单独开 `qq_group_members`」在聚合模式不可表达（`qq_group` 只读入口对非主人只放 `info`）；需要这种细粒度配置请保持 `aggregate:false`。
+- **回滚**：把 `chat.groupTools.aggregate` 改回 `false` 即立刻切回旧 8 名；`legacyAlias` 是高级配置项（默认 `false`），仅 `aggregate:true && legacyAlias:true` 时额外挂旧 8 名薄壳（两套共存、按名去重），仅供迁移期过渡。
+- **折叠联动**：开启 `chat.toolLoader.enabled` 时 `group` 组清单与 `/status`、能力页预览按当前配置的实例 manifest 切换（legacy 48/40 → aggregate 42/34）；聚合名仍属 deferred，不进 always，`roost_task` 常驻不变。
 
 > 需要框架 **1.2.6** 起（`group.*` 协议出口）。框架较旧时工具会明确回报「缺协议出口，升级框架后可用」，其余功能不受影响。
 
@@ -1211,6 +1236,16 @@ stickers/
 
 > 需要框架 **1.2.6** 起（搜索结果与邻文都带绝对路径）。框架较旧时面板仍能显示目录与开关，但拿不到可直接发送的路径。
 
+### 图片引用索引（`chatImageRefs`）
+
+除了上面那份「原图文件」，本插件还会把入站图片的**重建引用**记一份到本机索引 `<数据目录>/image-refs/index.json`（配置 `roostHost.imageRefs`，默认开、`ttlDays` 30 天、`maxEntries` 2000 条；设 `enabled:false` 完全不建目录、不读不写）。
+
+- **记什么**：只记 QQ 媒体域的 `appid`、`fileid`、图片内容 `sha1` 前 16 位（与 `images/<哈希>.<扩展名>` 文件名同源）、尺寸/字节数、入站时间、来源（顶层图 `self` / 引用图 `quote`）、同消息序号、相对图片路径；`chatId` 和 `msgId` 只以加盐哈希作为键，不落明文；不存 `rkey`、签名 query 或 URL 原件。
+- **隐私边界**：`fileid` 明文只存在本机 `index.json`（POSIX 0600），绝不出现在日志、异常、面板或模型工具输出里；面板/状态只显示「图片引用索引：N 条（可重建 M 条；已脱敏）」计数。需要彻底清除时直接删除 `<数据目录>/image-refs/` 目录即可，不影响聊天记录、账本或复话。
+- **当前能力**：这一版只在本地记录、**零网络**；框架还没有「按 `fileid` 取回历史图」的接口，所以过期图暂时只能保留引用、不能真的重建（接口就绪后才走注入的重建通道；本地 `images/` 图仍在时直接可用）。
+- **备份**：主索引 `image-refs/index.json` 会随备份带走（小、脱敏）；运行态 `image-refs/wal.jsonl` 与 `*.tmp` 不进备份包，恢复后按主索引继续累积。
+- **与图缓存的区别**：`images/` 里的图 7 天后会被清理，而引用索引默认保留 30 天；`media-cache/` 不进备份，本索引的主快照进备份。
+
 ---
 
 ## 图文卡片
@@ -1309,6 +1344,7 @@ stickers/
   不冲突时保持原名。
 - 想关掉某条：设置页「聊天命令」的 JSON 里写 `disabled: ["model"]`（英文主名，
   别名跟着一起关），改完重连一次生效。
+- **框架插件命令只读展示**：面板「扩展 → 指令管理」的「框架插件命令（只读）」区，在框架支持 `commands.list`（新版框架）时列出框架内核 / 插件 / 扩展命令的来源、名称、说明、用法与权限标记（仅主人 / 管理员以上 / 全局管理员 / 隐藏 / 别名），**只读不可编辑、不可禁用**（`POST /commands/save` 对 `framework:` 键返回 404）；旧框架自动不显示该区，只保留只读说明。
 
 ## 目录结构
 
@@ -1347,7 +1383,7 @@ src/
   setup-wizard.js 首次接入向导（版本号 + 完成前自测）
   registration.js 接入方式抽象（扫码 / 手动填）
   lease.js       端口租约：端口被占时自动换
-  tools.js       记忆工具（memory_search / memory_note）定义与挂载
+  tools.js       记忆工具（memory_search / memory_note / memory_review）定义与挂载
 client/
   client.js      侧栏面板（React，沿用 DSH 主题变量）
 cordis.patch.yml 两档 agent preset（私聊 / 群聊）

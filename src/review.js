@@ -720,13 +720,20 @@ async function runWithTimeout(runTurn, prompt, timeoutMs, waitsForStart = false)
     let budgetTimer = null;
     let guardTimer = null;
     let armed = false;
+    /** 051c 迟到 onStart：超时/兜底一旦落定（fire）或 finally 收尾后，arm() 直接返回，绝不再新建定时器 */
+    let settled = false;
     /** 超时拒绝的唯一出口：预算定时器与兜底定时器都从这里出去 */
     let fire = (_msg) => { };
     const timedOut = new Promise((_, reject) => {
-        fire = (msg) => reject(Object.assign(new Error(msg), { code: 'REVIEW_TIMEOUT' }));
+        fire = (msg) => {
+            if (settled)
+                return;
+            settled = true;
+            reject(Object.assign(new Error(msg), { code: 'REVIEW_TIMEOUT' }));
+        };
     });
     const arm = () => {
-        if (armed)
+        if (armed || settled)
             return;
         armed = true;
         /** 拿到执行权了，兜底就没意义了 */
@@ -757,9 +764,14 @@ async function runWithTimeout(runTurn, prompt, timeoutMs, waitsForStart = false)
         return await Promise.race([p, timedOut]);
     }
     finally {
-        if (budgetTimer)
+        settled = true;
+        if (budgetTimer) {
             clearTimeout(budgetTimer);
-        if (guardTimer)
+            budgetTimer = null;
+        }
+        if (guardTimer) {
             clearTimeout(guardTimer);
+            guardTimer = null;
+        }
     }
 }

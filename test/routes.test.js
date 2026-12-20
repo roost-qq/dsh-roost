@@ -318,6 +318,26 @@ test('聊天图片：框架连不上也有说明，本插件目录照样给', as
 });
 
 /**
+ * U67a：图片引用索引只以计数形式出现在 /status 与 /chat-media，绝不下发 fileid/路径。
+ */
+test('图片引用索引：/status 与 /chat-media 追加 imageRefs 计数（仅 enabled/entries/canRebuild）', async () => {
+  const { call, off } = await bootHost();
+  try {
+    const s = await call('/status');
+    assert.equal(s.status, 200);
+    assert.deepEqual(s.json.imageRefs, { enabled: true, entries: 0, canRebuild: 0 });
+    const m = await call('/chat-media');
+    assert.equal(m.status, 200);
+    assert.deepEqual(m.json.imageRefs, { enabled: true, entries: 0, canRebuild: 0 });
+    assert.deepEqual(Object.keys(m.json.imageRefs).sort(), ['canRebuild', 'enabled', 'entries']);
+    assert.equal(JSON.stringify(s.json.imageRefs).includes('fileid'), false);
+    assert.equal(JSON.stringify(m.json.imageRefs).includes('images/'), false);
+  } finally {
+    off?.();
+  }
+});
+
+/**
  * 老框架（1.2.5）：`ledger.mediaPaths` 还不存在，`config.set` 也不放行 `ledger`。
  *
  * 这一条盯的是**归因**：接口不存在时如果回「框架没在运行？」，用户会去翻端口和

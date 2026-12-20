@@ -16,8 +16,14 @@ import { writeFileAtomic } from './atomic.js';
 
 import { normalizeStore, defaultStore, diffSeen, touchSeen } from './capabilities.js';
 
-export function createCapabilityStore({ dir, log = () => {} }: any) {
+export function createCapabilityStore({ dir, log = () => {}, aggregate = false }: any) {
   const file = join(dir, 'capabilities.json');
+  /**
+   * U64：是否处于群管工具聚合模式。可传函数（宿主热读配置）或布尔。
+   * 仅 aggregate 为 true 时 `normalizeStore` 才把旧 8 名迁成聚合名；
+   * legacy 模式读取/归一化/写盘都与旧实现逐字节一致（不改写用户文件）。
+   */
+  const aggregateNow = () => (typeof aggregate === 'function' ? aggregate() === true : aggregate === true);
 
   /** @type {{raw:object|null, mtime:number}} */
   let cache = { raw: null, mtime: -1 };
@@ -64,20 +70,24 @@ export function createCapabilityStore({ dir, log = () => {} }: any) {
 
   /** 规范化后的策略；文件不存在时返回默认值（但调用方应先用 enabled() 判断） */
   function get() {
-    return normalizeStore(readRaw());
+    return normalizeStore(readRaw(), { aggregate: aggregateNow() });
   }
 
   function write(store) {
-    const body = JSON.stringify(normalizeStore(store), null, 2) + '\n';
+    const agg = aggregateNow();
+    const body = JSON.stringify(normalizeStore(store, { aggregate: agg }), null, 2) + '\n';
     writeFileAtomic(file, body);
     cache = { raw: JSON.parse(body), mtime: statMtime() };
-    return normalizeStore(cache.raw);
+    return normalizeStore(cache.raw, { aggregate: agg });
   }
 
   /** 开一份新的：以当前 raw（可能没有）为基线，写盘即启用 */
   function init(seed = null) {
     if (enabled()) return get();
-    const base = seed && typeof seed === 'object' ? { ...defaultStore(), ...seed } : defaultStore();
+    const agg = aggregateNow();
+    const base = seed && typeof seed === 'object'
+      ? { ...(agg ? defaultStore({ aggregate: true }) : defaultStore()), ...seed }
+      : (agg ? defaultStore({ aggregate: true }) : defaultStore());
     return write(base);
   }
 

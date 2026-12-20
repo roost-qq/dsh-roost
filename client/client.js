@@ -13719,6 +13719,21 @@ window.__ModuleLoader__.load({
                 if (reload)
                     reload();
             };
+            /**
+             * U64 · 群管工具聚合开关：只写 `chat.groupTools.aggregate`（saveCfg 走
+             * `/config?mode=patch` 深合并，不会覆盖其它 chat 键；`legacyAlias` 不暴露，
+             * 属高级配置项、默认 false）。
+             */
+            const saveGt = async (on) => {
+                if (!saveCfg) {
+                    toast('配置还没读到，等一下再试');
+                    return;
+                }
+                const r = await saveCfg({ chat: { groupTools: { aggregate: Boolean(on) } } });
+                toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一条消息生效');
+                if (reload)
+                    reload();
+            };
             const saveTlNum = async (key, raw, min, max) => {
                 const n = Number(String(raw ?? '').trim());
                 if (!Number.isFinite(n)) {
@@ -14106,6 +14121,23 @@ window.__ModuleLoader__.load({
                 }))), h('div', { className: 'roost-note', style: { margin: 0 } }, tlInfoOn
                     ? `常驻 ${tli.resident} 个 · 延迟 ${tli.deferred} 个 · 当前已加载组：${loadedGroups.length ? loadedGroups.join('、') : '无'}${savedTokens != null ? ` · 估算节省 ~${savedTokens} tokens` : ''}`
                     : (tlOn ? '已开启：常驻核心与 load_tools，其余按组加载（刷新能力页后显示计数）' : '未开启：全部工具仍按原方式常驻注册（默认行为不变）')));
+            })(), (() => {
+                const gt = config?.chat?.groupTools || {};
+                const gtOn = gt.aggregate === true;
+                return h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '群管工具聚合'), h('div', { className: 'roost-note' }, '默认关闭：群管仍是 8 个独立工具（qq_group_info / qq_mute / qq_group_members / qq_mute_status / '
+                    + 'qq_retract_other / qq_ban_all / qq_join_request / qq_group_brief）。'
+                    + '开启后只注册 2 个聚合工具：qq_group（只读：info / members / mute_status / brief，'
+                    + '非主人只允许 info，brief 仅主人私聊）与 qq_group_admin（主人写：mute / retract_other / ban_all / join_request，'
+                    + '入群申请列表 joinAction=list 仍对非主人开放）。'
+                    + '能力页工具清单与默认档位会按聚合名显示；旧配置里的旧 8 名在聚合模式下自动归一为聚合名，'
+                    + '关回本开关（aggregate:false）即无损回滚。高级项 legacyAlias 默认 false（仅聚合开启时可额外挂旧名薄壳）。'), h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', margin: '6px 0' } }, h('label', { style: { display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' } }, h('input', {
+                    type: 'checkbox',
+                    checked: gtOn,
+                    disabled: busy || !saveCfg,
+                    onChange: (e) => saveGt(Boolean(e.target.checked)),
+                }), gtOn ? '已开启群管工具聚合（qq_group + qq_group_admin）' : '开启群管工具聚合')), h('div', { className: 'roost-note', style: { margin: 0 } }, gtOn
+                    ? '当前聚合模式：工具清单显示 qq_group / qq_group_admin；旧 8 名不再注册（legacyAlias:true 除外）。'
+                    : '当前旧版模式：8 个独立群管工具原样注册，行为与升级前一致。'));
             })(), pool.length
                 ? h('div', { className: 'roost-list roost-scroll' }, Object.keys(groups).map((g) => 
                 /** 不能套 .roost-item：横排 flex 里 .d 是不换行的长工具名，
@@ -20384,7 +20416,9 @@ window.__ModuleLoader__.load({
                 /** 失焦才算一次：按键就提交会在「2048 → 204」的中间态反复写配置 */
                 onBlur: () => { if (String(Number(cap) || 0) !== String(info?.imageMaxKb ?? ''))
                     save(true); },
-            }), h('span', { className: 'roost-note' }, 'KB（64–51200）')) : null, dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'), dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'), info?.note ? h('div', { className: 'roost-note' }, info.note) : null, h('div', { className: 'roost-note' }, '关掉只是不再存新图，已经存下的文件不会自动删。'));
+            }), h('span', { className: 'roost-note' }, 'KB（64–51200）')) : null, dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'), dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'), info?.imageRefs && typeof info.imageRefs === 'object'
+                ? h('div', { className: 'roost-note' }, `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（可重建 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条；已脱敏）`)
+                : null, info?.note ? h('div', { className: 'roost-note' }, info.note) : null, h('div', { className: 'roost-note' }, '关掉只是不再存新图，已经存下的文件不会自动删。'));
         }
         function StickerDirsCard({ config, stickers, saveCfg, toast, reload, n = '02' }) {
             /** 服务端 → 编辑态。老服务端只回 `dir` 一个字符串，也要能显示 */
@@ -21332,6 +21366,10 @@ window.__ModuleLoader__.load({
             }, []);
             useEffect(() => { loadView(); }, [loadView]);
             const rows = Array.isArray(view?.rows) ? view.rows : [];
+            /** 198：框架命令只读视图（旧框架 available:false） */
+            const fwView = view?.frameworkCommands && typeof view.frameworkCommands === 'object' && !Array.isArray(view.frameworkCommands)
+                ? view.frameworkCommands : null;
+            const fwRows = Array.isArray(fwView?.rows) ? fwView.rows : [];
             const enabled = view?.enabled !== false;
             const enabledCount = rows.filter((x) => !x.effectiveDisabled).length;
             const report = view?.report || null;
@@ -21554,7 +21592,18 @@ window.__ModuleLoader__.load({
                     }, '编辑')), row.desc ? h('div', { className: 'd', style: { marginTop: 4 } }, row.desc) : null, h('div', { className: 'd', style: { marginTop: 4, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } }, h('span', null, `别名：${[...(row.declaredAliases || []), ...(row.customAliases || [])].length
                         ? [...(row.declaredAliases || []), ...(row.customAliases || [])].join('、')
                         : '无'}`), row.disabledNames?.length ? h(Pill, { tone: 'warn' }, `禁用 ${row.disabledNames.join('、')}`) : null, Number(row.cooldownSec) > 0 ? h(Pill, null, `冷却 ${row.cooldownSec}s`) : null, h(Pill, null, `权限 ${(row.authorities || []).map((x) => COMMAND_AUTHORITY_LABELS[x] || x).join('/') || '声明门'}`))))
-                    : h('div', { className: 'roost-empty' }, '还没有可管理的指令。'))), h(Sec, { n: '02', title: '框架插件命令（只读）' }, h('div', { className: 'roost-note' }, view?.framework?.note || '框架插件命令由框架注册，本页不可改；重名由框架自动改名'), h('div', { className: 'roost-note', style: { marginTop: 6 } }, '框架内核保留名（不可被别名占用）：' + ((view?.reserved || []).join('、') || '—')), h('div', { className: 'roost-note', style: { marginTop: 6 } }, '脚本动作没有 ui.commands 声明清单，脚本命令由脚本自身在动作层处理，不在本页覆盖范围内。')));
+                    : h('div', { className: 'roost-empty' }, '还没有可管理的指令。'))), h(Sec, { n: '02', title: '框架插件命令（只读）' }, h('div', { className: 'roost-note' }, view?.framework?.note || '框架插件命令由框架注册，本页不可改；重名由框架自动改名'), fwView?.available && fwRows.length
+                ? [
+                    fwView.truncated
+                        ? h('div', { className: 'roost-note', style: { marginTop: 6 } }, `只读展示前 ${fwRows.length} 条（框架共 ${fwView.total ?? fwRows.length} 条）`)
+                        : null,
+                    h('div', { className: 'roost-list fw-commands', style: { marginTop: 8 } }, fwRows.map((fwRow) => h('div', {
+                        key: fwRow.key, className: 'roost-item', style: { display: 'block', padding: '10px 0' },
+                    }, h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, h('span', { className: 'roost-mono', style: { fontWeight: 600 } }, `${view?.prefix || '/'}${fwRow.name}`), h(Pill, { tone: fwRow.source === 'core' ? '' : fwRow.source === 'ext' ? 'ok' : 'warn' }, fwRow.source === 'core' ? '框架内核' : fwRow.source === 'ext' ? '扩展命令' : `框架插件${fwRow.plugin ? ' · ' + fwRow.plugin : ''}`), fwRow.ownerOnly ? h(Pill, { tone: 'warn' }, '仅主人') : null, fwRow.admin ? h(Pill, { tone: 'warn' }, '管理员以上') : null, fwRow.globalAdmin ? h(Pill, { tone: 'warn' }, '全局管理员') : null, fwRow.hidden ? h(Pill, null, '隐藏') : null, fwRow.aliasOf ? h(Pill, null, `别名 → ${fwRow.aliasOf}`) : null), fwRow.desc ? h('div', { className: 'd', style: { marginTop: 4 } }, fwRow.desc) : null, h('div', { className: 'd', style: { marginTop: 4, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } }, fwRow.usage ? h('span', null, `用法：${fwRow.usage}`) : null, fwRow.pattern ? h('span', null, `匹配：${fwRow.pattern}`) : null, fwRow.pluginId ? h('span', { className: 'roost-faint' }, `插件 ${fwRow.pluginId}`) : null, fwRow.section ? h('span', { className: 'roost-faint' }, `分组 ${fwRow.section}`) : null, h('span', { className: 'roost-faint' }, '只读，本页不可改'))))),
+                ]
+                : h('div', { className: 'roost-note', style: { marginTop: 6 } }, fwView?.available
+                    ? '框架暂未返回插件命令；以上为只读说明。'
+                    : '旧框架不支持读取插件命令（此区自动隐藏）；以上为只读说明。'), h('div', { className: 'roost-note', style: { marginTop: 6 } }, '框架内核保留名（不可被别名占用）：' + ((view?.reserved || []).join('、') || '—')), h('div', { className: 'roost-note', style: { marginTop: 6 } }, '脚本动作没有 ui.commands 声明清单，脚本命令由脚本自身在动作层处理，不在本页覆盖范围内。')));
         }
         function ConfigTab({ config, save, saveCfg, toast, stickers, setupSt, reload, currentChatId, setTab, searchJump }) {
             const cfgJson = JSON.stringify(config, null, 2);
@@ -22146,6 +22195,24 @@ window.__ModuleLoader__.load({
             })), (diag?.recent || []).length
                 ? h('div', { className: 'roost-list' }, diag.recent.slice(0, 5).map((r, i) => h('div', { key: i, className: 'diag-item' }, h('div', { className: 't' }, `${r.tool}${toolNote(r.tool) ? ' ' + toolNote(r.tool) : ''} · ${EXT_BUCKET_LABEL[r.bucket] || r.bucket}`), h('div', { className: 'd' }, `${EXT_LAYER_LABEL[r.layer] || r.layer}：${r.rule}`))))
                 : h('div', { className: 'roost-empty' }, '最近没有拒绝记录。')));
+        }
+        /**
+         * 119：脚本停用行的时间后缀。
+         * 只在 `disabled === true` 且 `/status.scriptHealth[id].disabledAt > 0` 时追加本地时间
+         * （格式与面板其它时间一致 `toLocaleString('zh-CN')`）；缺 / 0 / 非法值返回空串。
+         */
+        function scriptDisabledAtSuffix(x, scriptHealth) {
+            if (!x || x.disabled !== true)
+                return '';
+            const rec = scriptHealth && typeof scriptHealth === 'object'
+                ? scriptHealth[String(x.id ?? '')] : null;
+            const at = Number(rec?.disabledAt) || 0;
+            if (!(at > 0))
+                return '';
+            const d = new Date(at);
+            if (Number.isNaN(d.getTime()))
+                return '';
+            return ` · ${d.toLocaleString('zh-CN')}`;
         }
         /**
          * U58（093）：后端 `serviceState` → 面板徽章的短文本 / 颜色 / title。
@@ -23497,14 +23564,15 @@ window.__ModuleLoader__.load({
                         /** 054：监督层停用（崩溃 / 卡住）红徽章；093：有 serviceState 时按其分类渲染，无则回退旧文案 */
                         (() => {
                             const svc = x.serviceState;
+                            const offSuffix = scriptDisabledAtSuffix(x, scriptHealth);
                             if (svc && typeof svc === 'object') {
                                 const b = serviceBadgeOf(svc);
                                 return b
-                                    ? h('span', { className: 'd', style: { color: b.color }, title: b.title }, ` · ${b.text}`)
+                                    ? h('span', { className: 'd', style: { color: b.color }, title: b.title }, ` · ${b.text}${svc.state === 'disabled' ? offSuffix : ''}`)
                                     : null;
                             }
                             return x.disabled
-                                ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ` · 已停用（${x.disabledReason === 'hang' ? '卡住' : '崩溃'}）`)
+                                ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ` · 已停用（${x.disabledReason === 'hang' ? '卡住' : '崩溃'}）${offSuffix}`)
                                 : null;
                         })()), x.description ? h('span', { className: 'd' }, x.description) : null, h('span', { className: 'd', style: { display: 'block', marginTop: 3 } }, (x.permLines || []).length
                             ? `权限：${x.permLines.map((p) => p.label).join('、')}`
@@ -31360,6 +31428,8 @@ window.__ModuleLoader__.load({
         /** 扩展页主题快照（D1/D2）纯函数 + 令牌清单，导出给单测 */
         exports.EXT_THEME_TOKENS = EXT_THEME_TOKENS;
         exports.extThemeVarsOf = extThemeVarsOf;
+        /** 119：脚本停用行时间后缀纯函数，导出给单测 */
+        exports.scriptDisabledAtSuffix = scriptDisabledAtSuffix;
         exports.starScoreOf = starScoreOf;
         exports.mergeClientPage = mergeClientPage;
         exports.buildStarMap = buildStarMap;

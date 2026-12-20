@@ -519,6 +519,19 @@ export const DEFAULTS = {
             ttlMinutes: 5,
         },
         /**
+         * U64 群管 8 工具聚合（方案 B，默认关）。
+         *
+         * - `aggregate:false`（默认）：旧 8 名（`qq_group_info` 等）逐字段/逐行为不变，
+         *   零行为变化；
+         * - `aggregate:true`：只注册 `qq_group`（只读 4 动作）+ `qq_group_admin`（主人写 4 动作），
+         *   旧 8 名不再注册（除非 `legacyAlias:true` 额外挂旧名薄壳，默认关）；
+         * - 手改配置由 `normalizeChatGroupTools()` 在 load/save 两处归一（布尔 fail-closed）。
+         */
+        groupTools: {
+            aggregate: false,
+            legacyAlias: false,
+        },
+        /**
          * 整轮一段正文都没吐、但思考里其实写了定稿时，从思考里把那段捞出来发。
          *
          * 默认关：捞取只认「定稿 / 最终回复 / 最后 N 行」这类标记，没有标记就
@@ -1692,6 +1705,20 @@ export const DEFAULTS = {
             enabled: true,
             maxMB: 200,
             ttlHours: 24,
+        },
+        /**
+         * U67a：聊天图片引用索引（`<dataDir>/image-refs/`，记录入站图的 appid/fileid 与内容 sha16，
+         * 供 rkey 过期后按引用重建；U67b 前零网络仅本地记录）。
+         *
+         * 默认开（opt-out，零网络、仅本机）：关掉后完全不建目录、不读不写不清理。
+         * `ttlDays` 保留天数（1–365，默认 30；覆盖 images/ 7 天清理窗口）；
+         * `maxEntries` 最大条数（100–10000，默认 2000，超限按 `at` 淘汰最旧）。
+         * 键必须全列在 DEFAULTS，否则 `pruneTo` 会静默裁掉；load/save 由 `normalizeImageRefs()` 归一。
+         */
+        imageRefs: {
+            enabled: true,
+            ttlDays: 30,
+            maxEntries: 2000,
         },
         /**
          * 回复走 Markdown 消息类型。旧 ai-chat 面板的 `markdown` 开关。
@@ -3101,6 +3128,34 @@ export function normalizeChatToolLoader(loader) {
     return box;
 }
 /**
+ * U64：`chat.groupTools` 的读盘 / 存盘兜底（默认关）。
+ *
+ * `pruneTo` 只裁键不裁值：手写 `"aggregate": "true"` / `1` / `'yes'` 会原样
+ * 留在内存里，面板显示与实际注册对不上。这里统一归一：
+ *   · `aggregate` / `legacyAlias` 只认布尔或 `'true'`/`'false'` 字符串（去空白、
+ *     折大小写），其余一律回落 `false`（放宽可见工具面的开关，fail-closed）；
+ *   · 缺省 / 非对象输入返回 `{aggregate:false, legacyAlias:false}`；
+ *   · 幂等：连续调用结果不变。就地改并返回同一个对象。
+ */
+export function normalizeChatGroupTools(gt) {
+    const box = gt && typeof gt === 'object' && !Array.isArray(gt) ? gt : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'true')
+            return true;
+        if (s === 'false')
+            return false;
+        return d;
+    };
+    box.aggregate = bool(box.aggregate, false);
+    box.legacyAlias = bool(box.legacyAlias, false);
+    return box;
+}
+/**
  * U63：`chat.outboundDedup` 的读盘 / 存盘兜底。
  *
  * `pruneTo` 只裁键不裁值：手写 `"enabled": "true"` / `threshold: 9` / `windowSec: -1`
@@ -3342,6 +3397,41 @@ export function normalizeMediaCache(mc) {
     box.ttlHours = num(box.ttlHours, 24, 1, 720);
     return box;
 }
+/**
+ * U67a：`roostHost.imageRefs` 读盘/写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `enabled`：默认开（零网络仅本机）；布尔原样，字符串 `false`/`0`/`off` 归一为关，
+ *   `true`/`1`/`on` 归一为开，其它认不出的值回默认开（与 mediaCache 同口径，fail-safe 不误关）；
+ * - `ttlDays` 夹逼 1–365（默认 30）；`maxEntries` 夹逼 100–10000（默认 2000）；非法/缺省回默认。
+ * 就地修改并返回同一个对象（非对象则新建一份返回）。
+ */
+export function normalizeImageRefs(ir) {
+    const box = ir && typeof ir === 'object' && !Array.isArray(ir) ? ir : {};
+    const bool = (v, d) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return d;
+        const s = v.trim().toLowerCase();
+        if (s === 'false' || s === '0' || s === 'off')
+            return false;
+        if (s === 'true' || s === '1' || s === 'on')
+            return true;
+        return d;
+    };
+    const num = (v, d, lo, hi) => {
+        if (v === null || v === undefined || typeof v === 'boolean')
+            return d;
+        if (typeof v === 'string' && !v.trim())
+            return d;
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d;
+    };
+    box.enabled = bool(box.enabled, true);
+    box.ttlDays = num(box.ttlDays, 30, 1, 365);
+    box.maxEntries = num(box.maxEntries, 2000, 100, 10000);
+    return box;
+}
 /** U80：火山声音复刻资源白名单（1.0/2.0/1.0 并发版；复刻 ID 不含版本命名规律，不自动猜） */
 export const VOLCANO_CUSTOM_RESOURCE_IDS = ['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr'];
 /**
@@ -3567,6 +3657,8 @@ export function loadConfig() {
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 167 B1：工具定义折叠配置读盘兜底（默认关；字符串/越界值归一） */
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+    /** U64：群管工具聚合配置读盘兜底（默认关；布尔 fail-closed、缺省/非法回默认） */
+    cfg.chat.groupTools = normalizeChatGroupTools(cfg.chat?.groupTools);
     /** U63：出站去重配置读盘兜底（默认关；阈值夹 0.2..0.9、窗口/长度/条数夹取） */
     cfg.chat.outboundDedup = normalizeChatOutboundDedup(cfg.chat?.outboundDedup);
     /** U80：火山自定义复刻音色两键归一（截断 / 白名单；缺键回默认） */
@@ -3594,6 +3686,9 @@ export function loadConfig() {
     /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
     if (cfg.roostHost)
         cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+    /** U67a：图片引用索引配置读盘兜底（字符串布尔、夹逼范围、非法回默认） */
+    if (cfg.roostHost)
+        cfg.roostHost.imageRefs = normalizeImageRefs(cfg.roostHost.imageRefs);
     /** F2 B0：后台任务配置读盘兜底（缺键归一出默认、不写盘；手改脏值归一） */
     cfg.background = backgroundSettings(cfg.background);
     return cfg;
@@ -3863,6 +3958,8 @@ export function saveConfig(next) {
     cfg.chat.subagent = normalizeChatSubagent(cfg.chat?.subagent);
     /** 167 B1：存盘也归一化工具折叠配置（与 loadConfig 出口同一口径） */
     cfg.chat.toolLoader = normalizeChatToolLoader(cfg.chat?.toolLoader);
+    /** U64：存盘也归一化群管工具聚合配置（与 loadConfig 出口同一口径） */
+    cfg.chat.groupTools = normalizeChatGroupTools(cfg.chat?.groupTools);
     /** U63：存盘也归一化出站去重配置（与 loadConfig 出口同一口径；旧键已从 DEFAULTS 移除，pruneTo 清掉） */
     cfg.chat.outboundDedup = normalizeChatOutboundDedup(cfg.chat?.outboundDedup);
     /** U80：存盘也归一化火山自定义复刻音色（与 loadConfig 出口同一口径） */
@@ -3896,6 +3993,9 @@ export function saveConfig(next) {
     /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
     if (cfg.roostHost)
         cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+    /** U67a：图片引用索引配置存盘归一化（与 loadConfig 同一口径） */
+    if (cfg.roostHost)
+        cfg.roostHost.imageRefs = normalizeImageRefs(cfg.roostHost.imageRefs);
     /** F2 B0：后台任务配置存盘归一化（与 loadConfig 同一口径） */
     cfg.background = backgroundSettings(cfg.background);
     writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
@@ -3944,5 +4044,9 @@ export function publicConfig(cfg) {
      * 不额外加 tokenSet / apiKeySet 字段：空串表示未设置，****** 表示已经设置。
      * `saveConfig` 会把这些掩码回填成磁盘中的原值；显式提交空串仍能清除密钥。
      */
-    return maskSecrets(pruneTo(DEFAULTS, cfg));
+    const out = pruneTo(DEFAULTS, cfg);
+    /** U64：群管工具聚合配置也走一遍归一（pruneTo 只裁键不裁值） */
+    if (out?.chat)
+        out.chat.groupTools = normalizeChatGroupTools(out.chat.groupTools);
+    return maskSecrets(out);
 }

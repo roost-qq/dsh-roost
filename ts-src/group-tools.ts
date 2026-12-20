@@ -22,12 +22,37 @@
  * 为什么不在这里做「QQ 里回确认」：那套流程是给不可逆动作准备的。
  * 全员禁言属于「影响全群但可逆」，用的是工具参数里的 `confirm` 一句话确认；
  * 真正不可逆的踢人则根本不给模型。
+ *
+ * U64 聚合（方案 B，默认关）：
+ *   · legacy（默认）：旧 8 个独立工具，逐字段/逐行为不变；
+ *   · aggregate：`qq_group`（只读 4 动作）+ `qq_group_admin`（主人写 4 动作），
+ *     内部走同一批 handler，返回值形状与旧工具逐字段一致；
+ *     非主人调 `qq_group` 只允许 `action=info`（members/mute_status 仅主人，
+ *     brief 仍走 owner + c2c 双判）；`qq_group_admin` 写动作先判 owner，
+ *     `join_request` 的 `joinAction=list` 保持非主人可看。
  */
 
 import { resolveTargets } from './member-resolve.js';
 
 /** 主人档：其余档位直接拒，不往下走 */
 const OWNER_ONLY = '只有主人能让你做这个。别人问起就说不方便。';
+
+/** U64：非主人调 qq_group 的 members / mute_status 时的拒绝口径（对齐能力页默认只放 info） */
+const READ_OWNER_ONLY = '这个得主人问：只有主人能查成员名单和禁言状态。';
+
+/** 旧 8 名（legacy 默认注册顺序；也是聚合 + legacyAlias 时薄壳的顺序） */
+export const GROUP_TOOL_LEGACY = [
+  'qq_group_info', 'qq_mute', 'qq_join_request', 'qq_group_brief',
+  'qq_group_members', 'qq_mute_status', 'qq_retract_other', 'qq_ban_all',
+] as const;
+
+/** U64 聚合两名（只读 + 主人写） */
+export const GROUP_TOOL_AGGREGATE = ['qq_group', 'qq_group_admin'] as const;
+
+/** 只读聚合动作 / 主人写聚合动作 / join_request 二级动作 */
+export const GROUP_READ_ACTIONS = ['info', 'members', 'mute_status', 'brief'] as const;
+export const GROUP_ADMIN_ACTIONS = ['mute', 'retract_other', 'ban_all', 'join_request'] as const;
+export const GROUP_JOIN_ACTIONS = ['list', 'approve', 'decline'] as const;
 
 /** 参数里的「多人」：逗号 / 顿号 / 分号 / 空白都算分隔 */
 const splitList = (v) =>
@@ -36,7 +61,63 @@ const splitList = (v) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, sessionOf = null, cfgOf = null }) {
+const READ_KEYS = ['action', 'groupId', 'limit'];
+const ADMIN_KEYS = [
+  'action', 'joinAction', 'groupId', 'who', 'seconds', 'memberOpenids',
+  'memberOpenid', 'joinRequestId', 'reason', 'index', 'why', 'mode', 'confirm',
+];
+const READ_KEYS_BY_ACTION: Record<string, string[]> = {
+  info: ['action', 'groupId'],
+  members: ['action', 'groupId', 'limit'],
+  mute_status: ['action', 'groupId'],
+  brief: ['action', 'groupId', 'limit'],
+};
+const ADMIN_KEYS_BY_ACTION: Record<string, string[]> = {
+  mute: ['action', 'groupId', 'who', 'seconds', 'memberOpenids'],
+  retract_other: ['action', 'groupId', 'index', 'why'],
+  ban_all: ['action', 'groupId', 'mode', 'confirm'],
+  join_request: ['action', 'groupId', 'joinAction', 'memberOpenid', 'joinRequestId', 'reason'],
+};
+
+const isPlainArgs = (v) => v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * 参数校验小工具：列出「多传的键」（值为 undefined 的不算，JSON 里也不会出现）。
+ * `allowed` 是该动作真正需要的键；其余一律拒绝，防模型把上一个动作的参数带过来。
+ */
+function extraKeys(args: any, allowed: string[], globalAllowed: string[]) {
+  const out: string[] = [];
+  for (const k of Object.keys(args)) {
+    if (args[k] === undefined) continue;
+    if (!globalAllowed.includes(k) || !allowed.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+function unknownKeys(args: any, globalAllowed: string[]) {
+  return Object.keys(args).filter((k) => args[k] !== undefined && !globalAllowed.includes(k));
+}
+
+function isValidLimit(v: any) {
+  if (v === undefined) return true;
+  if (typeof v === 'boolean' || v === null || v === '' || typeof v === 'object') return false;
+  const n = Number(v);
+  return Number.isFinite(n) && Number.isInteger(n) && n >= 1 && n <= 50;
+}
+
+function isNumberLike(v: any) {
+  if (typeof v === 'boolean' || v === null || v === '' || typeof v === 'object') return false;
+  return Number.isFinite(Number(v));
+}
+
+/** 可选字段：值为 undefined 时连键都不写（lossless JSON 要求，见 mute 的 targets 注释） */
+const opt = (key: string, value: any) => (value !== undefined ? { [key]: value } : {});
+
+/**
+ * 内部 handler 表：legacy 8 工具与聚合 2 工具共用同一批实现。
+ * 返回值形状保持与旧实现逐字段一致（不再写值为 undefined 的属性）。
+ */
+function createGroupHandlers({ groupOf, callerOf, ledgerOf = null, sessionOf = null, cfgOf = null, mode = 'legacy' }: any) {
   const caller = () => callerOf?.() || {};
   const admin = () => groupOf?.() || null;
   /**
@@ -67,43 +148,8 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
     const c = caller();
     return String(c.kind || '') === 'group' ? String(c.chatId || '').trim() : '';
   };
-
-  const info = {
-    name: 'qq_group_info',
-    description:
-      '查当前这个群的情况：群名、群人数、群简介、分类和标签，你在群里的角色（群主/管理员/普通成员）、'
-      + '能不能管理（禁言/踢人需要你是管理员）、有没有开通「群管内邀」。'
-      + '被问到「这个群是干嘛的」「群里有多少人」「你能不能管这个群」时用它，不要凭感觉答。',
-    parameters: {
-      groupId: { type: 'string', description: '群 openid；不填就是当前会话所在的群' },
-    },
-    output: {
-      schema: { type: 'object', additionalProperties: true },
-      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
-    },
-    async execute({ groupId }: any = {}) {
-      const adm = admin();
-      if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
-      const gid = gidOf(groupId);
-      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-      const r = await adm.info(gid);
-      if (!r.ok) return { ok: false, message: r.message || '查不到这个群' };
-      return {
-        ok: true,
-        groupId: gid,
-        name: r.name || '',
-        /** 2026-11-16 群信息接口新增的三个字段（以前的实现里人数还是恒 0，见框架 group.info 的修订） */
-        memberCount: r.memberCount || 0,
-        memo: r.memo || '',
-        classText: r.classText || '',
-        tags: Array.isArray(r.tags) ? r.tags : [],
-        role: r.role || 'unknown',
-        canManage: r.canManage === true,
-        invited: r.invited === true,
-        note: r.canManage ? '你是管理员，能禁言/踢人' : (r.manageReason || '你不是管理员，只能看不能管'),
-      };
-    },
-  };
+  /** 聚合模式下错误提示要指向真实注册的读工具名 */
+  const membersHint = mode === 'aggregate' ? 'qq_group（action=members）' : 'qq_group_members';
 
   /**
    * @ 优先：平台在 `payload.mentions` 里直接给了被 @ 的人的 openid。
@@ -169,12 +215,332 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
           ambiguous: r.ambiguous === true,
           message: r.ambiguous
             ? `「${one}」对得上好几个人：${names.join('、')}。说清是哪一个。`
-            : `${r.message}。${pool.length ? `这个群里查到 ${pool.length} 个人，可以先用 qq_group_members 看一眼。` : '先查一次这个群有哪些人。'}`,
+            : `${r.message}。${pool.length ? `这个群里查到 ${pool.length} 个人，可以先用 ${membersHint} 看一眼。` : '先查一次这个群有哪些人。'}`,
         };
       }
       targets.push(r.hits[0].openid);
     }
     return { ok: true, targets };
+  };
+
+  /** 只读：群信息 */
+  const info = async ({ groupId }: any = {}) => {
+    const adm = admin();
+    if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
+    const gid = gidOf(groupId);
+    if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+    const r = await adm.info(gid);
+    if (!r.ok) return { ok: false, message: r.message || '查不到这个群' };
+    return {
+      ok: true,
+      groupId: gid,
+      name: r.name || '',
+      /** 2026-11-16 群信息接口新增的三个字段（以前的实现里人数还是恒 0，见框架 group.info 的修订） */
+      memberCount: r.memberCount || 0,
+      memo: r.memo || '',
+      classText: r.classText || '',
+      tags: Array.isArray(r.tags) ? r.tags : [],
+      role: r.role || 'unknown',
+      canManage: r.canManage === true,
+      invited: r.invited === true,
+      note: r.canManage ? '你是管理员，能禁言/踢人' : (r.manageReason || '你不是管理员，只能看不能管'),
+    };
+  };
+
+  /** 只读：群成员名单。群里只给昵称与序号；主人私聊才带 openid */
+  const members = async ({ groupId, limit }: any = {}) => {
+    const adm = admin();
+    if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
+    const gid = gidOf(groupId);
+    if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+    const r = await adm.members({ groupId: gid, limit: Math.min(Number(limit) || 30, 30) });
+    if (!r.ok) return { ok: false, message: r.message || '查不到成员名单', ...opt('reason', r.reason) };
+    const show = canShowOpenid();
+    return {
+      ok: true,
+      from: r.from,
+      count: r.members.length,
+      members: r.members.map((m, i) => (show
+        ? { index: i + 1, name: m.name || '（无昵称）', openid: m.openid }
+        : { index: i + 1, name: m.name || '（无昵称）' })),
+      note: r.from === 'ledger'
+        ? '只有最近说过话的人，不是全部成员：官方成员列表要「群管内邀」白名单。'
+        : (show ? '' : '群里不回 openid；主人在私聊里问才给。'),
+    };
+  };
+
+  /** 只读：禁言状态（全员禁言规则 + 在禁名单） */
+  const muteStatus = async ({ groupId }: any = {}) => {
+    const adm = admin();
+    if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
+    const gid = gidOf(groupId);
+    if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+    const r = await adm.muteStatus(gid);
+    if (!r.ok) return { ok: false, message: r.message || '查不到禁言状态', ...opt('reason', r.reason) };
+    const show = canShowOpenid();
+    const mode = r.globalRule?.mode || 'none';
+    return {
+      ok: true,
+      supported: r.supported,
+      globalRule: {
+        mode,
+        text: mode === 'always' ? '全员禁言中'
+          : mode === 'schedule' ? '按定时规则禁言'
+            : '未开启全员禁言',
+        scheduleRules: r.globalRule?.scheduleRules ?? [],
+        recurringRules: r.globalRule?.recurringRules ?? [],
+      },
+      mutedCount: r.members.length,
+      muted: r.members.map((m) => (show
+        ? { name: m.username || '（无昵称）', openid: m.memberOpenid, expireAt: m.expireAt }
+        : { name: m.username || '（无昵称）', expireAt: m.expireAt })),
+      note: r.supported ? '' : '官方这次没返回全员禁言规则，只能确认在禁名单。',
+    };
+  };
+
+  /**
+   * 只读：C5-1 主人私聊·群聊摘要（aurabot 叫 ownerBrief）。
+   *
+   * 数据来源复用 `chat_look` 那一套账本，不新开文件、不新造缓冲：
+   * `ledger-read.js` 的 `recent()` 是正序（老在前）的全量入站记录，
+   * 群里没叫她的那些话也在里面——这正是「主人不在群里也想知道」的关键。
+   *
+   * 和 `chat_look` 的分工：它给逐条时间线（要翻页、要精确原文），
+   * 这里给「一眼看完」的摘要（谁在说、说了几句、各自最后一句）。
+   * 列会话仍交给 `chat_look what=chats`，不在这里再抄一份清单。
+   *
+   * 描述用正面写法：真机实测过，权限条件写进描述会让模型连主人私聊里
+   * 都不敢调（chat_look 那次踩过）。能不能查一律由 execute 说明。
+   */
+  const brief = async ({ groupId, limit }: any = {}) => {
+    const me = caller();
+    /**
+     * 两道门缺一不可：`bucket === 'owner'` 在主人所在的群里也成立，
+     * 只判它的话，主人在 A 群问一句就能把 B 群的话拉进 A 群。
+     * 非主人 / 群里一律给同一句中性话，不解释开关、不暴露存在性。
+     */
+    if (String(me.bucket || '') !== 'owner' || String(me.kind || '') !== 'c2c') {
+      return { ok: false, message: '这个只能主人在私聊里查，别处不方便说。' };
+    }
+    const gid = String(groupId || '').trim();
+    if (!gid) {
+      return { ok: false, message: '要给出群 openid：先用 chat_look 的 what=chats 列一遍能看的会话。' };
+    }
+    /** 目标是不是群查会话映射，不靠 openid 长相猜（和 chat_look 同一口径） */
+    const ent = sessionOf?.(gid);
+    if (!ent) return { ok: false, message: '找不到这个会话，先列一遍能看的会话再挑 chatId。' };
+    if (String(ent.kind ?? '') !== 'group') {
+      return { ok: false, message: '只能查群聊。别人的私聊任何情况下都不查。' };
+    }
+    const src = ledgerOf?.();
+    if (!src?.available?.()) return { ok: false, message: '账本没开（或没找到库），暂时看不了。' };
+
+    const cap = Math.min(Math.max(Number(cfgOf?.()?.group?.briefMaxItems) || 20, 1), 50);
+    const lim = Math.min(Math.max(Number(limit) || cap, 1), 50);
+    try {
+      const rows = src.recent({ chatId: gid, limit: lim });
+      const items = rows.map((x) => ({
+        time: x.time,
+        /** C-07：本号自己发的行显示「你」（对齐 chat_look），不再落成「（未知）」 */
+        who: x.self ? '你' : x.who,
+        text: String(x.text).slice(0, 120),
+      }));
+      /** 按人聚合，顺序按第一次出现排（时间线是正序的）；本号行不并入 people */
+      const byWho = new Map();
+      for (const x of rows) {
+        if (x.self) continue;
+        const who = x.who;
+        const text = String(x.text).slice(0, 120);
+        const e = byWho.get(who) || { who, count: 0, last: '' };
+        e.count += 1;
+        e.last = text;
+        byWho.set(who, e);
+      }
+      const title = String(ent.title ?? '').replace(/^QQ · /, '').trim();
+      return {
+        ok: true,
+        groupId: gid,
+        name: title || `${gid.slice(0, 8)}…`,
+        count: items.length,
+        from: items.length ? items[0].time : '',
+        to: items.length ? items[items.length - 1].time : '',
+        people: [...byWho.values()],
+        items,
+        audience: '只给主人',
+        hint: items.length
+          ? '只是最近这些条，更早的没带进来；要逐条原文用 chat_look。'
+          : '这个群在这段账本里没有记录。',
+      };
+    } catch (e) {
+      return { ok: false, message: `群聊摘要读取失败：${e.message}` };
+    }
+  };
+
+  /** 主人写：禁言或解禁 */
+  const mute = async ({ memberOpenids, who, seconds, groupId }: any = {}) => {
+    if (!isOwner()) return { ok: false, message: OWNER_ONLY };
+    const adm = admin();
+    if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
+    const gid = gidOf(groupId);
+    if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+
+    const byId = splitList(memberOpenids);
+    const byName = splitList(who);
+    let list = [...byId];
+    if (byName.length) {
+      const r = await resolveWho(gid, byName.join(','));
+      if (!r.ok) return { ok: false, message: r.message, ambiguous: r.ambiguous === true };
+      list = list.concat(r.targets);
+    }
+    list = [...new Set(list)];
+    if (!list.length) return { ok: false, message: '没说清是谁：给昵称、@ 或 openid' };
+
+    const r = await adm.mute({ groupId: gid, targets: list, seconds });
+    if (!r.ok) return { ok: false, message: r.message || '没成功', ...opt('reason', r.reason) };
+    const sec = Number(r.seconds) || 0;
+    return {
+      ok: true,
+      note: sec ? `已禁言 ${r.targets.length} 人，${sec} 秒` : `已解禁 ${r.targets.length} 人`,
+      seconds: sec,
+      /**
+       * **不能写成 `targets: canShowOpenid() ? r.targets : undefined`**。
+       * 那样在群里（`canShowOpenid()` 为 false）会留下一个**键存在、值是
+       * undefined** 的字段，DSH 宿主逐属性校验时直接判
+       * `value is not lossless JSON`，整个工具调用失败。
+       * 条件不满足时**连键都不写**。
+       */
+      ...(canShowOpenid() ? { targets: r.targets } : {}),
+    };
+  };
+
+  /** 主人写：撤回他人消息 */
+  const retractOther = async ({ index, groupId, why }: any = {}) => {
+    if (!isOwner()) return { ok: false, message: OWNER_ONLY };
+    const adm = admin();
+    if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
+    const gid = gidOf(groupId);
+    if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+    const src = ledgerOf?.();
+    if (!src?.available?.()) return { ok: false, message: '账本没开（或没找到库），定位不到那条消息' };
+
+    const idx = Math.min(Math.max(Number(index) || 1, 1), 10);
+    let rows = [];
+    try {
+      rows = src.recent({ chatId: gid, limit: 20 }) || [];
+    } catch (e) {
+      return { ok: false, message: `读账本失败：${e?.message ?? e}` };
+    }
+    /** 只撤别人的：`self` 是她自己发的，走 qq_retract 那条路 */
+    const usable = rows.filter((r) => !r.self && r.msgId);
+    if (!usable.length) {
+      return {
+        ok: false,
+        message: rows.length
+          ? '账本里这些消息没有官方消息 ID（老库没记），撤不了。'
+          : '这个群最近没有可撤的消息。',
+      };
+    }
+    const target = usable[usable.length - idx];
+    if (!target) return { ok: false, message: `最近只有 ${usable.length} 条别人的消息，没有第 ${idx} 条。` };
+
+    /**
+     * 官方只允许撤「两分钟内」的消息。先在本地拦一次：
+     * 超时的话再打接口也只会回错误码，白烧一次调用，还让模型以为可以重试。
+     * `at` 是毫秒；为 0 表示账本没记时间，这时不拦，交给官方判。
+     */
+    const at = Number(target.at) || 0;
+    const ageSec = at ? Math.round((Date.now() - at) / 1000) : 0;
+    if (at && ageSec > 120) {
+      return {
+        ok: false,
+        message: `这条是 ${ageSec} 秒前发的，超过官方的两分钟上限，撤不了。`,
+        tooLate: true,
+      };
+    }
+
+    const r = await adm.retract({ groupId: gid, msgId: target.msgId, note: String(why ?? '').trim() });
+    if (!r.ok) return { ok: false, message: r.message || '撤回失败', ...opt('reason', r.reason) };
+    return {
+      ok: true,
+      note: `撤回了 ${target.who} 的一条消息（${target.time}）`,
+      who: target.who,
+      text: String(target.text ?? '').slice(0, 60),
+    };
+  };
+
+  /** 主人写：全员禁言开关 */
+  const banAll = async ({ mode, confirm, groupId }: any = {}) => {
+    if (!isOwner()) return { ok: false, message: OWNER_ONLY };
+    const adm = admin();
+    if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
+    const gid = gidOf(groupId);
+    if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+    const r = await adm.banAll({ groupId: gid, mode, confirm: confirm === true });
+    if (!r.ok) {
+      const why = r.reason === 'unsupported'
+        ? '请求被接受但状态没变：官方没开放全员禁言写入，得你在 QQ 群设置里操作。'
+        : r.reason === 'need_confirm'
+          ? '要开启全员禁言，得先确认一次（confirm: true）。'
+          : (r.detail || r.message || '没成功');
+      return {
+        ok: false,
+        message: why,
+        ...opt('reason', r.reason),
+        ...opt('before', r.before),
+        ...opt('after', r.after),
+      };
+    }
+    return {
+      ok: true,
+      note: r.mode === 'always' ? '已打开全员禁言' : '已关闭全员禁言',
+      mode: r.mode,
+      ...opt('before', r.before),
+      verified: r.verified === true,
+    };
+  };
+
+  /** 入群申请：list 任何人可看；approve/decline 仅主人 */
+  const join = async ({ joinAction = 'list', memberOpenid = '', joinRequestId = '', reason = '', groupId }: any = {}) => {
+    const act = joinAction === 'approve' || joinAction === 'decline' ? joinAction : 'list';
+    if (act !== 'list' && !isOwner()) return { ok: false, message: OWNER_ONLY };
+    const adm = admin();
+    if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
+    const gid = gidOf(groupId);
+    if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
+    const r = await adm.join({ groupId: gid, action: act, memberOpenid, joinRequestId, reason });
+    if (!r.ok) return { ok: false, message: r.message || '没成功', ...opt('reason', r.reason) };
+    if (act === 'list') {
+      const list = Array.isArray(r.requests) ? r.requests : Array.isArray(r.items) ? r.items : [];
+      return { ok: true, count: list.length, requests: list.slice(0, 20) };
+    }
+    return { ok: true, note: act === 'approve' ? '已通过' : '已拒绝' };
+  };
+
+  return {
+    isOwner,
+    actions: { info, members, muteStatus, brief, mute, retractOther, banAll, join },
+  };
+}
+
+export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, sessionOf = null, cfgOf = null }) {
+  const { actions } = createGroupHandlers({ groupOf, callerOf, ledgerOf, sessionOf, cfgOf, mode: 'legacy' });
+
+  const info = {
+    name: 'qq_group_info',
+    description:
+      '查当前这个群的情况：群名、群人数、群简介、分类和标签，你在群里的角色（群主/管理员/普通成员）、'
+      + '能不能管理（禁言/踢人需要你是管理员）、有没有开通「群管内邀」。'
+      + '被问到「这个群是干嘛的」「群里有多少人」「你能不能管这个群」时用它，不要凭感觉答。',
+    parameters: {
+      groupId: { type: 'string', description: '群 openid；不填就是当前会话所在的群' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+    },
+    async execute({ groupId }: any = {}) {
+      return actions.info({ groupId });
+    },
   };
 
   const mute = {
@@ -195,39 +561,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
     async execute({ memberOpenids, who, seconds, groupId }: any = {}) {
-      if (!isOwner()) return { ok: false, message: OWNER_ONLY };
-      const adm = admin();
-      if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
-      const gid = gidOf(groupId);
-      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-
-      const byId = splitList(memberOpenids);
-      const byName = splitList(who);
-      let list = [...byId];
-      if (byName.length) {
-        const r = await resolveWho(gid, byName.join(','));
-        if (!r.ok) return { ok: false, message: r.message, ambiguous: r.ambiguous === true };
-        list = list.concat(r.targets);
-      }
-      list = [...new Set(list)];
-      if (!list.length) return { ok: false, message: '没说清是谁：给昵称、@ 或 openid' };
-
-      const r = await adm.mute({ groupId: gid, targets: list, seconds });
-      if (!r.ok) return { ok: false, message: r.message || '没成功', reason: r.reason };
-      const sec = Number(r.seconds) || 0;
-      return {
-        ok: true,
-        note: sec ? `已禁言 ${r.targets.length} 人，${sec} 秒` : `已解禁 ${r.targets.length} 人`,
-        seconds: sec,
-        /**
-         * **不能写成 `targets: canShowOpenid() ? r.targets : undefined`**。
-         * 那样在群里（`canShowOpenid()` 为 false）会留下一个**键存在、值是
-         * undefined** 的字段，DSH 宿主逐属性校验时直接判
-         * `value is not lossless JSON`，整个工具调用失败。
-         * 条件不满足时**连键都不写**。
-         */
-        ...(canShowOpenid() ? { targets: r.targets } : {}),
-      };
+      return actions.mute({ memberOpenids, who, seconds, groupId });
     },
   };
 
@@ -247,24 +581,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
     async execute({ groupId, limit }: any = {}) {
-      const adm = admin();
-      if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
-      const gid = gidOf(groupId);
-      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-      const r = await adm.members({ groupId: gid, limit: Math.min(Number(limit) || 30, 30) });
-      if (!r.ok) return { ok: false, message: r.message || '查不到成员名单', reason: r.reason };
-      const show = canShowOpenid();
-      return {
-        ok: true,
-        from: r.from,
-        count: r.members.length,
-        members: r.members.map((m, i) => (show
-          ? { index: i + 1, name: m.name || '（无昵称）', openid: m.openid }
-          : { index: i + 1, name: m.name || '（无昵称）' })),
-        note: r.from === 'ledger'
-          ? '只有最近说过话的人，不是全部成员：官方成员列表要「群管内邀」白名单。'
-          : (show ? '' : '群里不回 openid；主人在私聊里问才给。'),
-      };
+      return actions.members({ groupId, limit });
     },
   };
 
@@ -282,31 +599,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
     async execute({ groupId }: any = {}) {
-      const adm = admin();
-      if (!adm) return { ok: false, message: '还没连上 Roost 框架，查不了' };
-      const gid = gidOf(groupId);
-      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-      const r = await adm.muteStatus(gid);
-      if (!r.ok) return { ok: false, message: r.message || '查不到禁言状态', reason: r.reason };
-      const show = canShowOpenid();
-      const mode = r.globalRule?.mode || 'none';
-      return {
-        ok: true,
-        supported: r.supported,
-        globalRule: {
-          mode,
-          text: mode === 'always' ? '全员禁言中'
-            : mode === 'schedule' ? '按定时规则禁言'
-              : '未开启全员禁言',
-          scheduleRules: r.globalRule?.scheduleRules ?? [],
-          recurringRules: r.globalRule?.recurringRules ?? [],
-        },
-        mutedCount: r.members.length,
-        muted: r.members.map((m) => (show
-          ? { name: m.username || '（无昵称）', openid: m.memberOpenid, expireAt: m.expireAt }
-          : { name: m.username || '（无昵称）', expireAt: m.expireAt })),
-        note: r.supported ? '' : '官方这次没返回全员禁言规则，只能确认在禁名单。',
-      };
+      return actions.muteStatus({ groupId });
     },
   };
 
@@ -328,57 +621,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
     async execute({ index, groupId, why }: any = {}) {
-      if (!isOwner()) return { ok: false, message: OWNER_ONLY };
-      const adm = admin();
-      if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
-      const gid = gidOf(groupId);
-      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-      const src = ledgerOf?.();
-      if (!src?.available?.()) return { ok: false, message: '账本没开（或没找到库），定位不到那条消息' };
-
-      const idx = Math.min(Math.max(Number(index) || 1, 1), 10);
-      let rows = [];
-      try {
-        rows = src.recent({ chatId: gid, limit: 20 }) || [];
-      } catch (e) {
-        return { ok: false, message: `读账本失败：${e?.message ?? e}` };
-      }
-      /** 只撤别人的：`self` 是她自己发的，走 qq_retract 那条路 */
-      const usable = rows.filter((r) => !r.self && r.msgId);
-      if (!usable.length) {
-        return {
-          ok: false,
-          message: rows.length
-            ? '账本里这些消息没有官方消息 ID（老库没记），撤不了。'
-            : '这个群最近没有可撤的消息。',
-        };
-      }
-      const target = usable[usable.length - idx];
-      if (!target) return { ok: false, message: `最近只有 ${usable.length} 条别人的消息，没有第 ${idx} 条。` };
-
-      /**
-       * 官方只允许撤「两分钟内」的消息。先在本地拦一次：
-       * 超时的话再打接口也只会回错误码，白烧一次调用，还让模型以为可以重试。
-       * `at` 是毫秒；为 0 表示账本没记时间，这时不拦，交给官方判。
-       */
-      const at = Number(target.at) || 0;
-      const ageSec = at ? Math.round((Date.now() - at) / 1000) : 0;
-      if (at && ageSec > 120) {
-        return {
-          ok: false,
-          message: `这条是 ${ageSec} 秒前发的，超过官方的两分钟上限，撤不了。`,
-          tooLate: true,
-        };
-      }
-
-      const r = await adm.retract({ groupId: gid, msgId: target.msgId, note: String(why ?? '').trim() });
-      if (!r.ok) return { ok: false, message: r.message || '撤回失败', reason: r.reason };
-      return {
-        ok: true,
-        note: `撤回了 ${target.who} 的一条消息（${target.time}）`,
-        who: target.who,
-        text: String(target.text ?? '').slice(0, 60),
-      };
+      return actions.retractOther({ index, groupId, why });
     },
   };
 
@@ -399,27 +642,7 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
     async execute({ mode, confirm, groupId }: any = {}) {
-      if (!isOwner()) return { ok: false, message: OWNER_ONLY };
-      const adm = admin();
-      if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
-      const gid = gidOf(groupId);
-      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-      const r = await adm.banAll({ groupId: gid, mode, confirm: confirm === true });
-      if (!r.ok) {
-        const why = r.reason === 'unsupported'
-          ? '请求被接受但状态没变：官方没开放全员禁言写入，得你在 QQ 群设置里操作。'
-          : r.reason === 'need_confirm'
-            ? '要开启全员禁言，得先确认一次（confirm: true）。'
-            : (r.detail || r.message || '没成功');
-        return { ok: false, message: why, reason: r.reason, before: r.before, after: r.after };
-      }
-      return {
-        ok: true,
-        note: r.mode === 'always' ? '已打开全员禁言' : '已关闭全员禁言',
-        mode: r.mode,
-        before: r.before,
-        verified: r.verified === true,
-      };
+      return actions.banAll({ mode, confirm, groupId });
     },
   };
 
@@ -443,35 +666,10 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
     },
     async execute({ action = 'list', memberOpenid = '', joinRequestId = '', reason = '', groupId }: any = {}) {
       const act = action === 'approve' || action === 'decline' ? action : 'list';
-      if (act !== 'list' && !isOwner()) return { ok: false, message: OWNER_ONLY };
-      const adm = admin();
-      if (!adm) return { ok: false, message: '还没连上 Roost 框架，做不了' };
-      const gid = gidOf(groupId);
-      if (!gid) return { ok: false, message: '不知道是哪个群：这个会话不是群聊，也没给 groupId' };
-      const r = await adm.join({ groupId: gid, action: act, memberOpenid, joinRequestId, reason });
-      if (!r.ok) return { ok: false, message: r.message || '没成功', reason: r.reason };
-      if (act === 'list') {
-        const list = Array.isArray(r.requests) ? r.requests : Array.isArray(r.items) ? r.items : [];
-        return { ok: true, count: list.length, requests: list.slice(0, 20) };
-      }
-      return { ok: true, note: act === 'approve' ? '已通过' : '已拒绝' };
+      return actions.join({ joinAction: act, memberOpenid, joinRequestId, reason, groupId });
     },
   };
 
-  /**
-   * C5-1 主人私聊·群聊摘要（aurabot 叫 ownerBrief）。
-   *
-   * 数据来源复用 `chat_look` 那一套账本，不新开文件、不新造缓冲：
-   * `ledger-read.js` 的 `recent()` 是正序（老在前）的全量入站记录，
-   * 群里没叫她的那些话也在里面——这正是「主人不在群里也想知道」的关键。
-   *
-   * 和 `chat_look` 的分工：它给逐条时间线（要翻页、要精确原文），
-   * 这里给「一眼看完」的摘要（谁在说、说了几句、各自最后一句）。
-   * 列会话仍交给 `chat_look what=chats`，不在这里再抄一份清单。
-   *
-   * 描述用正面写法：真机实测过，权限条件写进描述会让模型连主人私聊里
-   * 都不敢调（chat_look 那次踩过）。能不能查一律由 execute 说明。
-   */
   const brief = {
     name: 'qq_group_brief',
     description:
@@ -488,69 +686,203 @@ export function buildGroupToolDefs({ groupOf, callerOf, ledgerOf = null, session
       render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
     },
     async execute({ groupId, limit }: any = {}) {
-      const me = caller();
-      /**
-       * 两道门缺一不可：`bucket === 'owner'` 在主人所在的群里也成立，
-       * 只判它的话，主人在 A 群问一句就能把 B 群的话拉进 A 群。
-       * 非主人 / 群里一律给同一句中性话，不解释开关、不暴露存在性。
-       */
-      if (String(me.bucket || '') !== 'owner' || String(me.kind || '') !== 'c2c') {
-        return { ok: false, message: '这个只能主人在私聊里查，别处不方便说。' };
-      }
-      const gid = String(groupId || '').trim();
-      if (!gid) {
-        return { ok: false, message: '要给出群 openid：先用 chat_look 的 what=chats 列一遍能看的会话。' };
-      }
-      /** 目标是不是群查会话映射，不靠 openid 长相猜（和 chat_look 同一口径） */
-      const ent = sessionOf?.(gid);
-      if (!ent) return { ok: false, message: '找不到这个会话，先列一遍能看的会话再挑 chatId。' };
-      if (String(ent.kind ?? '') !== 'group') {
-        return { ok: false, message: '只能查群聊。别人的私聊任何情况下都不查。' };
-      }
-      const src = ledgerOf?.();
-      if (!src?.available?.()) return { ok: false, message: '账本没开（或没找到库），暂时看不了。' };
-
-      const cap = Math.min(Math.max(Number(cfgOf?.()?.group?.briefMaxItems) || 20, 1), 50);
-      const lim = Math.min(Math.max(Number(limit) || cap, 1), 50);
-      try {
-        const rows = src.recent({ chatId: gid, limit: lim });
-        const items = rows.map((x) => ({
-          time: x.time,
-          /** C-07：本号自己发的行显示「你」（对齐 chat_look），不再落成「（未知）」 */
-          who: x.self ? '你' : x.who,
-          text: String(x.text).slice(0, 120),
-        }));
-        /** 按人聚合，顺序按第一次出现排（时间线是正序的）；本号行不并入 people */
-        const byWho = new Map();
-        for (const x of rows) {
-          if (x.self) continue;
-          const who = x.who;
-          const text = String(x.text).slice(0, 120);
-          const e = byWho.get(who) || { who, count: 0, last: '' };
-          e.count += 1;
-          e.last = text;
-          byWho.set(who, e);
-        }
-        const title = String(ent.title ?? '').replace(/^QQ · /, '').trim();
-        return {
-          ok: true,
-          groupId: gid,
-          name: title || `${gid.slice(0, 8)}…`,
-          count: items.length,
-          from: items.length ? items[0].time : '',
-          to: items.length ? items[items.length - 1].time : '',
-          people: [...byWho.values()],
-          items,
-          audience: '只给主人',
-          hint: items.length
-            ? '只是最近这些条，更早的没带进来；要逐条原文用 chat_look。'
-            : '这个群在这段账本里没有记录。',
-        };
-      } catch (e) {
-        return { ok: false, message: `群聊摘要读取失败：${e.message}` };
-      }
+      return actions.brief({ groupId, limit });
     },
   };
 
   return [info, mute, join, brief, membersTool, muteStatusTool, retractOther, banAll];
+}
+
+/**
+ * U64 聚合工具（方案 B）：`qq_group` 只读 4 动作 + `qq_group_admin` 主人写 4 动作。
+ *
+ * 权限与旧 8 工具一致但集中到两个入口：
+ *   · `qq_group` 内部档位闸：非 owner 只允许 `action=info`；`members` / `mute_status`
+ *     仅 owner（拒绝用「这个得主人问」口径）；`brief` 仍由 handler 做 owner + c2c 双判；
+ *   · `qq_group_admin`：除 `join_request` 的 `joinAction=list`（保持现状非主人可看）外，
+ *     所有动作先 `isOwner()`，再校验参数；
+ *   · 缺/未知 action、缺参、不适用参数一律在调后端前返回 `{ok:false, message}`。
+ */
+export function buildGroupAggregateToolDefs({ groupOf, callerOf, ledgerOf = null, sessionOf = null, cfgOf = null }) {
+  const { isOwner, actions } = createGroupHandlers({
+    groupOf, callerOf, ledgerOf, sessionOf, cfgOf, mode: 'aggregate',
+  });
+
+  const readDef = {
+    name: 'qq_group',
+    description:
+      '群管只读，按 action：info 查当前群（群名/人数/简介/你的角色与能否管理）；'
+      + 'members 列成员（群里只给昵称与序号，主人私聊才带 openid；limit 1..50）；'
+      + 'mute_status 查全员禁言规则与在禁名单；'
+      + 'brief 主人在私聊里查某群最近聊了什么（只读账本，groupId 必填，limit 1..50）。'
+      + 'members/mute_status 仅主人，非主人只能 info；brief 仅主人私聊。只传该动作需要的参数。',
+    parameters: {
+      action: {
+        type: 'string',
+        enum: [...GROUP_READ_ACTIONS],
+        required: true,
+        description: '要做的只读动作：info / members / mute_status / brief',
+      },
+      groupId: { type: 'string', description: '群 openid；不填就是当前群（brief 必填）' },
+      limit: { type: 'number', description: 'members / brief 最多几条，1..50' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+    },
+    async execute(args: any = {}) {
+      if (!isPlainArgs(args)) return { ok: false, message: '参数要是对象：至少给 action（info/members/mute_status/brief）' };
+      const rawAction = args.action;
+      if (typeof rawAction !== 'string' || !rawAction.trim()) {
+        return { ok: false, message: '缺少 action：可选 info、members、mute_status、brief' };
+      }
+      const action = rawAction.trim();
+      if (!(GROUP_READ_ACTIONS as readonly string[]).includes(action)) {
+        return { ok: false, message: `未知 action：${action}（可选 info、members、mute_status、brief）` };
+      }
+      const unk = unknownKeys(args, READ_KEYS);
+      if (unk.length) return { ok: false, message: `qq_group 不认识参数：${unk.join('、')}` };
+      const extra = extraKeys(args, READ_KEYS_BY_ACTION[action] || [], READ_KEYS);
+      if (extra.length) return { ok: false, message: `action=${action} 不需要参数：${extra.join('、')}` };
+      if ((action === 'members' || action === 'brief') && !isValidLimit(args.limit)) {
+        return { ok: false, message: `${action} 的 limit 要是 1..50 的整数` };
+      }
+      if (action === 'brief') return actions.brief({ groupId: args.groupId, limit: args.limit });
+      if (action !== 'info' && !isOwner()) return { ok: false, message: READ_OWNER_ONLY };
+      if (action === 'members') return actions.members({ groupId: args.groupId, limit: args.limit });
+      if (action === 'mute_status') return actions.muteStatus({ groupId: args.groupId });
+      return actions.info({ groupId: args.groupId });
+    },
+  };
+
+  const adminDef = {
+    name: 'qq_group_admin',
+    description:
+      '群管写操作（除 join_request 的 joinAction=list 外仅主人）。按 action：'
+      + 'mute 禁言/解禁（seconds 必填，0=解禁，最多 30 天；who 可填昵称/@/openid，拿不准先用 qq_group 的 members 看名单；memberOpenids 为旧参数）；'
+      + 'retract_other 撤回别人 2 分钟内的消息（index=最近第几条别人的消息，默认 1；why 只记日志）；'
+      + 'ban_all 全员禁言（mode=always/none 必填，开启须 confirm:true；官方未开放写入时如实说明）；'
+      + 'join_request 入群申请（joinAction=list/approve/decline，默认 list；approve/decline 须 memberOpenid 与 joinRequestId 且仅主人）。'
+      + '只传该动作需要的参数；撤不掉别重试。',
+    parameters: {
+      action: {
+        type: 'string',
+        enum: [...GROUP_ADMIN_ACTIONS],
+        required: true,
+        description: '要做的写动作：mute / retract_other / ban_all / join_request',
+      },
+      joinAction: {
+        type: 'string',
+        enum: [...GROUP_JOIN_ACTIONS],
+        description: 'join_request 的二级动作：list / approve / decline，默认 list',
+      },
+      groupId: { type: 'string', description: '群 openid；不填就是当前群' },
+      who: { type: 'string', description: 'mute：要处理的昵称 / @某人 / openid，多个用逗号分开' },
+      seconds: { type: 'number', description: 'mute 必填：禁言秒数，0 = 解禁，上限 2592000（30 天）' },
+      memberOpenids: { type: 'string', description: 'mute（旧参数）：直接给 openid，多个用逗号分开' },
+      memberOpenid: { type: 'string', description: 'join_request 的 approve/decline 必填' },
+      joinRequestId: { type: 'string', description: 'join_request 的 approve/decline 必填，list 里能看到' },
+      reason: { type: 'string', description: 'join_request 的拒绝理由（可空）' },
+      index: { type: 'number', description: 'retract_other：最近第几条别人的消息，默认 1' },
+      why: { type: 'string', description: 'retract_other：为什么撤，一句话（只记日志）' },
+      mode: { type: 'string', enum: ['always', 'none'], description: 'ban_all 必填：always 开启 / none 关闭' },
+      confirm: { type: 'boolean', description: 'ban_all 开启时必须为 true：影响全群的确认' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: JSON.stringify(v ?? null) }],
+    },
+    async execute(args: any = {}) {
+      if (!isPlainArgs(args)) return { ok: false, message: '参数要是对象：至少给 action（mute/retract_other/ban_all/join_request）' };
+      const rawAction = args.action;
+      if (typeof rawAction !== 'string' || !rawAction.trim()) {
+        return { ok: false, message: '缺少 action：可选 mute、retract_other、ban_all、join_request' };
+      }
+      const action = rawAction.trim();
+      if (!(GROUP_ADMIN_ACTIONS as readonly string[]).includes(action)) {
+        return { ok: false, message: `未知 action：${action}（可选 mute、retract_other、ban_all、join_request）` };
+      }
+      const unk = unknownKeys(args, ADMIN_KEYS);
+      if (unk.length) return { ok: false, message: `qq_group_admin 不认识参数：${unk.join('、')}` };
+
+      let joinAction = 'list';
+      if (action === 'join_request') {
+        const rawJa = args.joinAction;
+        if (rawJa !== undefined && rawJa !== null && rawJa !== '') {
+          if (typeof rawJa !== 'string' || !(GROUP_JOIN_ACTIONS as readonly string[]).includes(rawJa.trim())) {
+            return { ok: false, message: 'joinAction 只能是 list、approve 或 decline' };
+          }
+          joinAction = rawJa.trim();
+        }
+      }
+
+      /** 写动作先判主人（join_request 的 list 保持非主人可用） */
+      const ownerFree = action === 'join_request' && joinAction === 'list';
+      if (!ownerFree && !isOwner()) return { ok: false, message: OWNER_ONLY };
+
+      const extra = extraKeys(args, ADMIN_KEYS_BY_ACTION[action] || [], ADMIN_KEYS);
+      if (extra.length) return { ok: false, message: `action=${action} 不需要参数：${extra.join('、')}` };
+
+      if (action === 'mute') {
+        if (args.seconds === undefined || args.seconds === null) {
+          return { ok: false, message: 'mute 缺少 seconds（禁言秒数，0 表示解禁）' };
+        }
+        if (!isNumberLike(args.seconds)) {
+          return { ok: false, message: 'mute 的 seconds 要是数字（0 表示解禁）' };
+        }
+        return actions.mute({
+          memberOpenids: args.memberOpenids,
+          who: args.who,
+          seconds: args.seconds,
+          groupId: args.groupId,
+        });
+      }
+
+      if (action === 'retract_other') {
+        if (args.index !== undefined && !isNumberLike(args.index)) {
+          return { ok: false, message: 'retract_other 的 index 要是数字（默认 1）' };
+        }
+        return actions.retractOther({ index: args.index, groupId: args.groupId, why: args.why });
+      }
+
+      if (action === 'ban_all') {
+        if (args.mode === undefined || args.mode === null || args.mode === '') {
+          return { ok: false, message: 'ban_all 缺少 mode（always 开启 / none 关闭）' };
+        }
+        if (args.mode !== 'always' && args.mode !== 'none') {
+          return { ok: false, message: 'ban_all 的 mode 只能是 always 或 none' };
+        }
+        if (args.confirm !== undefined && typeof args.confirm !== 'boolean') {
+          return { ok: false, message: 'ban_all 的 confirm 要是布尔值（true/false）' };
+        }
+        return actions.banAll({ mode: args.mode, confirm: args.confirm, groupId: args.groupId });
+      }
+
+      if (action === 'join_request') {
+        if (joinAction === 'list') {
+          const extraList = extraKeys(args, ['action', 'groupId', 'joinAction'], ADMIN_KEYS);
+          if (extraList.length) {
+            return { ok: false, message: `action=join_request 的 list 不需要参数：${extraList.join('、')}` };
+          }
+          return actions.join({ joinAction: 'list', groupId: args.groupId });
+        }
+        const mo = typeof args.memberOpenid === 'string' ? args.memberOpenid.trim() : '';
+        const jr = typeof args.joinRequestId === 'string' ? args.joinRequestId.trim() : '';
+        if (!mo || !jr) {
+          return { ok: false, message: `join_request 的 ${joinAction} 需要 memberOpenid 和 joinRequestId` };
+        }
+        return actions.join({
+          joinAction,
+          memberOpenid: args.memberOpenid,
+          joinRequestId: args.joinRequestId,
+          reason: args.reason === undefined ? '' : args.reason,
+          groupId: args.groupId,
+        });
+      }
+
+      return { ok: false, message: `未知 action：${action}` };
+    },
+  };
+
+  return [readDef, adminDef];
 }

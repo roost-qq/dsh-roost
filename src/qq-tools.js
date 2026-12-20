@@ -32,7 +32,7 @@
  */
 import { loadDefineTool, shapeTool } from './tools.js';
 import { acceptClose } from './closing.js';
-import { buildGroupToolDefs } from './group-tools.js';
+import { buildGroupToolDefs, buildGroupAggregateToolDefs } from './group-tools.js';
 import { searchScopeOf } from './search-scope.js';
 import { cleanOutbound } from './outbound-clean.js';
 /**
@@ -915,10 +915,35 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
          */
         ...(typeof postThreadOf === 'function' ? [buildPostThreadDef({ postThreadOf })] : []),
         /** 群管：和发言工具一起挂，但实现放在 group-tools.js（语义不同，也都依赖外接协议） */
-        ...(typeof groupOf === 'function'
-            ? buildGroupToolDefs({ groupOf, callerOf, ledgerOf, sessionOf, cfgOf })
-            : []),
+        ...(typeof groupOf === 'function' ? buildGroupToolSelection({
+            cfgOf, groupOf, callerOf, ledgerOf, sessionOf,
+        }) : []),
     ];
+}
+/**
+ * U64：按 `chat.groupTools` 选择群管工具构建器。
+ *
+ *   · `aggregate:false`（默认）→ 旧 8 名原样（逐字段/逐行为不变）；
+ *   · `aggregate:true` → 只注册 `qq_group` + `qq_group_admin`；
+ *   · `aggregate:true && legacyAlias:true` → 聚合 2 名 + 旧 8 名薄壳（过渡期，
+ *     默认关）；按名字去重，绝不报 duplicate tool name。
+ */
+export function buildGroupToolSelection({ cfgOf, groupOf, callerOf, ledgerOf = null, sessionOf = null }) {
+    const gt = cfgOf?.()?.chat?.groupTools || {};
+    const aggregate = gt.aggregate === true;
+    const legacy = buildGroupToolDefs({ groupOf, callerOf, ledgerOf, sessionOf, cfgOf });
+    if (!aggregate)
+        return legacy;
+    const agg = buildGroupAggregateToolDefs({ groupOf, callerOf, ledgerOf, sessionOf, cfgOf });
+    const alias = gt.legacyAlias === true ? legacy : [];
+    const seen = new Set();
+    return [...agg, ...alias].filter((d) => {
+        const n = String(d?.name || '');
+        if (!n || seen.has(n))
+            return false;
+        seen.add(n);
+        return true;
+    });
 }
 /**
  * `qq_post_thread`：往频道版块里发一篇帖子（标题 + 正文）。

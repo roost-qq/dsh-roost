@@ -19,13 +19,14 @@
  * 与 ai-chat 的差异（都是更严格，不是更松）：`payload.id` 用 `eventId`
  * 而不是随机 UUID，这样它能真的拿去查账本。
  */
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { dataDir } from './config.js';
 import { textOf } from './roost-merge.js';
 import { clipQuote, describeQuoteAttachments } from './inbound.js';
 import { prepareInboundImage as defaultPrepareInboundImage } from './image-compress.js';
-import { canonicalMediaCacheKeys } from './media-cache.js';
+import { canonicalMediaCacheKeys, cleanFileId, extractQqAppIdFromUrl, extractQqFileIdFromUrl } from './media-cache.js';
 /** 最多看几张。一张图几百到几千 token，不设上限能把上下文撑爆 */
 /** 没传配置时的兜底；真实上限由 `roostHost.maxImages` 热读 */
 const DEFAULT_MAX_IMAGES = 4;
@@ -370,6 +371,12 @@ mediaCache = null,
 /** 显式开关（布尔或 getter）；不传时看实例自身 `enabled !== false` */
 mediaCacheEnabled = null, 
 /**
+ * U67a 聊天图片引用索引（可选注入：实例或 `() => 实例`）。
+ * 仅在图片落盘成功后旁路记录 appid/fileid/sha16，不改 payload 任何字段；
+ * 未注入 / 关闭 / 记录失败一律不影响本轮回复。
+ */
+imageRefs = null, 
+/**
  * 数据目录（宿主注入 `() => dataDir()` 以跟随 per-bot，见 D5）；
  * 默认用本地 `dataDir()`（只看 DSH_ROOST_DATA，保持旧行为）。
  */
@@ -402,6 +409,108 @@ dataDir: dataDirOpt = null, } = {}) {
     const wantDataDir = () => (typeof dataDirOpt === 'function'
         ? String(dataDirOpt())
         : (typeof dataDirOpt === 'string' && dataDirOpt ? dataDirOpt : dataDir()));
+    /** U67a：引用索引实例热取（注入函数可能返回 null / 关闭实例） */
+    const imageRefsOf = () => {
+        try {
+            const r = typeof imageRefs === 'function' ? imageRefs() : imageRefs;
+            return r && typeof r.record === 'function' ? r : null;
+        }
+        catch {
+            return null;
+        }
+    };
+    /**
+     * U67a 旁路采集：只读 `images`/`evt`，挑成功落盘的图算 sha1_16 并提取 appid/fileid，
+     * 两参数都齐全才交给 `imageRefs.record`。异常/截断一律吞掉，绝不改 payload。
+     */
+    const recordImageRefs = (refs, evt, images) => {
+        try {
+            const selfCands = (evt?.attachments ?? [])
+                .filter(isImageAttachment)
+                .map((a, i) => ({ attachment: a, url: String(a?.url ?? ''), from: 'self', index: i }));
+            const quoteCands = [];
+            for (const el of evt?.elements ?? []) {
+                if (el?.type !== 'quote')
+                    continue;
+                for (const a of (Array.isArray(el.attachments) ? el.attachments : [])) {
+                    if (isImageAttachment(a)) {
+                        quoteCands.push({
+                            attachment: a, url: String(a?.url ?? ''), from: 'quote',
+                            index: selfCands.length + quoteCands.length,
+                        });
+                    }
+                }
+            }
+            const bySlot = new Map();
+            for (const c of [...selfCands, ...quoteCands])
+                bySlot.set(`${c.from}:${c.index}`, c);
+            const out = [];
+            for (const img of images) {
+                if (!img || typeof img !== 'object' || img.failed)
+                    continue;
+                const slot = Number(img.index);
+                if (!Number.isFinite(slot))
+                    continue;
+                const src = img.from === 'quote' ? 'quote' : 'self';
+                const cand = bySlot.get(`${src}:${slot}`);
+                const att = cand?.attachment;
+                const url = String(cand?.url ?? img.url ?? '');
+                let appid = '';
+                const attApp = String(att?.appId ?? att?.appid ?? att?.app_id ?? '').trim();
+                if (/^\d{1,20}$/.test(attApp))
+                    appid = attApp;
+                if (!appid)
+                    appid = extractQqAppIdFromUrl(url);
+                const fileid = cleanFileId(att?.fileId)
+                    || cleanFileId(att?.file_id)
+                    || extractQqFileIdFromUrl(url);
+                if (!appid || !fileid)
+                    continue;
+                let buf = null;
+                if (typeof img.data === 'string' && img.data) {
+                    try {
+                        const b = Buffer.from(img.data.replace(/^data:[^;]+;base64,/, ''), 'base64');
+                        if (b.length > 0)
+                            buf = b;
+                    }
+                    catch { }
+                }
+                if (!buf && typeof img.path === 'string' && img.path) {
+                    try {
+                        const b = readFileSync(img.path);
+                        if (b.length > 0)
+                            buf = b;
+                    }
+                    catch { }
+                }
+                if (!buf || !buf.length)
+                    continue;
+                const sha16 = createHash('sha1').update(buf).digest('hex').slice(0, 16);
+                const name = String(img.name || '').trim() || basename(String(img.path || ''));
+                out.push({
+                    appid,
+                    fileid,
+                    sha16,
+                    size: buf.length,
+                    src,
+                    slot: slot + 1,
+                    path: name ? `images/${name}` : '',
+                });
+            }
+            if (!out.length)
+                return;
+            const at = Number(evt?.at);
+            refs.record({
+                chatId: String(evt?.chat?.chatId ?? ''),
+                msgId: String(evt?.msgId || evt?.eventId || ''),
+                ...(Number.isFinite(at) && at > 0 ? { at } : {}),
+                images: out,
+            });
+        }
+        catch (e) {
+            log(`图片引用记录失败（不影响本轮）：${String(e?.code || 'error')}`);
+        }
+    };
     /**
      * 取当前生效的缓存实例：未注入 / 被显式关闭 / 实例自身 `enabled === false`
      * 一律返回 null（调用方据此完全不读不写不建目录）。
@@ -799,6 +908,14 @@ dataDir: dataDirOpt = null, } = {}) {
         const text = textOf(evt);
         const perm = await permissionOf(evt);
         const images = await collectImages(evt);
+        try {
+            const refs = imageRefsOf();
+            if (refs && Array.isArray(images) && images.length)
+                recordImageRefs(refs, evt, images);
+        }
+        catch (e) {
+            log(`图片引用记录失败（不影响本轮）：${String(e?.code || 'error')}`);
+        }
         const id = String(evt?.eventId || evt?.msgId || '');
         /** 已成功下载的引用图 url：文案据此说「已附上」；BMP/超限/失败仍说看不到 */
         const quotedUrls = [...new Set((Array.isArray(images) ? images : [])

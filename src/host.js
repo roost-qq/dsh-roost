@@ -33,6 +33,7 @@ import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivat
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache } from './media-cache.js';
+import { createImageRefs } from './image-refs.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
@@ -146,7 +147,7 @@ import { createStickerSync } from './sticker-sync.js';
 import { createStickerPost } from './sticker-post.js';
 import { registerMemoryTools, setToolRecorder, PERSONA_REFS_HINT, shapeTool, loadDefineTool, BG_TOOLS } from './tools.js';
 /** 167 工具定义折叠 B1（默认关）：开启后才创建 loader；关闭时零行为、零定时器 */
-import { createToolLoader, estimateSavedTokens, TOOL_LOADER_MANIFEST } from './tool-loader.js';
+import { createToolLoader, estimateSavedTokens, manifestForCfg } from './tool-loader.js';
 import { createToolDebug, validateRunRequest } from './ext-tooldebug.js';
 import { registerQqTools, buildAtPrefix } from './qq-tools.js';
 import { registerStickerTools } from './sticker-tools.js';
@@ -929,10 +930,14 @@ export function apply(ctx) {
                     log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${e?.message || e}）`);
                     return null;
                 }
-                // 顺手观察池子变化（新增/失效）。禁用时 observe 自己会跳过，这里不必再判。
-                capStore.observe(pool);
-                /** 167：工具折叠开启时把未注册的 deferred 名字也纳入本轮策略（默认关为空数组，行为不变） */
+                /**
+                 * 167：工具折叠开启时把未注册的 deferred 名字也纳入本轮策略（默认关为空数组，行为不变）。
+                 * U64：聚合模式下 deferred 名是 `qq_group` / `qq_group_admin`，观察池一并纳入，
+                 * 否则能力页「新增 / 失效」会把聚合名当从未见过。
+                 */
                 const extraNames = loaderPreknown(agent);
+                // 顺手观察池子变化（新增/失效）。禁用时 observe 自己会跳过，这里不必再判。
+                capStore.observe(extraNames.length ? [...new Set([...pool, ...extraNames])] : pool);
                 const poolSet = new Set(extraNames.length ? [...pool, ...extraNames] : pool);
                 /**
                  * 订阅中心 S2b：三工具默认不在 allow 里（进 deny），只有本轮 `extraAllow`
@@ -1652,7 +1657,12 @@ export function apply(ctx) {
          * 这是这条链路上最重要的一个决定：新功能默认关，只有显式建了
          * `capabilities.json`（面板上点「启用」）才接管收工具。
          */
-        const capStore = createCapabilityStore({ dir: dataDir(), log });
+        const capStore = createCapabilityStore({
+            dir: dataDir(),
+            log,
+            /** U64：仅聚合开启时迁移旧群管工具名；legacy 模式读取/写盘逐字节不变 */
+            aggregate: () => cfg.chat?.groupTools?.aggregate === true,
+        });
         /** 影子权限组：只在能力页未启用时存声明，启用时由下面的 handler 合进 seed。 */
         const extGroups = createExtGroups({ dir: sharedDir(), log });
         /**
@@ -3401,12 +3411,14 @@ export function apply(ctx) {
                 catch { /* 单个 loader 状态异常不影响 /status */ }
             }
             loadedGroups.sort();
+            /** U64：统计按当前配置的实例 manifest（legacy 与旧常量逐字段相等；aggregate 为 42/2 名） */
+            const manifest = manifestForCfg(cfg);
             return {
                 enabled: true,
-                resident: TOOL_LOADER_MANIFEST.always.length,
-                deferred: TOOL_LOADER_MANIFEST.deferred.length,
+                resident: manifest.always.length,
+                deferred: manifest.deferred.length,
                 loadedGroups,
-                savedTokens: estimateSavedTokens(loadedGroups),
+                savedTokens: estimateSavedTokens(loadedGroups, { manifest }),
             };
         };
         /**
@@ -8325,6 +8337,29 @@ export function apply(ctx) {
             },
             log: (m) => log.warn(`[roost-host] ${m}`),
         });
+        /**
+         * U67a 聊天图片引用索引：per-bot `<dataDir>/image-refs/`，配置每次热读（关态不建目录不读写）；
+         * 纯本地记录 appid/fileid/sha16，不联网；`/status` 与 `/chat-media` 只暴露计数（脱敏）。
+         */
+        const imageRefs = createImageRefs({
+            dir: () => join(dataDir(), 'image-refs'),
+            cfgOf: () => cfg,
+            log: (m) => log.warn(`[roost-host] ${m}`),
+        });
+        /** 面板/状态用计数视图：绝不含 fileid / 路径 / 明文 chatId */
+        const imageRefsStatus = () => {
+            try {
+                const st = imageRefs.stats();
+                return {
+                    enabled: st?.enabled === true,
+                    entries: Math.max(0, Number(st?.entries) || 0),
+                    canRebuild: Math.max(0, Number(st?.canRebuild) || 0),
+                };
+            }
+            catch {
+                return { enabled: false, entries: 0, canRebuild: 0 };
+            }
+        };
         const buildFromRoost = createPayloadBuilder({
             rpc: (m, p, o) => roost.rpc(m, p, o),
             log: (m) => log.warn(`[roost-host] ${m}`),
@@ -8335,6 +8370,8 @@ export function apply(ctx) {
             /** U14：入站图片缓存（开关热读；关闭态完全不读不写不建目录） */
             mediaCache: () => mediaCache,
             mediaCacheEnabled: () => cfg.roostHost?.mediaCache?.enabled !== false,
+            /** U67a：聊天图片引用索引（旁路记录，不改 payload；开关由实例内热读配置） */
+            imageRefs: () => imageRefs,
             /** per-bot 数据目录注入（D5 轻量版：images/ 与 media-cache 同根） */
             dataDir: () => dataDir(),
             /**
@@ -9710,6 +9747,77 @@ export function apply(ctx) {
         /** 框架认不认命令这一套：老框架没有 `ext.command.reply`，上报了也没人接 */
         function frameworkTakesCommands() {
             return Boolean(caps?.has?.('ext.command.reply'));
+        }
+        /* ---------------- 198 · U56b-1 框架命令只读展示 ----------------
+           框架 `commands.list`（182 §1.3，只读 scope）不是旧框架都有的方法：先用能力表探测，
+           没有就静默降级 `available:false`。返回只做白名单字段映射/截断，不透传任意额外字段；
+           上限 500 与截断标记只影响展示，`total` 仍报框架总数。 */
+        const FRAMEWORK_COMMAND_CAP = 500;
+        let frameworkCommandsWarned = false;
+        function frameworkCommandsViewOf(payload) {
+            const data = payload && typeof payload === 'object' && !Array.isArray(payload)
+                ? (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) && !Array.isArray(payload.commands)
+                    ? payload.data : payload)
+                : {};
+            const rawList = Array.isArray(data.commands) ? data.commands : [];
+            const text = (v, max) => String(v ?? '').slice(0, max);
+            const rows = [];
+            const seen = new Set();
+            for (const it of rawList) {
+                if (!it || typeof it !== 'object' || Array.isArray(it))
+                    continue;
+                const name = text(it.name, 120);
+                if (!name)
+                    continue;
+                const pluginId = text(it.pluginId, 60);
+                const key = `framework:${pluginId || 'plugin'}:${name}`;
+                if (seen.has(key))
+                    continue;
+                seen.add(key);
+                const aliasRaw = it.aliasOf;
+                rows.push({
+                    key,
+                    name,
+                    pluginId,
+                    plugin: text(it.plugin, 60),
+                    source: String(it.source ?? ''),
+                    desc: text(it.desc, 160),
+                    usage: text(it.usage, 120),
+                    pattern: text(it.pattern, 120),
+                    section: text(it.section, 60),
+                    admin: it.admin === true,
+                    globalAdmin: it.globalAdmin === true,
+                    ownerOnly: it.ownerOnly === true,
+                    hidden: it.hidden === true,
+                    aliasOf: aliasRaw == null || aliasRaw === '' ? null : text(aliasRaw, 120),
+                });
+            }
+            const totalRaw = Number(data.total);
+            const total = Number.isFinite(totalRaw) && totalRaw >= 0 ? Math.floor(totalRaw) : rows.length;
+            const capRows = rows.slice(0, FRAMEWORK_COMMAND_CAP);
+            const truncated = rows.length > FRAMEWORK_COMMAND_CAP || total > capRows.length;
+            const view = { available: true, total: Math.max(total, rows.length), rows: capRows };
+            if (truncated)
+                view.truncated = true;
+            return view;
+        }
+        async function readFrameworkCommands() {
+            if (!caps?.has?.('commands.list'))
+                return { available: false, total: 0, rows: [] };
+            let r;
+            try {
+                r = await roost.rpc('commands.list', { includeHidden: true }, { timeout: 3000 });
+            }
+            catch (e) {
+                if (!frameworkCommandsWarned) {
+                    frameworkCommandsWarned = true;
+                    log.warn(`框架插件命令清单读取失败（已降级为只读说明）：${e?.message ?? e}`);
+                }
+                return { available: false, total: 0, rows: [] };
+            }
+            if (!r || typeof r !== 'object' || r.ok === false)
+                return { available: false, total: 0, rows: [] };
+            return frameworkCommandsViewOf(r);
         }
         /** U56：命令冷却表（键 = 命令组合键 + 会话 + 用户），纯内存，重启清零 */
         const commandCooldowns = new Map();
@@ -13679,6 +13787,8 @@ export function apply(ctx) {
                 const tl = cfg.chat.toolLoader || {};
                 toolLoader = createToolLoader({
                     enabled: true,
+                    /** U64：按配置选择 manifest（默认 legacy 与旧常量逐字段相等；aggregate 为聚合 2 名） */
+                    manifest: manifestForCfg(cfg),
                     maxGroups: tl.maxGroups,
                     ttlTurns: tl.ttlTurns,
                     ttlMinutes: tl.ttlMinutes,
@@ -14105,8 +14215,10 @@ export function apply(ctx) {
                 qqToolRegistry.setReady(agent, registerQqTools({
                     agent: regAgent,
                     /**
-                     * 群管工具（`qq_group_info` / `qq_mute` / `qq_join_request` / `qq_group_members` /
-                     * `qq_mute_status` / `qq_retract_other` / `qq_ban_all`）。
+                     * 群管工具（U64：默认旧 8 个 `qq_group_info` / `qq_mute` / `qq_join_request` /
+                     * `qq_group_members` / `qq_mute_status` / `qq_retract_other` / `qq_ban_all` /
+                     * `qq_group_brief`；`chat.groupTools.aggregate:true` 时只注册聚合 `qq_group` +
+                     * `qq_group_admin`，见 group-tools.ts）。
                      * 传函数而不是实例：`groupAdmin` 依赖外接协议，可能这一刻还没连上，
                      * 工具内部每次现取，连上之后同一套工具立刻可用，不用重注册。
                      */
@@ -19162,6 +19274,8 @@ export function apply(ctx) {
                         }),
                         /** 171 B3：工具定义折叠状态（additive；默认关仅 `{enabled:false}`，不新增路由） */
                         toolLoader: safe('toolLoader', () => toolLoaderStatus(), { enabled: false }),
+                        /** U67a：图片引用索引计数（additive，只给 enabled/entries/canRebuild，不含 fileid/路径） */
+                        imageRefs: safe('imageRefs', () => imageRefsStatus(), { enabled: false, entries: 0, canRebuild: 0 }),
                         /** 框架外接协议：拉到几个方法、其中几个是插件新工具、有没有刷新失败 */
                         roostCapabilities: safe('roostCapabilities', () => ({
                             count: caps?.list?.().length ?? 0,
@@ -19906,6 +20020,8 @@ export function apply(ctx) {
                                     ...(arg?.confirmTier !== undefined ? { confirmTier: arg.confirmTier } : {}),
                                     /** U50：选择版本安装（仅非空字符串透传；缺省 = 最新，行为不变） */
                                     ...(typeof arg?.version === 'string' && arg.version !== '' ? { version: arg.version } : {}),
+                                    /** G1-08：安装即固定（仅显式 true 透传；缺省行为不变） */
+                                    ...(arg?.pin === true ? { pin: true } : {}),
                                 });
                                 /** 新装的扩展可能自带依赖，让「功能包」页立刻能看见并复用 */
                                 if (r.ok)
@@ -20446,7 +20562,9 @@ export function apply(ctx) {
                                 const cur = currentPool();
                                 /** 171 B2/B3：折叠开启时把尚未注册的 deferred 名并入试算池，面板才不会误报失效 */
                                 const tlOn = cfg.chat?.toolLoader?.enabled === true;
-                                const deferredNames = tlOn ? [...TOOL_LOADER_MANIFEST.deferred] : [];
+                                /** U64：预览池与统计按当前配置的实例 manifest（legacy 默认与旧常量相等） */
+                                const manifest = manifestForCfg(cfg);
+                                const deferredNames = tlOn ? [...manifest.deferred] : [];
                                 const pool = withExtraPool(cur.pool, deferredNames);
                                 const chatId = String(arg?.chatId || '');
                                 /**
@@ -20489,10 +20607,10 @@ export function apply(ctx) {
                                     toolLoader: tlOn
                                         ? {
                                             enabled: true,
-                                            resident: TOOL_LOADER_MANIFEST.always.length,
-                                            deferred: TOOL_LOADER_MANIFEST.deferred.length,
-                                            residentNames: [...TOOL_LOADER_MANIFEST.always],
-                                            deferredNames: [...TOOL_LOADER_MANIFEST.deferred],
+                                            resident: manifest.always.length,
+                                            deferred: manifest.deferred.length,
+                                            residentNames: [...manifest.always],
+                                            deferredNames: [...manifest.deferred],
                                         }
                                         : { enabled: false },
                                 });
@@ -25674,6 +25792,8 @@ export function apply(ctx) {
                 route('/panel/chat-commands', async (req, res) => {
                     if (req.method !== 'GET')
                         return send(res, 405, { ok: false, message: '只读接口' });
+                    /** 198：只追加顶层 frameworkCommands；既有 rows/framework/commands/revision 零改动 */
+                    const frameworkCommands = await readFrameworkCommands();
                     const disabled = Array.isArray(cfg.commands?.disabled) ? cfg.commands.disabled : [];
                     const legacyOff = new Set(disabled);
                     const overrides = normalizeOverrides(cfg.commands?.overrides);
@@ -25777,6 +25897,7 @@ export function apply(ctx) {
                             editable: false,
                             note: '框架插件命令由框架注册，本页不可改；重名由框架自动改名',
                         },
+                        frameworkCommands,
                     });
                 }),
                 /**
@@ -25869,7 +25990,8 @@ export function apply(ctx) {
                                 return fail(400, 'bad_request', 'key 必须是非空字符串');
                             }
                             key = rawBody.key.trim();
-                            if (!isValidOverrideKey(key)) {
+                            /** 198：framework: 键不是可写覆盖（形状合法但不进目录 → 404 unknown_command），不是 400 */
+                            if (!key.startsWith('framework:') && !isValidOverrideKey(key)) {
                                 return fail(400, 'bad_request', `key 不合法：${key}（应为 host:<命令名> 或 ext:<扩展id>:<命令名>）`);
                             }
                         }
@@ -25916,9 +26038,11 @@ export function apply(ctx) {
                             target = dir.get(key) || null;
                             if (!target) {
                                 const parsed = parseOverrideKey(key);
-                                const why = parsed?.source === 'ext'
-                                    ? `扩展 ${parsed.ownerId} 未安装或不支持进程内命令`
-                                    : '没有这个宿主命令';
+                                const why = key.startsWith('framework:')
+                                    ? '框架插件命令只读，不可在本页覆盖'
+                                    : parsed?.source === 'ext'
+                                        ? `扩展 ${parsed.ownerId} 未安装或不支持进程内命令`
+                                        : '没有这个宿主命令';
                                 return fail(404, 'unknown_command', `未知命令：${key}（${why}）`);
                             }
                         }
@@ -29546,6 +29670,8 @@ export function apply(ctx) {
                             imageMaxKb,
                             dshDir: join(dataDir(), 'images'),
                             note,
+                            /** U67a：图片引用索引计数（脱敏；面板只显示 N 条 / 可重建 M 条） */
+                            imageRefs: imageRefsStatus(),
                         });
                     }
                     if (req.method !== 'POST')
@@ -30049,6 +30175,11 @@ export function apply(ctx) {
                 /** U61：卸载/重载时取消全部待批准授权票据（可重复调用） */
                 try {
                     approvalRelay.dispose();
+                }
+                catch { }
+                /** U67a：图片引用索引 flush 快照 + 截断 WAL（关态不写） */
+                try {
+                    imageRefs.dispose();
                 }
                 catch { }
                 try {

@@ -144,8 +144,10 @@ test('S5 host 日志与 /status additive：创建/加载/回收 log.info，状�
   assert.match(host, /activeToolLoaders/);
   assert.match(host, /const toolLoaderStatus\s*=\s*\(\)\s*=>/);
   assert.match(host, /if\s*\(!on\)\s*return\s*\{\s*enabled:\s*false\s*\}/);
-  assert.match(host, /TOOL_LOADER_MANIFEST\.always\.length/);
-  assert.match(host, /TOOL_LOADER_MANIFEST\.deferred\.length/);
+  // U64：统计改用按配置的实例 manifest（legacy 与旧常量逐字段相等；aggregate 为 42/2 名）
+  assert.match(host, /manifest\.always\.length/);
+  assert.match(host, /manifest\.deferred\.length/);
+  assert.match(host, /manifestForCfg\(cfg\)/);
   assert.match(host, /estimateSavedTokens\(/);
   assert.match(host, /toolLoader:\s*safe\('toolLoader',\s*\(\)\s*=>\s*toolLoaderStatus\(\),\s*\{\s*enabled:\s*false\s*\}\)/);
   // 日志三处

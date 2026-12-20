@@ -35,7 +35,7 @@ function keyHashOf(key) {
     return sha256Hex(KEY_PREFIX + key);
 }
 /**  清洗 fileId：拒绝空串 / data / base64 / file / 本地路径 / 控制字符 / 过长 / 不可见字符 */
-function cleanFileId(raw) {
+export function cleanFileId(raw) {
     if (raw === undefined || raw === null)
         return '';
     if (typeof raw !== 'string' && typeof raw !== 'number')
@@ -53,6 +53,31 @@ function cleanFileId(raw) {
         return '';
     return s;
 }
+/** 从 QQ 官方媒体域 URL 的 `appid` 参数提 appid（仅纯数字 1..20 位；非 QQ 域 / 非法返回空串） */
+export function extractQqAppIdFromUrl(url) {
+    const s = String(url ?? '').trim();
+    if (!s)
+        return '';
+    let u;
+    try {
+        u = new URL(s);
+    }
+    catch {
+        return '';
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:')
+        return '';
+    if (u.username || u.password)
+        return '';
+    const host = String(u.hostname || '').toLowerCase();
+    if (!QQ_FILE_HOST_RE.test(host))
+        return '';
+    const raw = u.searchParams.get('appid');
+    if (raw === null || raw === undefined)
+        return '';
+    const id = String(raw).trim();
+    return /^\d{1,20}$/.test(id) ? id : '';
+}
 /** 从 QQ 官方媒体域 URL 的 `fileid` / `file_id` 参数提 fileId（抗 rkey 轮换） */
 export function extractQqFileIdFromUrl(url) {
     const s = String(url ?? '').trim();
@@ -66,6 +91,8 @@ export function extractQqFileIdFromUrl(url) {
         return '';
     }
     if (u.protocol !== 'http:' && u.protocol !== 'https:')
+        return '';
+    if (u.username || u.password)
         return '';
     const host = String(u.hostname || '').toLowerCase();
     if (!QQ_FILE_HOST_RE.test(host))

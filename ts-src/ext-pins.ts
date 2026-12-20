@@ -85,6 +85,22 @@ export function normalizePins(raw) {
 }
 
 /**
+ * 删除一条 pin 记录（G1-08 卸载清孤儿用；纯函数，不修改入参、不抛）。
+ * 其它扩展的记录原样保留；无该 id / 非法 id / 坏表按未固定处理。
+ */
+export function deletePin(raw, id) {
+  const pins = normalizePins(raw);
+  const key = String(id ?? '').trim();
+  if (!key || FORBIDDEN_KEYS.has(key) || !Object.prototype.hasOwnProperty.call(pins, key)) return pins;
+  const next = { ...pins };
+  delete next[key];
+  return next;
+}
+
+/** `deletePin` 的别名（语义同：按扩展 id 删除 pin 记录） */
+export const removePin = deletePin;
+
+/**
  * 更新判决矩阵（纯函数；优先级从左到右）：
  *
  *   1. `revoked`：索引撤回（或 pin 版本本身被撤回）→ **压过 pin**，必须照撤；

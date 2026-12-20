@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeVolcanoVoice, normalizeSecurityApproval, normalizeResourceScope } from '../src/config.js';
+import { DEFAULTS, loadConfig, patchConfig, publicConfig, normalizeMediaCache, normalizeImageRefs, normalizeVolcanoVoice, normalizeSecurityApproval, normalizeResourceScope } from '../src/config.js';
 import { createDecider } from '../src/roost-decide.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
@@ -251,6 +251,70 @@ test('总开关：手改成字符串 "false" 也算关', () => {
   /** 试运行反过来：没写过就是关，写了字符串 "true" 才算开 */
   assert.equal(readFeatures({}).dryRun, false);
   assert.equal(readFeatures({ dryRun: 'true' }).dryRun, true);
+});
+
+/* ---------------- U67a 图片引用索引配置（197） ---------------- */
+
+test('U67a 配置形状：roostHost.imageRefs 在 DEFAULTS 里（防 pruneTo 裁掉）且 publicConfig 保留', () => {
+  assert.deepEqual(DEFAULTS.roostHost.imageRefs, { enabled: true, ttlDays: 30, maxEntries: 2000 });
+  const pub = publicConfig(loadConfig());
+  assert.deepEqual(pub.roostHost.imageRefs, { enabled: true, ttlDays: 30, maxEntries: 2000 });
+});
+
+test('U67a normalizeImageRefs：字符串布尔/夹逼范围/非法回落默认/就地修改幂等', () => {
+  assert.deepEqual(normalizeImageRefs(undefined), { enabled: true, ttlDays: 30, maxEntries: 2000 });
+  assert.deepEqual(normalizeImageRefs(null), { enabled: true, ttlDays: 30, maxEntries: 2000 });
+  assert.equal(normalizeImageRefs({ enabled: 'false' }).enabled, false);
+  assert.equal(normalizeImageRefs({ enabled: ' FALSE ' }).enabled, false);
+  assert.equal(normalizeImageRefs({ enabled: '0' }).enabled, false);
+  assert.equal(normalizeImageRefs({ enabled: 'off' }).enabled, false);
+  assert.equal(normalizeImageRefs({ enabled: 'true' }).enabled, true);
+  assert.equal(normalizeImageRefs({ enabled: '1' }).enabled, true);
+  assert.equal(normalizeImageRefs({ enabled: 'on' }).enabled, true);
+  assert.equal(normalizeImageRefs({ enabled: 'maybe' }).enabled, true, '认不出默认开');
+  assert.equal(normalizeImageRefs({ enabled: 0 }).enabled, true, '非布尔/非字符串默认开');
+  assert.equal(normalizeImageRefs({ ttlDays: 0 }).ttlDays, 1);
+  assert.equal(normalizeImageRefs({ ttlDays: 999 }).ttlDays, 365);
+  assert.equal(normalizeImageRefs({ ttlDays: 'x' }).ttlDays, 30);
+  assert.equal(normalizeImageRefs({ maxEntries: 1 }).maxEntries, 100);
+  assert.equal(normalizeImageRefs({ maxEntries: 99999 }).maxEntries, 10000);
+  assert.equal(normalizeImageRefs({ maxEntries: 'x' }).maxEntries, 2000);
+  const box = { enabled: false, ttlDays: 90 };
+  assert.equal(normalizeImageRefs(box), box, '就地修改并返回同一对象');
+  assert.deepEqual(box, { enabled: false, ttlDays: 90, maxEntries: 2000 });
+  const snap = JSON.stringify(box);
+  normalizeImageRefs(box);
+  assert.equal(JSON.stringify(box), snap, '幂等');
+});
+
+test('U67a 配置读写：旧配置缺 imageRefs 归一出默认不写盘；脏值生效；patch 不重置其它 roostHost 字段', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'roost-cfg-ir-'));
+  const prevEnv = process.env.DSH_ROOST_DATA;
+  process.env.DSH_ROOST_DATA = dir;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.DSH_ROOST_DATA;
+    else process.env.DSH_ROOST_DATA = prevEnv;
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
+  });
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ roostHost: { maxImages: 6, vision: 'auto' } }, null, 2), 'utf8');
+  const before = readFileSync(file, 'utf8');
+  const c0 = loadConfig();
+  assert.deepEqual(c0.roostHost.imageRefs, { enabled: true, ttlDays: 30, maxEntries: 2000 });
+  assert.equal(c0.roostHost.maxImages, 6);
+  assert.equal(readFileSync(file, 'utf8'), before, '读盘归一化不写盘');
+
+  writeFileSync(file, JSON.stringify({
+    roostHost: { maxImages: 6, imageRefs: { enabled: 'false', ttlDays: 999, maxEntries: 1 } },
+  }, null, 2), 'utf8');
+  const c1 = loadConfig();
+  assert.deepEqual(c1.roostHost.imageRefs, { enabled: false, ttlDays: 365, maxEntries: 100 });
+
+  const patched = patchConfig({ roostHost: { imageRefs: { enabled: true } } });
+  assert.equal(patched.roostHost.imageRefs.enabled, true);
+  assert.equal(patched.roostHost.imageRefs.ttlDays, 365, '未显式提交的 ttlDays 保留原值');
+  assert.equal(patched.roostHost.imageRefs.maxEntries, 100, '未显式提交的 maxEntries 保留原值');
+  assert.equal(patched.roostHost.maxImages, 6, '其它 roostHost 字段不被重置');
 });
 
 /* ---------------- U14 入站媒体缓存配置（139） ---------------- */

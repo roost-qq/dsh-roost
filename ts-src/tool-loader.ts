@@ -24,6 +24,8 @@ import {
   planGuestTools,
   planPersonaTools,
 } from './permissions.js';
+import { GROUP_TOOL_LEGACY, GROUP_TOOL_AGGREGATE } from './group-tools.js';
+export { GROUP_TOOL_LEGACY, GROUP_TOOL_AGGREGATE };
 
 export const LOAD_TOOL_NAME = 'load_tools';
 
@@ -143,13 +145,36 @@ export const TOOL_LOADER_GROUPS = [
   },
 ];
 
-/** 构造 manifest 副本（每次返回新数组，调用方不会污染常量） */
-export function buildToolLoaderManifest() {
+/** 群管组摘要：legacy（旧 8 名）与 aggregate（U64 聚合 2 名）两态 */
+const GROUP_SUMMARY_LEGACY = '查群信息与成员、处理加群申请、禁言/解除/状态、全体禁言、撤回他人消息、群聊摘要';
+const GROUP_SUMMARY_AGGREGATE = '群管聚合：qq_group 只读（群信息/成员/禁言状态/群聊摘要），qq_group_admin 主人写（禁言/撤回他人消息/全员禁言/入群审批）';
+
+/** 聚合模式 group 组工具名单（legacyAlias 时再附旧 8 名薄壳，默认不附） */
+function groupToolsOf(groupTools: any, legacyAlias = false) {
+  if (groupTools === 'aggregate') {
+    return legacyAlias
+      ? [...GROUP_TOOL_AGGREGATE, ...GROUP_TOOL_LEGACY]
+      : [...GROUP_TOOL_AGGREGATE];
+  }
+  /** legacy 必须沿用旧常量的顺序，保证 buildToolLoaderManifest() 与旧常量逐字段相等 */
+  return [...(TOOL_LOADER_GROUPS.find((g) => g.id === 'group')?.tools || [])];
+}
+
+/**
+ * 构造 manifest 副本（每次返回新数组，调用方不会污染常量）。
+ *
+ * U64：`groupTools` 可选 `'legacy'`（默认/未传，输出与旧常量逐字段相等）或
+ * `'aggregate'`（`group` 组换成 `qq_group` / `qq_group_admin` 2 名，deferred 由 40→34、
+ * 总 48→42）。`legacyAlias:true` 只在 aggregate 时附加旧 8 名薄壳（deferred 48、总 56）。
+ */
+export function buildToolLoaderManifest(opts: any = {}) {
+  const groupTools = opts?.groupTools === 'aggregate' ? 'aggregate' : 'legacy';
+  const legacyAlias = groupTools === 'aggregate' && opts?.legacyAlias === true;
   const groups = TOOL_LOADER_GROUPS.map((g) => ({
     id: g.id,
     title: g.title,
-    summary: g.summary,
-    tools: [...g.tools],
+    summary: g.id === 'group' && groupTools === 'aggregate' ? GROUP_SUMMARY_AGGREGATE : g.summary,
+    tools: g.id === 'group' ? groupToolsOf(groupTools, legacyAlias) : [...g.tools],
   }));
   const groupOf: Record<string, string> = {};
   for (const g of groups) for (const t of g.tools) groupOf[t] = g.id;
@@ -164,6 +189,18 @@ export function buildToolLoaderManifest() {
 }
 
 export const TOOL_LOADER_MANIFEST = buildToolLoaderManifest();
+
+/**
+ * U64：按配置选择实例 manifest。
+ *   · `chat.groupTools.aggregate !== true` → legacy（与 `TOOL_LOADER_MANIFEST` 逐字段相等）；
+ *   · `aggregate === true` → aggregate；`legacyAlias === true` 时含旧 8 名薄壳。
+ */
+export function manifestForCfg(cfg: any) {
+  const gt = cfg?.chat?.groupTools || {};
+  const aggregate = gt.aggregate === true;
+  if (!aggregate) return buildToolLoaderManifest();
+  return buildToolLoaderManifest({ groupTools: 'aggregate', legacyAlias: gt.legacyAlias === true });
+}
 
 /**
  * 每个宿主工具的 estTokens 近似（对齐 160 §2.4 的 `estimateText` 口径：
@@ -181,6 +218,8 @@ export const TOOL_LOADER_TOKEN_ESTIMATES = Object.freeze({
   // group（8）
   qq_group_info: 102, qq_mute: 169, qq_group_members: 108, qq_mute_status: 76,
   qq_retract_other: 126, qq_ban_all: 150, qq_join_request: 173, qq_group_brief: 142,
+  // group 聚合（U64；按 buildGroupAggregateToolDefs 真实描述 estimateToolTokens 实测）
+  qq_group: 179, qq_group_admin: 478,
   // sticker-gallery（6）
   sticker_pick: 241, gallery_list: 293, gallery_show: 124, gallery_save: 222,
   gallery_edit: 268, gallery_remove: 80,
@@ -571,7 +610,7 @@ export function createToolLoader(opts: any = {}) {
         if (typeof pol === 'function') return null;
         if (Array.isArray(pol?.allowed)) return new Set<string>(pol.allowed);
         if (pol?.allow instanceof Set) return pol.allow as Set<string>;
-        const r = loaderPolicyFor(pol || {});
+        const r = loaderPolicyFor({ ...(pol || {}), names: manifest.deferred });
         if (!r.ok) return new Set<string>(); // fail-closed：算不出策略就不加载
         return new Set<string>(r.allowed);
       })();
