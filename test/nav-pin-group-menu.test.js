@@ -489,11 +489,11 @@ test('纯函数 navMenuItemsOf：pin/unpin/单页组/固定分段 reason/隐藏�
   const tabs = [['a', 'A'], ['b', 'B'], ['c', 'C']];
   const prefs = { hidden: [], order: {}, accent: 'host', anim: true, cardBg: { color: '', alpha: 50 }, extTheme: false };
   const cur = mod.navMenuItemsOf({ tabId: 'a', groupId: 'g', prefs, groupTabs: tabs, activeTab: 'a' });
-  assert.deepEqual(cur.map((x) => x.id), ['refresh', 'up', 'down', 'pin', 'hide', 'personalize']);
-  assert.deepEqual(cur.map((x) => x.label), ['刷新此页', '上移', '下移', '固定到组顶', '隐藏此页', '去个性化管理']);
+  assert.deepEqual(cur.map((x) => x.id), ['refresh', 'up', 'down', 'copylink', 'opentab', 'pin', 'hide', 'personalize']);
+  assert.deepEqual(cur.map((x) => x.label), ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '固定到组顶', '隐藏此页', '去个性化管理']);
 
   const pinnedCur = mod.navMenuItemsOf({ tabId: 'c', groupId: 'g', prefs, groupTabs: tabs, activeTab: 'c', pinned: ['c'] });
-  assert.deepEqual(pinnedCur.map((x) => x.id), ['refresh', 'up', 'down', 'unpin', 'hide', 'personalize']);
+  assert.deepEqual(pinnedCur.map((x) => x.id), ['refresh', 'up', 'down', 'copylink', 'opentab', 'unpin', 'hide', 'personalize']);
   assert.equal(pinnedCur.find((x) => x.id === 'up').disabled, true, '固定块只有一个且不是段首? 固定块首');
   assert.match(pinnedCur.find((x) => x.id === 'up').reason, /固定区内已在最前/);
   assert.equal(pinnedCur.find((x) => x.id === 'down').disabled, true);
@@ -504,12 +504,12 @@ test('纯函数 navMenuItemsOf：pin/unpin/单页组/固定分段 reason/隐藏�
   assert.equal(pinnedMid.find((x) => x.id === 'down').disabled, false, '非固定段中间可下移');
 
   const single = mod.navMenuItemsOf({ tabId: 'overview', groupId: 'home', prefs, groupTabs: [['overview', '概览']], activeTab: 'overview' });
-  assert.deepEqual(single.map((x) => x.id), ['refresh', 'hide', 'personalize'], '单页未固定不出现 pin/up/down');
+  assert.deepEqual(single.map((x) => x.id), ['refresh', 'copylink', 'opentab', 'rename', 'hide', 'personalize'], '单页未固定不出现 pin/up/down');
   const singlePinned = mod.navMenuItemsOf({ tabId: 'overview', groupId: 'home', prefs, groupTabs: [['overview', '概览']], activeTab: 'overview', pinned: ['overview'] });
-  assert.deepEqual(singlePinned.map((x) => x.id), ['refresh', 'unpin', 'hide', 'personalize'], '已固定恒可取消固定');
+  assert.deepEqual(singlePinned.map((x) => x.id), ['refresh', 'copylink', 'opentab', 'rename', 'unpin', 'hide', 'personalize'], '已固定恒可取消固定');
 
   const hidden = mod.navMenuItemsOf({ tabId: 'a', groupId: 'g', prefs: { ...prefs, hidden: ['a'] }, groupTabs: tabs.filter(([id]) => id !== 'a'), activeTab: 'a', pinned: ['a'] });
-  assert.deepEqual(hidden.map((x) => x.id), ['unhide', 'personalize'], '隐藏标记菜单不提供固定/取消固定');
+  assert.deepEqual(hidden.map((x) => x.id), ['unhide', 'copylink', 'opentab', 'personalize'], '隐藏标记菜单不提供固定/取消固定');
 
   const prot = mod.navMenuItemsOf({ tabId: 'caps', groupId: 'power', prefs, groupTabs: [['caps', '权限'], ['model', '模型']], activeTab: 'caps', pinned: ['caps'] });
   assert.equal(prot.find((x) => x.id === 'unpin').disabled, false, '保护页可固定（菜单给取消固定）');
@@ -636,7 +636,7 @@ test('保护页可固定；单页组已固定可取消；隐藏优先保留 pin�
   assert.ok(marker && textOf(marker).includes('心情（已隐藏）'), '隐藏当前位置标记照旧');
   marker.props.onContextMenu(ctxEvent(s.anchorEl('心情（已隐藏）')).ev);
   tree = await s.render();
-  assert.deepEqual(findMenuItems(tree).map((n) => n.props['data-action']), ['unhide', 'personalize'], '隐藏标记菜单不出现 pin/unpin/up/down');
+  assert.deepEqual(findMenuItems(tree).map((n) => n.props['data-action']), ['unhide', 'copylink', 'opentab', 'personalize'], '隐藏标记菜单不出现 pin/unpin/up/down');
   menuActionItem(tree, 'unhide').props.onClick();
   tree = await s.render();
   assert.deepEqual(getPrefs().hidden, []);

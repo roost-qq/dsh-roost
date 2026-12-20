@@ -571,7 +571,7 @@ test('navMenuItemsOf：页签与隐藏标记菜单含 copylink/opentab；扩展�
     groupTabs: [['her', '人格'], ['mood', '心情'], ['talk', '聊天']], activeTab: 'mood', loc,
   });
   assert.deepEqual(visible.map((x) => x.id),
-    ['refresh', 'up', 'down', 'copylink', 'opentab', 'hide', 'personalize']);
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'pin', 'hide', 'personalize']);
   const copy = visible.find((x) => x.id === 'copylink');
   const open = visible.find((x) => x.id === 'opentab');
   assert.equal(copy.disabled, false);
@@ -809,7 +809,7 @@ test('源码契约：链接动作无地址跳转/javascript:，role=menu/menuite
   const linkEnd = CLIENT_SRC.indexOf('function panelWindow', linkStart);
   assert.ok(linkStart > 0 && linkEnd > linkStart, '找不到链接动作纯函数块');
   const linkCode = CLIENT_SRC.slice(linkStart, linkEnd);
-  const blockStart = CLIENT_SRC.indexOf('const ctxGroup = ctxMenu ?');
+  const blockStart = CLIENT_SRC.indexOf('const ctxIsGroup = Boolean(ctxMenu');
   const blockEnd = CLIENT_SRC.indexOf('}, [ctxMenu]);', blockStart);
   const menuStart = CLIENT_SRC.indexOf("key: 'roost-ctx-menu'");
   const menuEnd = CLIENT_SRC.indexOf('提示条固定在底部', menuStart);
