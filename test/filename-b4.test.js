@@ -252,7 +252,9 @@ test('A1 合法名 report.md / data.csv / 笔记.txt：内容=最终文本、060
       // 台账落盘字段只有相对路径
       const saved = JSON.parse(readFileSync(env.file, 'utf8')).tasks.find((x) => x.id === id);
       assert.equal(saved.artifact.path, rel);
-      assert.equal(JSON.stringify(saved).includes(env.dir), false, '台账不含 dataDir 绝对路径');
+      // 台账 artifact 字段只有相对路径（注：任务既有 cwd/workdir 为 host 档工作目录，按设计是 dataDir 下的绝对路径，不属本线 artifact 字段）
+      assert.equal(JSON.stringify(saved.artifact).includes(env.dir), false, '台账 artifact 不含 dataDir 绝对路径');
+      assert.equal(Object.hasOwn(saved, 'artifactError'), false, '成功时台账无 artifactError');
 
       // 日志/审计不泄路径、正文、文件名
       const logBlob = env.logLines.join('\n');
