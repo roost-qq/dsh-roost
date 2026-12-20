@@ -371,6 +371,7 @@ import { createWsDeps } from './ws-deps.js';
 import { createDeliveryTrack } from './delivery.js';
 import { classifySendResult } from './delivery-receipt.js';
 import { createBgRunner } from './bg-runner.js';
+import { createDshJobsMirror } from './bg-dsh-jobs.js';
 import { dedupeKeyOf } from './bg-tasks.js';
 import { createQrRegistration, createManualRegistration, createRegistrationRegistry } from './registration.js';
 import { createLease, candidates } from './lease.js';
@@ -10096,6 +10097,89 @@ export function apply(ctx) {
   });
 
   /**
+   * F2 B3b（206）：DSH 后台作业只读镜像桥接（默认关，`background.dshJobs:false`）。
+   *
+   * **不把 `jobs` 写进 `inject`**：旧 DSH 没有该服务时插件仍能正常激活，这里用
+   * `ctx.get('jobs')` 可选获取（缺失只记一次 info，不警告不崩）。台账落
+   * `dataDir()/background/dsh-jobs.json`（per-bot 隔离、原子写、只镜终态；
+   * 备份 `background` 整目录已 skip）。仅当 `dshJobs===true` 且
+   * `events.subscribe` 可用时订阅 `{ owners: 'scope' }`；会话归属按
+   * `sessions.list()` 的 sessionId 反向映射过滤（桌面/子会话/非 roost preset
+   * 一律丢弃），回执只对 owner 私聊 c2c 复用 `sendOut` + U15 状态机。
+   */
+  const dshJobsMirror = createDshJobsMirror({
+    file: join(dataDir(), 'background', 'dsh-jobs.json'),
+    config: () => cfg,
+    now: () => Date.now(),
+    rand: () => Math.random().toString(36).slice(2),
+    log,
+    audit,
+    ownerOf: ownerId,
+    resolveOwner: (sessionId: any) => {
+      const sid = String(sessionId ?? '');
+      if (!sid) return null;
+      try {
+        const list = typeof sessions?.list === 'function' ? sessions.list() : [];
+        for (const e of Array.isArray(list) ? list : []) {
+          if (e && String(e.sessionId ?? '') === sid) {
+            return {
+              chatKey: String(e.chatId ?? ''),
+              preset: String(e.preset ?? ''),
+              kind: String(e.kind ?? ''),
+              sessionId: sid,
+            };
+          }
+        }
+      } catch { /* 映射读取失败按非 roost 会话丢弃 */ }
+      return null;
+    },
+    notify: async (rec: any, { attemptId, owner, text }: any) => sendOut({
+      scene: 'c2c',
+      kind: 'c2c',
+      target: owner,
+      text,
+      requestId: attemptId,
+      /** 系统固定模板回执：豁免出站去重并重置基准（U63，同 bgRunner） */
+      dedupeExempt: true,
+    }),
+  });
+  if (cfg.background?.dshJobs === true) {
+    const jobsSvc = typeof (ctx as any).get === 'function' ? (ctx as any).get('jobs') : null;
+    const eventsSvc = jobsSvc && typeof jobsSvc === 'object' ? jobsSvc.events : null;
+    const subscribeFn = eventsSvc && typeof eventsSvc.subscribe === 'function' ? eventsSvc.subscribe : null;
+    if (typeof subscribeFn === 'function') {
+      try {
+        const rawOff = subscribeFn.call(eventsSvc, { owners: 'scope' }, (evt: any) => {
+          try {
+            void dshJobsMirror.ingest(evt).catch((e: any) => {
+              log.warn(`DSH 作业镜像处理异常：${e?.message ?? e}`);
+            });
+          } catch (e: any) {
+            log.warn(`DSH 作业镜像处理异常：${e?.message ?? e}`);
+          }
+        });
+        const offFn = typeof rawOff === 'function'
+          ? rawOff
+          : (rawOff && typeof rawOff.off === 'function' ? () => rawOff.off()
+            : (rawOff && typeof rawOff.dispose === 'function' ? () => rawOff.dispose() : null));
+        if (offFn) {
+          dshJobsMirror.setSubscribed(true);
+          mountOffs.push(() => { try { offFn(); } catch {} });
+          log.info('DSH 作业镜像桥接已启用（background.dshJobs=true，订阅 jobs settled 事件）');
+        } else {
+          log.info('DSH 作业镜像桥接：jobs.events.subscribe 未返回取消句柄，已跳过订阅');
+        }
+      } catch (e: any) {
+        log.info(`DSH 作业镜像桥接订阅失败（已跳过，不影响其它功能）：${e?.message ?? e}`);
+      }
+    } else {
+      log.info('DSH 作业镜像桥接：当前 DSH 无 jobs 服务/events.subscribe（旧版本或未就绪），已跳过');
+    }
+  } else {
+    log.info('DSH 作业镜像桥接未启用（background.dshJobs=false），不订阅 jobs 事件');
+  }
+
+  /**
    * 订阅中心 S2a（061）：三份持久化文件 + 常驻 hub。
    *
    * 建在 `sendOut` 之后（send 复用它，必须先定义）；文件全部走 `dataDir()`
@@ -18208,10 +18292,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const limit = limitRaw !== null && Number.isFinite(limitNum)
           ? Math.min(200, Math.max(1, Math.floor(limitNum)))
           : 50;
+        const snap = bgRunner.snapshot({ status: status || undefined, limit });
+        const dshSnap = dshJobsMirror.snapshot({ status: status || undefined, limit });
         return send(res, 200, {
           ok: true,
           enabled: cfg.background?.enabled === true,
-          ...bgRunner.snapshot({ status: status || undefined, limit }),
+          ...snap,
+          /** 206 additive：DSH 作业只读镜像（旧字段原样保留；不可在此取消） */
+          dshJobs: {
+            enabled: dshJobsMirror.subscribed === true,
+            rows: dshSnap.rows,
+            total: dshSnap.total,
+          },
         });
       }),
 
@@ -29367,6 +29459,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 现在统一登记在 `timers` 里，加定时器不必再回来补这一行。
        */
       try { bgRunner.clear(); } catch {}
+      /** 206：DSH 作业镜像桥接停机（取消订阅在 mountOffs；这里防在飞回调落盘/通知） */
+      try { dshJobsMirror.dispose(); } catch {}
       timers.clearAll();
       /** U68：宿主 teardown 释放全部扩展资源作用域（计时器 / 请求 / 订阅） */
       try { void getScopeRegistry().disposeAll('teardown'); } catch { /* 旁路 */ }

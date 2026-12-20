@@ -69,6 +69,18 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          # 206（F2 B3b，DSH 0.3.0-rc.3 锚定）：DSH 后台作业工具面。
+          # · 挂上后模型新增 job_output / job_list / job_kill 三个工具与 tool-jobs 提示词段，
+          #   终端工具参数出现 run_in_background；preset 只在加载 patch 时读，⚠️ 改后须重启 DSH。
+          # · completionDelivery: quiet 只关闭空闲 owner 的自动开轮（followup），
+          #   仍会向该会话 inbox 注入一条完成通知（R3）。
+          # · `background.dshJobs:false`（默认）只停 roost 桥接（不订阅/不镜像/不回执），
+          #   不会移除这三工具；要回退工具面需删除本段并重启 DSH。
+          # · 不挂第二个 dsh-jobs-local（宿主平面已有）；不改 subagent presets。
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+            config:
+              completionDelivery: quiet
 
     - id: preset-roost-social
       name: '@deepseek-ai/dsh-agent-preset'
@@ -120,6 +132,11 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          # 206：同 preset-roost-private，群聊也挂 tool-jobs（quiet）；改后须重启 DSH。
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+            config:
+              completionDelivery: quiet
 
     # 170（B2，opt-in 默认关）：子智能体委派用的两个独立子级 preset（不继承父级人格/QQ 工具）。
     # - roost-subagent：后台任务 host 档，仅本机文件/命令 + 压缩，无 QQ 人格、无 QQ 出站、

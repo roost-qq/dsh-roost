@@ -384,6 +384,7 @@ test('T12b 配置：DEFAULTS.background 全字段默认关', () => {
     notifyMaxChars: 180,
     notifyMaxPerHour: 6,
     kinds: ['profile-rebuild', 'gist-impression', 'mind-refresh'],
+    dshJobs: false,
   });
 });
 
@@ -478,7 +479,7 @@ test('T12d 配置读：旧配置缺 background 键读归一出默认且不写盘
     enabled: false, maxConcurrent: 4, queueMax: 1, timeoutSec: 600,
     cancelGraceSec: 120, keepTerminalDays: 1, keepTerminalMax: 1000,
     notifyOnDone: false, notifyTimer: 'failures', notifyMaxChars: 40, notifyMaxPerHour: 60,
-    kinds: ['mind-refresh', 'backup'],
+    kinds: ['mind-refresh', 'backup'], dshJobs: false,
   });
 });
 
@@ -496,7 +497,7 @@ test('T12e 配置写：saveConfig 归一落盘、pruneTo 保留 background、往
     enabled: true, maxConcurrent: 4, queueMax: 4, timeoutSec: 30,
     cancelGraceSec: 120, keepTerminalDays: 7, keepTerminalMax: 10,
     notifyOnDone: false, notifyTimer: 'none', notifyMaxChars: 600, notifyMaxPerHour: 1,
-    kinds: ['gist-impression', 'consolidate'],
+    kinds: ['gist-impression', 'consolidate'], dshJobs: false,
   };
   assert.deepEqual(saved.background, expected);
   const disk = JSON.parse(readFileSync(file, 'utf8'));

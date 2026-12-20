@@ -9743,6 +9743,8 @@ window.__ModuleLoader__.load({
                                 : null)))), 
             /**
              * F2 B2：后台任务小卡（列表/进度/取消/通知态）。
+             * 206（F2 B3b）：底部追加 DSH 后台作业只读区（来源 DSH、状态/时间/通知态，
+             * 无取消按钮）；`dshJobs.enabled=false` 且无历史时隐藏。
              * 不新增页签、不引组件库；沿用人物页既有 Sec/roost-item 样式。
              */
             h(Sec, { title: '后台任务', right: h('button', {
@@ -9771,7 +9773,23 @@ window.__ModuleLoader__.load({
                             onClick: () => cancelBgTask(t.id),
                         }, '取消')
                         : null)))
-                    : h('div', { className: 'roost-empty' }, '还没有后台任务')), h(Sec, {
+                    : h('div', { className: 'roost-empty' }, '还没有后台任务'), bgTasks?.dshJobs && (bgTasks.dshJobs.enabled === true || (bgTasks.dshJobs.rows || []).length > 0)
+                ? h('div', { style: { marginTop: 10 } }, h('div', { className: 'roost-note', style: { marginBottom: 6 } }, 'DSH 后台作业镜像（来源 DSH · 只读终态历史 · 不可在此取消'
+                    + (bgTasks.dshJobs.enabled === true ? ' · 桥接已启用' : ' · 桥接未开启（background.dshJobs=false）')
+                    + '）：回执仅主人私聊。'), (bgTasks.dshJobs.rows || []).length
+                    ? h('div', {}, (bgTasks.dshJobs.rows || []).map((j) => h('div', {
+                        key: 'dsh-' + String(j.id || ''),
+                        className: 'roost-item',
+                        style: { marginBottom: 4, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' },
+                    }, h('span', { className: 'd roost-tl-chip' }, 'DSH'), h('span', { className: 't' }, String(j.label || j.kind || '后台作业')), h('span', { className: 'd roost-tl-chip' }, BG_STATUS_TEXT[j.status] || String(j.status || '')), h('span', { className: 'roost-muted', style: { fontSize: 10.5 } }, String(j.id || '').slice(0, 80)), j.detail
+                        ? h('span', { className: 'roost-muted', style: { fontSize: 11 } }, String(j.detail).slice(0, 120))
+                        : null, j.notify?.state
+                        ? h('span', { className: 'roost-muted', style: { fontSize: 11 } }, `通知：${BG_NOTIFY_TEXT[j.notify.state] || String(j.notify.state)}`)
+                        : null, j.finishedAt || j.startedAt
+                        ? h('span', { className: 'roost-muted', style: { fontSize: 10.5 } }, new Date(Number(j.finishedAt || j.startedAt)).toLocaleString('zh-CN'))
+                        : null)))
+                    : h('div', { className: 'roost-muted', style: { fontSize: 11 } }, '还没有 DSH 后台作业记录'))
+                : null), h(Sec, {
                 n: '03', title: `熟人小档案（${profiles.length}）`,
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: () => reload && reload() }, '刷新'),
             }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '每天凌晨从聊天里攒一小段印象和相处建议，跨群共用；同一天里不改提示词。开关关着也能在这儿查看和清空已有的。'), profiles.length

@@ -720,7 +720,8 @@ test('T13 源码契约：双条件判据、失败映射、回退 warn、默认 k
   assert.equal(norm.kinds.includes('consolidate'), false);
   assert.equal(norm.kinds.includes('backup'), false);
   assert.equal(backgroundSettings({ enabled: true, kinds: ['consolidate', 'backup'] }).kinds.includes('backup'), true);
-  assert.equal(readRepo('cordis.patch.yml').includes('tool-jobs'), false, '本线不做 DSH jobs 桥接');
+  /** 206（F2 B3b）已实现 DSH jobs 桥接，但默认关：本线（B3a）不因它改变 timer 判据 */
+  assert.equal(DEFAULTS.background.dshJobs, false, 'DSH jobs 桥接默认关（206 引入）');
 });
 
 /* ------------------------------------------------------------------ *

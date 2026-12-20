@@ -158,6 +158,14 @@ export const DEFAULTS = {
     notifyMaxChars: 180,
     notifyMaxPerHour: 6,
     kinds: [...BG_DEFAULT_KINDS],
+    /**
+     * 206（F2 B3b）DSH 后台作业镜像桥接：默认 `false`（不订阅 `ctx.jobs`、不镜像、
+     * 不发回执；已有镜像历史仍只读可见）。开启还需 `cordis.patch.yml` 的 roost 私聊/群聊
+     * preset 挂 `tool-jobs`（`completionDelivery: quiet`）并**重启 DSH**；`quiet` 仍会向
+     * 会话 inbox 注入一次完成通知。关闭只停桥接，不会从模型工具面移除 `job_*` 三工具。
+     * 必须在 DEFAULTS 里显式列出，否则 `saveConfig` 的 `pruneTo` 会把用户写的键裁掉。
+     */
+    dshJobs: false,
   },
   /**
    * 扩展级配置（`ext.<id>.*`）：目的引擎 `ext.purpose.*`、自驱 `ext.autotelic.*` 都落这里。
@@ -2978,6 +2986,8 @@ export function backgroundSettings(value) {
     notifyMaxChars: int(raw.notifyMaxChars, 40, 600, 180),
     notifyMaxPerHour: int(raw.notifyMaxPerHour, 1, 60, 6),
     kinds,
+    /** 206：DSH jobs 桥接开关（默认关；布尔/`'true'`/`'false'` 归一，非法回落 false） */
+    dshJobs: bool(raw.dshJobs, false),
   };
 }
 

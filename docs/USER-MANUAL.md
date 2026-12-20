@@ -281,6 +281,19 @@
 
 **后台任务台账（定时巩固 / 定时备份）**：后台任务台账总开关是配置里的 `background.enabled`（**默认 `false`**），`background.kinds` 默认只含 `profile-rebuild` / `gist-impression` / `mind-refresh`，所以升级后定时巩固与定时备份仍走原来的同步路径、行为不变。想让这两项也进后台台账：把 `background.enabled` 设为 `true`，并在 `background.kinds` 里加上 `'consolidate'`（每日记忆巩固，含做梦）和/或 `'backup'`（定时备份）。开启后到点不再直接同步执行，而是作为后台任务入队（来源 `timer`）：面板「后台任务」卡能看到排队 / 运行 / 进度 / 终态并可取消，`background.notifyOnDone` 开时终态向主人私聊发一条回执；同一时段（巩固按天、备份按上次备份时间）重复的 10 分钟检查会去重，不会重复入队；失败进入终态后下一次检查仍会重试。若入队失败（例如队列已满 `queueMax`），当次会自动回退为同步执行，不会丢掉当天的巩固或备份。注意：巩固的内部请求不接受中途打断，取消 / 超时在本次巩固（或备份）请求返回后生效，由任务终态兜底；取消不退已写入的内容。**定时回执静音 `background.notifyTimer`（默认 `'failures'`）**：仅对 `origin='timer'` 的定时任务生效，默认定时巩固/备份成功不再半夜发主人私聊回执（`notify.state` 落 `skipped`），失败仍按原路径通知；设为 `'all'` 恢复成功/失败都通知（旧行为），设为 `'none'` 则定时任务成功/失败都静默。手动/面板等非 `timer` 来源的任务不受该项影响；`background.notifyOnDone=false` 仍优先于本项（总闸关闭时全不发），无主人、限流规则照旧。
 
+### DSH 后台作业镜像（默认关）
+
+配置键 `background.dshJobs`（布尔，**默认 `false`**，非法/缺失回落 `false`，布尔字符串 `'true'/'false'` 归一）。它把 DSH 自己的后台作业（`ctx.jobs`：bash/pwsh 等以 `run_in_background` 起的作业，不是上面的自建台账 / `roost_task` 委派）的**终态事件**只读镜像进 roost，供面板查看并给主人发一次回执；自建 `bgRunner` 与 `background/tasks.json` 完全不变，两类记录互不混用。
+
+- **前置与重启**：基于 DSH `0.3.0-rc.3` 的 jobs API；本仓 `cordis.patch.yml` 的 `preset-roost-private` 与 `preset-roost-social` 末尾已各挂一个 `tool-jobs`（`@deepseek-ai/dsh-tool-jobs`，`completionDelivery: quiet`），**改 preset 后必须重启 DSH 才生效**（无热切换）。挂上后该会话的模型会多出 `job_output` / `job_list` / `job_kill` 三个工具与 `tool-jobs` 提示词段，终端工具参数出现 `run_in_background`。
+- **默认关闭的影响（重要）**：`dshJobs:false` 只停 roost 桥接（不订阅 `ctx.jobs`、不写镜像、不发回执），**不会**从模型工具面移除上述三个 `job_*` 工具；`quiet` 也只是关闭空闲会话的自动开轮（followup），仍会向该会话 inbox 注入一条完成通知（下一次对话模型可能看到）。要彻底回到 6 工具基线，必须删除 `cordis.patch.yml` 中两段 `tool-jobs` 并重启 DSH。不想被镜像/回执时保持默认 `dshJobs:false` 即可。
+- **开启后做什么**：`dshJobs:true` 且宿主提供 `jobs.events.subscribe` 时订阅 `settled` 事件（`owner` 必须是 roost 私聊/群聊会话映射；桌面会话、子智能体会话、非 roost preset 的作业直接丢弃）；只镜终态：`completed→done`、`failed→failed`、`killed→cancelled`，`cause='teardown'`（会话销毁）忽略。镜像台账落 `<dataDir>/background/dsh-jobs.json`（per-bot 隔离、原子写、`schema v1`，**只存元数据与脱敏截断摘要**，不存输出环/结果正文/完整命令；备份整目录 `background` 不打包它，重启后保留历史）。
+- **回执口径**：只对 **owner 私聊**会话（`chatId === 主人 openid` 且私聊 preset）的 `done` / `failed` 发一次主人 c2c 完成/失败回执（复用 `background.notifyOnDone` 总闸与 `background.notifyMaxChars` / `notifyMaxPerHour` 限流，与自建 runner 各自独立计数小时窗）；群聊/非主人会话的作业只镜像不发私聊；`cancelled`、`teardown`、无主人、限流命中都不回执（通知态落 `skipped`）。同一 `jobId` 重复投递只记一条、只通知一次；发送失败/结果未知（`failed`/`unknown`）永不重发；重启后只保留终态历史，**不补发、不重跑**，遗留 `inflight` 标 `unknown`。
+- **面板**：人物页「后台任务」卡底部新增只读「DSH 后台作业镜像」区（来源 DSH、状态、时间、脱敏标签/详情、通知态），**无取消按钮**；`dshJobs.enabled=false` 且无历史时隐藏。状态/回执接口仍是 `GET /background/tasks`，只追加顶层 `dshJobs: { enabled, rows, total }`，旧字段与 `POST /background/tasks/cancel` 语义不变（DSH 作业 v1 不能经此取消）。
+- **隐私**：`label`（≤60）与 `detail`（≤200）均过 `redactText` 并截断后才落盘/展示；视图白名单不含 `chatKey`/`sessionId` 原值、`attemptId`；审计只记 `bg.dshjob.settled`（`id/kind/status/origin`）与失败/未知的 `bg.dshjob.notify`（`id/state`），不含命令正文、输出或 token。多机器人同进程归属待真机验证，单 bot 部署无歧义。
+- **回退（三处独立）**：① 配置改 `background.dshJobs:false`（重启插件或重载后停止订阅/镜像/回执，已有历史仍只读可见）；② 删除 `cordis.patch.yml` 两段 `tool-jobs` 并**重启 DSH**（移除模型工具面与 inbox 通知）；③ 代码侧 revert 桥接即可，不影响 `bgRunner` 与既有任务。镜像文件 `background/dsh-jobs.json` 可保留也可删除（不参与恢复）。
+- **真机未验**：DSH `0.3.0-rc.3` 实机上的 `ctx.get('jobs')` 可见性、`events.subscribe({owners:'scope'})` 覆盖面、`quiet` 与 inbox 注入/轮次冲突、取消/teardown/重启/多会话归属等 P1–P10 探针**尚未在真机执行**（需重启 DSH 的独立实例），当前仅仓库单测与静态断言；探针通过前请保持默认 `dshJobs:false`。
+
 ---
 
 ## 新消息补充、纠正与撤回
