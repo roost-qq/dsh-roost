@@ -28929,6 +28929,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         return send(res, 200, { ok: true, removed });
       }),
 
+      /**
        * U67b P-3：本地账本回填（仅主人 / 本机同源；`route()` 统一 owner 栅栏）。
        *
        * 参数严格白名单 `{ chatId, msgId, slot }`，不接受 path/url/fileid/appid。

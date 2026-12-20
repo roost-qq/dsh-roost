@@ -34,6 +34,7 @@ import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES } from './media-cache.js';
 import { createImageRefs } from './image-refs.js';
+import { createLocalFallbackFetcher } from './image-local-fallback.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
@@ -8347,6 +8348,24 @@ export function apply(ctx) {
             cfgOf: () => cfg,
             log: (m) => log.warn(`[roost-host] ${m}`),
         });
+        /**
+         * U67b P-3：本地账本回填 fetcher（零网络；只在缺图且索引命中时懒取
+         * `ledger.mediaPaths`，mediaDir 内存短缓存 60 秒、无定时器；失败降级
+         * `unsupported` 并只 warn 一次固定文案，不含 fileid/路径）。
+         */
+        const localImageFallback = createLocalFallbackFetcher({
+            rpc: (m, p, o) => roost.rpc(m, p, o),
+            log: (m) => log.warn(`[roost-host] ${m}`),
+        });
+        /** 缺图取回统一入口：本地回填与 197 的 sha 校验/原子写回共用同一路径 */
+        const rehydrateImageRef = (p) => imageRefs.rehydrate({ path: p, fetcher: localImageFallback });
+        /** U67b P-3 受限触发路由的进程级限频/单飞/响应 reason 白名单 */
+        let imageRehydrateTokens = 2;
+        let imageRehydrateRefillAt = Date.now();
+        const imageRehydrateInflight = new Map();
+        const IMAGE_REHYDRATE_REASONS = new Set([
+            'not-found', 'expired', 'deleted', 'timeout', 'unsupported', 'rebuild-unavailable', 'fetch-failed',
+        ]);
         /** 面板/状态用计数视图：绝不含 fileid / 路径 / 明文 chatId */
         const imageRefsStatus = () => {
             try {
@@ -30025,6 +30044,107 @@ export function apply(ctx) {
                     }
                     catch { /* 审计失败不阻断清空结果 */ }
                     return send(res, 200, { ok: true, removed });
+                }),
+                /**
+                 * U67b P-3：本地账本回填（仅主人 / 本机同源；`route()` 统一 owner 栅栏）。
+                 *
+                 * 参数严格白名单 `{ chatId, msgId, slot }`，不接受 path/url/fileid/appid。
+                 * 响应只回 `{ ok:true }` 或 `{ ok:false, reason }`（绝不回传路径/fileid/
+                 * 原始 chatId/msgId/entry）。单飞按 ref.path 合并并发；进程级令牌桶
+                 * 10 次/分钟、突发 2，超限 429；不做自动重试。
+                 */
+                route('/image-refs/rehydrate', async (req, res) => {
+                    if (req.method !== 'POST')
+                        return send(res, 405, { ok: false, reason: 'method-not-allowed' });
+                    if (cfg.roostHost?.imageRefs?.enabled === false) {
+                        return send(res, 200, { ok: false, reason: 'disabled' });
+                    }
+                    let b;
+                    try {
+                        b = await bodyOf(req);
+                    }
+                    catch {
+                        b = null;
+                    }
+                    if (!b || typeof b !== 'object' || Array.isArray(b)) {
+                        return send(res, 400, { ok: false, reason: 'bad-params' });
+                    }
+                    const keys = Object.keys(b);
+                    if (keys.some((k) => k !== 'chatId' && k !== 'msgId' && k !== 'slot')) {
+                        return send(res, 400, { ok: false, reason: 'bad-params' });
+                    }
+                    const idOf = (v) => {
+                        if (typeof v === 'string')
+                            return v.trim();
+                        if (typeof v === 'number' && Number.isFinite(v))
+                            return String(v);
+                        return '';
+                    };
+                    const chatId = idOf(b.chatId);
+                    const msgId = idOf(b.msgId);
+                    if (!chatId || chatId.length > 200 || !msgId || msgId.length > 200) {
+                        return send(res, 400, { ok: false, reason: 'bad-params' });
+                    }
+                    let slot = NaN;
+                    if (typeof b.slot === 'number') {
+                        if (Number.isInteger(b.slot))
+                            slot = b.slot;
+                    }
+                    else if (typeof b.slot === 'string' && /^\d{1,4}$/.test(b.slot)) {
+                        slot = Number(b.slot);
+                    }
+                    if (!Number.isInteger(slot) || slot < 1 || slot > 1000) {
+                        return send(res, 400, { ok: false, reason: 'bad-params' });
+                    }
+                    /** 进程级令牌桶：10 次/分钟、突发 2（无定时器，按请求时间惰性补充） */
+                    const nowMs = Date.now();
+                    const elapsed = Math.max(0, nowMs - imageRehydrateRefillAt);
+                    imageRehydrateTokens = Math.min(2, imageRehydrateTokens + elapsed * (10 / 60_000));
+                    imageRehydrateRefillAt = nowMs;
+                    if (imageRehydrateTokens < 1) {
+                        return send(res, 429, { ok: false, reason: 'rate-limited' });
+                    }
+                    imageRehydrateTokens -= 1;
+                    let ref = null;
+                    try {
+                        ref = imageRefs.lookup({ chatId, msgId, slot });
+                    }
+                    catch {
+                        ref = null;
+                    }
+                    if (!ref)
+                        return send(res, 200, { ok: false, reason: 'no-ref' });
+                    const path = typeof ref.path === 'string' ? ref.path : '';
+                    if (!path)
+                        return send(res, 200, { ok: false, reason: 'no-ref' });
+                    if (!/^images\/[A-Za-z0-9._-]+$/.test(path) || path.includes('..')) {
+                        return send(res, 200, { ok: false, reason: 'bad-path' });
+                    }
+                    let task = imageRehydrateInflight.get(path);
+                    if (!task) {
+                        task = (async () => {
+                            try {
+                                const r = await rehydrateImageRef(path);
+                                if (r?.ok === true)
+                                    return { ok: true };
+                                const reason = typeof r?.reason === 'string' && IMAGE_REHYDRATE_REASONS.has(r.reason)
+                                    ? r.reason
+                                    : 'fetch-failed';
+                                return { ok: false, reason };
+                            }
+                            catch {
+                                return { ok: false, reason: 'fetch-failed' };
+                            }
+                        })();
+                        imageRehydrateInflight.set(path, task);
+                        const done = () => {
+                            if (imageRehydrateInflight.get(path) === task)
+                                imageRehydrateInflight.delete(path);
+                        };
+                        task.then(done, done);
+                    }
+                    const result = await task;
+                    return send(res, 200, result);
                 }),
                 route('/memes', async (req, res) => {
                     if (req.method === 'GET') {

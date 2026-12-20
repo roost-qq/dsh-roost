@@ -20643,7 +20643,9 @@ window.__ModuleLoader__.load({
                 onBlur: () => { if (String(Number(cap) || 0) !== String(info?.imageMaxKb ?? ''))
                     save(true); },
             }), h('span', { className: 'roost-note' }, 'KB（64–51200）')) : null, dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'), dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'), info?.imageRefs && typeof info.imageRefs === 'object'
-                ? h('div', { className: 'roost-note' }, `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（可重建 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条；已脱敏）`)
+                ? h('div', { className: 'roost-note' }, info.imageRefs.enabled === false
+                    ? '图片引用索引：已关闭（不记录、不检索；已脱敏）'
+                    : `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（其中 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条引用字段完整；索引仅本机保留，过期后不保证可找回；已脱敏）`)
                 : null, h('div', { className: 'roost-row', style: { alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h('span', { className: 'roost-note', style: { margin: 0 } }, !mc ? '媒体缓存：读取中…'
                 : mc.enabled === false ? '媒体缓存：已关闭'
                     : `媒体缓存：${Math.max(0, Number(mc.entries ?? mc.count) || 0)} 项 / ${(Math.max(0, Number(mc.totalBytes) || 0) / 1024 / 1024).toFixed(1)} MB（上限 ${Math.round(Math.max(0, Number(mc.maxBytes) || 0) / 1024 / 1024)} MB）`), h(ConfirmLink, {
