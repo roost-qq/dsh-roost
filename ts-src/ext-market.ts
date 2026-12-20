@@ -34,7 +34,7 @@ import {
 import { EXT_REPO, giteeRepoOf } from './repo.js';
 import { forgetInProcess } from './ext-inprocess.js';
 import { versionChoices, resolveVersionEntry } from './ext-versions.js';
-import { normalizePins, decideUpdate, pinnedRow, validPinVersion } from './ext-pins.js';
+import { normalizePins, deletePin, decideUpdate, pinnedRow, validPinVersion } from './ext-pins.js';
 import {
   parseGithubSource, tarballUrlOf, assertSourceTarballUrl,
   resolveCommitMeta, sourceRecordOf,
@@ -841,6 +841,27 @@ export function createExtMarket({
       return {};
     }
   };
+  /**
+   * 清掉某个扩展的 pin 记录（G1-08）：卸载成功 / 重装未带 pin:true 时调用。
+   * 只删该 id，其它扩展记录原样保留；无记录不写盘；坏表按未固定处理；
+   * 写盘失败返回 `pin_write_failed`（调用方决定是否影响主流程，卸载本身不回滚）。
+   */
+  const clearPinRecord = (id: string) => {
+    const key = String(id ?? '').trim();
+    if (!EXT_ID_RE.test(key) || typeof savePins !== 'function') return { ok: true, removed: false };
+    const current = readPins();
+    if (!Object.prototype.hasOwnProperty.call(current, key)) return { ok: true, removed: false };
+    const next = deletePin(current, key);
+    try {
+      savePins(next);
+      return { ok: true, removed: true };
+    } catch (e) {
+      return {
+        ok: false, removed: false, reason: 'pin_write_failed',
+        message: `固定版本记录清理失败：${e?.message ?? e}`,
+      };
+    }
+  };
   /** 来源类型（§4.5）：手写目录 / 市场装 / git 源码装（B3 才产生 git） */
   const sourceKindOf = (mine: any): string => {
     if (!mine || mine.foreign) return 'manual';
@@ -1353,6 +1374,31 @@ export function createExtMarket({
       const r = isScript
         ? await installScriptInner(key, opts, idx)
         : await installInner(key, opts, idx);
+      /**
+       * G1-08：`install(id, { pin: true })` 安装成功后用既有 `setPin` 固定到
+       * 刚装版本与 sha256；固定失败（无落盘器 / 写盘失败 / 脚本无 pin）不推翻安装，
+       * 结果与文案如实标注「已装但未固定」原因。
+       * 未带 pin:true 的成功安装/重装不继承旧 pin（默认跟随最新）。
+       */
+      if (r?.ok) {
+        if (opts?.pin === true) {
+          const pinRes = setPin({ id: key, mode: 'pin' });
+          if (pinRes.ok) {
+            (r as any).pinned = true;
+            (r as any).pin = pinRes.pin;
+            r.message = `${r.message || '已安装'}（已固定版本 ${pinRes.pin?.version ?? ''}）`;
+          } else {
+            (r as any).pinned = false;
+            (r as any).pin = null;
+            (r as any).pinError = { reason: pinRes.reason || 'pin_failed', message: pinRes.message || '' };
+            (r as any).pinUnavailable = pinRes.reason === 'pin_unavailable';
+            r.message = `${r.message || '已安装'}；已装但未固定：${pinRes.message || pinRes.reason || '原因未知'}`;
+          }
+        } else {
+          const cleared = clearPinRecord(key);
+          if (!cleared.ok) log.warn?.(`[ext-market] 重装 ${key} 后清理旧固定版本失败：${cleared.message}`);
+        }
+      }
       if (r?.ok) setPhase('done', r.message || '已安装', key);
       else if (r?.reason === 'needs_scope_confirm' || r?.reason === 'needs_tier_confirm') setPhase('confirm', r.message || '等待确认权限', key);
       else setPhase('failed', r?.message || '安装失败', key);
@@ -2307,6 +2353,9 @@ export function createExtMarket({
      * 只清运行态，不碰 `scripts-data/<id>/`（保留用户数据是既有承诺）。
      */
     try { forgetInProcess(key, 'uninstall'); } catch { /* 清缓存失败不影响卸载 */ }
+    /** G1-08：脚本虽不支持固定版本，残留的孤儿记录同样清掉 */
+    const pinClear = clearPinRecord(key);
+    if (!pinClear.ok) log.warn?.(`[ext-market] 卸载脚本 ${key} 后清理固定版本记录失败：${pinClear.message}`);
     return {
       ok: true, id: key, kind: 'script',
       message: `已卸载脚本「${key}」（它的数据目录 scripts-data/${key}/ 保留，要清就自己删）`,
@@ -2384,7 +2433,10 @@ export function createExtMarket({
        * 进程内模块与计时器会留到重启）。不删 `scripts-data/<id>/`。
        */
       try { forgetInProcess(key, 'uninstall'); } catch { /* 清缓存失败不影响卸载 */ }
+      /** G1-08：卸载成功后清掉该 id 的 pin 孤儿记录（不动其它扩展；写盘失败只告警不推翻卸载） */
+      const pinClear = clearPinRecord(key);
       const warnings = [];
+      if (!pinClear.ok) warnings.push(pinClear.message || '固定版本记录清理失败');
       if (extGroups) {
         try { extGroups.remove(key, { capStore }); }
         catch (e) { warnings.push(`权限组清理失败：${e?.message ?? e}`); }

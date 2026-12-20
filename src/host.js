@@ -20020,6 +20020,8 @@ export function apply(ctx) {
                                     ...(arg?.confirmTier !== undefined ? { confirmTier: arg.confirmTier } : {}),
                                     /** U50：选择版本安装（仅非空字符串透传；缺省 = 最新，行为不变） */
                                     ...(typeof arg?.version === 'string' && arg.version !== '' ? { version: arg.version } : {}),
+                                    /** G1-08：安装即固定（仅显式 true 透传；缺省行为不变） */
+                                    ...(arg?.pin === true ? { pin: true } : {}),
                                 });
                                 /** 新装的扩展可能自带依赖，让「功能包」页立刻能看见并复用 */
                                 if (r.ok)

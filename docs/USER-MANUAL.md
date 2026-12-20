@@ -380,6 +380,15 @@
 
 > 扩展没有「自己的页面」：它是 MCP server，协议里没有界面这一层。设置表单由面板按声明代画，这也是为什么字段必须先声明。
 
+### 扩展固定版本（pin）与来源边界
+
+- **固定 / 跟随**：已装扩展可把当前版本固定（记录在 `<dataDir>/ext-pins.json`，含版本号与 sha256），固定后「全部更新」会跳过它；被索引撤回时仍照旧撤回（固定不能挡住撤回）。解除固定即回到跟随最新。
+- **`install({ pin: true })`**：安装成功后自动按刚装版本与 sha256 固定。若宿主未提供固定存储或写盘失败，**安装本身仍成功**，返回结果与提示会写明「已装但未固定」及原因（`pin_unavailable` / `pin_write_failed` 等）。
+- **卸载清 pin**：卸载成功后只删除该扩展在 `ext-pins.json` 里的记录，其它扩展的固定项不受影响；重装默认跟随最新，不继承旧 pin（除非再次显式带 `pin: true`）。
+- **来源与生效边界**：
+  - 源码直装（`sourceKind: 'git'`）不参与市场索引更新检测（`detectUpdates` / `updateAvailable` 按 `kind: 'git'` 跳过，当前口径）；需要更新时请再次源码直装或在面板重装。
+  - inprocess 扩展 / 脚本引用的本地子模块文件变更**不会热重载**，需重启 DSH（或按面板提示重载）才生效。
+
 **自测**不经过 QQ，直接跑一轮 DSH 对话，验的是「会话建得起来、AI 回得来、回复取得回来」——链路里最容易坏的那段。QQ 那半边（收消息、发消息）它测不到，那部分出问题看「排障」页的日志。
 
 ### 扩展资源作用域（停用 / 卸载 / 重载回收）
@@ -1374,7 +1383,7 @@ src/
   setup-wizard.js 首次接入向导（版本号 + 完成前自测）
   registration.js 接入方式抽象（扫码 / 手动填）
   lease.js       端口租约：端口被占时自动换
-  tools.js       记忆工具（memory_search / memory_note）定义与挂载
+  tools.js       记忆工具（memory_search / memory_note / memory_review）定义与挂载
 client/
   client.js      侧栏面板（React，沿用 DSH 主题变量）
 cordis.patch.yml 两档 agent preset（私聊 / 群聊）

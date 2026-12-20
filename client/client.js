@@ -22197,6 +22197,24 @@ window.__ModuleLoader__.load({
                 : h('div', { className: 'roost-empty' }, '最近没有拒绝记录。')));
         }
         /**
+         * 119：脚本停用行的时间后缀。
+         * 只在 `disabled === true` 且 `/status.scriptHealth[id].disabledAt > 0` 时追加本地时间
+         * （格式与面板其它时间一致 `toLocaleString('zh-CN')`）；缺 / 0 / 非法值返回空串。
+         */
+        function scriptDisabledAtSuffix(x, scriptHealth) {
+            if (!x || x.disabled !== true)
+                return '';
+            const rec = scriptHealth && typeof scriptHealth === 'object'
+                ? scriptHealth[String(x.id ?? '')] : null;
+            const at = Number(rec?.disabledAt) || 0;
+            if (!(at > 0))
+                return '';
+            const d = new Date(at);
+            if (Number.isNaN(d.getTime()))
+                return '';
+            return ` · ${d.toLocaleString('zh-CN')}`;
+        }
+        /**
          * U58（093）：后端 `serviceState` → 面板徽章的短文本 / 颜色 / title。
          * `ok` 与无效输入返回 null（不画）；行上没有 `serviceState` 时由调用方回退旧字段。
          * 文案与 092 §4.3 短文本一致；`title` 直接取服务端固定中文 `reason`（不含原始异常）。
@@ -23546,14 +23564,15 @@ window.__ModuleLoader__.load({
                         /** 054：监督层停用（崩溃 / 卡住）红徽章；093：有 serviceState 时按其分类渲染，无则回退旧文案 */
                         (() => {
                             const svc = x.serviceState;
+                            const offSuffix = scriptDisabledAtSuffix(x, scriptHealth);
                             if (svc && typeof svc === 'object') {
                                 const b = serviceBadgeOf(svc);
                                 return b
-                                    ? h('span', { className: 'd', style: { color: b.color }, title: b.title }, ` · ${b.text}`)
+                                    ? h('span', { className: 'd', style: { color: b.color }, title: b.title }, ` · ${b.text}${svc.state === 'disabled' ? offSuffix : ''}`)
                                     : null;
                             }
                             return x.disabled
-                                ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ` · 已停用（${x.disabledReason === 'hang' ? '卡住' : '崩溃'}）`)
+                                ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ` · 已停用（${x.disabledReason === 'hang' ? '卡住' : '崩溃'}）${offSuffix}`)
                                 : null;
                         })()), x.description ? h('span', { className: 'd' }, x.description) : null, h('span', { className: 'd', style: { display: 'block', marginTop: 3 } }, (x.permLines || []).length
                             ? `权限：${x.permLines.map((p) => p.label).join('、')}`
@@ -31409,6 +31428,8 @@ window.__ModuleLoader__.load({
         /** 扩展页主题快照（D1/D2）纯函数 + 令牌清单，导出给单测 */
         exports.EXT_THEME_TOKENS = EXT_THEME_TOKENS;
         exports.extThemeVarsOf = extThemeVarsOf;
+        /** 119：脚本停用行时间后缀纯函数，导出给单测 */
+        exports.scriptDisabledAtSuffix = scriptDisabledAtSuffix;
         exports.starScoreOf = starScoreOf;
         exports.mergeClientPage = mergeClientPage;
         exports.buildStarMap = buildStarMap;
