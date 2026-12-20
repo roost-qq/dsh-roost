@@ -24604,7 +24604,9 @@ window.__ModuleLoader__.load({
         dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'),
         info?.imageRefs && typeof info.imageRefs === 'object'
           ? h('div', { className: 'roost-note' },
-              `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（可重建 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条；已脱敏）`)
+              info.imageRefs.enabled === false
+                ? '图片引用索引：已关闭（不记录、不检索；已脱敏）'
+                : `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（其中 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条引用字段完整；索引仅本机保留，过期后不保证可找回；已脱敏）`)
           : null,
         h('div', { className: 'roost-row', style: { alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { className: 'roost-note', style: { margin: 0 } },

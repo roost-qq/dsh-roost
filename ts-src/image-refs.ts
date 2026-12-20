@@ -639,7 +639,7 @@ export function createImageRefs(opts: any = {}) {
 
     let raw: any;
     try {
-      raw = await fn({ appid: ref.appid, fileid: ref.fileid, timeoutMs: 15000 });
+      raw = await fn({ appid: ref.appid, fileid: ref.fileid, timeoutMs: 15000, sha16: ref.sha16 });
     } catch (e: any) {
       return { ok: false, reason: mapFetchReason(e) };
     }

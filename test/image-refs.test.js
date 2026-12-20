@@ -302,7 +302,7 @@ test('T6 rehydrate：缺图 + 注入 fetcher 同字节 → 参数正确、原子
   assert.equal(r.ok, true);
   assert.equal(r.path, file);
   assert.equal(seen.length, 1);
-  assert.deepEqual(seen[0], { appid: '1020', fileid: 'FILEID_SECRET_ABCD1234', timeoutMs: 15000 });
+  assert.deepEqual(seen[0], { appid: '1020', fileid: 'FILEID_SECRET_ABCD1234', timeoutMs: 15000, sha16: sha });
   assert.equal(existsSync(file), true, '已原子写回 images/<sha16>.png');
   assert.deepEqual(readFileSync(file), PNG);
   assert.deepEqual(readdirSync(imgDir), [`${sha}.png`], '原目录只新增该文件，无 .tmp 残留');

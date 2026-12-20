@@ -1297,6 +1297,13 @@ test('对齐：后端每条路由在前端都有入口', async () => {
      * 路由层有独立测试（`test/approval-relay.test.js` T61-18/19）。
      */
     '/approvals', '/approvals/resolve',
+    /**
+     * U67b P-3（205）：`POST /image-refs/rehydrate` 是主人本机/脚本手动触发的
+     * 本地账本回填入口；该卡是全局媒体卡拿不到 `{chatId,msgId,slot}`，本批
+     * 刻意不加面板按钮（避免硬造入口），由 `test/image-local-fallback.test.js`
+     * 覆盖参数/限频/单飞/脱敏。
+     */
+    '/image-refs/rehydrate',
   ];
 
   const routes = [...host.matchAll(/route\('(\/[a-z/-]+)'/g)].map((m) => m[1]);
