@@ -1465,4 +1465,17 @@ npm run sandbox -- --port 0          # 启动后按终端打印的 http://127.0.
 - **只监听 127.0.0.1**（拒绝 `--host`）；一次性 32 字节口令只出现在 URL fragment，页面读取后 `POST /api/auth` 换取 `HttpOnly; SameSite=Strict` 会话 cookie，口令首次使用即失效；POST 校验同源 `Origin`、`X-Roost-Sandbox: 1` 与 `application/json`，响应带严格 CSP 且无 CORS 许可头。
 - 边界：本工具仍不跑真实宿主/模型/扩展运行时，不发布 npm、不进包；P2（真 DSH/真模型/宿主内嵌）不在本期范围。
 
+### mock-DSH 最小链路（`npm run sandbox:dsh`，U66 P2-B）
+
+```bash
+node scripts/sandbox-dsh.mjs      # 或 npm run sandbox:dsh
+```
+
+这是给宿主内部链路回归用的**独立开发 harness**（`scripts/sandbox-dsh.mjs` + `scripts/sandbox-dsh/{fake-dsh,fake-framework}.mjs`；手动运行、默认不启用、不进包、不改生产默认、不新增路由或配置键）：
+
+- **假模型 / 假框架 / 零费用**：内存 `fakeCtx` + 只绑 `127.0.0.1:0` 的假框架（SSE + RPC + 内存 outbox）驱动真实 `src/host.js apply()`；脚本化假 agent 只回固定纯文本、不读 API Key、不调真模型、不连真 QQ/Roost、不联网；全局 `fetch` 一开始就换成只允许 127.0.0.1 假框架端口、其余一律抛错的桩。
+- **最小链路**：临时根（`mkdtemp` + `.roost-sandbox` 哨兵，强制 `DSH_ROOST_DATA` / `DSH_ROOST_BOT=sandbox-mock` / `DSH_ROOST_SKIP_MIGRATE=1`、临时 `HOME` 与安全 `config.json`：自驱/主动/扩展/备份/更新/记忆/审核/后台任务等全关，`server.port` 取空闲端口，`roostHost` 只连假框架且 `autoStart:false`）→ 假框架 SSE 注入一条主人私聊文本 → 真实入站/决策/`turns.run` → 假 agent 回纯文本 → 真实出站链路经假框架 `msg.send` 落到内存 outbox → `stop()` 逆序 cleanup、关服务、删临时根；输出醒目标注「假模型/假框架」。
+- **能验 / 不能验**：能验宿主内部链路（入站、决策/合并、`turns.run`、出站清洗/试运行/总开关、部署接线）；**不能验**真实 DSH 加载时序与桌面 UI、真实模型/工具执行、真实 QQ/网关协议、真实会话存储与真机面板。**它是假模型/假框架、零费用，不替代真机验证**；也不做方案 A（宿主内嵌 dev + 真模型）。
+- **安全**：只写临时根（缺哨兵拒绝启动/清理；正常与异常路径都删临时根、关服务与端口）；不读真实数据目录/凭据；`scripts/sandbox-dsh*` 不在 `files` 白名单、`npm pack --dry-run` 仍 354 文件；不默认运行任何 npm script。
+
 贡献流程见 [CONTRIBUTING.md](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md)。
