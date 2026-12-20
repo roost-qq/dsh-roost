@@ -37,7 +37,7 @@ import { readJsonBody } from './http-body.js';
 import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivateKind, isChannelChat, isChannelEvent, stripSystemCards } from './inbound.js';
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
-import { createMediaCache } from './media-cache.js';
+import { createMediaCache, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES } from './media-cache.js';
 import { createImageRefs } from './image-refs.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
@@ -219,7 +219,7 @@ import { observeFieldsOf } from './roost-observe.js';
 import { shrinkImage, prepareInboundImage } from './image-compress.js';
 import { interactionRouter } from './roost-interaction.js';
 import { createPickChannel } from './pick-channel.js';
-import { listPersonMemories, normalizeMemPaging } from './person-memories.js';
+import { listPersonMemories, normalizeMemPaging, MEMORIES_JOURNAL_SCAN_CAP } from './person-memories.js';
 /** U45 B2：按人「按记忆重写档案」纯逻辑（取材 / 单人口径 prompt / 覆盖计划） */
 import { collectSources, buildRebuildPrompt, planRebuild, parseRebuildJson, MIN_SOURCES } from './profile-rebuild.js';
 
@@ -17285,12 +17285,39 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
      * 这里只负责「拿到一个 zip」，并把「来自哪个版本」翻成人话提醒——
      * 版本号不拦（`schema` 是硬门槛），但也不能一声不吭。
      */
-    const stageRestoreFrom = (zip) => {
+    /**
+     * U12 残余（G1-27）：恢复前先创建一份 `before-restore` 快照。
+     *
+     * 落点选在 `stageRestore()` 之前（有 host 上下文、还没写 `.restore/` 与
+     * `.restore-pending.json`）：快照失败就直接抛，绝不产生挂起标记，原数据
+     * 与暂存区一个字节不动；快照本身复用 `createSnapshot()` 的原子写/清单/
+     * 大小上限语义，不新造格式。
+     */
+    const snapshotBeforeRestore = async () => {
+      try {
+        const snapCfg = cfg?.backup?.snapshots || {};
+        return await createSnapshot({
+          root: dataDir(),
+          kind: 'before-restore',
+          version: ownVersion(),
+          botId: currentBotId() || '',
+          keep: snapCfg.keep,
+          maxBytes: snapCfg.maxBytes,
+        });
+      } catch (e: any) {
+        const err: any = new Error(`恢复前自动备份（before-restore 快照）失败，已中止恢复：${e?.message ?? e}`);
+        err.code = 'BEFORE_RESTORE_SNAPSHOT_FAILED';
+        throw err;
+      }
+    };
+    const stageRestoreFrom = async (zip) => {
+      const snap = await snapshotBeforeRestore();
       const r = stageRestore({ zip, root: dataDir() });
       return {
         ok: true,
         files: r.files,
         info: r.info,
+        snapshot: { id: snap.id, files: snap.files, bytes: snap.bytes },
         warn: versionGapText(r.info?.version, updater.own()),
         /**
          * 文案里必须写「重启后生效」和「现有数据没动」。
@@ -17298,6 +17325,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
          * 当初就是因为这个顾虑才把导入关在 CLI 里。
          */
         message: `已暂存 ${r.files} 个文件，重启 DSH 后生效。`
+          + `已先生成恢复前快照 ${snap.id}（快照失败会中止恢复）。`
           + '现有数据一个字节没动；真换上去时旧文件会留在 backups/pre-restore-*/。',
       };
     };
@@ -22163,7 +22191,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
            * 日记 sender 命中 key/openid/name 及 persons.aliases/names；
            * facts 取当前会话层 + 全局层里 meta.about 精确等于 key 的条。
            */
-          let memories = { list: [], total: 0, hasMore: false, offset: memOffset, limit: memLimit };
+          let memories: any = { list: [], total: 0, hasMore: false, offset: memOffset, limit: memLimit };
           try {
             const identities = new Set<string>();
             const addIdentity = (v) => { const s = String(v ?? '').trim(); if (s) identities.add(s); };
@@ -22176,8 +22204,18 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                 for (const n of persons.namesOf(row.openid) || []) addIdentity(n);
               }
             } catch { /* 同上 */ }
+            /**
+             * 123：跨会话日记扫描下推 SQL（sender 过滤 + 最新 5000 行窗口），
+             * 与旧 `listChat('', 0)` 后内存过滤逐行等价；`truncated` 仍按
+             * 全库有效行数是否超过扫描上限判定（不因下推而变）。
+             */
             let journalRows = [];
-            try { journalRows = journal.listChat('', 0) || []; } catch { journalRows = []; }
+            let journalScanTruncated = false;
+            try {
+              const scan = journal.scanRecentBySenders([...identities], { scanCap: MEMORIES_JOURNAL_SCAN_CAP });
+              journalRows = scan.rows || [];
+              journalScanTruncated = scan.truncated === true;
+            } catch { journalRows = []; }
             let factsFull = { global: [], chat: [] };
             try { factsFull = memory.listFull(chatId, aliasesOf(chatId)) || factsFull; } catch { /* 缺事实只缺这一来源 */ }
             memories = listPersonMemories({
@@ -22189,6 +22227,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               limit: memLimit,
               offset: memOffset,
             });
+            if (journalScanTruncated && !memories.truncated) memories = { ...memories, truncated: true };
           } catch { /* 分页块挂了不拖垮详情其它栏 */ }
 
           /** 记忆栏：提到这个名字的日记（预演口径 touch:false，点开详情不算「被想起」） */
@@ -22308,8 +22347,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         try { for (const n of persons.namesOf(keyRaw) || []) addName(n); } catch {}
         try { for (const n of persons.namesOf(rowKey) || []) addName(n); } catch {}
         try { if (row.openid) for (const n of persons.namesOf(row.openid) || []) addName(n); } catch {}
+        /** 123：跨会话日记扫描下推 SQL（同 /person 口径，结果逐行等价） */
         let journalRows = [];
-        try { journalRows = journal.listChat('', 0) || []; } catch {}
+        let journalScanTruncated = false;
+        try {
+          const scan = journal.scanRecentBySenders([...namesSet], { scanCap: MEMORIES_JOURNAL_SCAN_CAP });
+          journalRows = scan.rows || [];
+          journalScanTruncated = scan.truncated === true;
+        } catch {}
         const factRows = [];
         const seenFacts = new Set<string>();
         const addFactRow = (f, scope) => {
@@ -22344,6 +22389,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           facts: factRows,
           journalRows,
         });
+        if (journalScanTruncated && !sources.truncated) sources.truncated = true;
         if (sources.items.length < MIN_SOURCES) {
           return send(res, 200, { ok: false, message: '关于 TA 的材料还太少（至少 3 条）' });
         }
@@ -24549,8 +24595,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const zip = join(dataDir(), 'backups', name);
         if (!existsSync(zip)) return send(res, 404, { ok: false, message: '这份备份已经不在了，刷新一下清单' });
         try {
-          return send(res, 200, stageRestoreFrom(zip));
-        } catch (e) {
+          return send(res, 200, await stageRestoreFrom(zip));
+        } catch (e: any) {
+          /** 恢复前快照失败：明确说中止了恢复，别伪装成备份格式问题 */
+          if (e?.code === 'BEFORE_RESTORE_SNAPSHOT_FAILED') {
+            return send(res, 500, { ok: false, message: e.message });
+          }
           /** 校验失败的原文直接给：认不出格式 / 路径不安全 / 没有 config.json 都在里面 */
           return send(res, 400, { ok: false, message: `这份备份没法恢复：${e?.message ?? e}` });
         }
@@ -24570,8 +24620,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           mkdirSync(tmpDir, { recursive: true });
           const bytes = await receiveToFile(req, tmp);
           if (!bytes) return send(res, 400, { ok: false, message: '没收到文件：先选一个 .zip 再点导入' });
-          return send(res, 200, stageRestoreFrom(tmp));
-        } catch (e) {
+          return send(res, 200, await stageRestoreFrom(tmp));
+        } catch (e: any) {
+          if (e?.code === 'BEFORE_RESTORE_SNAPSHOT_FAILED') {
+            return send(res, 500, { ok: false, message: e.message });
+          }
           return send(res, 400, { ok: false, message: `导入失败：${e?.message ?? e}` });
         } finally {
           /** 无论成败都不留：`.restore/` 已经拿到需要的东西，原包没用了 */
@@ -28615,6 +28668,72 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             ? `已开启：之后的聊天图片会留档（单张上限 ${kb} KB）`
             : '已关闭：不再保存新图片（已经存下的不会删）',
         })
+      }),
+
+      /**
+       * U14 残余（G1-27）：入站媒体缓存的只读状态与清空。
+       *
+       * owner-only 走 `route()` 既有栅栏；响应只给计数/容量/命中率，**绝不**
+       * 返回 `stats().dir` 或任何 fileid / 路径 / URL / 内容。关闭开关时
+       * status 给零值形状、clear 安全 no-op（不碰已有缓存目录）。
+       */
+      route('/media-cache/status', (req, res) => {
+        if (req.method !== 'GET') return send(res, 405, { ok: false, message: '只支持 GET' });
+        const enabled = cfg.roostHost?.mediaCache?.enabled !== false;
+        const maxMbRaw = Number(cfg.roostHost?.mediaCache?.maxMB);
+        const maxMB = Number.isFinite(maxMbRaw) && maxMbRaw > 0 ? Math.max(1, Math.min(4096, maxMbRaw)) : 200;
+        const ttlHRaw = Number(cfg.roostHost?.mediaCache?.ttlHours);
+        const ttlHours = Number.isFinite(ttlHRaw) && ttlHRaw > 0 ? Math.max(1, Math.min(720, ttlHRaw)) : 24;
+        const limits = {
+          maxBytes: Math.round(maxMB * 1024 * 1024),
+          maxFileBytes: DEFAULT_MAX_FILE_BYTES,
+          ttlMs: Math.round(ttlHours * 60 * 60 * 1000),
+          maxEntries: DEFAULT_MAX_ENTRIES,
+        };
+        if (!enabled) {
+          return send(res, 200, {
+            ok: true, enabled: false, entries: 0, count: 0, totalBytes: 0,
+            hits: 0, misses: 0, evictions: 0, ...limits,
+          });
+        }
+        try {
+          const st = mediaCache.stats();
+          const count = Math.max(0, Number(st?.count) || 0);
+          return send(res, 200, {
+            ok: true, enabled: true, entries: count, count,
+            totalBytes: Math.max(0, Number(st?.totalBytes) || 0),
+            maxBytes: Math.max(1, Number(st?.maxBytes) || limits.maxBytes),
+            maxFileBytes: Math.max(1, Number(st?.maxFileBytes) || limits.maxFileBytes),
+            ttlMs: Math.max(0, Number(st?.ttlMs) || limits.ttlMs),
+            maxEntries: Math.max(1, Number(st?.maxEntries) || limits.maxEntries),
+            hits: Math.max(0, Number(st?.hits) || 0),
+            misses: Math.max(0, Number(st?.misses) || 0),
+            evictions: Math.max(0, Number(st?.evictions) || 0),
+          });
+        } catch (e: any) {
+          return send(res, 200, {
+            ok: true, enabled: true, entries: 0, count: 0, totalBytes: 0,
+            hits: 0, misses: 0, evictions: 0, ...limits,
+            message: '媒体缓存状态暂时读不到（已脱敏）',
+          });
+        }
+      }),
+
+      route('/media-cache/clear', async (req, res) => {
+        if (req.method !== 'POST') return send(res, 405, { ok: false, message: '只支持 POST' });
+        const b = await bodyOf(req).catch(() => ({}));
+        if (b?.confirm !== true) {
+          return send(res, 400, { ok: false, message: '清空媒体缓存需要 confirm:true 确认' });
+        }
+        if (cfg.roostHost?.mediaCache?.enabled === false) {
+          return send(res, 200, { ok: true, removed: 0, enabled: false });
+        }
+        let removed = 0;
+        try { removed = Math.max(0, Number(mediaCache.clear()) || 0); } catch { removed = 0; }
+        try {
+          audit({ op: 'media-cache.clear', chatId: 'panel', peer: 'owner', note: `removed=${removed}` });
+        } catch { /* 审计失败不阻断清空结果 */ }
+        return send(res, 200, { ok: true, removed });
       }),
 
       route('/memes', async (req, res) => {

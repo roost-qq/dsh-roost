@@ -808,6 +808,10 @@ node scripts/backup.mjs cancel                      # 反悔：取消待生效�
 直接覆盖会被盖掉。所以 `import` 只把文件校验后解到 `数据目录/.restore/`，
 **下次启动 dsh-roost 时、读配置之前**才换上；被换掉的旧文件留在
 `backups/pre-restore-<时间戳>/`，随时能找回。反悔就执行 `cancel`。
+**每次恢复（面板导入 / 本地整包恢复 / CLI `import`）前都会自动生成一份
+`before-restore` 快照**（落在 `backups/snapshots/before-restore-*`，内容为恢复前数据）；
+快照创建失败（磁盘满/写入失败/超限等）会**中止本次恢复**并返回错误，不写 `.restore/`
+与挂起标记，现有数据一个字节不动。
 
 SQLite（`journal.sqlite` / `graph.sqlite`）用只读连接的 `VACUUM INTO` 做一致性
 快照，运行中导出也不会拿到写了一半的页；恢复时旧的 `-wal` / `-shm` 会一起挪走，
@@ -1235,6 +1239,19 @@ stickers/
 - 越界路径（`../`、跑出留档根目录）一律不补绝对路径，宁可缺省，也不让根目录外的文件变成可发路径。
 
 > 需要框架 **1.2.6** 起（搜索结果与邻文都带绝对路径）。框架较旧时面板仍能显示目录与开关，但拿不到可直接发送的路径。
+
+### 入站图片缓存（`media-cache`）
+
+入站图片读缓存的配置在 `roostHost.mediaCache`（`enabled` 默认开、`maxMB` 默认 200、`ttlHours` 默认 24）；
+缓存目录 `<数据目录>/media-cache/` 不进备份，关掉后不读不写不建目录不清理。
+
+- **面板查看/清空**：「表达 → 图库」页底部「聊天图片」卡片里显示一行「媒体缓存：N 项 / X MB（上限 Y MB）」
+  （关闭时显示「媒体缓存：已关闭」），旁边「清空媒体缓存」按钮点一下先变成「确认清空媒体缓存」二次确认，
+  再点才真正清空；清空成功会 toast 并刷新状态，清空中按钮显示「清空中…」防重复点击。
+- **路由**：`GET /media-cache/status` 返回 `{ok:true, enabled, entries, count, totalBytes, maxBytes, maxFileBytes, ttlMs, maxEntries, hits, misses, evictions}`
+  （仅计数/容量/命中率，**不含** fileid、路径、URL 或内容；关闭时返回 `enabled:false` 与零值形状）；
+  `POST /media-cache/clear` 需 body `{confirm:true}`，否则 400 `{ok:false, message}`；成功 `{ok:true, removed}`；
+  缓存开关关闭时安全 no-op（`{ok:true, removed:0, enabled:false}`），不碰已有缓存目录。两条路由都是 owner-only（沿用面板既有鉴权）。
 
 ### 图片引用索引（`chatImageRefs`）
 

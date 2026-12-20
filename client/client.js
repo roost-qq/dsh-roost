@@ -20350,6 +20350,9 @@ window.__ModuleLoader__.load({
         function ChatMediaCard({ toast, n = '03' }) {
             const [info, setInfo] = useState(null);
             const [busy, setBusy] = useState('');
+            /** U14 残余：媒体缓存状态（只计数/容量，已脱敏）与清空中的防重标记 */
+            const [mc, setMc] = useState(null);
+            const [mcBusy, setMcBusy] = useState(false);
             /** 上限用字符串草稿：每敲一个字符就提交会把「2048→204」的中间态存进去 */
             const [cap, setCap] = useState('2048');
             const load = useCallback(async () => {
@@ -20363,8 +20366,37 @@ window.__ModuleLoader__.load({
                 catch (e) {
                     setInfo({ ok: false, message: String(e?.message || e) });
                 }
+                try {
+                    const s = await get('/media-cache/status');
+                    setMc(s && typeof s === 'object' ? s : { ok: false });
+                }
+                catch {
+                    setMc({ ok: false });
+                }
             }, []);
             useEffect(() => { load(); }, [load]);
+            /** 清空媒体缓存：按钮先二次确认（ConfirmLink），确认后才 POST；loading 防重 */
+            const clearMc = async () => {
+                if (mcBusy)
+                    return;
+                setMcBusy(true);
+                try {
+                    const r = await post('/media-cache/clear', { confirm: true });
+                    if (r?.ok) {
+                        toast(`已清空媒体缓存（移除 ${Math.max(0, Number(r.removed) || 0)} 项）`);
+                        await load();
+                    }
+                    else {
+                        toast(r?.message || '清空媒体缓存失败');
+                    }
+                }
+                catch (e) {
+                    toast('清空媒体缓存失败：' + (e?.message || e));
+                }
+                finally {
+                    setMcBusy(false);
+                }
+            };
             const open = async (which) => {
                 setBusy(which);
                 try {
@@ -20418,7 +20450,15 @@ window.__ModuleLoader__.load({
                     save(true); },
             }), h('span', { className: 'roost-note' }, 'KB（64–51200）')) : null, dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'), dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'), info?.imageRefs && typeof info.imageRefs === 'object'
                 ? h('div', { className: 'roost-note' }, `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（可重建 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条；已脱敏）`)
-                : null, info?.note ? h('div', { className: 'roost-note' }, info.note) : null, h('div', { className: 'roost-note' }, '关掉只是不再存新图，已经存下的文件不会自动删。'));
+                : null, h('div', { className: 'roost-row', style: { alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h('span', { className: 'roost-note', style: { margin: 0 } }, !mc ? '媒体缓存：读取中…'
+                : mc.enabled === false ? '媒体缓存：已关闭'
+                    : `媒体缓存：${Math.max(0, Number(mc.entries ?? mc.count) || 0)} 项 / ${(Math.max(0, Number(mc.totalBytes) || 0) / 1024 / 1024).toFixed(1)} MB（上限 ${Math.round(Math.max(0, Number(mc.maxBytes) || 0) / 1024 / 1024)} MB）`), h(ConfirmLink, {
+                label: mcBusy ? '清空中…' : '清空媒体缓存',
+                confirmLabel: '确认清空媒体缓存',
+                danger: true,
+                disabled: mcBusy || !mc || mc.enabled === false || !mc.ok,
+                onConfirm: clearMc,
+            })), info?.note ? h('div', { className: 'roost-note' }, info.note) : null, h('div', { className: 'roost-note' }, '关掉只是不再存新图，已经存下的文件不会自动删。'));
         }
         function StickerDirsCard({ config, stickers, saveCfg, toast, reload, n = '02' }) {
             /** 服务端 → 编辑态。老服务端只回 `dir` 一个字符串，也要能显示 */

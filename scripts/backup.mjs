@@ -29,6 +29,7 @@ import {
   applyPendingRestore, cancelRestore, createBackup, listBackups,
   pendingRestore, stageRestore,
 } from '../src/backup.js';
+import { createSnapshot } from '../src/snapshot.js';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0] || '';
@@ -61,8 +62,13 @@ try {
   } else if (cmd === 'import') {
     const zip = argv[1];
     if (!zip) throw new Error('用法：import <备份.zip> [--force-bot]');
+    /** U12 残余：恢复前先落一份 before-restore 快照；失败直接抛（中止恢复，不留 .restore） */
+    const snap = await createSnapshot({
+      root, kind: 'before-restore', version: version(), botId: process.env.DSH_ROOST_BOT || '',
+    });
     const r = stageRestore({ zip: resolve(zip), root, forceBot: argv.includes('--force-bot') });
     console.log(`✓ 已校验 ${r.files} 个文件，暂存到 ${resolve(root, '.restore')}`);
+    console.log(`  恢复前快照：${snap.id}（${snap.files} 个文件）`);
     if (r.warn) console.log(`⚠ ${r.warn}`);
     console.log(`  备份时间：${r.info.createdAt || '未知'} · 现有数据一个字节都没动。`);
     console.log('  **重启 DSH 后生效**（启动时读配置之前才换上），旧文件留在 backups/pre-restore-*/。');

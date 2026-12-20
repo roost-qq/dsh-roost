@@ -75,11 +75,12 @@ test('接线：两条路由都注册了，且上传那条走二进制接收而�
 });
 
 test('接线：两条路都落到 stageRestore，且都带版本提示', () => {
-  const atStage = HOST.indexOf('const stageRestoreFrom = (zip) =>');
+  const atStage = HOST.indexOf('const stageRestoreFrom = async (zip) =>');
   assert.ok(atStage > 0, '没有共用的 stageRestoreFrom');
-  const seg = HOST.slice(atStage, atStage + 700);
+  const seg = HOST.slice(atStage, atStage + 900);
   assert.match(seg, /stageRestore\(\{ zip, root: dataDir\(\) \}\)/, '必须给 stageRestore 传数据目录');
   assert.match(seg, /versionGapText\(/, '版本提示不能漏');
+  assert.match(seg, /snapshotBeforeRestore\(/, '203：恢复前必须先创建 before-restore 快照');
 
   /** 两处入口都调同一个函数，别再各写一遍（定义是 `= (zip) =>`，不带括号，所以只数调用） */
   const hostRest = HOST.slice(atStage);
