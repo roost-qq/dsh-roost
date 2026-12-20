@@ -252,6 +252,8 @@
 
 **数据位置**：任务台账在 `<数据目录>/delegation/tasks.json`（按机器人隔离，本地明文，权限同数据目录）；子会话在 DSH 的子智能体目录 / 侧栏里看；撤回消息标记在 `<数据目录>/delegation/recalled.json`（7 天保留）。
 
+**结果文件（`filename`，B4 半版）**：`roost_task` 的 `start` 可带 `filename`（纯文件名 ≤64 字，扩展名仅 `txt` / `md` / `csv`，不含路径 / 控制符 / Windows 保留名）。子任务**成功完成**时把通过校验后的最终文本结果（UTF-8）写入 `<数据目录>/delegation/files/<taskId>/<filename>`（目录 0700、文件 0600、≤2MB、已存在 / 符号链接 / 越界一律拒绝；落盘失败不改变任务成功终态）。**只落盘、不自动发送**——`status` / `accept` 和验收提示会给出相对路径 `delegation/files/<taskId>/<filename>`，需要发送时由对话轮按现有 `qq_send_file`（完整审核 / 配额 / 权限 / 大小规则）发送或主人手动取用。失败 / 取消 / 超时不落盘；协作任务（`task_collaborate` 等）未实现。
+
 **隐私**：派活的目标 / 要求会**发给配置的模型服务**执行，请勿放入不必要的敏感信息。子会话**不带 QQ 历史、不含 QQ 工具与人格**（两个子 preset 刻意不含人格 / 子智能体 / roost 工具），只有做任务需要的本机文件 / 命令能力。审计与日志只记任务 id / 状态 / 耗时，不写正文与完整 openid。
 
 **只读 `/tasks`**：面板通过 `GET /roost/api/tasks` 读最近 20 条脱敏摘要（字段仅 id / state / created / endedAt / ms / notice；notice 只含 state / attempts）。**绝不返回**目标、结果、补充指令、子级路径、正文、完整 chatId / openid / 群号；仅 GET、无写操作，非主人 403。需要详情在聊天里用 `roost_task status`（仍限本人本会话）。

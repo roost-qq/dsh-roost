@@ -173,6 +173,37 @@ function imageNote(got, images) {
   return '（发来一张图，但没取到——可以让对方重发）';
 }
 
+/**
+ * 视频附件说明：有可用大小/时长元信息时补「约 XMB/KB」「约 N 秒」，
+ * 两字段都无/非法 → 原文案「（发了一段视频）」逐字不变。
+ * 只描述元信息，不下载/不抽帧/不联网。
+ */
+export function videoNote(a: any): string {
+  const rawSize = a?.size;
+  let sizeText = '';
+  if (typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0) {
+    const size = Math.min(rawSize, 4 * 1024 * 1024 * 1024);
+    if (size >= 1024 * 1024) {
+      const mb = (size / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
+      sizeText = `${mb}MB`;
+    } else {
+      sizeText = `${Math.round(size / 1024)}KB`;
+    }
+  }
+  let secs = 0;
+  for (const v of [a?.duration, a?.durationSec]) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      secs = Math.max(1, Math.round(Math.min(v, 86400)));
+      break;
+    }
+  }
+  if (!sizeText && !secs) return '（发了一段视频）';
+  const parts: string[] = [];
+  if (sizeText) parts.push(`约 ${sizeText}`);
+  if (secs) parts.push(`约 ${secs} 秒`);
+  return `（发了一段视频，${parts.join('，')}）`;
+}
+
 /** 附件 → 若干行说明 */
 export function describeAttachments(evt, images = null) {
   const out = [];
@@ -198,7 +229,7 @@ export function describeAttachments(evt, images = null) {
         break;
       }
       case 'video':
-        out.push('（发了一段视频）');
+        out.push(videoNote(a));
         break;
       case 'file':
         if (isImageAttachment(a)) {

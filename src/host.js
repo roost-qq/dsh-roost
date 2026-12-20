@@ -13580,6 +13580,7 @@ export function apply(ctx) {
                         },
                         parentOf: () => null,
                         workRoot: () => join(dataDir(), 'delegation'),
+                        filesRoot: () => join(dataDir(), 'delegation', 'files'),
                         interruptChild: (child, why) => {
                             try {
                                 const sub = ctx.get?.('subagents') ?? ctx.subagents;

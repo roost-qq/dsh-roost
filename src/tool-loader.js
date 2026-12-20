@@ -200,7 +200,7 @@ export function manifestForCfg(cfg) {
 export const TOOL_LOADER_TOKEN_ESTIMATES = Object.freeze({
     // always 8（常驻，不计入 savedTokens）
     qq_send: 228, qq_close: 110, qq_send_file: 134, qq_retract: 122,
-    chat_look: 421, memory_search: 150, memory_note: 118, roost_task: 315,
+    chat_look: 421, memory_search: 150, memory_note: 118, roost_task: 345,
     // group（8）
     qq_group_info: 102, qq_mute: 169, qq_group_members: 108, qq_mute_status: 76,
     qq_retract_other: 126, qq_ban_all: 150, qq_join_request: 173, qq_group_brief: 142,

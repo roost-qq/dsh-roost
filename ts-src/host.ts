@@ -13056,6 +13056,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           },
           parentOf: () => null,
           workRoot: () => join(dataDir(), 'delegation'),
+          filesRoot: () => join(dataDir(), 'delegation', 'files'),
           interruptChild: (child: any, why: any) => {
             try {
               const sub: any = ctx.get?.('subagents') ?? (ctx as any).subagents;

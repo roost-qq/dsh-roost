@@ -60,6 +60,36 @@ export const TERMINAL_KEEP_MAX = 100;
 export const TERMINAL_KEEP_DAYS = 14;
 export const ROUND_CLOSED_MESSAGE = '本轮到此结束。直接回复处理结果，不再派遣、查询状态或调用其他工具。';
 export const CANCEL_CLARIFY_TEXT = '你有多个任务正在执行。请发「取消任务 任务编号」指定一个，也可以先问我任务进度。';
+/** 159 B4 半版：结果文件未落盘原因枚举 → 中文说明（只用于提示，不含路径/正文） */
+export const ARTIFACT_ERROR_LABELS = Object.freeze({
+    'invalid-name': '文件名不合法',
+    'file-exists': '同名文件已存在',
+    'too-large': '结果超过 2MB 上限',
+    'unsafe-dir': '目标目录不安全',
+    'symlink': '目标是符号链接',
+    'invalid-task-id': '任务编号格式不安全',
+    'no-root': '未配置文件存储目录',
+    'io-error': '写入失败',
+});
+/**
+ * 任务结果文件提示句（供给 status/accept/review 提示复用）：
+ *   · 落盘成功 → `结果文件已落盘：delegation/files/<taskId>/<filename>（可用 qq_send_file 发送或手动取用）`
+ *   · 有 artifactError → `结果文件未落盘：<中文原因>`
+ *   · 无 artifact 也无错误 → 空串（不改变既有文案）
+ * 绝不输出绝对路径/dataDir/正文。
+ */
+export function artifactNoticeOf(task) {
+    if (!task || typeof task !== 'object')
+        return '';
+    const a = task.artifact;
+    if (a && typeof a === 'object' && typeof a.path === 'string' && a.path) {
+        return `结果文件已落盘：${a.path}（可用 qq_send_file 发送或手动取用）`;
+    }
+    const err = typeof task.artifactError === 'string' ? task.artifactError : '';
+    if (err)
+        return `结果文件未落盘：${ARTIFACT_ERROR_LABELS[err] || err}`;
+    return '';
+}
 const DEFAULT_NOTICE = Object.freeze({
     state: 'none', attempts: 0, claimedAt: 0, lastError: '',
 });
@@ -407,6 +437,16 @@ export function viewOf(task) {
         resultChars: result.length,
         goalChars: goal.length,
         cleanup: String(task.cleanup ?? ''),
+        ...(task.artifact && typeof task.artifact === 'object' ? {
+            artifact: {
+                path: String(task.artifact.path ?? ''),
+                filename: String(task.artifact.filename ?? ''),
+                bytes: Math.max(0, Number(task.artifact.bytes) || 0),
+            },
+        } : {}),
+        ...(typeof task.artifactError === 'string' && task.artifactError
+            ? { artifactError: task.artifactError }
+            : {}),
     };
 }
 /** 单条任务摘要（模型 status 用；保留截断后的目标/结果，供模型判断） */
@@ -430,6 +470,9 @@ export function summaryOf(task, opts = {}) {
             : String(task.error ?? '');
         body = oneLine(err || task.result).slice(0, 600);
     }
+    const artifactNotice = artifactNoticeOf(task);
+    if (artifactNotice)
+        body = `${body || ''}${body ? ' · ' : ''}${artifactNotice}`;
     return [
         task.id,
         label,
