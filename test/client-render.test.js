@@ -3525,10 +3525,10 @@ test('扩展页管理 + 跟随主题：偏好放行 ext key，个性化页能排
     '偏好要放行形如 ext:xxx 的安全 key')
   assert.equal(/new Set\(ALL_TABS\)/.test(src.slice(src.indexOf('function readUiPref'), src.indexOf('function writeUiPref'))), false,
     'readUiPref 不能再拿静态清单卡掉扩展页')
-  /** PersonalizeTab 接 extPages，扩展页并进分组列表 */
-  assert.match(src, /function PersonalizeTab\(\{ uiPref, setPrefs, toast, extPages = \[\], initialGroup = 'self', rootRef = null \}\)/)
-  assert.match(src, /h\(PersonalizeTab, \{\s*uiPref, setPrefs, toast, extPages, rootRef,\s*initialGroup: tabHint && tabHint\.tab === 'personalize' \? tabHint\.sub : null,\s*\}\)/,
-    '调用点要把 extPages 传进个性化页（U65-1 起同时传 initialGroup 让菜单落到目标组）')
+  /** PersonalizeTab 接 extPages / pinned / tabLabels，扩展页并进分组列表（U65 B1–B3） */
+  assert.match(src, /function PersonalizeTab\(\{ uiPref, setPrefs, toast, extPages = \[\], initialGroup = 'self', rootRef = null, tabLabels = \{\}, onRename = null, pinned = \[\], onTogglePin = null \}\)/)
+  assert.match(src, /h\(PersonalizeTab, \{\s*uiPref, setPrefs, toast, extPages, rootRef, tabLabels,\s*onRename: \(id, anchor\) => openRenameDialog\(id, anchor\),\s*pinned, onTogglePin: togglePinTab,\s*initialGroup: tabHint && tabHint\.tab === 'personalize' \? tabHint\.sub : null,\s*\}\)/,
+    '调用点要把 extPages / pinned / tabLabels 传进个性化页（U65-1 起同时传 initialGroup 让菜单落到目标组）')
   assert.match(src, /const groupIds = g\.tabs\.concat\(groupExt\.map\(\(\[id\]\) => id\)\)/,
     '扩展页要和静态页一起参与组内排序/隐藏')
   assert.equal(/扩展页不在这里排/.test(src), false, '旧口径注释要清掉')
