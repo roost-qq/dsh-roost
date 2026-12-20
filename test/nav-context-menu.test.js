@@ -418,14 +418,31 @@ test('纯函数：navMenuItemsOf 项序列 / 保护页与边界禁用，moveTabI
 
   const current = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'mood', loc });
   assert.deepEqual(current.map((x) => x.id),
-    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'hide', 'personalize']);
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'pin', 'hide', 'personalize']);
   assert.deepEqual(current.map((x) => x.label),
-    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '重命名…', '隐藏此页', '去个性化管理']);
+    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '重命名…', '固定到组顶', '隐藏此页', '去个性化管理']);
   for (const it of current) assert.equal(it.disabled, false, `${it.id} 在当前页中间位置应可用`);
 
   const nonCurrent = mod.navMenuItemsOf({ tabId: 'mood', groupId: 'self', prefs, groupTabs: selfTabs, activeTab: 'her', loc });
   assert.deepEqual(nonCurrent.map((x) => x.id),
-    ['up', 'down', 'copylink', 'opentab', 'rename', 'hide', 'personalize'], '非当前页不出现刷新此页');
+    ['up', 'down', 'copylink', 'opentab', 'rename', 'pin', 'hide', 'personalize'], '非当前页不出现刷新此页');
+
+  /* U65 B3 固定态：已固定给取消固定且 up/down 用分段边界 reason */
+  const pinnedPrefs = { ...prefs, order: { self: ['mood', 'her'] } };
+  const pinnedItems = mod.navMenuItemsOf({
+    tabId: 'mood', groupId: 'self', prefs: pinnedPrefs, groupTabs: selfTabs, activeTab: 'mood', pinned: ['mood'],
+  });
+  assert.deepEqual(pinnedItems.map((x) => x.id),
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'unpin', 'hide', 'personalize']);
+  assert.equal(pinnedItems.find((x) => x.id === 'up').disabled, true, '固定块首 up 禁用');
+  assert.match(pinnedItems.find((x) => x.id === 'up').reason, /固定区内已在最前/);
+  assert.equal(pinnedItems.find((x) => x.id === 'down').disabled, true, '固定块只有一个且下面是未固定页时 down 禁用');
+  assert.match(pinnedItems.find((x) => x.id === 'down').reason, /下面是未固定页签/);
+  const unpinnedAfterPin = mod.navMenuItemsOf({
+    tabId: 'her', groupId: 'self', prefs: pinnedPrefs, groupTabs: selfTabs, activeTab: 'mood', pinned: ['mood'],
+  });
+  assert.equal(unpinnedAfterPin.find((x) => x.id === 'up').disabled, true, '非固定块首不能越过固定页');
+  assert.match(unpinnedAfterPin.find((x) => x.id === 'up').reason, /上面是固定页签/);
 
   const hiddenPrefs = { ...prefs, hidden: ['mood'] };
   const hiddenItems = mod.navMenuItemsOf({
@@ -452,6 +469,7 @@ test('纯函数：navMenuItemsOf 项序列 / 保护页与边界禁用，moveTabI
   assert.equal(last.find((x) => x.id === 'up').disabled, false);
   const single = mod.navMenuItemsOf({ tabId: 'overview', groupId: 'home', prefs, groupTabs: [['overview', '概览']], activeTab: 'overview', loc });
   assert.equal(single.some((x) => x.id === 'up' || x.id === 'down'), false, '单页组不出现上移/下移');
+  assert.equal(single.some((x) => x.id === 'pin'), false, '未固定时单页组不出现固定项');
 
   /* moveTabInGroup：换位、隐藏页接后、边界返回原引用 */
   const g = { id: 'self', tabs: selfTabs.map(([id]) => id) };
@@ -491,8 +509,8 @@ test('PersonalizeTab：move 与菜单共用 moveTabInGroup，initialGroup 决定
   new Function('window', CLIENT_SRC)(win);
 
   const slice = CLIENT_SRC.slice(CLIENT_SRC.indexOf('function PersonalizeTab'), CLIENT_SRC.indexOf('function PersonalizeTab') + 20000);
-  assert.match(slice, /setPrefs\(\(prev\) => moveTabInGroup\(prev, g, groupIds, id, dir\)\)/,
-    'PersonalizeTab.move 必须调用共享纯函数（不许维护第二份 splice/order 逻辑）');
+  assert.match(slice, /setPrefs\(\(prev\) => moveTabInGroup\(prev, g, groupIds, id, dir, pinSet\)\)/,
+    'PersonalizeTab.move 必须调用共享纯函数（U65 B3 传入固定集，不许维护第二份 splice/order 逻辑）');
   assert.match(slice, /const \[editGroup, setEditGroup\] = useState\(\(\) => \(/, 'initialGroup 初始化要进 useState');
 
   plain.begin();
@@ -515,7 +533,7 @@ test('PersonalizeTab：move 与菜单共用 moveTabInGroup，initialGroup 决定
 
 /* ---------------- 2. 渲染/触发 ---------------- */
 
-test('渲染/触发：mood 页签右键出现 role=menu 含 8 个 menuitem，一级分组不弹', async () => {
+test('渲染/触发：mood 页签右键出现 role=menu 含 9 个 menuitem，一级分组弹「分组操作」菜单', async () => {
   const s = await createSession({ tab: 'mood' });
   let tree = await s.render();
   assert.equal(findMenu(tree), undefined, '初始不该有菜单');
@@ -537,11 +555,11 @@ test('渲染/触发：mood 页签右键出现 role=menu 含 8 个 menuitem，一
   assert.equal(menu.props['aria-label'], '页签操作');
   assert.match(menu.props.className, /roost-ctx-menu/);
   const items = findMenuItems(tree);
-  assert.equal(items.length, 8, '8 项菜单（含 B1 复制链接/新标签页打开 + B2 重命名）');
+  assert.equal(items.length, 9, '9 项菜单（B1 链接 2 + B2 重命名 + B3 固定）');
   assert.deepEqual(items.map((n) => n.props['data-action']),
-    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'hide', 'personalize']);
+    ['refresh', 'up', 'down', 'copylink', 'opentab', 'rename', 'pin', 'hide', 'personalize']);
   assert.deepEqual(items.map(textOf),
-    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '重命名…', '隐藏此页', '去个性化管理']);
+    ['刷新此页', '上移', '下移', '复制链接', '在新标签页打开', '重命名…', '固定到组顶', '隐藏此页', '去个性化管理']);
   for (const it of items) {
     assert.equal(it.type, 'button');
     assert.equal(it.props.type, 'button');
@@ -557,10 +575,25 @@ test('渲染/触发：mood 页签右键出现 role=menu 含 8 个 menuitem，一
   assert.ok(body, '正文滚动容器存在');
   assert.equal(isDescendant(body, menu), false, '菜单必须挂在根节点层，不进 .roost-scroll-body');
 
-  // 一级分组不挂菜单
+  // 一级分组：U65 B3 起挂右键/键盘菜单，aria-label 为「分组操作」，菜单项仍是 menuitem
   const grp = findGrp(tree, '人设');
   assert.ok(grp, '一级分组存在');
-  assert.equal(grp.props.onContextMenu, undefined, '一级 .roost-grp 不弹右键菜单');
+  assert.equal(typeof grp.props.onContextMenu, 'function', '一级 .roost-grp 挂右键（分组操作）');
+  assert.equal(typeof grp.props.onKeyDown, 'function', '一级 .roost-grp 挂键盘菜单键');
+  const gEnter = ctxEvent(s.anchorEl('人设'), 140, 100);
+  grp.props.onContextMenu(gEnter.ev);
+  assert.equal(gEnter.state.prevented, true, '分组右键也要 preventDefault');
+  tree = await s.render();
+  const gMenu = findMenu(tree);
+  assert.ok(gMenu, '一级分组右键应渲染菜单');
+  assert.equal(gMenu.props['aria-label'], '分组操作');
+  assert.deepEqual(findMenuItems(tree).map((n) => n.props['data-action']), ['manage', 'resetOrder', 'hideGroup']);
+  assert.deepEqual(findMenuItems(tree).map(textOf), ['去个性化管理本组', '重置本组顺序', '隐藏本组页签']);
+  assert.equal(nodesWith(gMenu, (n) => n.props?.role === 'tab').length, 0, '分组菜单也不含 role=tab');
+  // Escape 关闭并把焦点还给分组按钮
+  gMenu.props.onKeyDown({ key: 'Escape', preventDefault() {} });
+  tree = await s.render();
+  assert.equal(findMenu(tree), undefined, 'Escape 关闭分组菜单');
 });
 
 /* ---------------- 3. 隐藏 / 恢复闭环 + 保护页 ---------------- */
@@ -841,19 +874,20 @@ test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码�
   assert.equal(findScrollBody(tree).props.key, 'overview:2');
   assert.equal(store['roost.tab'], 'overview');
 
-  /* 源码契约（U65 B1+B2 合入后）：菜单块明确做复制链接 / 新标签页打开 / 重命名（弹窗），但必须限定：
+  /* 源码契约（U65 B1+B2+B3 合入后）：菜单块明确做复制链接 / 新标签页打开 / 重命名（弹窗）/
+     固定 / 一级分组菜单（分组操作），但必须限定：
      · 链接只由 buildPanelLink 拼 origin + pathname + ?tab=（不读原地址 search/hash）；
      · 打开只经 openPanelLink → win.open(url,'_blank','noopener,noreferrer')，菜单块不直接
        调用 window.open，不写 location.href/hash，不拼 javascript:；
-     · 置顶/固定到顶（B3）与一级分组菜单仍不做；菜单项保持 role=menuitem、不混入 role=tab。 */
-  const blockStart = CLIENT_SRC.indexOf('const ctxGroup = ctxMenu ?');
+     · 菜单项保持 role=menuitem、不混入 role=tab；aria-label 随菜单种类切换。 */
+  const blockStart = CLIENT_SRC.indexOf('const ctxIsGroup = Boolean(ctxMenu');
   const blockEnd = CLIENT_SRC.indexOf('}, [ctxMenu]);', blockStart);
   const menuStart = CLIENT_SRC.indexOf("key: 'roost-ctx-menu'");
   const menuEnd = CLIENT_SRC.indexOf('提示条固定在底部', menuStart);
   const linkStart = CLIENT_SRC.indexOf('const LINK_REASON_TEXT');
   const linkEnd = CLIENT_SRC.indexOf('function panelWindow', linkStart);
-  assert.ok(blockStart > 0 && blockEnd > blockStart, '找不到右键菜单逻辑块');
-  assert.ok(menuStart > 0 && menuEnd > menuStart, '找不到右键菜单渲染块');
+  assert.ok(blockStart > 0 && blockEnd > blockStart, '找不到导航菜单逻辑块');
+  assert.ok(menuStart > 0 && menuEnd > menuStart, '找不到导航菜单渲染块');
   assert.ok(linkStart > 0 && linkEnd > linkStart, '找不到链接动作纯函数块');
   const menuCode = CLIENT_SRC.slice(blockStart, blockEnd) + CLIENT_SRC.slice(menuStart, menuEnd);
   const linkCode = CLIENT_SRC.slice(linkStart, linkEnd);
@@ -870,13 +904,12 @@ test('刷新此页：正文 key overview → overview:1 且 tab 不变；源码�
   assert.equal(/javascript:/i.test(linkCode), false, '链接动作块不得拼接 javascript:');
   assert.equal(/loc\s*\.\s*(?:search|hash)\b/.test(linkCode), false,
     '链接构造不得读取/拼接原地址 search 或 hash');
-  for (const bad of ['置顶', '固定到顶']) {
-    assert.equal(menuCode.includes(bad), false, `B1+B2 菜单代码块仍不许出现「${bad}」`);
-  }
-  assert.equal(/id:\s*['"](?:pin)['"]/.test(menuCode), false);
   assert.ok(menuCode.includes("id === 'rename'") && CLIENT_SRC.includes('重命名页签') && CLIENT_SRC.includes("role: 'dialog'"), '重命名走弹窗（role=dialog）');
+  assert.ok(menuCode.includes('groupMenuItemsOf('), '导航菜单代码块要调用分组菜单纯函数模型');
+  assert.ok(CLIENT_SRC.includes("id: 'pin'") && CLIENT_SRC.includes("id: 'unpin'"), '固定项 id 必须存在');
+  assert.ok(CLIENT_SRC.includes("id: 'hideGroup'"), '分组菜单 hideGroup 必须存在');
   assert.ok(CLIENT_SRC.includes("className: 'roost-ctx-menu'"), '菜单样式类在产物里');
   assert.ok(CLIENT_SRC.includes("role: 'menu'") && CLIENT_SRC.includes("role: 'menuitem'"), 'ARIA role 在产物里');
-  assert.ok(CLIENT_SRC.includes("'aria-label': '页签操作'"));
+  assert.ok(CLIENT_SRC.includes("ctxIsGroup ? '分组操作' : '页签操作'"), 'aria-label 随菜单种类切换');
   assert.ok(CLIENT_SRC.includes("refreshSeq > 0 ? `${tab}:${refreshSeq}` : tab"), '正文 key 规则在产物里');
 });

@@ -378,6 +378,15 @@ window.__ModuleLoader__.load({
   font:inherit;font-size:12px;line-height:1}
 .roost-pf-order button:hover:not(:disabled){background:var(--hover)}
 .roost-pf-order button:disabled{opacity:.28;cursor:not-allowed}
+/* U65 B3 固定按钮：与排序按钮并排但宽一点（文字 2–4 字）；按下态用强调色边框 */
+.roost-pf-pin{display:inline-flex}
+.roost-pf-pin button{height:26px;padding:0 8px;border-radius:6px;border:1px solid var(--line);
+  background:transparent;color:inherit;cursor:pointer;font:inherit;font-size:11px;line-height:1;
+  white-space:nowrap}
+.roost-pf-pin button:hover:not(:disabled){background:var(--hover)}
+.roost-pf-pin button[aria-pressed="true"]{border-color:var(--accent);
+  color:var(--dsw-alias-label-primary,inherit)}
+.roost-pf-pin button:disabled{opacity:.28;cursor:not-allowed}
 .roost-swatches{display:flex;gap:10px;flex-wrap:wrap;padding:2px 0 6px}
 .roost-swatch{width:32px;height:32px;padding:0;border-radius:9px;border:2px solid transparent;
   background:transparent;cursor:pointer}
@@ -606,14 +615,19 @@ window.__ModuleLoader__.load({
   border-radius:2px;background:transparent;transition:background .16s ease}
 .roost-tab[data-on="1"]{color:var(--dsw-alias-label-primary,inherit);font-weight:600}
 .roost-tab[data-on="1"]::after{background:var(--accent)}
+/* U65 B3 固定到组顶：只用 CSS 小圆点指示，不向按钮写字符/SVG 文字，
+   保证二级行文本严格等于页名（固定页 data-pin="1" 才出点）。 */
+.roost-tab[data-pin="1"]::before{content:"";position:absolute;left:3px;top:50%;
+  width:4px;height:4px;margin-top:-2px;border-radius:50%;background:var(--accent)}
 /* 隐藏页的当前位置标记：样式接近二级选中态，但不可点 */
 .roost-nav-current{padding:8px 11px;border-radius:6px;font-size:12.5px;font-weight:600;
   color:var(--dsw-alias-label-primary,inherit);
   background:color-mix(in srgb,var(--accent) 14%,transparent)}
-/* 二级页签右键菜单（U65-1）：fixed 挂在 RoostPage 根节点层（不进 .roost-scroll-body），
+/* 导航右键菜单（U65-1 + U65 B3）：fixed 挂在 RoostPage 根节点层（不进 .roost-scroll-body），
    坐标由 menuPos 按视口夹取；项高 ≥32px，禁用态只给 aria-disabled 保留说明。
-   只做 5 项：刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理；
-   改名、新开标签页、拷贝链接、置顶、一级分组菜单均不做（见 USER-MANUAL 面板段）。 */
+   U65-1 五项（刷新此页 / 上移 / 下移 / 隐藏或恢复显示 / 去个性化管理）+ U65 B1 复制链接/新标签页打开 + U65 B2 重命名 + U65 B3 固定与一级分组菜单；
+   页签名走独立键 roost.ui.labels.v1、固定走 roost.ui.pins.v1，均不改 roost.ui.v1。改名弹窗遮罩 z-index:100 高于菜单。
+   一级分组 3 项：去个性化管理本组 / 重置本组顺序 / 隐藏本组页签（保护页保留、将消失前确认）。 */
 .roost-ctx-menu{position:fixed;z-index:90;min-width:176px;max-width:min(240px,calc(100vw - 16px));
   padding:5px;border-radius:10px;border:1px solid var(--line);
   background:var(--dsw-alias-bg-layer-2,var(--surface));color:var(--dsw-alias-label-primary,inherit);
@@ -28773,6 +28787,270 @@ window.__ModuleLoader__.load({
          *  `DEFAULTS` + `JSON_SECTIONS`，还会让 JSON 编辑器多一段给人手改坏）。 */
         const UI_PREF_KEY = 'roost.ui.v1';
         /**
+         * U65 B2 页签重命名：只改导航显示名，不改 TABS.id / 路由 / 权限。
+         * 独立键 `roost.ui.labels.v1`，不动 `roost.ui.v1` 的 6 字段形状。
+         */
+        const UI_LABELS_KEY = 'roost.ui.labels.v1';
+        const TAB_LABEL_MAX = 12;
+        const TAB_LABEL_MAX_ENTRIES = 64;
+        const TAB_LABEL_MAX_BYTES = 2048;
+        const TAB_LABEL_RESERVED = ['（已隐藏）', '（已固定）', '（固定）'];
+        const TAB_LABEL_BAD_CHAR = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+        const hasOwn = (obj, key) => Boolean(obj) && typeof obj === 'object'
+            && Object.prototype.hasOwnProperty.call(obj, key);
+        /** 可改名范围：TABS 静态页 + 运行时 ext:<id>；context/setup 历史隐藏页不提供。 */
+        const isRenameableTabId = (id) => typeof id === 'string'
+            && (TABS.some(([x]) => x === id) || /^ext:[A-Za-z0-9_-]+$/.test(id));
+        const defaultStaticTabLabel = (id) => {
+            const hit = TABS.find(([x]) => x === id);
+            if (hit)
+                return hit[1];
+            if (id === 'context')
+                return '上下文';
+            if (id === 'setup')
+                return '接入';
+            return '';
+        };
+        /** 校验显示名：≤12 Unicode 码点；trim；空/换行拒绝；控制符/bidi 拒绝；保留后缀拒绝。 */
+        function sanitizeTabLabel(raw) {
+            if (typeof raw !== 'string')
+                return { ok: false, value: '', reason: 'empty' };
+            if (TAB_LABEL_BAD_CHAR.test(raw))
+                return { ok: false, value: '', reason: 'bad-char' };
+            const trimmed = raw.trim();
+            if (!trimmed)
+                return { ok: false, value: '', reason: 'empty' };
+            const collapsed = trimmed.replace(/\s+/g, ' ');
+            if (TAB_LABEL_RESERVED.some((word) => collapsed.includes(word))) {
+                return { ok: false, value: '', reason: 'reserved' };
+            }
+            if ([...collapsed].length > TAB_LABEL_MAX)
+                return { ok: false, value: '', reason: 'too-long' };
+            return { ok: true, value: collapsed, reason: '' };
+        }
+        const jsonByteLength = (value) => {
+            const text = typeof value === 'string' ? value : JSON.stringify(value);
+            try {
+                return new TextEncoder().encode(text).length;
+            }
+            catch {
+                return text.length * 3;
+            }
+        };
+        function normalizeTabLabels(rawMap) {
+            const out = {};
+            if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap))
+                return out;
+            let count = 0;
+            for (const key of Object.keys(rawMap)) {
+                if (count >= TAB_LABEL_MAX_ENTRIES)
+                    break;
+                if (!isRenameableTabId(key))
+                    continue;
+                const res = sanitizeTabLabel(rawMap[key]);
+                if (!res.ok)
+                    continue;
+                const def = defaultStaticTabLabel(key);
+                if (def && res.value === def)
+                    continue;
+                const probe = { ...out, [key]: res.value };
+                if (jsonByteLength(JSON.stringify({ v: 1, labels: probe })) > TAB_LABEL_MAX_BYTES)
+                    continue;
+                out[key] = res.value;
+                count += 1;
+            }
+            return out;
+        }
+        /**
+         * U65 B3 页签固定（固定到组顶）：独立键、集合语义，不写 `roost.ui.v1`
+         * （后者的 6 字段整对象被 `appearance-preview.test.js` 锁死；旧版本回退时
+         * 也不会被旧代码的 `writeUiPref` 抹掉）。
+         *
+         * 只允许静态 `TABS` 页与运行时扩展页 `ext:<id>`；`context`/`setup` 历史隐藏页
+         * 不参与固定（它们不在分组导航里）。固定块内顺序仍由既有 `orderTabs`
+         * （`uiPref.order` + 组声明序）决定，pinned 只决定「谁进固定块」，不做第二套
+         * 顺序源。坏 JSON / 错版本 / 非数组一律回落空；落盘前校验 ≤64 条且序列化
+         * ≤2048 字节（UTF-8）。
+         */
+        const PINS_KEY = 'roost.ui.pins.v1';
+        const PINS_MAX = 64;
+        const PINS_MAX_BYTES = 2048;
+        const PINNABLE_EXT_RE = /^ext:[A-Za-z0-9_-]+$/;
+        const isPinnableTabId = (id) => typeof id === 'string'
+            && (TABS.some(([x]) => x === id) || PINNABLE_EXT_RE.test(id));
+        function utf8ByteLength(s) {
+            let n = 0;
+            for (const ch of String(s ?? '')) {
+                const cp = ch.codePointAt(0);
+                n += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+            }
+            return n;
+        }
+        function normalizePinnedIds(list) {
+            const out = [];
+            const seen = new Set();
+            if (!Array.isArray(list))
+                return out;
+            for (const id of list) {
+                if (out.length >= PINS_MAX)
+                    break;
+                if (typeof id !== 'string' || !isPinnableTabId(id) || seen.has(id))
+                    continue;
+                const next = out.concat([id]);
+                if (utf8ByteLength(JSON.stringify({ v: 1, pinned: next })) > PINS_MAX_BYTES)
+                    break;
+                seen.add(id);
+                out.push(id);
+            }
+            return out;
+        }
+        function readTabLabels() {
+            let raw = null;
+            try {
+                raw = JSON.parse(localStorage.getItem(UI_LABELS_KEY) || 'null');
+            }
+            catch {
+                return {};
+            }
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== 1)
+                return {};
+            if (!raw.labels || typeof raw.labels !== 'object' || Array.isArray(raw.labels))
+                return {};
+            return normalizeTabLabels(raw.labels);
+        }
+        function writeTabLabels(labels) {
+            const normalized = normalizeTabLabels(labels);
+            try {
+                if (!Object.keys(normalized).length) {
+                    if (typeof localStorage.removeItem === 'function')
+                        localStorage.removeItem(UI_LABELS_KEY);
+                    else
+                        localStorage.setItem(UI_LABELS_KEY, JSON.stringify({ v: 1, labels: {} }));
+                    return true;
+                }
+                const text = JSON.stringify({ v: 1, labels: normalized });
+                if (jsonByteLength(text) > TAB_LABEL_MAX_BYTES)
+                    return false;
+                localStorage.setItem(UI_LABELS_KEY, text);
+                return true;
+            }
+            catch {
+                return false;
+            }
+        }
+        function setTabLabel(labels, id, value, defaultLabel) {
+            const key = String(id == null ? '' : id);
+            const base = labels && typeof labels === 'object' && !Array.isArray(labels) ? labels : {};
+            if (!isRenameableTabId(key))
+                return base;
+            const cur = hasOwn(base, key) ? base[key] : undefined;
+            const def = defaultLabel === undefined ? defaultStaticTabLabel(key) : String(defaultLabel);
+            if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
+                if (cur === undefined)
+                    return base;
+                const next = { ...base };
+                delete next[key];
+                return next;
+            }
+            if (typeof value !== 'string')
+                return base;
+            const res = sanitizeTabLabel(value);
+            if (!res.ok)
+                return base;
+            if (def && res.value === def) {
+                if (cur === undefined)
+                    return base;
+                const next = { ...base };
+                delete next[key];
+                return next;
+            }
+            if (cur === res.value)
+                return base;
+            return { ...base, [key]: res.value };
+        }
+        function tabDisplayName(id, defaultLabel, labels) {
+            const key = String(id == null ? '' : id);
+            const fallback = String(defaultLabel == null ? key : defaultLabel);
+            if (!isRenameableTabId(key))
+                return fallback;
+            if (!labels || typeof labels !== 'object' || Array.isArray(labels))
+                return fallback;
+            if (!hasOwn(labels, key))
+                return fallback;
+            const res = sanitizeTabLabel(labels[key]);
+            return res.ok ? res.value : fallback;
+        }
+        function hasCustomTabLabel(id, defaultLabel, labels) {
+            const key = String(id == null ? '' : id);
+            if (!labels || typeof labels !== 'object' || Array.isArray(labels))
+                return false;
+            if (!hasOwn(labels, key))
+                return false;
+            const res = sanitizeTabLabel(labels[key]);
+            return res.ok && res.value !== String(defaultLabel == null ? '' : defaultLabel);
+        }
+        /** 读固定清单：坏入口/坏版本/超长原文 fail-safe 回空；结果保证 ≤64 且 ≤2048 字节 */
+        function readTabPins() {
+            const empty = { pinned: [] };
+            let text = null;
+            try {
+                text = localStorage.getItem(PINS_KEY);
+            }
+            catch {
+                return empty;
+            }
+            if (!text || utf8ByteLength(text) > PINS_MAX_BYTES)
+                return empty;
+            let raw = null;
+            try {
+                raw = JSON.parse(text);
+            }
+            catch {
+                return empty;
+            }
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.v !== 1)
+                return empty;
+            return { pinned: normalizePinnedIds(raw.pinned) };
+        }
+        /** 写固定清单（仅显式用户动作调用）：失败返回 false，不抛；写盘内容始终过上限 */
+        function writeTabPins(pins) {
+            const raw = Array.isArray(pins) ? pins : (pins && Array.isArray(pins.pinned) ? pins.pinned : []);
+            const text = JSON.stringify({ v: 1, pinned: normalizePinnedIds(raw) });
+            if (utf8ByteLength(text) > PINS_MAX_BYTES)
+                return false;
+            try {
+                localStorage.setItem(PINS_KEY, text);
+                return true;
+            }
+            catch {
+                return false;
+            }
+        }
+        /** 切换固定（纯函数，返回新数组）：集合语义去重保留首次；非法 id / 满额不动 */
+        function togglePin(pins, id) {
+            const raw = Array.isArray(pins) ? pins : (pins && Array.isArray(pins.pinned) ? pins.pinned : []);
+            const cur = normalizePinnedIds(raw);
+            if (typeof id !== 'string' || !isPinnableTabId(id))
+                return cur;
+            if (cur.includes(id))
+                return cur.filter((x) => x !== id);
+            return normalizePinnedIds(cur.concat([id]));
+        }
+        /** 稳定分区（纯函数，不改入参）：固定成员在前、其余在后，各自保持 ids 原相对顺序 */
+        function applyPinnedOrder(ids, pinnedSet) {
+            const list = Array.isArray(ids) ? ids.slice() : [];
+            const set = pinnedSet instanceof Set
+                ? pinnedSet
+                : new Set(Array.isArray(pinnedSet) ? pinnedSet : []);
+            if (!set.size)
+                return list;
+            const head = [];
+            const tail = [];
+            for (const id of list)
+                (set.has(id) ? head : tail).push(id);
+            return head.concat(tail);
+        }
+        /**
          * 读偏好：**逐字段校验，坏字段丢字段**。
          *
          * 不整份拒绝的理由：用户手改 JSON 时最容易错一个逗号或一个引号，
@@ -28992,8 +29270,13 @@ window.__ModuleLoader__.load({
          * 个性化页的 ↑↓ 与导航右键菜单共用这一份（单一实现，防两处规则漂移）：
          * 到边界（首位上移 / 末位下移 / 不在本组）**不动并返回原引用**，
          * 便于调用方与测试直接判 `=== prefs`。
+         *
+         * U65 B3：第 6 参 `pinnedSet` 可选——不传/null 时逐字等价旧实现；
+         * 传入时显示序 = `applyPinnedOrder(可见序)`，固定块与非固定块各自为连续段，
+         * 只能与同段相邻项交换（未固定不能越过固定块，固定不能换进非固定区），
+         * 到段边界同样返回原引用。写回的 order 结构仍是「可见新序 + 其余接后」。
          */
-        function moveTabInGroup(prefs, group, groupIds, id, dir) {
+        function moveTabInGroup(prefs, group, groupIds, id, dir, pinnedSet = null) {
             if (!prefs || !group || !Array.isArray(groupIds))
                 return prefs;
             const step = dir < 0 ? -1 : dir > 0 ? 1 : 0;
@@ -29001,11 +29284,17 @@ window.__ModuleLoader__.load({
                 return prefs;
             const h = new Set(prefs.hidden || []);
             const vis = orderTabs(group, groupIds.filter((x) => !h.has(x)), prefs);
-            const i = vis.indexOf(id);
+            const pins = pinnedSet instanceof Set
+                ? pinnedSet
+                : (Array.isArray(pinnedSet) ? new Set(pinnedSet) : null);
+            const shown = pins ? applyPinnedOrder(vis, pins) : vis;
+            const i = shown.indexOf(id);
             const j = i + step;
-            if (i < 0 || j < 0 || j >= vis.length)
+            if (i < 0 || j < 0 || j >= shown.length)
                 return prefs;
-            const next = vis.slice();
+            if (pins && pins.has(id) !== pins.has(shown[j]))
+                return prefs;
+            const next = shown.slice();
             next.splice(i, 1);
             next.splice(j, 0, id);
             const rest = groupIds.filter((x) => !next.includes(x));
@@ -29014,18 +29303,21 @@ window.__ModuleLoader__.load({
         /**
          * 导航右键菜单的项模型（纯函数，组件只按 id 分派动作）。
          *
-         * - 可见当前页：refresh / up / down / copylink / opentab / hide / personalize；
+         * - 可见当前页：refresh / up / down / copylink / opentab / rename / pin|unpin / hide / personalize；
          * - 可见非当前页：不含 refresh（「仅当前页」）；
-         * - 隐藏页当前标记：unhide（若在 hidden）+ copylink / opentab + personalize（不提供刷新）；
+         * - 隐藏页当前标记：unhide（若在 hidden）+ copylink / opentab + personalize（不提供刷新/固定/改名）；
          * - 保护页（PROTECTED_TABS）：hide 保留但 disabled，reason 说明「恢复入口，不能隐藏」；
-         * - 单页组不出现 up/down，组首/组尾对应项 disabled；
-         * - context/setup 等不在分组里的历史页：copylink / opentab + 去个性化管理。
+         * - 单页组不出现 up/down，也未固定时不出现 pin；已固定恒可 unpin；
+         * - `pinned`（数组或 Set，可选）参与 up/down 的禁用边界——固定块与非固定块
+         *   各自连续，跨块方向 disabled 并写明原因；
+         * - context/setup 等不在分组里的历史页：copylink / opentab + 去个性化管理（不给改名/固定）。
          *
          * copylink / opentab 由 `buildPanelLink(tabId, loc)` 决定可用性：不可链接
-         * （扩展页、未知/空 tab、缺 loc、opaque origin）仍显示但 disabled 带 reason。
-         * 这里只给菜单模型，不改名 / 不置顶 / 不做一级分组菜单（B1 范围）。
+         * （扩展页、未知/空 tab、缺 loc、opaque origin）仍显示但 disabled 带 reason；
+         * rename 仅对可改名页（静态 TABS 与 ext:<id>，不含 context/setup）出现。
+         * 一级分组菜单见 `groupMenuItemsOf`。
          */
-        function navMenuItemsOf({ tabId, groupId, prefs, groupTabs, activeTab, loc } = {}) {
+        function navMenuItemsOf({ tabId, groupId, prefs, groupTabs, activeTab, loc, pinned = null } = {}) {
             const id = String(tabId || '');
             const linkItemsOf = () => {
                 const built = buildPanelLink(id, loc);
@@ -29054,8 +29346,13 @@ window.__ModuleLoader__.load({
             const vis = (Array.isArray(groupTabs) ? groupTabs : [])
                 .map((x) => (Array.isArray(x) ? x[0] : (x && typeof x === 'object' ? x.id : x)))
                 .filter((x) => typeof x === 'string');
-            const i = vis.indexOf(id);
-            if (i < 0) {
+            const pinSet = pinned instanceof Set
+                ? pinned
+                : new Set(Array.isArray(pinned) ? pinned : []);
+            const isPinned = pinSet.has(id);
+            const shown = applyPinnedOrder(vis, pinSet);
+            const idx = shown.indexOf(id);
+            if (idx < 0) {
                 return [
                     ...linkItemsOf(),
                     { id: 'personalize', label: '去个性化管理', disabled: false, reason: '' },
@@ -29065,16 +29362,29 @@ window.__ModuleLoader__.load({
             if (activeTab === id)
                 items.push({ id: 'refresh', label: '刷新此页', disabled: false, reason: '' });
             if (vis.length > 1) {
-                items.push({
-                    id: 'up', label: '上移', disabled: i <= 0,
-                    reason: i <= 0 ? '已在组内可见首位' : '',
-                });
-                items.push({
-                    id: 'down', label: '下移', disabled: i >= vis.length - 1,
-                    reason: i >= vis.length - 1 ? '已在组内可见末位' : '',
-                });
+                const prevPinned = idx > 0 && pinSet.has(shown[idx - 1]);
+                const nextPinned = idx < shown.length - 1 && pinSet.has(shown[idx + 1]);
+                const upBlocked = idx <= 0 || (!isPinned && prevPinned);
+                const upReason = idx <= 0
+                    ? (isPinned ? '固定区内已在最前' : '已在组内可见首位')
+                    : (!isPinned && prevPinned ? '上面是固定页签' : '');
+                const downBlocked = idx >= shown.length - 1 || (isPinned && !nextPinned);
+                const downReason = idx >= shown.length - 1
+                    ? (isPinned ? '固定区内已在最后' : '已在组内可见末位')
+                    : (isPinned && !nextPinned ? '下面是未固定页签' : '');
+                items.push({ id: 'up', label: '上移', disabled: upBlocked, reason: upReason });
+                items.push({ id: 'down', label: '下移', disabled: downBlocked, reason: downReason });
             }
             items.push(...linkItemsOf());
+            if (isRenameableTabId(id)) {
+                items.push({ id: 'rename', label: '重命名…', disabled: false, reason: '' });
+            }
+            if (isPinned) {
+                items.push({ id: 'unpin', label: '取消固定', disabled: false, reason: '' });
+            }
+            else if (vis.length > 1) {
+                items.push({ id: 'pin', label: '固定到组顶', disabled: false, reason: '' });
+            }
             const prot = PROTECTED_TABS.includes(id);
             items.push({
                 id: 'hide', label: '隐藏此页', disabled: prot,
@@ -29082,6 +29392,40 @@ window.__ModuleLoader__.load({
             });
             items.push({ id: 'personalize', label: '去个性化管理', disabled: false, reason: '' });
             return items;
+        }
+        /**
+         * 一级分组右键菜单项模型（U65 B3，纯函数）：全部复用既有 `uiPref.order` /
+         * `uiPref.hidden` 字段，零新持久化键。
+         *
+         * - `manage`「去个性化管理本组」：总可用；
+         * - `resetOrder`「重置本组顺序」：仅当 `order[groupId]` 非空时可用，动作只删该组键；
+         * - `hideGroup`「隐藏本组页签」：`hideable` = 组内当前可见非保护页；
+         *   为空则禁用；若全部可见页都可隐藏（隐藏后本组将从导航消失）`willVanish=true`
+         *   ——组件先走 `ConfirmModal` 确认。保护页（PROTECTED_TABS）永不纳入。
+         * - `pinned` 仅为签名对齐保留：整组隐藏保留固定成员关系（隐藏优先），
+         *   不改变本菜单可用性。
+         */
+        function groupMenuItemsOf({ group, prefs, groupTabs, pinned = null } = {}) {
+            void pinned;
+            const g = group && typeof group === 'object' ? group : {};
+            const tabs = (Array.isArray(groupTabs) ? groupTabs : [])
+                .map((x) => (Array.isArray(x) ? x[0] : (x && typeof x === 'object' ? x.id : x)))
+                .filter((x) => typeof x === 'string');
+            const order = prefs && prefs.order && Array.isArray(prefs.order[g.id]) ? prefs.order[g.id] : [];
+            const hideable = tabs.filter((id) => !PROTECTED_TABS.includes(id));
+            const count = hideable.length;
+            return [
+                { id: 'manage', label: '去个性化管理本组', disabled: false, reason: '' },
+                {
+                    id: 'resetOrder', label: '重置本组顺序', disabled: order.length === 0,
+                    reason: order.length === 0 ? '本组尚未自定义顺序' : '',
+                },
+                {
+                    id: 'hideGroup', label: '隐藏本组页签', disabled: count === 0,
+                    reason: count === 0 ? '本组没有可隐藏的页签' : '',
+                    count, willVanish: count > 0 && count === tabs.length,
+                },
+            ];
         }
         /**
          * 右键菜单视口定位（纯函数）：point（鼠标 clientX/clientY）或 rect（键盘触发的
@@ -29728,7 +30072,7 @@ window.__ModuleLoader__.load({
          * 所有状态都在 `RoostPage`（`uiPref` / `setPrefs`），本组件只负责画和改——
          * 放自己 state 里会出现「本页变了、导航和颜色没变」。
          */
-        function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self', rootRef = null }) {
+        function PersonalizeTab({ uiPref, setPrefs, toast, extPages = [], initialGroup = 'self', rootRef = null, tabLabels = {}, onRename = null, pinned = [], onTogglePin = null }) {
             const [editGroup, setEditGroup] = useState(() => (NAV_GROUPS.some((x) => x.id === initialGroup) ? initialGroup : 'self'));
             /** 去个性化管理：再次进入时同步到目标页所在组（不让 tabHint 变了还停在旧组） */
             useEffect(() => {
@@ -29760,6 +30104,8 @@ window.__ModuleLoader__.load({
             useEffect(() => () => { restoreRoot(committedRef.current); }, []);
             const g = NAV_GROUPS.find((x) => x.id === editGroup) || NAV_GROUPS[1];
             const hidden = new Set(uiPref.hidden || []);
+            /** U65 B3：固定到组顶（独立 pins 键）；与导航共用同一 applyPinnedOrder 分区 */
+            const pinSet = new Set(Array.isArray(pinned) ? pinned : []);
             const cardBg = readCardBg(eff.cardBg);
             /**
              * 当前的扩展页：按 `nav.group` 归到所属分组，和静态页一起排/一起藏。
@@ -29768,10 +30114,10 @@ window.__ModuleLoader__.load({
             const groupExt = (Array.isArray(extPages) ? extPages : [])
                 .filter((p) => p && p.id && (navGroupOf(`ext:${p.id}`, extPages)?.id || '') === g.id)
                 .map((p) => [`ext:${p.id}`, String(p.nav?.label || p.name || p.id)]);
-            /** tab key → 显示名：扩展页用它自己声明的 label，不显示 `ext:xxx` 裸 key */
+            /** tab key → 显示名：扩展页用它自己声明的 label，不显示 `ext:xxx` 裸 key；自定义名优先 */
             const labelOf = (id) => {
                 const hit = groupExt.find(([x]) => x === id);
-                return hit ? hit[1] : tabLabel(id);
+                return tabDisplayName(id, hit ? hit[1] : tabLabel(id), tabLabels);
             };
             /** 本组全部页签：静态声明 + 扩展页；扩展页接在后面 */
             const groupIds = g.tabs.concat(groupExt.map(([id]) => id));
@@ -29811,12 +30157,13 @@ window.__ModuleLoader__.load({
                 setDraft(null);
                 restoreRoot(uiPref);
             };
-            /** 上下移：以「当前可见顺序」为基准重写这一组的 order，隐藏页接在后面 */
+            /** 上下移：以「当前可见顺序」为基准重写这一组的 order，隐藏页接在后面。
+             *  U65 B3：固定分隔段共用 moveTabInGroup 第 6 参（固定只与固定换，非固定不能越过固定） */
             const move = (id, dir) => {
                 clearJsonDraft();
                 setDraft(null);
                 restoreRoot(uiPref);
-                setPrefs((prev) => moveTabInGroup(prev, g, groupIds, id, dir));
+                setPrefs((prev) => moveTabInGroup(prev, g, groupIds, id, dir, pinSet));
             };
             const toggleHidden = (id) => {
                 if (PROTECTED_TABS.includes(id)) {
@@ -29881,9 +30228,11 @@ window.__ModuleLoader__.load({
                 restoreRoot(next);
                 toast('已导入（坏字段会被丢掉，不会整份失败）');
             };
-            /* 组内列表：先按用户顺序排，再渲染每一行 */
-            const ids = orderTabs(g, groupIds, uiPref);
-            const visibleIds = orderTabs(g, groupIds.filter((x) => !hidden.has(x)), uiPref);
+            /* 组内列表：先按用户顺序排；固定块在可见区最前（所见即所得，隐藏行接后） */
+            const baseIds = orderTabs(g, groupIds, uiPref);
+            const visibleIds = applyPinnedOrder(orderTabs(g, groupIds.filter((x) => !hidden.has(x)), uiPref), pinSet);
+            const ids = applyPinnedOrder(baseIds.filter((x) => !hidden.has(x)), pinSet)
+                .concat(baseIds.filter((x) => hidden.has(x)));
             /** 样例卡自身 inline style 与根节点同源（都来自 appearanceVarsOf） */
             const preview = appearanceVarsOf(eff);
             return h('div', null, 
@@ -29918,6 +30267,12 @@ window.__ModuleLoader__.load({
                 const prot = PROTECTED_TABS.includes(id);
                 const vi = visibleIds.indexOf(id);
                 const isExt = id.startsWith('ext:');
+                const isPinned = pinSet.has(id);
+                /** 与 navMenuItemsOf 同分段边界：固定块内只与固定换；非固定不能越过固定块 */
+                const prevPinned = vi > 0 && pinSet.has(visibleIds[vi - 1]);
+                const nextPinned = vi >= 0 && vi < visibleIds.length - 1 && pinSet.has(visibleIds[vi + 1]);
+                const upDisabled = vi <= 0 || (!isPinned && prevPinned);
+                const downDisabled = vi < 0 || vi >= visibleIds.length - 1 || (isPinned && !nextPinned);
                 const name = labelOf(id);
                 return h(GRow, {
                     key: id,
@@ -29925,13 +30280,29 @@ window.__ModuleLoader__.load({
                     hint: id === 'personalize'
                         ? '本页自己：藏了就再也进不来，所以锁着'
                         : (id === 'express' ? '含「听语音」唯一入口，关语音也不藏' : ''),
-                }, h('span', { className: 'roost-pf-order' }, h('button', {
+                }, h('span', { className: 'roost-pf-pin' }, h('button', {
+                    type: 'button',
+                    'aria-pressed': isPinned ? 'true' : 'false',
+                    'aria-label': `${isPinned ? '取消固定' : '固定到组顶'}：${name}`,
+                    title: isPinned ? '已固定到组顶（点击取消；只改显示顺序）' : '固定到组顶（只改显示顺序）',
+                    disabled: !isPinned && visibleIds.length <= 1,
+                    onClick: () => { if (typeof onTogglePin === 'function')
+                        onTogglePin(id); },
+                }, isPinned ? '取消固定' : '固定')), h('span', { className: 'roost-pf-order' }, h('button', {
                     type: 'button', title: '上移', 'aria-label': `把${name}上移`,
-                    disabled: vi <= 0, onClick: () => move(id, -1),
+                    disabled: upDisabled, onClick: () => move(id, -1),
                 }, '↑'), h('button', {
                     type: 'button', title: '下移', 'aria-label': `把${name}下移`,
-                    disabled: vi < 0 || vi >= visibleIds.length - 1, onClick: () => move(id, 1),
-                }, '↓')), h(Switch, {
+                    disabled: downDisabled, onClick: () => move(id, 1),
+                }, '↓'), h('button', {
+                    type: 'button', title: '改名', 'aria-label': `给${name}改名`,
+                    disabled: typeof onRename !== 'function',
+                    onClick: (e) => {
+                        if (typeof onRename === 'function') {
+                            onRename(id, e && e.currentTarget ? e.currentTarget : null);
+                        }
+                    },
+                }, '改名')), h(Switch, {
                     on: !hidden.has(id), label: `${name}显示`, disabled: prot,
                     title: prot ? '受保护，不能隐藏' : (hidden.has(id) ? '已隐藏' : '显示中'),
                     onToggle: () => toggleHidden(id),
@@ -30061,6 +30432,8 @@ window.__ModuleLoader__.load({
              * ——这类设置页最常见的假成功。
              */
             const [uiPref, setUiPref] = useState(readUiPref);
+            /** U65 B2：页签自定义显示名（独立键 `roost.ui.labels.v1`，仅用户动作才写盘） */
+            const [tabLabels, setTabLabels] = useState(readTabLabels);
             /**
              * 必须支持函数式更新：快速连点 ↑↓ 时两次 `setPrefs` 会落在同一批里，
              * 用 `{...uiPref, ...}` 的快照写法会让第二次覆盖第一次（改动静默丢失）。
@@ -30117,8 +30490,31 @@ window.__ModuleLoader__.load({
              * rect 只在键盘触发（getBoundingClientRect）时有值。
              */
             const [ctxMenu, setCtxMenu] = useState(null);
+            /** U65 B2 重命名弹窗：`{ tabId, anchor, defaultLabel }`；关闭后焦点还给 anchor */
+            const [renameTarget, setRenameTarget] = useState(null);
+            const [renameDraft, setRenameDraft] = useState('');
+            const [renameError, setRenameError] = useState('');
+            const renameInputRef = useRef(null);
+            /** 打开弹窗时聚焦并全选输入框；关闭后由 closeRenameDialog 归还焦点 */
+            useEffect(() => {
+                if (!renameTarget)
+                    return;
+                const el = renameInputRef.current;
+                try {
+                    if (el && typeof el.focus === 'function')
+                        el.focus();
+                    if (el && typeof el.select === 'function')
+                        el.select();
+                }
+                catch { /* 焦点失败不影响弹窗 */ }
+            }, [renameTarget]);
             /** 「刷新此页」计数：只改正文容器 key，强制当前页重新挂载（不改 tab） */
             const [refreshSeq, setRefreshSeq] = useState(0);
+            /** U65 B3 固定到组顶：独立键 `roost.ui.pins.v1`；读失败按空，显式切换时才写盘 */
+            const [pinned, setPinned] = useState(() => readTabPins().pinned);
+            /** U65 B3 一级分组「隐藏本组」的确认：整组将消失时先弹 ConfirmModal，null=无 */
+            const [groupConfirm, setGroupConfirm] = useState(null);
+            const pinSet = new Set(pinned);
             const ctxMenuRef = useRef(null);
             const ctxItemRefs = useRef({});
             const ctxFocusedRef = useRef('');
@@ -30201,10 +30597,28 @@ window.__ModuleLoader__.load({
              * 或「点一级分组落空」。
              */
             const hiddenIds = hiddenTabIds(featOn, installedRows, installedReady, uiPref);
-            /** 静态页 + 扩展页，**已扣掉隐藏页**。只用于渲染导航，不改 `TABS` 本身 */
+            /** 默认显示名（TABS / 扩展页声明 / 隐藏页映射）；自定义名走 tabDisplayName */
+            const defaultTabName = (id) => {
+                const key = String(id ?? '');
+                if (key === 'context')
+                    return '上下文';
+                if (key === 'setup')
+                    return '接入';
+                if (key.startsWith('ext:')) {
+                    const hit = (Array.isArray(extPages) ? extPages : [])
+                        .find((p) => p && `ext:${p.id}` === key);
+                    if (hit)
+                        return String(hit.nav?.label || hit.name || hit.id);
+                }
+                return tabLabel(key);
+            };
+            const tabDisplay = (id, fallback = undefined) => tabDisplayName(id, fallback ?? defaultTabName(id), tabLabels);
+            /** 静态页 + 扩展页 + 已扣掉隐藏页 + 自定义显示名。只用于渲染导航，不改 `TABS` 本身 */
             const dynamicTabs = (extPages.length
                 ? TABS.concat(extPages.map((p) => [`ext:${p.id}`, p.nav.label]))
-                : TABS).filter(([id]) => !hiddenIds.has(id));
+                : TABS)
+                .filter(([id]) => !hiddenIds.has(id))
+                .map(([id, label]) => [id, tabDisplay(id, label)]);
             /**
              * 某个一级分组里的页面，**按 `NAV_GROUPS[x].tabs` 声明的顺序**排，
              * 再叠加用户自定义的顺序（个性化页里 ↑↓ 排过的）。
@@ -30227,7 +30641,7 @@ window.__ModuleLoader__.load({
                     .filter(([id]) => id.startsWith('ext:') && (navGroupOf(id, extPages)?.id || '') === g.id)
                     .map(([id]) => id);
                 const ids = g.tabs.filter((id) => dynamicTabs.some(([tid]) => tid === id)).concat(extIds);
-                return orderTabs(g, ids, uiPref)
+                return applyPinnedOrder(orderTabs(g, ids, uiPref), pinSet)
                     .map((id) => dynamicTabs.find(([tid]) => tid === id))
                     .filter(Boolean);
             };
@@ -30250,7 +30664,7 @@ window.__ModuleLoader__.load({
                     .map((id) => [id, ({ context: '上下文', setup: '接入向导' })[id] || id]);
                 const off = TABS
                     .filter(([id]) => hiddenIds.has(id) && !seen.has(id))
-                    .map(([id, label]) => [id, label + '（已隐藏）']);
+                    .map(([id, label]) => [id, tabDisplay(id, label) + '（已隐藏）']);
                 return ordered.concat(ext, hidden, off);
             };
             const [navLast, setNavLast] = useState(() => {
@@ -30298,7 +30712,7 @@ window.__ModuleLoader__.load({
                 }
                 const want = navLast[g.id];
                 setTab(list.includes(want) ? want : (list[0] || ''));
-            }, [navLast, setTab, extPages, dynamicTabs, tabsOfGroup, uiPref]);
+            }, [navLast, setTab, extPages, dynamicTabs, tabsOfGroup, uiPref, pinned]);
             /** 日志统一拉一次：概览显示最近 6 条，排障页显示全量，别两处各起一个轮询 */
             const [logs, setLogs] = useState(null);
             /** 5.2：自动刷新开关（存 localStorage，刷新页面也记得） */
@@ -30848,7 +31262,7 @@ window.__ModuleLoader__.load({
                     on: featOn || {},
                     labelOfTab: (id) => {
                         const hit = tabs.find(([x]) => x === id);
-                        return hit ? hit[1] : tabLabel(id);
+                        return hit ? hit[1] : tabDisplay(id);
                     },
                     groupOfTab: (id) => (navGroupOf(id, extPages)?.label || ''),
                 });
@@ -31079,19 +31493,66 @@ window.__ModuleLoader__.load({
             const curGroup = navGroupOf(activeTab, extPages);
             /** 组内页面：按分组声明顺序（见 `tabsOfGroup`），扩展页接在后面 */
             const groupTabs = tabsOfGroup(curGroup);
-            /* ---------------- 二级页签右键菜单（U65-1）----------------
+            /** 页签显示名（固定/分组菜单 toast 用；扩展页取自己声明的 label） */
+            const tabNameOf = (id) => {
+                const extHit = (Array.isArray(extPages) ? extPages : []).find((p) => p && `ext:${p.id}` === id);
+                if (extHit)
+                    return String(extHit.nav?.label || extHit.name || extHit.id);
+                return tabLabel(id);
+            };
+            /**
+             * 固定/取消固定：写独立键 `roost.ui.pins.v1`，只在用户动作时写盘；
+             * 写入失败仍保留本页内存生效但明确提示「重开后会丢」，不假装保存成功。
+             */
+            const togglePinTab = (id) => {
+                if (typeof id !== 'string' || !isPinnableTabId(id))
+                    return;
+                const wasPinned = pinned.includes(id);
+                const next = togglePin(pinned, id);
+                setPinned(next);
+                const saved = writeTabPins(next);
+                const name = tabNameOf(id);
+                const verb = wasPinned ? '已取消固定' : '已固定到组顶';
+                toast(saved
+                    ? `「${name}」${verb}`
+                    : `「${name}」${verb}（浏览器不让保存，重开后会丢）`);
+            };
+            /** 整组隐藏：只把可见非保护页追加进既有 `uiPref.hidden`（去重，不碰保护页） */
+            const hideGroupTabs = (ids) => {
+                const list = (Array.isArray(ids) ? ids : [])
+                    .filter((x) => typeof x === 'string' && !PROTECTED_TABS.includes(x));
+                if (!list.length)
+                    return 0;
+                setPrefs((prev) => {
+                    const cur = Array.isArray(prev.hidden) ? prev.hidden : [];
+                    const add = list.filter((x) => !cur.includes(x));
+                    if (!add.length)
+                        return prev;
+                    return { ...prev, hidden: cur.concat(add) };
+                });
+                return list.length;
+            };
+            /* ---------------- 导航右键菜单（U65-1 二级页签 + U65 B3 固定 / 一级分组）----------------
                仅桌面 + 键盘；触屏（COARSE_POINTER）直接忽略、不 preventDefault。
-               菜单项由纯函数 `navMenuItemsOf` 生成，动作只复用既有能力：
-               刷新（正文 key）/ 排序（moveTabInGroup）/ 隐藏或恢复（prefs.hidden）/
-               去个性化管理（goTab('personalize', 组 id)）。 */
-            const ctxGroup = ctxMenu ? (navGroupOf(ctxMenu.tabId, extPages) || null) : null;
+               二级页签项由 `navMenuItemsOf` 生成：刷新 / 排序 / 固定或取消固定 / 隐藏恢复 / 去个性化；
+               一级分组项由 `groupMenuItemsOf` 生成：管理本组 / 重置本组顺序 / 隐藏本组页签
+               （保护页永不纳入；整组将消失时先走 ConfirmModal 确认）。
+               菜单统一挂根节点层，`kind` 区分 aria-label「页签操作」/「分组操作」。 */
+            const ctxIsGroup = Boolean(ctxMenu && ctxMenu.kind === 'group');
+            const ctxGroup = ctxMenu
+                ? (ctxIsGroup
+                    ? (NAV_GROUPS.find((g) => g.id === ctxMenu.groupId) || null)
+                    : (navGroupOf(ctxMenu.tabId, extPages) || null))
+                : null;
             const ctxGroupTabs = ctxGroup ? tabsOfGroup(ctxGroup) : [];
             const ctxLoc = panelLocation();
             const ctxItems = ctxMenu
-                ? navMenuItemsOf({
-                    tabId: ctxMenu.tabId, groupId: ctxGroup ? ctxGroup.id : null,
-                    prefs: uiPref, groupTabs: ctxGroupTabs, activeTab, loc: ctxLoc,
-                })
+                ? (ctxIsGroup
+                    ? groupMenuItemsOf({ group: ctxGroup, prefs: uiPref, groupTabs: ctxGroupTabs, pinned })
+                    : navMenuItemsOf({
+                        tabId: ctxMenu.tabId, groupId: ctxGroup ? ctxGroup.id : null,
+                        prefs: uiPref, groupTabs: ctxGroupTabs, activeTab, loc: ctxLoc, pinned,
+                    }))
                 : [];
             const ctxViewport = (() => {
                 const m = viewportMetrics();
@@ -31106,8 +31567,108 @@ window.__ModuleLoader__.load({
                     return hit[1];
                 const extHit = (Array.isArray(extPages) ? extPages : []).find((p) => p && `ext:${p.id}` === id);
                 if (extHit)
-                    return String(extHit.nav?.label || extHit.name || extHit.id);
-                return tabLabel(id);
+                    return tabDisplay(id, String(extHit.nav?.label || extHit.name || extHit.id));
+                return tabDisplay(id);
+            };
+            const focusElementIfPossible = (el) => {
+                if (!el || el.isConnected === false || typeof el.focus !== 'function')
+                    return;
+                try {
+                    el.focus();
+                }
+                catch { /* 触发元素已不在文档里就忽略 */ }
+            };
+            const closeRenameDialog = (restoreFocus = true) => {
+                const anchor = renameTarget && renameTarget.anchor ? renameTarget.anchor : null;
+                setRenameTarget(null);
+                setRenameError('');
+                setRenameDraft('');
+                if (restoreFocus)
+                    focusElementIfPossible(anchor);
+            };
+            const openRenameDialog = (id, anchor) => {
+                const key = String(id == null ? '' : id);
+                if (!isRenameableTabId(key))
+                    return;
+                const def = defaultTabName(key);
+                setCtxMenu(null);
+                setRenameError('');
+                setRenameDraft(tabDisplayName(key, def, tabLabels));
+                setRenameTarget({ tabId: key, anchor: anchor || null, defaultLabel: def });
+            };
+            const renameErrorText = (reason, raw) => {
+                if (reason === 'empty')
+                    return '页签名不能为空';
+                if (reason === 'too-long') {
+                    const n = [...String(raw || '').trim().replace(/\s+/g, ' ')].length;
+                    return `最多 12 个字（当前 ${n} 个）`;
+                }
+                if (reason === 'bad-char')
+                    return '不能包含控制字符或双向控制字符';
+                if (reason === 'reserved')
+                    return '不能包含系统保留后缀（已隐藏/已固定/固定）';
+                return '这个名称不能用';
+            };
+            const applyRename = (rawValue) => {
+                if (!renameTarget)
+                    return;
+                const id = renameTarget.tabId;
+                const def = defaultTabName(id);
+                const value = typeof rawValue === 'string' ? rawValue : '';
+                const isReset = !value.trim();
+                let clean = '';
+                if (!isReset) {
+                    const res = sanitizeTabLabel(value);
+                    if (!res.ok) {
+                        setRenameError(renameErrorText(res.reason, value));
+                        return;
+                    }
+                    clean = res.value;
+                }
+                const targetValue = isReset ? def : clean;
+                const g = navGroupOf(id, extPages);
+                if (g && targetValue) {
+                    const extIds = (Array.isArray(extPages) ? extPages : [])
+                        .filter((p) => p && p.id && (navGroupOf(`ext:${p.id}`, extPages)?.id || '') === g.id)
+                        .map((p) => `ext:${p.id}`);
+                    const groupIds = g.tabs.concat(extIds);
+                    for (const other of groupIds) {
+                        if (other === id)
+                            continue;
+                        if (tabDisplayName(other, defaultTabName(other), tabLabels) === targetValue) {
+                            setRenameError('本组已有同名页签');
+                            return;
+                        }
+                    }
+                }
+                const next = setTabLabel(tabLabels, id, isReset ? '' : clean, def);
+                const persisted = writeTabLabels(next);
+                setTabLabels(next);
+                if (!persisted)
+                    toast('显示名已更新（本机保存不可用，仅本次生效）');
+                else if (isReset || clean === def)
+                    toast(`已恢复默认名「${def}」`);
+                else
+                    toast(`已将页签改名为「${clean}」`);
+                closeRenameDialog(true);
+            };
+            const onRenameDialogKeyDown = (e) => {
+                if (!e || !renameTarget)
+                    return;
+                if (e.key === 'Escape') {
+                    if (typeof e.preventDefault === 'function')
+                        e.preventDefault();
+                    closeRenameDialog(true);
+                    return;
+                }
+                if (e.key === 'Enter') {
+                    const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+                    if (tag === 'BUTTON')
+                        return;
+                    if (typeof e.preventDefault === 'function')
+                        e.preventDefault();
+                    applyRename(renameDraft);
+                }
             };
             const closeCtxMenu = (opts) => {
                 const menu = ctxMenu;
@@ -31133,7 +31694,7 @@ window.__ModuleLoader__.load({
                 const y = e && Number.isFinite(Number(e.clientY)) ? Number(e.clientY) : 0;
                 const anchor = (e && (e.currentTarget || e.target)) || null;
                 ctxFocusedRef.current = '';
-                setCtxMenu({ tabId: String(id), x, y, anchor, rect: null });
+                setCtxMenu({ kind: 'tab', tabId: String(id), x, y, anchor, rect: null });
             };
             const onNavMenuKey = (e, id) => {
                 if (!e)
@@ -31157,11 +31718,98 @@ window.__ModuleLoader__.load({
                 const x = rect && Number.isFinite(Number(rect.left)) ? Number(rect.left) : 0;
                 const y = rect && Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : 0;
                 ctxFocusedRef.current = '';
-                setCtxMenu({ tabId: String(id), x, y, anchor, rect: rect || null });
+                setCtxMenu({ kind: 'tab', tabId: String(id), x, y, anchor, rect: rect || null });
+            };
+            /** 一级分组右键/键盘菜单：形状与页签菜单相同，仅 kind/groupId 不同 */
+            const onGroupCtxMenu = (e, groupId) => {
+                if (COARSE_POINTER)
+                    return;
+                if (e && typeof e.preventDefault === 'function')
+                    e.preventDefault();
+                if (e && typeof e.stopPropagation === 'function')
+                    e.stopPropagation();
+                const x = e && Number.isFinite(Number(e.clientX)) ? Number(e.clientX) : 0;
+                const y = e && Number.isFinite(Number(e.clientY)) ? Number(e.clientY) : 0;
+                const anchor = (e && (e.currentTarget || e.target)) || null;
+                ctxFocusedRef.current = '';
+                setCtxMenu({ kind: 'group', groupId: String(groupId), x, y, anchor, rect: null });
+            };
+            const onGroupMenuKey = (e, groupId) => {
+                if (!e)
+                    return;
+                const key = e.key;
+                if (!(key === 'ContextMenu' || (e.shiftKey && key === 'F10')))
+                    return;
+                if (COARSE_POINTER)
+                    return;
+                if (typeof e.preventDefault === 'function')
+                    e.preventDefault();
+                const anchor = e.currentTarget || e.target || null;
+                let rect = null;
+                try {
+                    rect = anchor && typeof anchor.getBoundingClientRect === 'function'
+                        ? anchor.getBoundingClientRect() : null;
+                }
+                catch {
+                    rect = null;
+                }
+                const x = rect && Number.isFinite(Number(rect.left)) ? Number(rect.left) : 0;
+                const y = rect && Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : 0;
+                ctxFocusedRef.current = '';
+                setCtxMenu({ kind: 'group', groupId: String(groupId), x, y, anchor, rect: rect || null });
+            };
+            /** 一级分组菜单动作（U65 B3）：只复用既有 order / hidden / goTab 能力 */
+            const runGroupMenuAction = (item) => {
+                if (!ctxMenu || !item || item.disabled)
+                    return;
+                const g = ctxGroup;
+                if (!g)
+                    return;
+                const id = item.id;
+                if (id === 'manage') {
+                    closeCtxMenu({ restoreFocus: false });
+                    goTab('personalize', g.id);
+                    return;
+                }
+                if (id === 'resetOrder') {
+                    setPrefs((prev) => {
+                        const cur = prev && prev.order && Array.isArray(prev.order[g.id]) ? prev.order[g.id] : [];
+                        if (!cur.length)
+                            return prev;
+                        const order = { ...(prev.order || {}) };
+                        delete order[g.id];
+                        return { ...prev, order };
+                    });
+                    toast('已重置本组顺序');
+                    closeCtxMenu({ restoreFocus: true });
+                    return;
+                }
+                if (id === 'hideGroup') {
+                    const all = ctxGroupTabs.map(([tid]) => tid).filter((x) => typeof x === 'string');
+                    const hideable = all.filter((tid) => !PROTECTED_TABS.includes(tid));
+                    if (!hideable.length) {
+                        closeCtxMenu({ restoreFocus: true });
+                        return;
+                    }
+                    if (hideable.length === all.length) {
+                        /** 整组将无可见页（会从导航消失）：先确认，取消零改动 */
+                        closeCtxMenu({ restoreFocus: false });
+                        setGroupConfirm({ groupId: g.id, count: hideable.length });
+                        return;
+                    }
+                    hideGroupTabs(hideable);
+                    toast(`已隐藏本组 ${hideable.length} 个页签（保护页保留）；可在个性化页恢复`);
+                    closeCtxMenu({ restoreFocus: true });
+                    return;
+                }
             };
             const runCtxMenuAction = async (item) => {
                 if (!ctxMenu || !item || item.disabled)
                     return;
+                if (ctxMenu.kind === 'group') {
+                    runGroupMenuAction(item);
+                    return;
+                }
                 const menu = ctxMenu;
                 const id = item.id;
                 const name = ctxLabelOf(menu.tabId);
@@ -31178,8 +31826,19 @@ window.__ModuleLoader__.load({
                         .filter((p) => p && p.id && (navGroupOf(`ext:${p.id}`, extPages)?.id || '') === g.id)
                         .map((p) => `ext:${p.id}`);
                     const groupIds = g.tabs.concat(extIds);
-                    setPrefs((prev) => moveTabInGroup(prev, g, groupIds, menu.tabId, id === 'up' ? -1 : 1));
+                    setPrefs((prev) => moveTabInGroup(prev, g, groupIds, menu.tabId, id === 'up' ? -1 : 1, pinSet));
                     closeCtxMenu({ restoreFocus: true });
+                    return;
+                }
+                if (id === 'pin' || id === 'unpin') {
+                    togglePinTab(menu.tabId);
+                    closeCtxMenu({ restoreFocus: true });
+                    return;
+                }
+                if (id === 'rename') {
+                    if (!isRenameableTabId(menu.tabId))
+                        return;
+                    openRenameDialog(menu.tabId, menu.anchor || null);
                     return;
                 }
                 if (id === 'hide') {
@@ -31362,6 +32021,76 @@ window.__ModuleLoader__.load({
                     reload: loadStatus,
                 }));
             }
+            /**
+             * 重命名弹窗（U65 B2）：菜单 rename 与个性化页「改名」按钮共用。
+             * 遮罩 z-index 100 高于右键菜单（90）；点击遮罩 / Esc 取消；Enter 保存。
+             */
+            const renameDialogView = renameTarget
+                ? (() => {
+                    const def = renameTarget.defaultLabel || defaultTabName(renameTarget.tabId);
+                    const hasCustom = hasCustomTabLabel(renameTarget.tabId, def, tabLabels);
+                    const count = [...renameDraft].length;
+                    return h('div', {
+                        className: 'cap-modal',
+                        style: { zIndex: 100 },
+                        onClick: () => closeRenameDialog(true),
+                    }, h('div', {
+                        className: 'cap-modal-b',
+                        role: 'dialog',
+                        'aria-modal': 'true',
+                        'aria-labelledby': 'roost-rename-title',
+                        style: { width: 'min(420px,100%)' },
+                        onClick: (e) => { if (e && typeof e.stopPropagation === 'function')
+                            e.stopPropagation(); },
+                        onKeyDown: onRenameDialogKeyDown,
+                    }, h('div', { className: 'cap-modal-h' }, h('span', { className: 't', id: 'roost-rename-title' }, '重命名页签')), h('div', { className: 'cap-modal-c' }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '仅改导航显示名，不改路由与功能；留空/恢复默认'), h('input', {
+                        ref: renameInputRef,
+                        className: 'roost-input',
+                        autoFocus: true,
+                        value: renameDraft,
+                        'aria-label': '页签显示名',
+                        placeholder: '留空保存 = 恢复默认',
+                        onFocus: (e) => {
+                            try {
+                                if (e && e.target && typeof e.target.select === 'function')
+                                    e.target.select();
+                            }
+                            catch { /* 选中失败可手动选 */ }
+                        },
+                        onChange: (e) => {
+                            setRenameDraft(e && e.target ? String(e.target.value ?? '') : '');
+                            if (renameError)
+                                setRenameError('');
+                        },
+                    }), h('div', {
+                        style: {
+                            display: 'flex', justifyContent: 'space-between', gap: 8,
+                            marginTop: 8, alignItems: 'center', minHeight: 18,
+                        },
+                    }, h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, `${count}/12`), renameError
+                        ? h('span', {
+                            role: 'alert',
+                            style: { color: 'var(--bad, #f85149)', fontSize: 11.5 },
+                        }, renameError)
+                        : null)), h('div', {
+                        className: 'cap-modal-s',
+                        style: {
+                            display: 'flex', gap: 8, justifyContent: 'flex-end',
+                            borderBottom: 0, borderTop: '1px solid var(--line-soft)',
+                        },
+                    }, h('button', {
+                        type: 'button', className: 'roost-btn',
+                        onClick: () => closeRenameDialog(true),
+                    }, '取消'), h('button', {
+                        type: 'button', className: 'roost-btn',
+                        disabled: !hasCustom,
+                        onClick: () => applyRename(''),
+                    }, '恢复默认'), h('button', {
+                        type: 'button', className: 'roost-primary',
+                        onClick: () => applyRename(renameDraft),
+                    }, '保存'))));
+                })()
+                : null;
             return h('div', { className: rootClass, style: finalStyle, ref: rootRef }, h('div', { className: 'roost-head' }, h('div', { className: 'roost-head-inner' }, 
             /**
              * 标题行：左边标题，右边两个开关。
@@ -31435,6 +32164,9 @@ window.__ModuleLoader__.load({
                     'data-on': on ? '1' : '0',
                     title: names,
                     onClick: () => openGroup(g),
+                    /** U65 B3：一级分组右键 / 键盘菜单（管理本组 / 重置顺序 / 隐藏本组） */
+                    onContextMenu: (e) => onGroupCtxMenu(e, g.id),
+                    onKeyDown: (e) => onGroupMenuKey(e, g.id),
                 }, navIcon(g.icon), h('span', null, g.label));
             }), 
             /** 查找入口在一级那一行的最右：和分组同级，但不参与分组高亮 */
@@ -31457,6 +32189,8 @@ window.__ModuleLoader__.load({
                     role: 'tab',
                     'aria-selected': activeTab === id ? 'true' : 'false',
                     'data-on': activeTab === id ? '1' : '0',
+                    /** U65 B3 固定到组顶：仅 CSS 圆点指示，不新增可见文本（保严格文本断言） */
+                    'data-pin': pinSet.has(id) ? '1' : undefined,
                     ...(curGroup.id === 'system' && SYSTEM_SEG[id]
                         ? {
                             style: { marginLeft: 10, paddingLeft: 10, borderLeft: '1px solid var(--line-soft)' },
@@ -31467,7 +32201,7 @@ window.__ModuleLoader__.load({
                         高亮的是 ch-api，重复点击会重挂组件、把段重置回第一段 */
                     onClick: () => { if (activeTab !== id)
                         setTab(id); },
-                    /** 右键 / 菜单键：二级页签才挂（一级 .roost-grp 不挂） */
+                    /** 右键 / 菜单键：二级页签才挂页签菜单；一级 .roost-grp 挂分组菜单 */
                     onContextMenu: (e) => onNavCtxMenu(e, id),
                     onKeyDown: (e) => onNavMenuKey(e, id),
                 }, label)))
@@ -31487,7 +32221,7 @@ window.__ModuleLoader__.load({
                     onContextMenu: (e) => onNavCtxMenu(e, tab),
                     onKeyDown: (e) => onNavMenuKey(e, tab),
                 }, ({ context: '上下文', setup: '接入' })[tab]
-                    || ((TABS.find(([id]) => id === tab) || [])[1] ?? tab)
+                    || tabDisplay(tab)
                         + (hiddenIds.has(tab) ? '（已隐藏）' : '')))
                 : null))), 
             /**
@@ -31509,9 +32243,11 @@ window.__ModuleLoader__.load({
             tab === 'summary' ? h(SummaryTab, {
                 feat: capFeat, quick, toast, reload: loadFeatOnly, busy, onGo: goTab,
             }) : null, 
-            /** 个性化：偏好状态在 RoostPage（`uiPref`），这里只传下去 */
+            /** 个性化：偏好状态在 RoostPage（`uiPref` / `pinned`），这里只传下去；改名共用同一弹窗 */
             tab === 'personalize' ? h(PersonalizeTab, {
-                uiPref, setPrefs, toast, extPages, rootRef,
+                uiPref, setPrefs, toast, extPages, rootRef, tabLabels,
+                onRename: (id, anchor) => openRenameDialog(id, anchor),
+                pinned, onTogglePin: togglePinTab,
                 initialGroup: tabHint && tabHint.tab === 'personalize' ? tabHint.sub : null,
             }) : null, tab === 'setup' ? h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }) : null, 
             /** A6：接入提成正门；隐藏页 setup 与 ?tab=setup 深链原样保留，两边同一份内容 */
@@ -31715,18 +32451,19 @@ window.__ModuleLoader__.load({
                     ctxInfo, mind, usageInfo, stickers: her?.stickers ?? null,
                     toast, reload: loadCtx, busy, numbered: false,
                 })))
-                : null))), 
+                : null))), renameDialogView, // 重命名弹窗（仅展开时渲染）
             /**
-             * 二级页签右键菜单（U65-1）：挂在根节点层、与页头/正文平级，
-             * 不进 `.roost-scroll-body`（避免 overflow 裁切与 fixed 包含块问题）。
-             * 项角色只用 menuitem，绝不用 role=tab（不污染导航 tab 遍历/读屏语义）。
+             * 导航右键菜单（U65-1 二级页签 / U65 B3 固定与一级分组）：挂在根节点层、
+             * 与页头/正文平级，不进 `.roost-scroll-body`（避免 overflow 裁切与 fixed
+             * 包含块问题）。项角色只用 menuitem，绝不用 role=tab（不污染导航 tab
+             * 遍历/读屏语义）。`aria-label` 随 kind 区分「页签操作」/「分组操作」。
              */
             ctxMenu && ctxPos
                 ? h('div', {
                     key: 'roost-ctx-menu',
                     className: 'roost-ctx-menu',
                     role: 'menu',
-                    'aria-label': '页签操作',
+                    'aria-label': ctxIsGroup ? '分组操作' : '页签操作',
                     ref: (el) => { ctxMenuRef.current = el; },
                     style: { left: `${ctxPos.left}px`, top: `${ctxPos.top}px` },
                     onKeyDown: onCtxMenuKeyDown,
@@ -31791,6 +32528,27 @@ window.__ModuleLoader__.load({
                     onConfirm: async () => {
                         setDryRunConfirm(false);
                         await toggleHeadFeat('dryRun', true, true);
+                    },
+                })
+                : null, 
+            /** U65 B3 整组隐藏确认：只有隐藏后本组将无可见页（会从导航消失）才弹 */
+            groupConfirm
+                ? h(ConfirmModal, {
+                    title: '隐藏整组页签？',
+                    message: `隐藏后本组将从导航消失，可在 概览 → 个性化 里恢复。本组将隐藏 ${groupConfirm.count} 个非保护页签；保护页不受影响。`,
+                    confirmText: '隐藏本组',
+                    danger: true,
+                    onClose: () => setGroupConfirm(null),
+                    onConfirm: () => {
+                        const g = NAV_GROUPS.find((x) => x.id === groupConfirm.groupId) || null;
+                        const ids = g
+                            ? tabsOfGroup(g).map(([id]) => id).filter((id) => !PROTECTED_TABS.includes(id))
+                            : [];
+                        setGroupConfirm(null);
+                        if (!ids.length)
+                            return;
+                        hideGroupTabs(ids);
+                        toast(`已隐藏本组 ${ids.length} 个页签（保护页保留）；可在个性化页恢复`);
                     },
                 })
                 : null, 
@@ -31998,7 +32756,20 @@ window.__ModuleLoader__.load({
         exports.buildPanelLink = buildPanelLink;
         exports.copyPanelLink = copyPanelLink;
         exports.openPanelLink = openPanelLink;
+        /** U65 B3 固定到组顶 + 一级分组菜单纯函数，导出给单测 */
+        exports.PINS_KEY = PINS_KEY;
+        exports.readTabPins = readTabPins;
+        exports.writeTabPins = writeTabPins;
+        exports.togglePin = togglePin;
+        exports.applyPinnedOrder = applyPinnedOrder;
+        exports.groupMenuItemsOf = groupMenuItemsOf;
         exports.readUiPref = readUiPref;
+        /** U65 B2 页签重命名纯函数：校验 / 独立键读写 / 显示名解析 */
+        exports.sanitizeTabLabel = sanitizeTabLabel;
+        exports.readTabLabels = readTabLabels;
+        exports.writeTabLabels = writeTabLabels;
+        exports.setTabLabel = setTabLabel;
+        exports.tabDisplayName = tabDisplayName;
         exports.PROTECTED_TABS = PROTECTED_TABS;
         exports.ACCENT_PRESETS = ACCENT_PRESETS;
         /** U65-2 外观实时预览：纯函数 + 个性化页组件导出给单测 */
