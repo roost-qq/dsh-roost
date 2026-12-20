@@ -1122,7 +1122,7 @@ test('T13 回归：node --check、check-lifecycle、check:ts-sync、pack 不含 
   assert.ok(start >= 0 && end > start, `无法解析 npm pack 输出：${text.slice(0, 400)}`);
   const data = JSON.parse(text.slice(start, end + 1));
   const files = data[0].files.map((f) => f.path);
-  assert.equal(files.length, 353, `打包文件数应为 353（含 184 新增 src/security-recheck.js、189 新增 src/approval-relay.js、190 新增 src/ext-scope.js 与 191 新增 src/similar-text.js），实际 ${files.length}`);
+  assert.equal(files.length, 354, `打包文件数应为 354（含 184 新增 src/security-recheck.js、189 新增 src/approval-relay.js、190 新增 src/ext-scope.js、191 新增 src/similar-text.js 与 197 新增 src/image-refs.js），实际 ${files.length}`);
   assert.ok(!files.some((f) => f.startsWith('scripts/sandbox')), 'scripts/sandbox* 不应进包');
   assert.ok(!files.some((f) => f.startsWith('test/sandbox')), 'test/sandbox* 不应进包');
 });

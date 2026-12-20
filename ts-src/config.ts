@@ -1722,6 +1722,20 @@ export const DEFAULTS = {
       ttlHours: 24,
     },
     /**
+     * U67a：聊天图片引用索引（`<dataDir>/image-refs/`，记录入站图的 appid/fileid 与内容 sha16，
+     * 供 rkey 过期后按引用重建；U67b 前零网络仅本地记录）。
+     *
+     * 默认开（opt-out，零网络、仅本机）：关掉后完全不建目录、不读不写不清理。
+     * `ttlDays` 保留天数（1–365，默认 30；覆盖 images/ 7 天清理窗口）；
+     * `maxEntries` 最大条数（100–10000，默认 2000，超限按 `at` 淘汰最旧）。
+     * 键必须全列在 DEFAULTS，否则 `pruneTo` 会静默裁掉；load/save 由 `normalizeImageRefs()` 归一。
+     */
+    imageRefs: {
+      enabled: true,
+      ttlDays: 30,
+      maxEntries: 2000,
+    },
+    /**
      * 回复走 Markdown 消息类型。旧 ai-chat 面板的 `markdown` 开关。
      * 关掉后加粗列表不渲染、`<qqbot-at-user>` 真 @ 也会退化成纯文字。
      */
@@ -3338,6 +3352,36 @@ export function normalizeMediaCache(mc) {
   return box;
 }
 
+/**
+ * U67a：`roostHost.imageRefs` 读盘/写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `enabled`：默认开（零网络仅本机）；布尔原样，字符串 `false`/`0`/`off` 归一为关，
+ *   `true`/`1`/`on` 归一为开，其它认不出的值回默认开（与 mediaCache 同口径，fail-safe 不误关）；
+ * - `ttlDays` 夹逼 1–365（默认 30）；`maxEntries` 夹逼 100–10000（默认 2000）；非法/缺省回默认。
+ * 就地修改并返回同一个对象（非对象则新建一份返回）。
+ */
+export function normalizeImageRefs(ir) {
+  const box = ir && typeof ir === 'object' && !Array.isArray(ir) ? ir : {};
+  const bool = (v, d) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v !== 'string') return d;
+    const s = v.trim().toLowerCase();
+    if (s === 'false' || s === '0' || s === 'off') return false;
+    if (s === 'true' || s === '1' || s === 'on') return true;
+    return d;
+  };
+  const num = (v, d, lo, hi) => {
+    if (v === null || v === undefined || typeof v === 'boolean') return d;
+    if (typeof v === 'string' && !v.trim()) return d;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d;
+  };
+  box.enabled = bool(box.enabled, true);
+  box.ttlDays = num(box.ttlDays, 30, 1, 365);
+  box.maxEntries = num(box.maxEntries, 2000, 100, 10000);
+  return box;
+}
+
 /** U80：火山声音复刻资源白名单（1.0/2.0/1.0 并发版；复刻 ID 不含版本命名规律，不自动猜） */
 export const VOLCANO_CUSTOM_RESOURCE_IDS = ['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr'];
 
@@ -3573,6 +3617,8 @@ export function loadConfig() {
   normalizeBackupSnapshots(cfg.backup);
   /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+  /** U67a：图片引用索引配置读盘兜底（字符串布尔、夹逼范围、非法回默认） */
+  if (cfg.roostHost) cfg.roostHost.imageRefs = normalizeImageRefs(cfg.roostHost.imageRefs);
   /** F2 B0：后台任务配置读盘兜底（缺键归一出默认、不写盘；手改脏值归一） */
   cfg.background = backgroundSettings(cfg.background);
   return cfg;
@@ -3872,6 +3918,8 @@ export function saveConfig(next) {
   normalizeBackupSnapshots(cfg.backup);
   /** U14：入站图片缓存配置读盘/存盘归一化（字符串布尔、夹逼范围） */
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
+  /** U67a：图片引用索引配置存盘归一化（与 loadConfig 同一口径） */
+  if (cfg.roostHost) cfg.roostHost.imageRefs = normalizeImageRefs(cfg.roostHost.imageRefs);
   /** F2 B0：后台任务配置存盘归一化（与 loadConfig 同一口径） */
   cfg.background = backgroundSettings(cfg.background);
   writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');

@@ -67,6 +67,12 @@ const SKIP = [
      */
     'media-cache',
     /**
+     * U67a 聊天图片引用索引的运行态 WAL：主 `image-refs/index.json` 进备份（小、无明文 chatId、
+     * 换机后仍可凭 appid/fileid 重建），但 `wal.jsonl`（及 `*.tmp` 残片由下方 .tmp 规则挡）
+     * 是运行态日志，不进备份；per-bot 嵌套路径由 shouldSkip 的路径段规则兜住。
+     */
+    'image-refs/wal.jsonl',
+    /**
      * F2 B2（143 D6 推荐 A）：后台任务台账 `<dataDir>/background/tasks.json`
      * 是运行态（含 error 摘要/通知态），默认不进备份包；恢复后按重启语义收尾。
      * per-bot 嵌套路径由 shouldSkip 的路径段规则兜住。
@@ -115,6 +121,9 @@ export function shouldSkip(rel) {
         return true;
     /** per-bot 数据根下的 `<bot>/media-cache`（只按路径段判，不误伤 personas/media-cache.md） */
     if (/^bots\/[^/]+\/media-cache(?:\/|$)/.test(rel))
+        return true;
+    /** U67a：per-bot 的 `image-refs/wal.jsonl` 不进备份（主 index.json 仍进包；*.tmp 走下方通用 .tmp 规则） */
+    if (/^bots\/[^/]+\/image-refs\/wal\.jsonl(?:\/|$)/.test(rel))
         return true;
     if (rel.split('/').includes('node_modules'))
         return true;

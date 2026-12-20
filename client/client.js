@@ -20416,7 +20416,9 @@ window.__ModuleLoader__.load({
                 /** 失焦才算一次：按键就提交会在「2048 → 204」的中间态反复写配置 */
                 onBlur: () => { if (String(Number(cap) || 0) !== String(info?.imageMaxKb ?? ''))
                     save(true); },
-            }), h('span', { className: 'roost-note' }, 'KB（64–51200）')) : null, dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'), dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'), info?.note ? h('div', { className: 'roost-note' }, info.note) : null, h('div', { className: 'roost-note' }, '关掉只是不再存新图，已经存下的文件不会自动删。'));
+            }), h('span', { className: 'roost-note' }, 'KB（64–51200）')) : null, dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'), dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'), info?.imageRefs && typeof info.imageRefs === 'object'
+                ? h('div', { className: 'roost-note' }, `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（可重建 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条；已脱敏）`)
+                : null, info?.note ? h('div', { className: 'roost-note' }, info.note) : null, h('div', { className: 'roost-note' }, '关掉只是不再存新图，已经存下的文件不会自动删。'));
         }
         function StickerDirsCard({ config, stickers, saveCfg, toast, reload, n = '02' }) {
             /** 服务端 → 编辑态。老服务端只回 `dir` 一个字符串，也要能显示 */

@@ -24397,6 +24397,10 @@ window.__ModuleLoader__.load({
         ) : null,
         dirRow('框架留档目录（搜索里能按图再发）', info?.mediaDir, 'ledger-media'),
         dirRow('本插件的看图缓存', info?.dshDir, 'chat-images'),
+        info?.imageRefs && typeof info.imageRefs === 'object'
+          ? h('div', { className: 'roost-note' },
+              `图片引用索引：${Math.max(0, Number(info.imageRefs.entries) || 0)} 条（可重建 ${Math.max(0, Number(info.imageRefs.canRebuild) || 0)} 条；已脱敏）`)
+          : null,
         info?.note ? h('div', { className: 'roost-note' }, info.note) : null,
         h('div', { className: 'roost-note' },
           '关掉只是不再存新图，已经存下的文件不会自动删。'),

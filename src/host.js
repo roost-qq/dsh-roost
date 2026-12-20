@@ -33,6 +33,7 @@ import { renderInbound, chatOf, speakerTag, normalizeKind, sceneOfKind, isPrivat
 import { createAsrRecent } from './asr-recent.js';
 import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache } from './media-cache.js';
+import { createImageRefs } from './image-refs.js';
 import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
@@ -8336,6 +8337,29 @@ export function apply(ctx) {
             },
             log: (m) => log.warn(`[roost-host] ${m}`),
         });
+        /**
+         * U67a 聊天图片引用索引：per-bot `<dataDir>/image-refs/`，配置每次热读（关态不建目录不读写）；
+         * 纯本地记录 appid/fileid/sha16，不联网；`/status` 与 `/chat-media` 只暴露计数（脱敏）。
+         */
+        const imageRefs = createImageRefs({
+            dir: () => join(dataDir(), 'image-refs'),
+            cfgOf: () => cfg,
+            log: (m) => log.warn(`[roost-host] ${m}`),
+        });
+        /** 面板/状态用计数视图：绝不含 fileid / 路径 / 明文 chatId */
+        const imageRefsStatus = () => {
+            try {
+                const st = imageRefs.stats();
+                return {
+                    enabled: st?.enabled === true,
+                    entries: Math.max(0, Number(st?.entries) || 0),
+                    canRebuild: Math.max(0, Number(st?.canRebuild) || 0),
+                };
+            }
+            catch {
+                return { enabled: false, entries: 0, canRebuild: 0 };
+            }
+        };
         const buildFromRoost = createPayloadBuilder({
             rpc: (m, p, o) => roost.rpc(m, p, o),
             log: (m) => log.warn(`[roost-host] ${m}`),
@@ -8346,6 +8370,8 @@ export function apply(ctx) {
             /** U14：入站图片缓存（开关热读；关闭态完全不读不写不建目录） */
             mediaCache: () => mediaCache,
             mediaCacheEnabled: () => cfg.roostHost?.mediaCache?.enabled !== false,
+            /** U67a：聊天图片引用索引（旁路记录，不改 payload；开关由实例内热读配置） */
+            imageRefs: () => imageRefs,
             /** per-bot 数据目录注入（D5 轻量版：images/ 与 media-cache 同根） */
             dataDir: () => dataDir(),
             /**
@@ -19177,6 +19203,8 @@ export function apply(ctx) {
                         }),
                         /** 171 B3：工具定义折叠状态（additive；默认关仅 `{enabled:false}`，不新增路由） */
                         toolLoader: safe('toolLoader', () => toolLoaderStatus(), { enabled: false }),
+                        /** U67a：图片引用索引计数（additive，只给 enabled/entries/canRebuild，不含 fileid/路径） */
+                        imageRefs: safe('imageRefs', () => imageRefsStatus(), { enabled: false, entries: 0, canRebuild: 0 }),
                         /** 框架外接协议：拉到几个方法、其中几个是插件新工具、有没有刷新失败 */
                         roostCapabilities: safe('roostCapabilities', () => ({
                             count: caps?.list?.().length ?? 0,
@@ -29563,6 +29591,8 @@ export function apply(ctx) {
                             imageMaxKb,
                             dshDir: join(dataDir(), 'images'),
                             note,
+                            /** U67a：图片引用索引计数（脱敏；面板只显示 N 条 / 可重建 M 条） */
+                            imageRefs: imageRefsStatus(),
                         });
                     }
                     if (req.method !== 'POST')
@@ -30066,6 +30096,11 @@ export function apply(ctx) {
                 /** U61：卸载/重载时取消全部待批准授权票据（可重复调用） */
                 try {
                     approvalRelay.dispose();
+                }
+                catch { }
+                /** U67a：图片引用索引 flush 快照 + 截断 WAL（关态不写） */
+                try {
+                    imageRefs.dispose();
                 }
                 catch { }
                 try {
