@@ -81,7 +81,7 @@
     "ext-host-actions.ts": "0d336c5f3c5e088071c4f45b83ba1f5226aaf112ecc06e2eddf2b8b32e9453d8",
     "ext-inprocess.ts": "60d0e45e99247a6b2032faded732ffc26be8f753dc4be18d22ce9323a17a6f29",
     "ext-llm.ts": "0877613cd902f9b6f8a2c043d01ed786b3553ceb30b9bfcab6f09d8998d65117",
-    "ext-market.ts": "24756fd1c3ea533c56d39546ccb5c4c26cf3700e2010211a2a7d0a77ac29ee71",
+    "ext-market.ts": "5588dfc664f49c7ed1f92d3cb578ac55f658b95f4ce59fadf043252467419b63",
     "ext-memory-edit.ts": "b566288712793a180372d66df98eb98b86b8b66dffe4981f46be40f475b82b0c",
     "ext-memory-store.ts": "a03b94cde123e8d072d7160c54869eae8b566ae180af35282bebe1e4cc8b7173",
     "ext-memory.ts": "ed9e29e09e919158daf7de8c5dd903965ca8fa11e7292c65796ca2606206ad30",

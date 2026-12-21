@@ -143,7 +143,7 @@ test('严格开 + 必填齐全（闸 ok:true）：正常更新', async () => {
   const calls = [];
   const out = await r.market.updateAll([], { enableGate: missingGate({}, calls) });
   assert.equal(out.ok, true, out.message);
-  assert.deepEqual(calls, ['alpha'], '逐条过闸');
+  assert.deepEqual(calls, ['alpha', 'alpha'], '逐条过闸：updateAll 前置闸 + installInner 纵深闸（批20·225 双层）');
   assert.deepEqual(ids(out), ['alpha']);
   assert.equal(out.results[0].ok, true);
   assert.deepEqual(r.ctl.downloads, ['alpha']);
