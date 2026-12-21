@@ -134,10 +134,52 @@ const setOf = (re: RegExp, s: string) => new Set(String(s ?? '').match(re) || []
 const NEG_ZH_RE = /没有|不|没|别|未|勿|莫|无|非|甭|休/g;
 const NEG_EN_RE = /(?<![A-Za-z])(?:not|no|never|don't|doesn't|didn't|can't|won't)(?![A-Za-z])/gi;
 
+/**
+ * 批20（224）：非否定复合词豁免表 —— 「字面含否定字、但词义与否定无关」的固定词。
+ *
+ * 口径（保守边界）：
+ *   · 只收词义明确不含否定的固定词，逐类给理由；拿不准的一律不收，
+ *     保持旧行为（宁可保守回退原文，不可放过否定翻转）。
+ *   · 明确**不收**：未免 / 未必（确含否定「不是/不一定」）、无声（缺乏义）、
+ *     莫不（双重转肯定）、没事（「没」是真否定：没事→有事 会翻转）、
+ *     不错 / 不同 / 无法 / 无权限 / 非本人 等真否定组合。
+ *   · 「非常」用否定前瞻排除「非常规」（= 非+常规，是真否定，不能遮罩）。
+ *   · 先整体遮罩豁免词（最长匹配优先），再按字面数剩余否定语素：
+ *     同一段里豁免词与真否定并存时互不影响（如「别人不去」仍数到「不」，
+ *     「非常不满意」仍数到「不」）。
+ */
+const NEG_ZH_EXEMPT: string[] = [
+  /* 别：非「不要/禁止」义的固定词（别人/别的/别处/别样 指「其他」，特别/分别/差别/告别/个别/性别/级别/类别/识别 为常用词） */
+  '别人', '别的', '别处', '别样', '特别', '分别', '差别', '告别', '个别', '性别', '级别', '类别', '识别',
+  /* 休：休息义（休想/休要 等禁止义不收，仍按「休」计数） */
+  '休息', '休假', '退休', '午休',
+  /* 未：未来（时间名词，不含否定；未免/未必 不收） */
+  '未来',
+  /* 无：无论（连词）/ 无比（程度）/ 无数、无穷（数量）；无声 不收 */
+  '无论', '无比', '无数', '无穷',
+  /* 非：非但（递进连词）/ 除非（条件连词）/ 是非（名词）；非常 单列，排除「非常规」 */
+  '非但', '除非', '是非',
+  /* 莫：莫名（不可名状）/ 莫非（难道）；莫不 不收 */
+  '莫名', '莫非',
+  /* 非常：程度副词（非常好看 = 很好看）；「非常规」是 非+常规，用否定前瞻挡住 */
+  '非常',
+];
+const NEG_ZH_EXEMPT_RE = new RegExp(
+  NEG_ZH_EXEMPT
+    .map((w) => (w === '非常' ? '非常(?!规)' : w))
+    .sort((x, y) => y.length - x.length)
+    .join('|'),
+  'g',
+);
+
+/** 把豁免复合词替换为等长中性占位（NUL 不命中任何否定正则），避免吞掉相邻真否定 */
+const maskNegExempt = (s: string): string =>
+  s.replace(NEG_ZH_EXEMPT_RE, (m) => '\u0000'.repeat(m.length));
+
 function negCounts(s: string): Map<string, number> {
   const out = new Map<string, number>();
   const add = (k: string) => { out.set(k, (out.get(k) || 0) + 1); };
-  for (const x of s.match(NEG_ZH_RE) || []) add(`zh:${x}`);
+  for (const x of maskNegExempt(s).match(NEG_ZH_RE) || []) add(`zh:${x}`);
   for (const x of s.match(NEG_EN_RE) || []) add(`en:${x.toLowerCase()}`);
   return out;
 }
@@ -175,7 +217,11 @@ export function diffGuard(before, after, mode = 'tone') {
   if (mode !== 'rewrite' && a.length >= 8 && b.length < a.length * 0.6) {
     return { ok: false, why: '删得太多' };
   }
-  /** 批19 P3-1：否定翻转（「我同意」→「我不同意」）数字/链接/@ 都不变，必须单独守 */
+  /**
+   * 批19 P3-1：否定翻转（「我同意」→「我不同意」）数字/链接/@ 都不变，必须单独守。
+   * 批20（224）：中文字面单字先遮罩非否定复合词（非常/别人/休息/未来…，见 NEG_ZH_EXEMPT），
+   * 再对残留的真否定计数；rewrite 档仍不查，理由码与回退语义不变。
+   */
   if (mode !== 'rewrite' && !sameCounts(negCounts(a), negCounts(b))) {
     return { ok: false, why: '否定词变了' };
   }
