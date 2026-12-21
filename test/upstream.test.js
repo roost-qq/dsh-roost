@@ -120,9 +120,10 @@ function keepAlive() {
   return () => clearInterval(t);
 }
 
-test('重试：upstream 失败后自动重投一轮并成功', async () => {
+test('重试：upstream 失败后自动重投一轮并成功', async (t) => {
   const { ctx, emit } = fakeDsh();
   const alive = keepAlive();
+  t.after(alive);
   const runner = createTurnRunner({ ctx, timeoutSec: 5 });
   const session = { id: 'r1' };
   const agent = agentFor(
@@ -143,12 +144,12 @@ test('重试：upstream 失败后自动重投一轮并成功', async () => {
   assert.equal(reply, '缓过来了');
   assert.equal(agent.count, 2, '应该重投了一次');
   runner.dispose();
-  alive();
 });
 
-test('重试：blocked 不重投', async () => {
+test('重试：blocked 不重投', async (t) => {
   const { ctx, emit } = fakeDsh();
   const alive = keepAlive();
+  t.after(alive);
   const runner = createTurnRunner({ ctx, timeoutSec: 5 });
   const session = { id: 'r2' };
   const agent = agentFor(session, [(t) => [{ type: 'turn/end', data: { turn: t, reason: { kind: 'blocked' } } }]], emit);
@@ -156,12 +157,12 @@ test('重试：blocked 不重投', async () => {
   await assert.rejects(() => runner.run(agent, '在吗'), (e) => e.kind === 'blocked');
   assert.equal(agent.count, 1, 'blocked 不该重投');
   runner.dispose();
-  alive();
 });
 
-test('重试：upstream 一直失败时，错误消息里没有 JSON 原文', async () => {
+test('重试：upstream 一直失败时，错误消息里没有 JSON 原文', async (t) => {
   const { ctx, emit } = fakeDsh();
   const alive = keepAlive();
+  t.after(alive);
   const runner = createTurnRunner({ ctx, timeoutSec: 5 });
   const session = { id: 'r3' };
   const agent = agentFor(
@@ -193,7 +194,6 @@ test('重试：upstream 一直失败时，错误消息里没有 JSON 原文', as
   );
   assert.equal(agent.count, 2, '默认补一次重试');
   runner.dispose();
-  alive();
 });
 
 /**
@@ -203,9 +203,10 @@ test('重试：upstream 一直失败时，错误消息里没有 JSON 原文', as
  *   - 请求刚发出去就 502 → 一个字没吐 → 重投安全
  *   - 吐了一半才断 → 已经说出去一半 → 重投等于让人收到两条半截话
  */
-test('重试：这一轮已经吐过字就不重投（避免重复回复）', async () => {
+test('重试：这一轮已经吐过字就不重投（避免重复回复）', async (t) => {
   const { ctx, emit } = fakeDsh();
   const alive = keepAlive();
+  t.after(alive);
   const runner = createTurnRunner({ ctx, timeoutSec: 5 });
   const session = { id: 'r5' };
   const agent = agentFor(
@@ -223,13 +224,13 @@ test('重试：这一轮已经吐过字就不重投（避免重复回复）', as
   await assert.rejects(() => runner.run(agent, '在吗'), (e) => e.kind === 'upstream');
   assert.equal(agent.count, 1, '吐过字就不该重投');
   runner.dispose();
-  alive();
 });
 
-test('重试：重投前会看总时限，剩不够就不投', async () => {
+test('重试：重投前会看总时限，剩不够就不投', async (t) => {
   const { ctx, emit } = fakeDsh();
   // budgetSec 给 1 秒，delayMs 给 3000 —— 必然不够
   const alive = keepAlive();
+  t.after(alive);
   const runner = createTurnRunner({
     ctx,
     timeoutSec: 5,
@@ -245,12 +246,12 @@ test('重试：重投前会看总时限，剩不够就不投', async () => {
   await assert.rejects(() => runner.run(agent, '在吗'), (e) => e.kind === 'upstream');
   assert.equal(agent.count, 1, '总时限不够，不该重投');
   runner.dispose();
-  alive();
 });
 
-test('重试：关掉配置就不重投', async () => {
+test('重试：关掉配置就不重投', async (t) => {
   const { ctx, emit } = fakeDsh();
   const alive = keepAlive();
+  t.after(alive);
   const runner = createTurnRunner({
     ctx,
     timeoutSec: 5,
@@ -266,7 +267,6 @@ test('重试：关掉配置就不重投', async () => {
   await assert.rejects(() => runner.run(agent, '在吗'), (e) => e.kind === 'upstream');
   assert.equal(agent.count, 1, '关掉了就不该重投');
   runner.dispose();
-  alive();
 });
 
 /* ---------------- 配置 ---------------- */

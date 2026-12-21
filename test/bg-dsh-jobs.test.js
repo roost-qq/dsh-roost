@@ -14,6 +14,7 @@ import {
   DSH_JOBS_VERSION, DSH_LABEL_MAX, DSH_DETAIL_MAX,
 } from '../src/bg-dsh-jobs.js';
 import { DEFAULTS, backgroundSettings } from '../src/config.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => {};
 const noopOff = () => noop;
@@ -774,7 +775,7 @@ async function bootHost({ background, jobs = null, withGet = true, sessionsChats
     return { ok: false, status: 404, json: async () => ({ ok: false }) };
   };
   const config = {
-    server: { port: 17339 },
+    server: { port: await freePort() },
     ownerAliases: [OWNER],
     speakUp: { chatId: OWNER },
     roostHost: { url: 'http://127.0.0.1:6999', token: 'test-token', enabled: false },

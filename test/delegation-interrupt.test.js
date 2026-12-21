@@ -77,16 +77,21 @@ test('T19b busy 补充：群聊一次 steer 合并文本带发言人名；最长
     onFlush: () => {},
     onSteer: async (_id, b) => { steered.push(b); return true; },
   });
+  let t = null;
   try {
     m.add(evt('开轮', { chat: { chatId: 'G1', kind: 'group' } }), { force: true });
     /** 持续连发：每 15ms 一条，等待 40ms > 间隔，应靠 max 70ms 硬上限放行 */
-    const t = setInterval(() => m.add(evt('连发', { chat: { chatId: 'G1', kind: 'group' }, sender: { name: '乙', openid: 'U2' } }), { force: true }), 15);
+    t = setInterval(() => m.add(evt('连发', { chat: { chatId: 'G1', kind: 'group' }, sender: { name: '乙', openid: 'U2' } }), { force: true }), 15);
     await sleep(110);
     clearInterval(t);
+    t = null;
     assert.ok(steered.length >= 1, '最长窗口到期必须放行');
     assert.match(steered[0].steerText, /乙/, '群聊 steerText 带发言人名');
     assert.ok(steered[0].count >= 2, '窗口内多条合并');
-  } finally { m.dispose(); }
+  } finally {
+    if (t) clearInterval(t);
+    m.dispose();
+  }
 });
 
 test('T19c busy 补充：期间当前轮结束 release() 直接 flush 成新轮；idle 行为不变（force 立即/普通群 5/15）', async () => {

@@ -208,15 +208,15 @@ async function startSandbox(extra = {}) {
   return s;
 }
 
-function listSandboxTmp() {
+function listSandboxTmp(dir = os.tmpdir()) {
   try {
-    return fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('roost-sandbox-'));
+    return fs.readdirSync(dir).filter((n) => n.startsWith('roost-sandbox-'));
   } catch {
     return [];
   }
 }
 
-function waitPortClosed(port, timeout = 4000) {
+function waitPortClosed(port, timeout = 8000) {
   const start = Date.now();
   return new Promise((resolve) => {
     const attempt = () => {
@@ -962,15 +962,22 @@ test('T11 零外呼：静态扫描无宿主依赖/无外呼 API，运行时替�
 /* T12 CLI 生命周期                                                    */
 /* ------------------------------------------------------------------ */
 test('T12 CLI 生命周期：--host 拒绝、URL 打印与认证、优雅退出码 0、临时目录清理、端口释放', async () => {
+  /**
+   * 并发负载下 node 启动 / 优雅关闭都会变慢：8s 余量在 16 路并行实测里
+   * T12 已接近 6–8s。统一放宽到 20s，断言判据不变。
+   */
+  const SYNC_TIMEOUT = 20000;
+  const READY_TIMEOUT = 20000;
+  const EXIT_TIMEOUT = 15000;
   const hostRejected = spawnSync(process.execPath, [CLI, '--host', '0.0.0.0'], {
     cwd: ROOT,
     encoding: 'utf8',
-    timeout: 8000,
+    timeout: SYNC_TIMEOUT,
   });
   assert.notEqual(hostRejected.status, 0, '--host 应非 0 退出');
   assert.match(String(hostRejected.stderr), /--host/);
 
-  const help = spawnSync(process.execPath, [CLI, '--help'], { cwd: ROOT, encoding: 'utf8', timeout: 8000 });
+  const help = spawnSync(process.execPath, [CLI, '--help'], { cwd: ROOT, encoding: 'utf8', timeout: SYNC_TIMEOUT });
   assert.equal(help.status, 0);
   assert.match(String(help.stdout), /用法/);
 
@@ -979,111 +986,160 @@ test('T12 CLI 生命周期：--host 拒绝、URL 打印与认证、优雅退出�
     return m ? { port: Number(m[1]), token: m[2] } : null;
   };
 
-  // 直接 spawn：验证 URL 打印与 token 认证
-  const beforeTmp = new Set(listSandboxTmp());
-  const child = spawn(process.execPath, [CLI, '--port', '0'], {
-    cwd: ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let out = '';
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (c) => {
-    out += c;
-  });
-  let parsed = null;
-  const gotUrl = await waitUntil(() => {
-    parsed = parseUrl(out);
-    return !!parsed;
-  }, 8000);
-  assert.ok(gotUrl, `CLI 应打印入口 URL，实际 stdout=${JSON.stringify(out)}`);
-  const directAuth = await doAuth(parsed.port, parsed.token);
-  assert.equal(directAuth.res.status, 200);
-  const directState = await rawRequest(parsed.port, {
-    path: '/api/state',
-    headers: { Cookie: directAuth.cookie },
-  });
-  assert.equal(directState.status, 200);
-  const exitPromise = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
-  child.kill('SIGTERM');
-  const exit = await exitPromise;
-  if (process.platform === 'win32') {
-    // Windows 上 child.kill 是强制终止，不触发 JS 信号处理器；清理本次残留并让下面的 wrapper 验证优雅路径
-    assert.ok(exit.code !== 0 || exit.signal);
-    for (const name of listSandboxTmp()) {
-      if (!beforeTmp.has(name)) fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
-    }
-  } else {
-    assert.equal(exit.code, 0, `SIGTERM 后退出码应为 0（实际 ${JSON.stringify(exit)}）`);
-    assert.ok(await waitPortClosed(parsed.port), '退出后端口应释放');
-    const after = listSandboxTmp().filter((n) => !beforeTmp.has(n));
-    assert.equal(after.length, 0, `退出后不应残留临时目录：${after.join(',')}`);
-  }
-
-  // 优雅关闭路径（Windows 用 IPC 触发同一 SIGTERM 处理器；POSIX 用真实 SIGTERM 由上面覆盖）
-  const wrapperCode = [
-    'const u = process.argv[1];',
-    'const extra = process.argv.slice(2);',
-    'process.argv = [process.argv[0], "sandbox.mjs", ...extra];',
-    'process.on("message", (m) => { if (m === "term") process.emit("SIGTERM"); });',
-    'import(u);',
-  ].join(' ');
-  const runWrapper = (extraArgs = []) => {
-    const c = spawn(process.execPath, ['-e', wrapperCode, pathToFileURL(CLI).href, ...extraArgs], {
-      cwd: ROOT,
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  /**
+   * 每个 T12 用独立 TMP 基目录：CLI 的 os.tmpdir() 走 TEMP/TMP/TMPDIR，
+   * 临时目录清理断言只数本用例的目录，不再把并行测试进程的 roost-sandbox-*
+   * 误判成残留（16 路并发下原写法会随机失败在「优雅退出后应清理临时目录」），
+   * 也避免 Windows 分支误删别的进程正在用的临时目录。
+   */
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'roost-t12-'));
+  const childEnv = { ...process.env, TEMP: tmpBase, TMP: tmpBase, TMPDIR: tmpBase };
+  const liveChildren = new Set();
+  let keptDir = null;
+  const track = (c) => {
+    liveChildren.add(c);
+    c.once('exit', () => liveChildren.delete(c));
+    return c;
+  };
+  const stopChild = async (c, signal = 'SIGTERM') => {
+    if (!c || c.exitCode !== null || c.signalCode !== null) return;
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try { c.kill('SIGKILL'); } catch { /* 已退 */ }
+        finish();
+      }, 3000);
+      timer.unref?.();
+      c.once('exit', finish);
+      try { c.kill(signal); } catch { finish(); }
     });
-    let stdout = '';
-    let stderr = '';
-    c.stdout.setEncoding('utf8');
-    c.stderr.setEncoding('utf8');
-    c.stdout.on('data', (d) => {
-      stdout += d;
-    });
-    c.stderr.on('data', (d) => {
-      stderr += d;
-    });
-    return { c, getOut: () => stdout, getErr: () => stderr };
   };
 
-  const beforeGraceful = new Set(listSandboxTmp());
-  const g = runWrapper(['--port', '0']);
-  let gParsed = null;
-  const gReady = await waitUntil(() => {
-    gParsed = parseUrl(g.getOut());
-    return !!gParsed;
-  }, 8000);
-  assert.ok(gReady, `优雅路径应打印入口 URL，实际 stdout=${JSON.stringify(g.getOut())}`);
-  const gAuth = await doAuth(gParsed.port, gParsed.token);
-  assert.equal(gAuth.res.status, 200);
-  const gExitP = new Promise((resolve) => g.c.once('exit', (code, signal) => resolve({ code, signal })));
-  g.c.send('term');
-  const gExit = await gExitP;
-  assert.equal(gExit.code, 0, `优雅退出码应为 0（实际 ${JSON.stringify(gExit)}）`);
-  assert.ok(await waitPortClosed(gParsed.port), '优雅退出后端口应释放');
-  assert.ok(
-    await waitUntil(() => listSandboxTmp().filter((n) => !beforeGraceful.has(n)).length === 0, 3000),
-    '优雅退出后应清理临时目录'
-  );
+  try {
+    // 直接 spawn：验证 URL 打印与 token 认证
+    const beforeTmp = new Set(listSandboxTmp(tmpBase));
+    const child = track(spawn(process.execPath, [CLI, '--port', '0'], {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: childEnv,
+    }));
+    let out = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (c) => {
+      out += c;
+    });
+    let parsed = null;
+    const gotUrl = await waitUntil(() => {
+      parsed = parseUrl(out);
+      return !!parsed;
+    }, READY_TIMEOUT);
+    assert.ok(gotUrl, `CLI 应打印入口 URL，实际 stdout=${JSON.stringify(out)}`);
+    const directAuth = await doAuth(parsed.port, parsed.token);
+    assert.equal(directAuth.res.status, 200);
+    const directState = await rawRequest(parsed.port, {
+      path: '/api/state',
+      headers: { Cookie: directAuth.cookie },
+    });
+    assert.equal(directState.status, 200);
+    const exitPromise = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+    child.kill('SIGTERM');
+    const exit = await exitPromise;
+    if (process.platform === 'win32') {
+      // Windows 上 child.kill 是强制终止，不触发 JS 信号处理器；清理本次残留并让下面的 wrapper 验证优雅路径
+      assert.ok(exit.code !== 0 || exit.signal);
+      for (const name of listSandboxTmp(tmpBase)) {
+        if (!beforeTmp.has(name)) {
+          fs.rmSync(path.join(tmpBase, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+      }
+    } else {
+      assert.equal(exit.code, 0, `SIGTERM 后退出码应为 0（实际 ${JSON.stringify(exit)}）`);
+      assert.ok(await waitPortClosed(parsed.port, EXIT_TIMEOUT), '退出后端口应释放');
+      const after = listSandboxTmp(tmpBase).filter((n) => !beforeTmp.has(n));
+      assert.equal(after.length, 0, `退出后不应残留临时目录：${after.join(',')}`);
+    }
 
-  // --keep-data：保留临时目录并在 stderr 打印路径
-  const k = runWrapper(['--port', '0', '--keep-data']);
-  let kParsed = null;
-  const kReady = await waitUntil(() => {
-    kParsed = parseUrl(k.getOut());
-    return !!kParsed;
-  }, 8000);
-  assert.ok(kReady, '--keep-data 应正常启动');
-  const kAuth = await doAuth(kParsed.port, kParsed.token);
-  assert.equal(kAuth.res.status, 200);
-  const keptMatch = await waitUntil(() => /临时目录保留：(.+)/.test(k.getErr()), 3000);
-  assert.ok(keptMatch, `--keep-data 应打印临时目录：${k.getErr()}`);
-  const keptDir = k.getErr().match(/临时目录保留：(.+)/)[1].trim();
-  const kExitP = new Promise((resolve) => k.c.once('exit', (code, signal) => resolve({ code, signal })));
-  k.c.send('term');
-  const kExit = await kExitP;
-  assert.equal(kExit.code, 0);
-  assert.equal(fs.existsSync(keptDir), true, '--keep-data 应保留临时目录');
-  fs.rmSync(keptDir, { recursive: true, force: true });
+    // 优雅关闭路径（Windows 用 IPC 触发同一 SIGTERM 处理器；POSIX 用真实 SIGTERM 由上面覆盖）
+    const wrapperCode = [
+      'const u = process.argv[1];',
+      'const extra = process.argv.slice(2);',
+      'process.argv = [process.argv[0], "sandbox.mjs", ...extra];',
+      'process.on("message", (m) => { if (m === "term") process.emit("SIGTERM"); });',
+      'import(u);',
+    ].join(' ');
+    const runWrapper = (extraArgs = []) => {
+      const c = track(spawn(process.execPath, ['-e', wrapperCode, pathToFileURL(CLI).href, ...extraArgs], {
+        cwd: ROOT,
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        env: childEnv,
+      }));
+      let stdout = '';
+      let stderr = '';
+      c.stdout.setEncoding('utf8');
+      c.stderr.setEncoding('utf8');
+      c.stdout.on('data', (d) => {
+        stdout += d;
+      });
+      c.stderr.on('data', (d) => {
+        stderr += d;
+      });
+      return { c, getOut: () => stdout, getErr: () => stderr };
+    };
+
+    const beforeGraceful = new Set(listSandboxTmp(tmpBase));
+    const g = runWrapper(['--port', '0']);
+    let gParsed = null;
+    const gReady = await waitUntil(() => {
+      gParsed = parseUrl(g.getOut());
+      return !!gParsed;
+    }, READY_TIMEOUT);
+    assert.ok(gReady, `优雅路径应打印入口 URL，实际 stdout=${JSON.stringify(g.getOut())}`);
+    const gAuth = await doAuth(gParsed.port, gParsed.token);
+    assert.equal(gAuth.res.status, 200);
+    const gExitP = new Promise((resolve) => g.c.once('exit', (code, signal) => resolve({ code, signal })));
+    g.c.send('term');
+    const gExit = await gExitP;
+    assert.equal(gExit.code, 0, `优雅退出码应为 0（实际 ${JSON.stringify(gExit)}）`);
+    assert.ok(await waitPortClosed(gParsed.port, EXIT_TIMEOUT), '优雅退出后端口应释放');
+    assert.ok(
+      await waitUntil(() => listSandboxTmp(tmpBase).filter((n) => !beforeGraceful.has(n)).length === 0, EXIT_TIMEOUT),
+      '优雅退出后应清理临时目录'
+    );
+
+    // --keep-data：保留临时目录并在 stderr 打印路径
+    const k = runWrapper(['--port', '0', '--keep-data']);
+    let kParsed = null;
+    const kReady = await waitUntil(() => {
+      kParsed = parseUrl(k.getOut());
+      return !!kParsed;
+    }, READY_TIMEOUT);
+    assert.ok(kReady, '--keep-data 应正常启动');
+    const kAuth = await doAuth(kParsed.port, kParsed.token);
+    assert.equal(kAuth.res.status, 200);
+    const keptMatch = await waitUntil(() => /临时目录保留：(.+)/.test(k.getErr()), EXIT_TIMEOUT);
+    assert.ok(keptMatch, `--keep-data 应打印临时目录：${k.getErr()}`);
+    keptDir = k.getErr().match(/临时目录保留：(.+)/)[1].trim();
+    const kExitP = new Promise((resolve) => k.c.once('exit', (code, signal) => resolve({ code, signal })));
+    k.c.send('term');
+    const kExit = await kExitP;
+    assert.equal(kExit.code, 0);
+    assert.equal(fs.existsSync(keptDir), true, '--keep-data 应保留临时目录');
+    fs.rmSync(keptDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    keptDir = null;
+  } finally {
+    // 失败路径也收干净：杀掉还活着的 CLI/wrapper，删掉本用例临时基目录，避免拖住测试进程退出
+    for (const c of [...liveChildren]) await stopChild(c);
+    if (keptDir) {
+      try { fs.rmSync(keptDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+    }
+    try { fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* ignore */ }
+  }
 });
 
 /* ------------------------------------------------------------------ */

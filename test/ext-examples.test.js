@@ -50,16 +50,24 @@ function spawnStdio(dir) {
   let seq = 0;
   const call = (method, params) => new Promise((res, rej) => {
     const id = ++seq;
-    const timer = setTimeout(() => rej(new Error(`等 ${method} 响应超时；stderr=${stderr.slice(0, 200)}`)), 8000);
+    const timer = setTimeout(() => {
+      waiters.delete(id);
+      rej(new Error(`等 ${method} 响应超时；stderr=${stderr.slice(0, 200)}`));
+    }, 8000);
     waiters.set(id, (m) => { clearTimeout(timer); res(m); });
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
   });
 
   const stop = () => new Promise((res) => {
     if (child.exitCode !== null) return res();
-    child.once('exit', () => res());
+    let killer = null;
+    const finish = () => {
+      if (killer) clearTimeout(killer);
+      res();
+    };
+    child.once('exit', finish);
     child.kill();
-    setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* 已退 */ } res(); }, 1500);
+    killer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* 已退 */ } finish(); }, 1500);
   });
 
   return { child, call, stop };
@@ -126,9 +134,9 @@ test('G7-6 streamable-http 示例真跑：同一套 JSON-RPC 换成 POST', async
   });
   t.after(() => new Promise((res) => {
     if (child.exitCode !== null) return res();
-    child.once('exit', () => res());
+    const killer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* 已退 */ } res(); }, 1500);
+    child.once('exit', () => { clearTimeout(killer); res(); });
     child.kill();
-    setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* 已退 */ } res(); }, 1500);
   }));
 
   await waitPort(port);

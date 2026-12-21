@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { createJournal } from '../src/journal.js';
 import { createProfiles } from '../src/profiles.js';
 import { scopeOfOp } from '../src/ext-quick-scopes.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => {};
 const noopOff = () => noop;
@@ -42,7 +43,7 @@ async function boot({
   const cleanups = [];
 
   const config = {
-    server: { port: 17339 },
+    server: { port: await freePort() },
     ownerAliases: ['owner1'],
     memory: { enabled: true, consolidateChat: 'consolidate' },
     profiles: { enabled: profilesEnabled },
@@ -136,7 +137,17 @@ async function boot({
   };
 
   const host = await import(`../src/host.js?rb=${Date.now()}-${Math.random()}`);
-  host.apply(ctx);
+  try {
+    host.apply(ctx);
+  } catch (e) {
+    // apply 中途抛错也要还原环境、清临时目录，避免失败路径留下脏状态
+    await new Promise((r) => setTimeout(r, 20));
+    for (const c of cleanups) { try { c(); } catch {} }
+    if (oldEnv === undefined) delete process.env.DSH_ROOST_DATA;
+    else process.env.DSH_ROOST_DATA = oldEnv;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    throw e;
+  }
 
   const call = async (path, body, method = 'POST', peer = undefined) => {
     const res = {
@@ -184,7 +195,14 @@ async function boot({
       gate = null;
       g.resolve();
     },
-    done: () => {
+    done: async () => {
+      /**
+       * 先让出一拍再跑 cleanup：万一路由端口仍被别的进程占了，host 的
+       * `createInboundServer` 会 setTimeout(0) 重试 listen；若在重试定时器
+       * 之前就 close，server 会在 cleanup 之后重新 listen 成孤儿句柄，
+       * 把 node --test 进程永久吊住。等一拍让重试落定后再 close 才能真正关掉。
+       */
+      await new Promise((r) => setTimeout(r, 20));
       for (const c of cleanups) { try { c(); } catch {} }
       if (oldEnv === undefined) delete process.env.DSH_ROOST_DATA;
       else process.env.DSH_ROOST_DATA = oldEnv;
@@ -202,10 +220,13 @@ async function waitFor(fn, timeoutMs = 3000) {
 }
 
 /** 并发拒绝用例防死等：真被拒时立刻返回，没被拒（如单飞/冷却被拆）会在超时后判红 */
-const rejectOrTimeout = (promise, ms = 800) => Promise.race([
-  promise,
-  new Promise((r) => setTimeout(() => r({ timeout: true }), ms)),
-]);
+const rejectOrTimeout = (promise, ms = 800) => {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((r) => { timer = setTimeout(() => r({ timeout: true }), ms); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+};
 
 const rowsOf = (text, n = 3, sender = 'u123') => Array.from({ length: n }, (_, i) => ({
   id: `j${i + 1}`, at: Date.now() - 1000 * (n - i), chatId: i % 2 ? 'G2' : 'G1',
@@ -264,7 +285,7 @@ test('W1 真 host 成功：只覆盖模型字段、锁跳过、空不覆盖、�
     assert.match(payloadText, /他最近说第1件事/);
     assert.match(payloadText, /他最近在准备考试/, 'facts 按 about 命中后进素材');
     assert.match(payloadText, /旧印象/, '旧档案进 prompt');
-  } finally { b.done(); }
+  } finally { await b.done(); }
 });
 
 test('W2 profiles.rebuild：清 renderCache、同值不写盘、不新建档案', async () => {
@@ -317,7 +338,7 @@ test('W3 素材 <3：不调模型并给明确提示', async () => {
     assert.equal(b.modelCalls(), 0, '素材不足不调模型');
     const row = b.profileRows()[0];
     assert.equal(row.impression, '旧印象');
-  } finally { b.done(); }
+  } finally { await b.done(); }
 });
 
 test('W4 闸门：缺 key 400、开关关/总开关关 409、档案不存在 404，均不调模型', async () => {
@@ -329,7 +350,7 @@ test('W4 闸门：缺 key 400、开关关/总开关关 409、档案不存在 404
     assert.equal(r.body.ok, false);
     assert.match(r.body.message, /缺.*key/);
     assert.equal(b.modelCalls(), 0);
-  } finally { b.done(); }
+  } finally { await b.done(); }
 
   // 档案不存在
   b = await boot({ journalRows: rowsOf(null, 3) });
@@ -338,7 +359,7 @@ test('W4 闸门：缺 key 400、开关关/总开关关 409、档案不存在 404
     assert.equal(r.status, 404);
     assert.equal(r.body.ok, false);
     assert.equal(b.modelCalls(), 0);
-  } finally { b.done(); }
+  } finally { await b.done(); }
 
   // profiles 开关关
   b = await boot({ profilesEnabled: false, journalRows: rowsOf(null, 3) });
@@ -348,7 +369,7 @@ test('W4 闸门：缺 key 400、开关关/总开关关 409、档案不存在 404
     assert.equal(r.body.ok, false);
     assert.match(r.body.message, /先打开人物小档案/);
     assert.equal(b.modelCalls(), 0);
-  } finally { b.done(); }
+  } finally { await b.done(); }
 
   // 总开关关
   b = await boot({ masterOff: true, journalRows: rowsOf(null, 3) });
@@ -358,7 +379,7 @@ test('W4 闸门：缺 key 400、开关关/总开关关 409、档案不存在 404
     assert.equal(r.body.ok, false);
     assert.match(r.body.message, /先打开人物小档案/);
     assert.equal(b.modelCalls(), 0);
-  } finally { b.done(); }
+  } finally { await b.done(); }
 });
 
 test('W5 并发：同 key 并发只调 1 次模型、冷却期内拒', async () => {
@@ -381,7 +402,7 @@ test('W5 并发：同 key 并发只调 1 次模型、冷却期内拒', async () 
     assert.equal(r3.body.ok, false);
     assert.match(r3.body.message, /稍后再试（冷却中）/);
     assert.equal(b.modelCalls(), 1, '冷却期内重复调用不再调模型');
-  } finally { b.release(); b.done(); }
+  } finally { b.release(); await b.done(); }
 });
 
 test('W6 全局单飞：不同 key 在途时仍受全局单飞约束', async () => {
@@ -409,7 +430,7 @@ test('W6 全局单飞：不同 key 在途时仍受全局单飞约束', async () 
     b.release();
     const r1 = await p1;
     assert.equal(r1.body.ok, true, r1.body.message);
-  } finally { b.release(); b.done(); }
+  } finally { b.release(); await b.done(); }
 });
 
 test('W7 遗忘竞态：模型返回前 persona.noMemory 使 forgetVersion 变 → 丢弃且不写回', async () => {
@@ -434,7 +455,7 @@ test('W7 遗忘竞态：模型返回前 persona.noMemory 使 forgetVersion 变 �
     assert.equal(r2.body.ok, false);
     assert.match(r2.body.message, /不再记住/);
     assert.equal(b.modelCalls(), 1, '已遗忘者不触发模型');
-  } finally { b.done(); }
+  } finally { b.release(); await b.done(); }
 });
 
 test('W7b 遗忘竞态：遗忘后撤回使 forgetVersion 变，同样丢弃结果', async () => {
@@ -451,7 +472,7 @@ test('W7b 遗忘竞态：遗忘后撤回使 forgetVersion 变，同样丢弃结�
     assert.equal(r1.body.ok, false);
     assert.equal(r1.body.message, '期间有遗忘操作，稍后重试');
     assert.equal(b.profileRows()[0].impression, '旧印象', '版本变过就丢弃，不写回');
-  } finally { b.done(); }
+  } finally { b.release(); await b.done(); }
 });
 
 test('W8 权限：非 owner 403，且 /quick 没有 persona.rebuild（fail-closed）', async () => {
@@ -469,7 +490,7 @@ test('W8 权限：非 owner 403，且 /quick 没有 persona.rebuild（fail-close
     const scoped = scopeOfOp('persona.rebuild');
     assert.equal(scoped.ok, false, 'ext-quick-scopes 未登记 persona.rebuild（fail-closed）');
     assert.equal(b.modelCalls(), 0, '两条拒绝路径都不调模型');
-  } finally { b.done(); }
+  } finally { await b.done(); }
 });
 
 test('W9 审计：显式记 persona.rebuild，不含正文/备注/素材', async () => {
@@ -487,7 +508,7 @@ test('W9 审计：显式记 persona.rebuild，不含正文/备注/素材', async
     assert.ok(!raw.includes('手写备注'), '审计不含备注');
     assert.ok(!raw.includes('新印象'), '审计不含模型输出正文');
     assert.match(hit.note || '', /rebuilt=/, 'note 只含人数/字段名');
-  } finally { b.done(); }
+  } finally { await b.done(); }
 });
 
 test('W10 用量：backgroundGenerate 归 source:background（meterKey=consolidateChat）', async () => {
@@ -502,7 +523,7 @@ test('W10 用量：backgroundGenerate 归 source:background（meterKey=consolida
     assert.equal(bg.uncached, 100);
     assert.equal(bg.output, 50);
     assert.equal(day.sources.other, undefined, '不得落到 other 桶');
-  } finally { b.done(); }
+  } finally { await b.done(); }
 });
 
 test('W11 客户端：详情档案栏「按记忆重写档案」按钮 + 确认文案 + busy 防重 + 无 quick op', () => {

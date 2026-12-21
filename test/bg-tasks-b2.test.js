@@ -12,6 +12,7 @@ import { createJournal } from '../src/journal.js';
 import { buildToolDefs, registerMemoryTools } from '../src/tools.js';
 import { createBgRunner } from '../src/bg-runner.js';
 import { createBackup, shouldSkip, stageRestore } from '../src/backup.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => {};
 const noopOff = () => noop;
@@ -112,7 +113,7 @@ async function boot({
 
   const cleanups = [];
   const config = {
-    server: { port: 17339 },
+    server: { port: await freePort() },
     ownerAliases: [OWNER_LONG],
     speakUp: { chatId: OWNER_LONG },
     roostHost: { url: 'http://127.0.0.1:6999', token: 'test-token', enabled: false },

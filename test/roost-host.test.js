@@ -523,10 +523,13 @@ test('合并：maxSec 到了必须放行，对方一直发也不能无限等', a
   const flushed = [];
   const m = createMerger({ waitSec: 0.5, maxSec: 0.12, onFlush: (_id, b) => flushed.push(b) });
   const t = setInterval(() => m.add(mkEvt('x')), 30);
-  await new Promise((r) => setTimeout(r, 260));
-  clearInterval(t);
-  assert.ok(flushed.length >= 1, 'maxSec 到点必须交出去');
-  m.dispose();
+  try {
+    await new Promise((r) => setTimeout(r, 260));
+    assert.ok(flushed.length >= 1, 'maxSec 到点必须交出去');
+  } finally {
+    clearInterval(t);
+    m.dispose();
+  }
 });
 
 test('合并：dispose 只清定时器，不往外发', async () => {

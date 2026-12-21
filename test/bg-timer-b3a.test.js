@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { createJournal } from '../src/journal.js';
 import { DEFAULTS, backgroundSettings } from '../src/config.js';
 import { BG_KINDS, BG_DEFAULT_KINDS } from '../src/bg-tasks.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => {};
 const noopOff = () => noop;
@@ -100,7 +101,7 @@ async function boot({
     debug: (...a) => logs.debug.push(a.map(String).join(' ')),
   };
   const config = {
-    server: { port: 17339 },
+    server: { port: await freePort() },
     ownerAliases: [OWNER],
     speakUp: { chatId: OWNER },
     roostHost: { url: 'http://127.0.0.1:6999', token: 'test-token', enabled: false },
