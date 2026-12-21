@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { dataDir, loadConfig } from './config.js';
 import { findProfileDir } from './update.js';
 import { redactText } from './redact.js';
-import { retryFileBusy } from './atomic.js';
+import { retryFileBusy, tmpNameOf, writeFileAtomic } from './atomic.js';
 export const BLOCK_BEGIN = '# >>> dsh-roost managed extensions (do not edit) >>>';
 export const BLOCK_END = '# <<< dsh-roost managed extensions <<<';
 /**
@@ -174,7 +174,15 @@ export function createExtPatch({ dir = dataDir(), profileDir = findProfileDir(SR
 /** 返回**当前实际监听端口**。运行期求值，不能在创建时算死。 */
 getPort = null, roostDir = ROOST_DIR, 
 /** 共享依赖目录（默认 `<dataDir>/deps`）；扩展只看不装 */
-depsDir = null, log = () => { }, } = {}) {
+depsDir = null, log = () => { }, 
+/** 测试用 fs 注入（默认 node:fs）；platform / sleep 透传给原子写与 busy 重试 */
+fsImpl, platform, sleep, } = {}) {
+    const f = fsImpl ? { ...fs, ...fsImpl } : fs;
+    const retryOpts = {};
+    if (platform !== undefined)
+        retryOpts.platform = platform;
+    if (sleep !== undefined)
+        retryOpts.sleep = sleep;
     const file = join(profileDir, 'cordis.patch.yml');
     // 端口不硬编码：取 config.json 的 server.port（固定服务实际监听端口）。
     const cfgPort = port ?? (() => { try {
@@ -213,7 +221,7 @@ depsDir = null, log = () => { }, } = {}) {
         const shape = assertManagedShape(block);
         if (!shape.ok)
             throw new Error(`受管块结构校验失败：${shape.problems.join('；')}`);
-        const original = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        const original = f.existsSync(file) ? f.readFileSync(file, 'utf8') : '';
         // 先做可能抛错的合并，再落备份：失败时不留半截备份文件。
         const next = mergeManaged(original, block);
         const result = { path: file, block, text: next, changed: next !== original, ids: shape.ids };
@@ -221,11 +229,26 @@ depsDir = null, log = () => { }, } = {}) {
             return { ...result, written: false };
         // 备份：脱敏后落盘仅供人工查阅；程序回滚用内存里的原文，保证逐字节还原。
         const bak = `${file}.roost-bak-${Date.now()}`;
-        fs.writeFileSync(bak, redactText(original), 'utf8');
-        const tmp = `${file}.tmp`;
+        f.writeFileSync(bak, redactText(original), 'utf8');
+        /**
+         * 每次唯一随机 tmp（`atomic` 风格命名）：固定 `${file}.tmp` 会被并发写者 /
+         * 另一个进程 / 上次崩溃留下的垃圾互相覆盖。独占创建成功才拥有它，失败只清本次的。
+         */
+        const tmp = tmpNameOf(file);
+        let created = false;
         try {
-            fs.writeFileSync(tmp, next, 'utf8');
-            const written = fs.readFileSync(tmp, 'utf8');
+            const fd = f.openSync(tmp, 'wx');
+            created = true;
+            try {
+                f.writeFileSync(fd, next, 'utf8');
+            }
+            finally {
+                try {
+                    f.closeSync(fd);
+                }
+                catch { }
+            }
+            const written = f.readFileSync(tmp, 'utf8');
             const begin = written.indexOf(BLOCK_BEGIN);
             const end = written.indexOf(BLOCK_END);
             if (begin < 0 || end < begin)
@@ -233,17 +256,28 @@ depsDir = null, log = () => { }, } = {}) {
             const check = assertManagedShape(written.slice(begin, end + BLOCK_END.length));
             if (!check.ok)
                 throw new Error(`写后校验失败：${check.problems.join('；')}`);
-            retryFileBusy(() => fs.renameSync(tmp, file));
+            retryFileBusy(() => f.renameSync(tmp, file), retryOpts);
             return { ...result, written: true, backup: bak };
         }
         catch (e) {
-            if (fs.existsSync(tmp))
-                fs.rmSync(tmp, { force: true });
-            if (original)
-                fs.writeFileSync(file, original, 'utf8');
-            else if (fs.existsSync(file))
-                fs.rmSync(file, { force: true });
-            log.warn?.(`受管块写入失败，已回滚：${e?.message || e}`);
+            if (created) {
+                try {
+                    retryFileBusy(() => f.unlinkSync(tmp), retryOpts);
+                }
+                catch { }
+            }
+            let rolledBack = true;
+            try {
+                if (original)
+                    writeFileAtomic(file, original, { fsImpl: f, platform, sleep, mkdir: false });
+                else if (f.existsSync(file))
+                    f.rmSync(file, { force: true });
+            }
+            catch (re) {
+                rolledBack = false;
+                log.warn?.(`受管块回滚失败：${re?.message || re}（原错误：${e?.message || e}）`);
+            }
+            log.warn?.(`受管块写入失败${rolledBack ? '，已回滚' : ''}：${e?.message || e}`);
             throw e;
         }
     }

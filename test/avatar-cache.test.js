@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -174,4 +175,203 @@ test('头像：换扩展名时旧文件被清掉，目录里只留一份', async
 
   const names = (await fsp.readdir(dir)).filter((n) => !n.endsWith('.tmp'));
   assert.equal(names.length, 1);
+});
+
+// ---- 223：异步写加固（唯一随机 tmp / 独占创建 / 失败只清本次 / win32 busy 重试）----
+
+const busyOf = (code) => Object.assign(new Error(`${code}: busy`), { code });
+const keyOfId = (id) => createHash('sha1').update(String(id)).digest('hex').slice(0, 20);
+
+test('头像 223-A1：rename 瞬时 EBUSY 在 win32 按 5→10 退避重试后成功', async (t) => {
+  const dir = tmpDir(t);
+  const img = await fakeImage(t);
+  const key = keyOfId('U1');
+  const sleeps = [];
+  const opened = [];
+  let renameCalls = 0;
+  const fsImpl = {
+    open: async (p, flag, mode) => {
+      opened.push({ p, flag });
+      return fsp.open(p, flag, mode);
+    },
+    rename: async (from, to) => {
+      renameCalls += 1;
+      if (renameCalls <= 2) throw busyOf('EBUSY');
+      return fsp.rename(from, to);
+    },
+  };
+  const av = createAvatarCache({ dir, fsImpl, platform: 'win32', sleep: (ms) => { sleeps.push(ms); } });
+
+  const p = await av.pathOf({ openid: 'U1', url: img.url });
+  assert.equal(p, path.join(dir, `${key}.jpg`));
+  assert.deepEqual(await fsp.readFile(p), IMG);
+  assert.equal(renameCalls, 3, '首次失败 + 第 2 次失败 + 第 3 次成功');
+  assert.deepEqual(sleeps, [5, 10]);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].flag, 'wx', '临时文件必须独占创建');
+  assert.equal(opened[0].p.endsWith('.tmp'), true);
+  assert.deepEqual(await fsp.readdir(dir), [`${key}.jpg`], '成功后不留 tmp');
+});
+
+test('头像 223-A2：非 win32 或非占用错误不重试，失败回旧图/空串', async (t) => {
+  // 非 win32：EBUSY 也不重试
+  const dir1 = tmpDir(t);
+  const img1 = await fakeImage(t);
+  let calls1 = 0;
+  const sleeps1 = [];
+  const logs1 = [];
+  const av1 = createAvatarCache({
+    dir: dir1,
+    platform: 'linux',
+    sleep: (ms) => { sleeps1.push(ms); },
+    log: (m) => { logs1.push(m); },
+    fsImpl: {
+      rename: async () => {
+        calls1 += 1;
+        throw busyOf('EBUSY');
+      },
+    },
+  });
+  assert.equal(await av1.pathOf({ openid: 'U1', url: img1.url }), '', '无旧图返回空串');
+  assert.equal(calls1, 1, '非 win32 首次即抛，不重试');
+  assert.deepEqual(sleeps1, []);
+  assert.equal(logs1.length, 1);
+  assert.deepEqual(await fsp.readdir(dir1), [], '失败后不留本次 tmp');
+
+  // win32 但非占用错误码：不重试，退回旧图且旧图不动
+  const dir2 = tmpDir(t);
+  const img2 = await fakeImage(t);
+  const av2 = createAvatarCache({ dir: dir2, ttlMs: 60_000 });
+  const oldPath = await av2.pathOf({ openid: 'U1', url: img2.url });
+  let calls2 = 0;
+  const sleeps2 = [];
+  const av3 = createAvatarCache({
+    dir: dir2,
+    platform: 'win32',
+    sleep: (ms) => { sleeps2.push(ms); },
+    fsImpl: {
+      rename: async () => {
+        calls2 += 1;
+        throw Object.assign(new Error('EIO: io'), { code: 'EIO' });
+      },
+    },
+  });
+  const got = await av3.pathOf({ openid: 'U1', url: img2.url, force: true });
+  assert.equal(got, oldPath, '新图写失败要退回旧图');
+  assert.equal(calls2, 1, 'EIO 不属于占用错误，不重试');
+  assert.deepEqual(sleeps2, []);
+  assert.deepEqual(await fsp.readFile(oldPath), IMG, '旧图内容不受影响');
+  assert.deepEqual(await fsp.readdir(dir2), [path.basename(oldPath)], '不留本次 tmp');
+});
+
+test('头像 223-A3：写失败只清本次 tmp、不删别人的 tmp，返回旧图或空串', async (t) => {
+  const dir = tmpDir(t);
+  const img = await fakeImage(t);
+  const key = keyOfId('U1');
+  const av = createAvatarCache({ dir, ttlMs: 60_000 });
+  const oldPath = await av.pathOf({ openid: 'U1', url: img.url });
+
+  // 另一个写者预置的 tmp：不是本次创建的，绝不能删
+  const otherTmp = path.join(dir, `.${key}.jpg.99999.deadbeef.tmp`);
+  await fsp.writeFile(otherTmp, 'OTHER-WRITER');
+
+  const logs = [];
+  const fsImpl = {
+    open: async (p, flag, mode) => {
+      const fh = await fsp.open(p, flag, mode);
+      return {
+        writeFile: async () => { throw Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' }); },
+        close: () => fh.close(),
+      };
+    },
+  };
+  const av2 = createAvatarCache({ dir, fsImpl, log: (m) => { logs.push(m); } });
+  const got = await av2.pathOf({ openid: 'U1', url: img.url, force: true });
+  assert.equal(got, oldPath, '写失败返回旧图');
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /ENOSPC/);
+  assert.deepEqual(await fsp.readFile(oldPath), IMG);
+  assert.equal(await fsp.readFile(otherTmp, 'utf8'), 'OTHER-WRITER', '不得删别人的 tmp');
+  const names = await fsp.readdir(dir);
+  assert.deepEqual(names.sort(), [`.${key}.jpg.99999.deadbeef.tmp`, `${key}.jpg`].sort(), '本次 tmp 已清、别人的保留');
+
+  // 没有旧图时：返回空串、不残留
+  const dir2 = tmpDir(t);
+  const img2 = await fakeImage(t);
+  const logs2 = [];
+  const av3 = createAvatarCache({ dir: dir2, fsImpl, log: (m) => { logs2.push(m); } });
+  assert.equal(await av3.pathOf({ openid: 'U1', url: img2.url }), '');
+  assert.equal(logs2.length, 1);
+  assert.deepEqual(await fsp.readdir(dir2), [], '首次失败也不留 tmp');
+});
+
+test('头像 223-A4：预置同 key 旧 .tmp 不干扰，新 tmp 含随机段且每次不同', async (t) => {
+  const dir = tmpDir(t);
+  const img = await fakeImage(t);
+  const key = keyOfId('U1');
+  const staleOld = path.join(dir, `.${key}.${process.pid}.tmp`);
+  const staleGarbage = path.join(dir, `.${key}.jpg.${process.pid}.00000000.tmp`);
+  await fsp.writeFile(staleOld, 'STALE-OLD');
+  await fsp.writeFile(staleGarbage, 'STALE-GARBAGE');
+
+  const opened = [];
+  const fsImpl = {
+    open: async (p, flag, mode) => {
+      opened.push(p);
+      return fsp.open(p, flag, mode);
+    },
+  };
+  const av = createAvatarCache({ dir, fsImpl });
+  const p = await av.pathOf({ openid: 'U1', url: img.url });
+  assert.equal(p, path.join(dir, `${key}.jpg`));
+  assert.deepEqual(await fsp.readFile(p), IMG);
+  assert.equal(await fsp.readFile(staleOld, 'utf8'), 'STALE-OLD', '旧固定名 tmp 不被覆盖/删除');
+  assert.equal(await fsp.readFile(staleGarbage, 'utf8'), 'STALE-GARBAGE', '预置垃圾 tmp 不被覆盖/删除');
+  assert.equal(opened.length, 1);
+  assert.notEqual(opened[0], staleOld);
+  assert.notEqual(opened[0], staleGarbage);
+  assert.match(path.basename(opened[0]), new RegExp(`^\\.${key}\\.jpg\\.${process.pid}\\.[0-9a-f]{8}\\.tmp$`), `tmp 名形状不对：${opened[0]}`);
+
+  // 两次失败写拿到的是不同的随机 tmp（不是 pid 固定名）
+  const dir2 = tmpDir(t);
+  const img2 = await fakeImage(t);
+  const opened2 = [];
+  const failing = {
+    open: async (p, flag, mode) => {
+      opened2.push(p);
+      const fh = await fsp.open(p, flag, mode);
+      return {
+        writeFile: async () => { throw Object.assign(new Error('EIO'), { code: 'EIO' }); },
+        close: () => fh.close(),
+      };
+    },
+  };
+  const av2 = createAvatarCache({ dir: dir2, fsImpl: failing });
+  await av2.pathOf({ openid: 'U1', url: img2.url });
+  await av2.pathOf({ openid: 'U1', url: img2.url });
+  assert.equal(opened2.length, 2);
+  assert.notEqual(opened2[0], opened2[1], '每次写必须是唯一随机 tmp');
+  assert.deepEqual(await fsp.readdir(dir2), [], '失败清理后目录为空');
+});
+
+test('头像 223-A5：独占创建撞名 EEXIST 不删别人的 tmp、不抛', async (t) => {
+  const dir = tmpDir(t);
+  const img = await fakeImage(t);
+  const key = keyOfId('U1');
+  const someoneTmp = path.join(dir, `.${key}.jpg.${process.pid}.abcdef01.tmp`);
+  await fsp.writeFile(someoneTmp, 'NOT-OURS');
+  let unlinkCalls = 0;
+  const logs = [];
+  const av = createAvatarCache({
+    dir,
+    log: (m) => { logs.push(m); },
+    fsImpl: {
+      open: async () => { throw busyOf('EEXIST'); },
+      unlink: async (...a) => { unlinkCalls += 1; return fsp.unlink(...a); },
+    },
+  });
+  assert.equal(await av.pathOf({ openid: 'U1', url: img.url }), '');
+  assert.equal(unlinkCalls, 0, '没创建成功就没有所有权，绝不能删');
+  assert.equal(await fsp.readFile(someoneTmp, 'utf8'), 'NOT-OURS');
+  assert.equal(logs.length, 1);
 });

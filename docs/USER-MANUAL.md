@@ -412,7 +412,7 @@
 ### 扩展市场验签与严格模式
 
 - **索引验签公钥格式**：`extensions.marketPubkey`（留空用内置公钥）接受三种写法：PEM（含 `BEGIN PUBLIC KEY`）、裸 32 字节 Ed25519 公钥 base64、标准 DER SPKI 公钥 base64（带换行/空白也可）。只接受 Ed25519 密钥；其它算法或格式非法按验签失败硬拒绝（不降级放行）。
-- **严格模式（`extensions.strictRequired`）下缺必填的已装扩展不能启用或更新**：单件安装 / 源码直装与「全部更新」逐条都会过同一道闸；被拦的条目在批量结果里标 `skipped: 'strict-required'`、`reason: 'strict_required'` 并列出缺失项，不下载、不落盘、不改启用状态，其余条目照常更新。未开严格模式或必填齐全时行为不变。
+- **严格模式（`extensions.strictRequired`）下缺必填的已装扩展不能启用或更新**：单件安装 / 源码直装与「全部更新」逐条都会过同一道闸；单件、批量、源码直装与直接调用 `install` 的安装链也都过这道 `enableGate` 闸（闸拒绝时不下载、不备份、不落位、不改启用状态）。被拦的条目在批量结果里标 `skipped: 'strict-required'`、`reason: 'strict_required'` 并列出缺失项，不下载、不落盘、不改启用状态，其余条目照常更新。未开严格模式或必填齐全时行为不变。
 
 ### 扩展资源作用域（停用 / 卸载 / 重载回收）
 

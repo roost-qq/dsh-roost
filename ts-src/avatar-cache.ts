@@ -25,6 +25,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { retryFileBusyAsync, tmpNameOf } from './atomic.js';
+
 const EXT_BY_TYPE = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -42,9 +44,16 @@ export const AVATAR_TTL_MS = 24 * 3600_000;
  * @param {number} [o.ttlMs]   多久算过期
  * @param {number} [o.timeoutMs] 单次下载超时
  * @param {(msg:string)=>void} [o.log]
+ * @param {object} [o.fsImpl]  测试用 fs/promises 注入（默认 node:fs/promises）
+ * @param {string} [o.platform] 测试用平台注入（传给 retryFileBusyAsync）
+ * @param {(ms:number)=>void|Promise<void>} [o.sleep] 测试用睡眠注入（传给 retryFileBusyAsync）
  */
-export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000, log = () => {} }: any = {}) {
+export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000, log = () => {}, fsImpl, platform, sleep }: any = {}) {
   const root = String(dir || '').trim();
+  const f: any = fsImpl ? { ...fs, ...fsImpl } : fs;
+  const retryOpts: any = {};
+  if (platform !== undefined) retryOpts.platform = platform;
+  if (sleep !== undefined) retryOpts.sleep = sleep;
   /** key -> { file, at }（at 取文件 mtime，重启后不用另存索引） */
   const mem = new Map();
   /** 同一个人并发请求只下一次 */
@@ -57,10 +66,10 @@ export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000
   async function locate(key) {
     const hit = mem.get(key);
     if (hit) return hit;
-    const names = await fs.readdir(root).catch(() => []);
+    const names = await f.readdir(root).catch(() => []);
     const file = names.find((n) => n.startsWith(`${key}.`) && !n.endsWith('.tmp'));
     if (!file) return null;
-    const st = await fs.stat(abs(file)).catch(() => null);
+    const st = await f.stat(abs(file)).catch(() => null);
     if (!st) return null;
     const rec = { file, at: st.mtimeMs };
     mem.set(key, rec);
@@ -79,22 +88,39 @@ export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000
       const buf = Buffer.from(await r.arrayBuffer());
       if (!buf.length) throw new Error('响应是空的');
 
-      await fs.mkdir(root, { recursive: true });
+      await f.mkdir(root, { recursive: true });
       const name = `${key}.${ext}`;
       /** 先写临时文件再 rename：进程被杀时不会留半张图给下一次读 */
-      const tmp = path.join(root, `.${key}.${process.pid}.tmp`);
-      await fs.writeFile(tmp, buf);
-      await fs.rename(tmp, abs(name));
+      const tmp = tmpNameOf(abs(name));
+      /** 只有独占创建（`wx`）成功后才拥有这个 tmp；撞名时绝不删别人的 tmp */
+      let created = false;
+      try {
+        const fh = await f.open(tmp, 'wx');
+        created = true;
+        try {
+          await fh.writeFile(buf);
+        } finally {
+          try { await fh.close(); } catch {}
+        }
+        /** Windows 瞬时占用（杀毒/索引/同步盘）会让 rename 抛 EBUSY/EPERM/EACCES：统一退避重试 */
+        await retryFileBusyAsync(() => f.rename(tmp, abs(name)), retryOpts);
+      } catch (e) {
+        /** 写 / rename 任一步失败：只清本次自己创建的 tmp，清理异常不掩盖原错误 */
+        if (created) {
+          try { await retryFileBusyAsync(() => f.unlink(tmp), retryOpts); } catch {}
+        }
+        throw e;
+      }
 
       /** 同 key 的旧格式文件删掉，免得目录里两份、模型拿到过期的那份 */
-      const names = await fs.readdir(root).catch(() => []);
+      const names = await f.readdir(root).catch(() => []);
       for (const n of names) {
         if (n !== name && n.startsWith(`${key}.`) && !n.endsWith('.tmp')) {
-          await fs.unlink(abs(n)).catch(() => {});
+          await f.unlink(abs(n)).catch(() => {});
         }
       }
 
-      const st = await fs.stat(abs(name)).catch(() => null);
+      const st = await f.stat(abs(name)).catch(() => null);
       mem.set(key, { file: name, at: st?.mtimeMs || Date.now() });
       return abs(name);
     } finally {

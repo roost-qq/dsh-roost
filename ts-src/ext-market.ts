@@ -1480,7 +1480,7 @@ export function createExtMarket({
     return dest;
   }
 
-  async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false, version = undefined, replaceSource = false }: any = {}, prefetched = null) {
+  async function installInner(id, { confirmScopes = false, confirmTier, force = false, takeOver = false, version = undefined, replaceSource = false, enableGate = null }: any = {}, prefetched = null) {
     let usedPkgName = '';   // 本次用到 / 建成的缓存目录名（`<id>@<sha12>`），finally 保护它
     const key = String(id ?? '');
     if (!EXT_ID_RE.test(key)) return { ok: false, reason: 'bad_id', message: '扩展 id 不合法' };
@@ -1497,6 +1497,28 @@ export function createExtMarket({
     const entry = pickExtensions(idx).find((e) => e.id === key);
     if (!entry) return { ok: false, reason: 'not_found', message: `索引里没有扩展 ${key}` };
     if (isRevoked(idx, entry)) return { ok: false, reason: 'revoked', message: `${key} 已被撤回，拒绝安装` };
+    /**
+     * 批20 · 225（220 残余）：严格模式纵深闸（宿主注入 `enableGate`）。
+     *
+     * 单件路由前置闸只保护经宿主那条路；直接调 `install()` / `installInner()`
+     * 的代码路径（含 `updateAll` 逐条）也要有同一道闸。放在 entry / 撤回校验之后、
+     * `resolveVersionEntry` 与手写目录备份之前：被拒时**不下载、不备份、不落位、
+     * 不改启用状态**，也不碰 `registry.install()` / `clientStore`。
+     * 首次安装天然放行（未落位 → `configSpecOf` 为空 → `missing:[]` → `ok:true`）。
+     * 闸抛错 / 返回被拒的 Promise 一律按保守拒绝处理（宁可不装，不越闸装）。
+     */
+    if (typeof enableGate === 'function') {
+      let gate;
+      try {
+        gate = await enableGate(key);
+      } catch (e) {
+        return {
+          ok: false, reason: 'gate_failed', id: key,
+          message: `启用闸检查失败，保守拒绝安装：${e?.message ?? e}`,
+        };
+      }
+      if (gate && gate.ok === false) return { ...gate, ok: false };
+    }
     /**
      * U50：解析要装的版本（缺省 = 顶层最新，旧索引行为零变化）。
      * 解析失败（不存在 / 非法 / 宿主太旧 / 版本级撤回）在下载与落位之前直接返回。
@@ -2563,6 +2585,8 @@ export function createExtMarket({
     const installOpts: any = {
       confirmScopes: confirmedScopes,
       ...(confirmTier !== undefined ? { confirmTier } : {}),
+      /** 批20 · 225：与前置逐条闸双层——逐条 install 也带同一道闸（异步闸在此兜底） */
+      ...(typeof enableGate === 'function' ? { enableGate } : {}),
     };
     /** 索引缓存（detectUpdates 刚 refresh 过）只用来判 L3：L3 不并入批量授权，绝不调 install */
     let idxForTiers: any = null;

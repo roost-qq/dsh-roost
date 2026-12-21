@@ -535,12 +535,30 @@ function collectEntriesSync(dir: string) {
  * 可重试，有残留则保留现场并在标记里记 `residual`（下次启动只自愈不重跑）。
  */
 /**
- * 授权清理失败提示脱敏：去掉盘符/绝对路径、压空白、截断。
- * 错误消息可能带数据目录（含用户名）或超长堆栈，不能原样进返回值/日志。
+ * 授权清理失败提示脱敏：去掉路径（盘符/UNC/POSIX）、URL 凭据与敏感查询参数、
+ * Bearer/Authorization、常见令牌前缀、JSON/键值敏感字段，压空白并截断。
+ * 错误消息可能带数据目录（含用户名）、远端凭据或超长堆栈，不能原样进返回值/日志。
+ * 导出仅供单测核对规则表；生产路径仍只由 applyPendingRollback 调用。
  */
-function safeAuthWarnText(e: any): string {
+export function safeAuthWarnText(e: any): string {
   let s = String(e?.message ?? e ?? '未知错误');
-  s = s.replace(/[A-Za-z]:[\\/][^\s'"，。；）)]*/g, '<路径>');
+  /** URL userinfo：保留 scheme 与 host，去掉 user:pass（也覆盖裸 user@host） */
+  s = s.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]+@/g, '$1<凭据>@');
+  /** URL 查询里的敏感参数值 → ***（保留参数名，大小写不敏感） */
+  s = s.replace(/([?&](?:access_token|token|key|secret|password|signature|sig|code)=)[^&#\s'"，。；）)"}]+/gi, '$1***');
+  /** Authorization: Bearer / 裸 Bearer → Bearer *** */
+  s = s.replace(/\bBearer\s+[^\s'"，。；）),;"]+/gi, 'Bearer ***');
+  /** 常见令牌前缀 → *** */
+  s = s.replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_]{16,}|ghp_[A-Za-z0-9]{16,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,})/g, '***');
+  /** JSON/键值片段里的敏感键：值 → ***（保留键名与引号；Bearer 已处理，不重复遮） */
+  s = s.replace(/((?:^|[^A-Za-z0-9_-])["']?(?:access[_-]?token|token|secret|password|api[_-]?key)["']?\s*[:=]\s*["']?)(?!Bearer\b)[^"'\s,;}&]+/gi, '$1***');
+  /** Authorization 头值（非 Bearer）整体 → *** */
+  s = s.replace(/((?:^|[^A-Za-z0-9_-])["']?authorization["']?\s*[:=]\s*["']?)(?!Bearer\b)(?:[A-Za-z]+\s+)?[^"'\s,;}&]+/gi, '$1***');
+  /** UNC 路径 \\server\share\... → <路径> */
+  s = s.replace(/\\\\[^\\\s'"，。；）)]+\\[^\s'"，。；）)]*/g, '<路径>');
+  /** Windows 盘符路径 → <路径>（负向后行避免把 https:// 的 s:/ 当盘符） */
+  s = s.replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])[^\s'"，。；）)]*/g, '<路径>');
+  /** POSIX 绝对路径 → <路径> */
   s = s.replace(/(^|[\s(（])\/[^\s'"，。；）)]*/g, '$1<路径>');
   s = s.replace(/\s+/g, ' ').trim();
   return s.length > 160 ? `${s.slice(0, 157)}...` : s;
