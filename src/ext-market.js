@@ -2069,7 +2069,7 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
      * `download` 可注入（测试 / 自定义）——签名与 `createExtMarket({download})`
      * 一致：`(entry, dest, opts) => Promise<number>`；`entry = { tarball, path }`。
      * `fetchCommit` 可注入（测试）——`({repo, ref}) => {sha}|string`；失败降级不阻断。
-     * `enableGate` 可注入（宿主 strictRequired 闸）——`(id) => {ok:false,...}`。
+     * `enableGate` 可注入（宿主 strictRequired 闸）——`(id) => {ok:false,...}`（批21 · 227：兼容异步闸与异常兜底）。
      */
     async function installFromSource({ repo, ref, subdir = '', confirmScopes = false, confirmTier, takeOverSource = false, download: sourceDownload = null, fetchCommit = null, enableGate = null, } = {}) {
         const parsed = parseGithubSource({ repo, ref, subdir });
@@ -2173,9 +2173,22 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 }
                 needBackup = true;
             }
-            /** 严格模式闸（宿主注入）：已落位扩展缺必填时禁止启用 / 更新；首次安装天然放行 */
+            /**
+             * 严格模式闸（宿主注入）：已落位扩展缺必填时禁止启用 / 更新；首次安装天然放行。
+             * 批21 · 227：兼容同步/异步闸（`await`）与异常兜底（同步 throw / reject 均保守拒绝，
+             * 返回形状与 `installInner` 的 `gate_failed` 对齐；被拒时不落位、不备份、不写令牌）。
+             */
             if (typeof enableGate === 'function') {
-                const gate = enableGate(id);
+                let gate;
+                try {
+                    gate = await enableGate(id);
+                }
+                catch (e) {
+                    return {
+                        ok: false, reason: 'gate_failed', id,
+                        message: `启用闸检查失败，保守拒绝安装：${e?.message ?? e}`,
+                    };
+                }
                 if (gate && gate.ok === false)
                     return { ...gate, ok: false };
             }
@@ -2887,9 +2900,25 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
              * 批19 P2-1：严格模式闸（宿主注入 `enableGate`）。与单件安装 / 源码安装同一条闸：
              * 已装扩展缺必填时不许借「全部更新」重新启用；不下载、不落盘、不动启用状态。
              * 未传 `enableGate`（旧调用方）或闸返回 ok 时行为与原先逐字一致。
+             * 批21 · 227：前置闸改为 `await enableGate` 兼容异步闸；闸抛错 / reject 不中断整批，
+             * 按保守拒绝记一条 `gate_failed`（`skipped:'strict-required'`）并继续后续行。
              */
             if (typeof enableGate === 'function') {
-                const gate = enableGate(row.id);
+                let gate;
+                try {
+                    gate = await enableGate(row.id);
+                }
+                catch (e) {
+                    updated.push({
+                        id: row.id,
+                        name: row.name || row.id,
+                        ok: false,
+                        reason: 'gate_failed',
+                        skipped: 'strict-required',
+                        message: '严格模式闸检查失败，已跳过：' + (e?.message ?? e),
+                    });
+                    continue;
+                }
                 if (gate && gate.ok === false) {
                     updated.push({
                         id: row.id,
