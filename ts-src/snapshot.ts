@@ -827,11 +827,13 @@ export function applyPendingRollback(opts: any = {}) {
   try {
     sanitizeImpl(rootPath, { now });
   } catch (e: any) {
+    /** 批21/229：告警数组与日志行均限长 200（短消息逐字不变、`[roost] ` 前缀保留） */
     const msg = `回滚后授权清理失败（${safeAuthWarnText(e)}），请检查 ownerAliases/permissions/scopes`;
     warnings.push(msg.slice(0, 200));
     try {
       const logger: any = opts.log && typeof opts.log.warn === 'function' ? opts.log : console;
-      logger.warn(`[roost] ${msg}`);
+      const line = `[roost] ${msg}`;
+      logger.warn(line.length <= 200 ? line : `${line.slice(0, 197)}...`);
     } catch { /* 日志失败不得影响回滚收尾 */ }
   }
   try { clearRollbackJournal(rootPath); } catch {}
