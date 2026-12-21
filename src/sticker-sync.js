@@ -21,8 +21,8 @@
  * 清单里只显示「缓存同步，等待分类」。真正让它们可用的一步是用户自己
  * 把它们拖进 `开心/`、`无语/` 这类目录——**目录名就是唯一的语义**。
  */
-import { readdirSync, statSync, copyFileSync, mkdirSync, existsSync, writeFileSync, readFileSync, } from 'node:fs';
-import { writeJsonAtomic } from './atomic.js';
+import { readdirSync, statSync, copyFileSync, mkdirSync, existsSync, readFileSync, } from 'node:fs';
+import { writeFileAtomic, writeJsonAtomic } from './atomic.js';
 import { join, extname, basename } from 'node:path';
 import { UNCATEGORIZED } from './stickers.js';
 import { dimsOfPath } from './image-size.js';
@@ -281,7 +281,7 @@ export function createStickerSync({ dataDir, stickers, log = () => { } }) {
                      * 而且以后用户手动改名也不会把语义一起改掉。
                      * 没标签时退回原来那句「等待分类」。
                      */
-                    writeFileSync(join(dir, target + '.tags'), tags.length ? tags.join(', ') : '; 缓存同步，等待分类');
+                    writeFileAtomic(join(dir, target + '.tags'), tags.length ? tags.join(', ') : '; 缓存同步，等待分类', { mkdir: false });
                 }
                 catch { }
                 done[it.name] = `${folder}/${target}`;
@@ -372,7 +372,7 @@ export function createStickerSync({ dataDir, stickers, log = () => { } }) {
              * 侧车记来源。格式和手动同步那批保持一样（`;` 开头的备注不是标签），
              * 整理回采时不会把它当成用户打的标签。
              */
-            writeFileSync(join(dir, target + '.tags'), `; 偷来的${source ? `（${source}）` : ''}`);
+            writeFileAtomic(join(dir, target + '.tags'), `; 偷来的${source ? `（${source}）` : ''}`, { mkdir: false });
         }
         catch { /* 侧车写不进去不影响图本身 */ }
         done[name] = `${UNCATEGORIZED}/${target}`;

@@ -24,8 +24,9 @@
  *   · **机械回退只写文件、不写自述**：否则每天往自述里塞一句
  *     "今天聊了 12 句"这种废话，把真正的自述挤掉。
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 import { dataDir } from './config.js';
 import { writeJsonAtomic } from './atomic.js';
 /** 反思最多几条、每条多长（超了截断，不报错） */
@@ -364,7 +365,7 @@ windowOf = () => ({ from: '', to: '' }), name = '她', now = () => Date.now(), l
         try {
             mkdirSync(dreamsDir(), { recursive: true });
             file = dreamFile(d);
-            writeFileSync(file, body, 'utf8');
+            writeFileAtomic(file, body);
         }
         catch (e) {
             log(`做梦 ${d} 写文件失败：${e?.message || e}`);

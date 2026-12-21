@@ -27,11 +27,12 @@
 
 import { createHash } from 'node:crypto';
 import {
-  mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+  mkdirSync, readFileSync, readdirSync, rmSync, statSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { assertSafeUrl } from './ssrf.js';
+import { writeFileAtomic } from './atomic.js';
 
 /**
  * 权限取值是**封闭集合**：认不出来的一律拒装，不做「先放过、以后再说」。
@@ -227,7 +228,7 @@ function dataFs(dataDir, id) {
     write(name, text) {
       const abs = safe(name);
       mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, String(text ?? ''), 'utf8');
+      writeFileAtomic(abs, String(text ?? ''));
       return abs;
     },
     /** 列目录；目录不存在返回空数组（第一次跑就是这种状态，不该抛） */

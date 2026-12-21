@@ -24,9 +24,9 @@
 
 import {
   readdirSync, statSync, copyFileSync, mkdirSync, existsSync,
-  writeFileSync, readFileSync,
+  readFileSync,
 } from 'node:fs';
-import { writeJsonAtomic } from './atomic.js';
+import { writeFileAtomic, writeJsonAtomic } from './atomic.js';
 import { join, extname, basename } from 'node:path';
 
 import { UNCATEGORIZED } from './stickers.js';
@@ -295,7 +295,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }: any) {
            * 而且以后用户手动改名也不会把语义一起改掉。
            * 没标签时退回原来那句「等待分类」。
            */
-          writeFileSync(join(dir, target + '.tags'), tags.length ? tags.join(', ') : '; 缓存同步，等待分类');
+          writeFileAtomic(join(dir, target + '.tags'), tags.length ? tags.join(', ') : '; 缓存同步，等待分类', { mkdir: false });
         } catch {}
         done[it.name] = `${folder}/${target}`;
         folders[folder] = (folders[folder] || 0) + 1;
@@ -382,7 +382,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }: any) {
        * 侧车记来源。格式和手动同步那批保持一样（`;` 开头的备注不是标签），
        * 整理回采时不会把它当成用户打的标签。
        */
-      writeFileSync(join(dir, target + '.tags'), `; 偷来的${source ? `（${source}）` : ''}`);
+      writeFileAtomic(join(dir, target + '.tags'), `; 偷来的${source ? `（${source}）` : ''}`, { mkdir: false });
     } catch { /* 侧车写不进去不影响图本身 */ }
 
     done[name] = `${UNCATEGORIZED}/${target}`;

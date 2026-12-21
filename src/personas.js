@@ -24,7 +24,7 @@
  *   · `.catalog.json`——派生索引，避免每次开面板全量读文件（见 `catalog.js`）；
  *   · `.prefs.json`——用户态（收藏/置顶/分组/使用次数/删除墓碑），**同步永不碰**。
  */
-import { readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, copyFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, mkdirSync, unlinkSync, copyFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCatalog } from './catalog.js';
 import { writeFileAtomic } from './atomic.js';
@@ -629,7 +629,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => { } }) {
         try {
             const bdir = newBackupDir();
             const target = join(bdir, `${safeId(id)}.md`);
-            writeFileSync(target, readFileSync(src, 'utf8'), 'utf8');
+            writeFileAtomic(target, readFileSync(src, 'utf8'));
             return target;
         }
         catch (e) {
@@ -921,7 +921,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => { } }) {
                         skipped.push({ id, why: '文件不存在' });
                         continue;
                     }
-                    writeFileSync(join(bdir, `${safeId(id)}.md`), readFileSync(f, 'utf8'), 'utf8');
+                    writeFileAtomic(join(bdir, `${safeId(id)}.md`), readFileSync(f, 'utf8'));
                     unlinkSync(f);
                     items.push({ id, file, deletedAt: Date.now() });
                     removed.push(id);
@@ -943,7 +943,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => { } }) {
                 if (removed.includes(pid))
                     keptRefs[chatId] = pid;
             }
-            writeFileSync(join(bdir, 'manifest.json'), JSON.stringify({ ts, items, byChat: keptRefs }, null, 2), 'utf8');
+            writeFileAtomic(join(bdir, 'manifest.json'), JSON.stringify({ ts, items, byChat: keptRefs }, null, 2));
             try {
                 const p = prefs.read();
                 prefs.patch({ deleted: [...new Set([...p.deleted, ...removed])] });
@@ -988,7 +988,7 @@ export function createPersonas({ dataDir, builtinDir, log = () => { } }) {
                     /** 覆盖前留一份到独立目录（不调 backup()，避免 prune 波及本批次） */
                     const cdir = join(dir(), '.backup', `${name}-undo`);
                     mkdirSync(cdir, { recursive: true });
-                    writeFileSync(join(cdir, `${safeId(it.id)}.md`), readFileSync(target, 'utf8'), 'utf8');
+                    writeFileAtomic(join(cdir, `${safeId(it.id)}.md`), readFileSync(target, 'utf8'));
                     conflicts.push(it.id);
                 }
                 writeFileAtomic(target, it.text);
