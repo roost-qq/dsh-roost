@@ -128,7 +128,14 @@ export const FEATURES = [
         offHint: '她不能再主动查，但每轮自动带上的那几条记忆照常。',
     },
     {
-        /** 批19 P1-3：发送前审核（默认开 + tone，主人 2026-12-13 拍板）；关掉等于这层不存在 */
+        /**
+         * 批19 P1-3：发送前审核（默认开 + tone，主人 2026-12-13 拍板）；关掉等于这层不存在。
+         *
+         * 批23 · 238（U-04，方案 2）：审核页为**自绘总开关**（ReviewTab 直接 `patch({enabled})`
+         * 走 `/config`，不经 `FeatureGroup` 渲染）；`FEATURE_HOME.review = 'review'` 只表示
+         * 「归审核页」，不表示页面用 FeatureGroup 承接。面板 Alt+K 查找会遍历本表，
+         * 因此可搜到并切换这一项。
+         */
         id: 'review',
         label: '发送前审核',
         desc: '外发前把正文过一遍模型（改错字 / 调语气；失败会按设置拦下）',
@@ -1052,7 +1059,11 @@ export const FEATURE_HOME = {
     leakGuard: 'security',
     bridge: 'ext',
     extensions: 'ext',
-    /** 批19 P1-3：审核页自身承接总开关（另有档位/场景/模型控件） */
+    /**
+     * 批19 P1-3：审核页自身承接总开关（另有档位/场景/模型控件）。
+     * 批23 · 238（U-04，方案 2）：审核页为自绘总开关（走 `/config`），不经 `FeatureGroup`；
+     * 这里保留映射只为计数/查找表自洽，页面渲染不按本项走 FeatureGroup。
+     */
     review: 'review',
 };
 /** 某个页面该承接哪些开关 id（顺序跟随 `FEATURES` 声明顺序） */

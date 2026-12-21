@@ -11374,7 +11374,7 @@ window.__ModuleLoader__.load({
         /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
         h(Sec, { title: `群印象（${chatProfiles.length}）` },
           h('div', { className: 'roost-note', style: { marginTop: 0 } },
-            '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。可按群设置自动整理开关（跟随全局 / 开启 / 关闭）；清空只清该群三栏、保留空行，不动记忆本体。'),
+            '她对每个群的印象：气氛、常聊什么、整体印象。自动整理会顺带生成（对话中自动整理开启时由对话中整理/补漏写，关闭时由凌晨巩固写）；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。可按群设置自动整理开关（跟随全局 / 开启 / 关闭）；「开启」仅表示本群不单独关闭，全局自动整理/群印象关闭时仍不生成；清空只清该群三栏、保留空行，不动记忆本体。'),
           chatProfiles.length
             ? h('div', { style: { display: 'grid', gap: 8 } },
                 chatProfiles.map((c) => {
@@ -11437,7 +11437,8 @@ window.__ModuleLoader__.load({
                               autoDisabled,
                               onConfirm: async ({ disableAuto }) => {
                                 const r = await quick('chatprofile.clear', { chatId: c.chatId, disableAuto: disableAuto === true })
-                                toast(r?.message || '清了'); setChatEditId(''); setChatEditForm(null); reload && reload()
+                                toast(r?.ok === false ? ('没清掉：' + (r?.message || '请稍后再试')) : (r?.message || '清了'))
+                                setChatEditId(''); setChatEditForm(null); reload && reload()
                               },
                             }),
                           )
@@ -12005,8 +12006,10 @@ window.__ModuleLoader__.load({
           if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
           else setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
           if (r && r.ok !== false) setLegacyZips(r.legacyZips && Number(r.legacyZips.count) > 0 ? r.legacyZips : null)
+          else setLegacyZips(null)
         } catch {
           setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
+          setLegacyZips(null)
         }
       }
       useEffect(() => {
@@ -12024,7 +12027,7 @@ window.__ModuleLoader__.load({
           if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
           else setSnapshots([])
           if (r && r.ok !== false) setLegacyZips(r.legacyZips && Number(r.legacyZips.count) > 0 ? r.legacyZips : null)
-        }).catch(() => { if (!gone) setSnapshots([]) })
+        }).catch(() => { if (!gone) { setSnapshots([]); setLegacyZips(null) } })
         return () => { gone = true }
       }, [mem])
 
@@ -12443,7 +12446,7 @@ window.__ModuleLoader__.load({
               '完整目录快照存在本机 backups/snapshots/，不打包、不推送。')),
           legacyZips && Number(legacyZips.count) > 0
             ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
-                `另有 ${legacyZips.count} 份旧版整包备份（backups/*.zip），不在快照回滚列表；如需恢复请用「导入本地备份」。`)
+                `另有 ${legacyZips.count} 份旧版整包备份（backups/*.zip），不在快照回滚列表；如需恢复请用第 01 节的「导入备份（zip）」，或第 03 节该份整包的「用它恢复」。`)
             : null,
           snapshots === null
             ? h('div', { className: 'roost-empty' }, '读取历史快照…')
@@ -22797,7 +22800,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'roost-help-row' },
             h('div', { className: 'l' },
               h('div', null, '清除所有数据'),
-              h('div', { className: 'v' }, '记忆 / 日志 / 图库先挪进 backups，不直接删；清框架前会先停框架')),
+              h('div', { className: 'v' }, '记忆 / 日志 / 图库 / 群印象 / 自驱与委派记录 / 后台任务记录等；先挪进 backups，不直接删；清框架前会先停框架')),
             btn('clear-fw', '框架', () => beginDanger('clear', 'framework')),
             btn('clear-dsh', 'dsh-roost', () => beginDanger('clear', 'dsh')),
             btn('clear-both', '两边', () => beginDanger('clear', 'both')),
@@ -27427,6 +27430,13 @@ window.__ModuleLoader__.load({
             })
             return r
           }
+          /** 批23 · 238（U-11）：与 marketAct 同一套严格模式分支——点名缺失项并展开设置 */
+          if (r?.reason === 'strict_required') {
+            const miss = Array.isArray(r.missing) ? r.missing : []
+            toast(`没启用：缺 ${miss.length} 项必填（${miss.join('、')}）。补齐后再点一次安装`)
+            await openCfg(r.id || `${repo}@${ref}`)
+            return r
+          }
           toast(r?.message || (r?.ok ? '已从源码安装' : '源码安装失败'))
           if (r?.ok) {
             try { await load() } catch { /* 刷新失败不吞结果 */ }
@@ -31798,6 +31808,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 放行占位的陈旧阈值（毫秒）：与 `ts-src/review.ts` 的 `RELEASING_STALE_MS` 同值（120000）。
+     * 后端 `release()` 对 `decision:'releasing'` 只在 `now - releasingAt < 120000` 时挡回，
+     * 超时可重新领取；面板据此把陈旧的「放行中…」放开成可点的「重新放行」。
+     */
+    const RELEASING_STALE_MS = 120000
+    /**
+     * 判断一条日志的 `releasing` 占位是否已陈旧（236 U-01）。
+     * `releasingAt` 缺失/非法按陈旧处理（后端仍会再做一次 120s 校验兜底）。
+     */
+    function isReleasingStale(it, now = Date.now()) {
+      if (String(it?.decision ?? '') !== 'releasing') return false
+      const at = Number(it?.releasingAt)
+      if (!it?.releasingAt || !Number.isFinite(at)) return true
+      return now - at >= RELEASING_STALE_MS
+    }
+
+    /**
      * 审核（052）：发送前审核的观测页 —— 状态卡 + 最近 50 条 + 放行 + 清空。
      *
      * 为什么只做「观测 + 放行 + 清空」，不做 inline 编辑器：这一层的日常动作只有
@@ -31818,6 +31845,12 @@ window.__ModuleLoader__.load({
       /** 批19：旧配置缺 review 键的升级告知（后端 reviewLegacy；「知道了」仅本次隐藏，刷新仍在） */
       const [legacyAck, setLegacyAck] = useState(false)
       const [reviewTouched, setReviewTouched] = useState(false)
+      /** 236：30s 重渲染一次，让超过 120s 的 releasing 行自动变为可「重新放行」（卸载清定时器） */
+      const [, setTick] = useState(0)
+      useEffect(() => {
+        const timer = setInterval(() => setTick((n) => n + 1), 30000)
+        return () => clearInterval(timer)
+      }, [])
       /**
        * 数字框用「草稿 + 失焦落库」。
        *
@@ -31866,6 +31899,7 @@ window.__ModuleLoader__.load({
       const DECISION_TONE = {
         pass: 'ok', fixed: 'ok', released: 'ok',
         blocked: 'bad', skipped: 'warn', fallback: 'warn', releasing: 'warn',
+        quota_exceeded: 'warn',
       }
       const DECISION_HINT = {
         pass: '模型看过了，一个字没改',
@@ -31875,6 +31909,7 @@ window.__ModuleLoader__.load({
         fallback: '降级直发（连续失败后按 onRepeatedFailure 走）',
         released: '被拦下后由主人在面板上放行',
         releasing: '正在放行（等发送结果；超时后可重新放行）',
+        quota_exceeded: '今日审核额度用完，降级直发（原文未审）',
       }
 
       const patch = async (next, okText) => {
@@ -31960,6 +31995,7 @@ window.__ModuleLoader__.load({
       const rowOf = (it) => {
         const id = String(it?.id ?? '')
         const decision = String(it?.decision ?? '')
+        const stale = isReleasingStale(it)
         const dims = Array.isArray(it?.dims) && it.dims.length ? it.dims.join('、') : '—'
         const scene = SCENE_LABEL[String(it?.scene ?? '')] || String(it?.scene ?? '—')
         return h('div', { key: id || undefined, className: 'roost-item', style: { display: 'block', padding: '8px 0' } },
@@ -31979,10 +32015,18 @@ window.__ModuleLoader__.load({
             decision === 'blocked' || decision === 'releasing'
               ? h('button', {
                   type: 'button', className: 'roost-btn', style: { marginLeft: 'auto' },
-                  disabled: !!releasing || saving || decision === 'releasing',
-                  title: decision === 'releasing' ? '正在放行，等发送结果' : '把这条被拦下的原文直接发出去',
-                  onClick: () => { if (decision === 'blocked') doRelease(id) },
-                }, decision === 'releasing' || releasing === id ? '放行中…' : '放行')
+                  disabled: !!releasing || saving || (decision === 'releasing' && !stale),
+                  title: decision === 'blocked'
+                    ? '把这条被拦下的原文直接发出去'
+                    : stale
+                      ? '上次放行超过 2 分钟没有结果，按陈旧占位重新放行（后端会再校验一次）'
+                      : '正在放行，等发送结果（超过 2 分钟后可重新放行）',
+                  onClick: () => { if (decision === 'blocked' || (decision === 'releasing' && stale)) doRelease(id) },
+                }, releasing === id
+                    ? '放行中…'
+                    : decision === 'releasing'
+                      ? (stale ? '重新放行' : '放行中…')
+                      : '放行')
               : null,
           ),
           it?.reason ? h('div', { className: 'd', style: { marginTop: 4 } }, '原因：' + String(it.reason)) : null,
@@ -32007,7 +32051,7 @@ window.__ModuleLoader__.load({
               style: { marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
             },
               h('span', { style: { flex: '1 1 320px' } },
-                '检测到旧版配置：发送前审核现默认开启（每条外发多一次模型调用；连续 3 次失败会按设置拦截）。可在本页关闭或改档位。'),
+                '检测到旧版配置：发送前审核现默认开启（每条外发多一次模型调用；tone / rewrite 档单次审核失败即拦下不发，连续 3 次失败后按「失败策略」继续拦下或降级直发；proofread 档失败走本地兜底照发）。可在本页关闭或改档位。'),
               h('button', { type: 'button', className: 'roost-btn', onClick: () => setLegacyAck(true) }, '知道了'))
           : null,
         h(Sec, { n: '01', title: '总开关与档位' },
@@ -32130,7 +32174,7 @@ window.__ModuleLoader__.load({
               onClick: () => reload?.(),
             }, '刷新'),
             h('span', { className: 'd' },
-              '新的在前；文件里只留最近 200 条（环形），这页显示 50 条。只有 blocked 的行能放行。'),
+              '新的在前；文件里只留最近 200 条（环形），这页显示 50 条。只有 blocked 的行能放行；放行中途中断超过 2 分钟的 releasing 行可「重新放行」。'),
           ),
         ),
 
@@ -38035,6 +38079,10 @@ window.__ModuleLoader__.load({
     exports.PeopleTab = PeopleTab
     exports.BackupTab = BackupTab
     exports.MemoryTab = MemoryTab
+    /** 236 U-01/U-08：审核页交互（陈旧 releasing 可重放、quota_exceeded 映射）直接渲染断言 */
+    exports.ReviewTab = ReviewTab
+    exports.isReleasingStale = isReleasingStale
+    exports.RELEASING_STALE_MS = RELEASING_STALE_MS
     /**
      * 导出给测试盯住。这个函数出过一次「拿配置端口冒充实际端口」的事故——
      * 语法合法、渲染不炸、测试全绿，但面板在撒谎。纯函数才能被断言。

@@ -21007,6 +21007,8 @@ export function apply(ctx) {
                                 }
                                 if (p.config) {
                                     cfg = patchConfig(p.config);
+                                    /** 批23 B-01：功能开关写配置与 /config 同口径，落定后复核在跑任务（关委派/工具即撤权中止） */
+                                    recheckAfterConfigChange('feature:' + id);
                                 }
                                 else if (p.store) {
                                     if (!capStore.enabled()) {
@@ -25963,7 +25965,7 @@ export function apply(ctx) {
                         const code = e?.code === 'ROLLBACK_CONFLICT' ? 409 : 400;
                         let message = String(e?.message ?? e);
                         if (/\.zip$/i.test(snapshotId) && /快照 id 不合法/.test(message)) {
-                            message += '；旧版整包备份（backups/*.zip）不在快照回滚列表，请用「导入本地备份」恢复';
+                            message += '；旧版整包备份（backups/*.zip）不在快照回滚列表，请用面板第 01 节的「导入备份（zip）」或第 03 节该份整包的「用它恢复」恢复';
                         }
                         return send(res, code, { ok: false, message });
                     }

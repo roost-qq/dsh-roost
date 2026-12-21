@@ -4,7 +4,8 @@
  * 基线缺陷（7aecb6a）：`/backup/snapshots` 只回 `snapshots`（只扫
  * backups/snapshots/<id>/snapshot.json），老 zip 在回滚列表不可见也无提示；
  * 拿 zip 名预约回滚只得到「快照 id 不合法」。加固后：响应 additive 带
- * `legacyZips:{count, items:[{name,bytes,at}]}`；rollback 拒绝并提示去「导入本地备份」；
+ * `legacyZips:{count, items:[{name,bytes,at}]}`；rollback 拒绝并提示用面板第 01 节的
+ * 「导入备份（zip）」或第 03 节该份整包的「用它恢复」；
  * 面板备份页显示提示（源码契约）。
  *
  * 跑法：node --test test/b19-backup-legacy-zips.test.js
@@ -125,7 +126,7 @@ test('/backup/rollback 传 zip 名/不存在 id：仍拒绝 400、不建 pending
   const byZip = await b.call('/roost/api/backup/rollback', 'POST', { snapshotId: ZIP });
   assert.equal(byZip.statusCode, 400);
   assert.equal(byZip.body.ok, false);
-  assert.match(byZip.body.message, /旧版整包备份|导入本地备份|不在快照回滚列表/);
+  assert.match(byZip.body.message, /旧版整包备份.*不在快照回滚列表.*导入备份（zip）.*用它恢复/);
   assert.equal(pendingRollback(data), null, '不得建 pending');
 
   const unknown = await b.call('/roost/api/backup/rollback', 'POST', { snapshotId: 'manual-20261217-030000-deadbeef' });
@@ -137,7 +138,10 @@ test('/backup/rollback 传 zip 名/不存在 id：仍拒绝 400、不建 pending
 test('源码/文档契约：面板代码有旧 zip 提示、手册说明老 zip 与快照回滚区别', () => {
   const client = fs.readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
   assert.match(client, /legacyZips/);
-  assert.match(client, /旧版整包备份（backups\/\*\.zip）.*不在快照回滚列表.*导入本地备份/);
+  assert.match(client, /旧版整包备份（backups\/\*\.zip）.*不在快照回滚列表.*导入备份（zip）.*用它恢复/);
+  /** 守卫：提示里提到的按钮名在 BackupTab 源码里确实存在（不能指向不存在的控件） */
+  assert.ok(client.includes("'导入备份（zip）'"), 'BackupTab 缺「导入备份（zip）」按钮');
+  assert.ok(client.includes("'用它恢复'"), 'BackupTab 缺「用它恢复」按钮');
   const manual = fs.readFileSync(new URL('../docs/USER-MANUAL.md', import.meta.url), 'utf8');
   assert.match(manual, /backups\/\*\.zip/);
   assert.match(manual, /不在.*历史快照回滚列表/);

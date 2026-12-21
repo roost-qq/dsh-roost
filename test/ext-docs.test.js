@@ -51,6 +51,14 @@ test('D3 路由表里每一条都出现在文档里，scope 也全部列出', ()
   }
 });
 
+test('D5 /v1/history 说明补齐 maxLimit / clampedTo / around 语义', () => {
+  const row = doc().split('\n').find((l) => l.startsWith('| POST | `/v1/history` |'));
+  assert.ok(row, '端点表缺 POST /v1/history');
+  for (const kw of ['maxLimit', 'clampedTo', 'before', 'after', '默认 20', '默认 500', '1–2000', '重分配']) {
+    assert.ok(row.includes(kw), `/v1/history 说明缺关键词：${kw}`);
+  }
+});
+
 test('D4 「还有几条没接线」说的是真话，不是写死的旧数字', () => {
   const text = doc();
   const pending = Object.keys(V1_ROUTES).filter((k) => {

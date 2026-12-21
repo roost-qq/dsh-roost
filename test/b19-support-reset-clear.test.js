@@ -22,6 +22,24 @@ import {
 
 const MUST_ADD = ['affinity.json', 'usage.json', 'usage', 'chat-profiles.json'];
 
+/** 批23 B-02 补漏：经 dirOf()/常量/ledgerPath() 间接拼出的落盘名（旧护栏漏扫） */
+const MUST_ADD_B23 = [
+  'review-log.json', 'autotelic-state.json', 'autotelic-ledger.jsonl', 'waiting-observations.json',
+];
+
+/**
+ * 间接落盘名显式清单（来源 file:line）：
+ *   review-log.json           ts-src/review.ts:374 join(String(dirOf?.() ?? ''), 'review-log.json')
+ *   autotelic-state.json      ts-src/autotelic.ts:46 STATE_FILE → :600 join(dir, STATE_FILE)
+ *   waiting-observations.json ts-src/autotelic.ts:51 WAITING_FILE → :602 waitingPath()
+ *   autotelic-ledger.jsonl    ts-src/autotelic-ledger.ts:28 LEDGER_FILE → :255 ledgerPath(dir)
+ * 另：对清单每项反查 ts-src 中 `const <NAME>_FILE = '...'` 声明（或 join 字面量），
+ * 确保清单不过时；未把全部 *_FILE 常量并入（index.json/plugin.json 等属子目录/扩展包内文件）。
+ */
+const INDIRECT_NAMES = [
+  'review-log.json', 'autotelic-state.json', 'waiting-observations.json', 'autotelic-ledger.jsonl',
+];
+
 /**
  * 不加入 CLEAR 的显式豁免（每项给出原因）。运行态/缓存/程序性目录：
  *   activate-error.log   激活失败诊断日志（排障用，非记忆）
@@ -55,6 +73,18 @@ test('CLEAR 名单含全部必补项；无重复；与 KEEP 不交集', () => {
   assert.equal(new Set(DSH_CLEAR_NAMES).size, DSH_CLEAR_NAMES.length, 'CLEAR 名单有重复');
   const overlap = DSH_CLEAR_NAMES.filter((n) => DSH_KEEP_NAMES.includes(n));
   assert.deepEqual(overlap, [], 'CLEAR 与 KEEP 不得交集');
+});
+
+test('批23 B-02：CLEAR 含 4 个间接落盘名，clearDataPlan 会清它们', () => {
+  for (const name of MUST_ADD_B23) {
+    assert.ok(DSH_CLEAR_NAMES.includes(name), `CLEAR 缺 ${name}`);
+    assert.equal(DSH_KEEP_NAMES.includes(name), false, `${name} 不应进 KEEP`);
+    assert.equal(EXEMPT.has(name), false, `${name} 不应被豁免`);
+  }
+  assert.equal(new Set(DSH_CLEAR_NAMES).size, DSH_CLEAR_NAMES.length, 'CLEAR 名单有重复');
+  const plan = clearDataPlan({ side: 'dsh', dshDir: join(process.cwd(), 'fixture-data'), stamp: 'clear-b23' });
+  const names = plan.jobs.map((j) => basename(j.from));
+  for (const name of MUST_ADD_B23) assert.ok(names.includes(name), `计划缺 ${name}`);
 });
 
 test('clearDataPlan(dsh)：jobs 含四必有项，目标都在 backups/<stamp>/ 下', () => {
@@ -92,16 +122,30 @@ test('clearDataPlan 的 kept 与 structure 保持原语义（kept=DSH_KEEP_NAMES
   assert.equal(bad.reason, 'dsh-dir');
 });
 
-test('源码护栏：ts-src 里所有 join(dataDir(), \'<字面量>\') 均已归类（CLEAR/KEEP/豁免）', () => {
+test('源码护栏：ts-src 里所有 join(dataDir(), \'<字面量>\') 与间接落盘名均已归类（CLEAR/KEEP/豁免）', () => {
   const dir = new URL('../ts-src', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
   const srcDir = decodeURIComponent(dir);
   const names = new Set();
+  const allText = [];
   for (const f of fs.readdirSync(srcDir)) {
     if (!f.endsWith('.ts')) continue;
     const text = fs.readFileSync(path.join(srcDir, f), 'utf8');
+    allText.push(text);
     const re = /join\(\s*dataDir\(\)\s*,\s*'([^']+)'/g;
     let m;
     while ((m = re.exec(text))) names.add(m[1]);
+  }
+  /**
+   * 批23 B-02：间接落盘名（`const <NAME>_FILE = '...'` 声明值 + dirOf() 字面量）纳入归类；
+   * 旧护栏只扫 `join(dataDir(), '<字面量>')`，这 4 个全部漏扫。
+   */
+  for (const name of INDIRECT_NAMES) names.add(name);
+  const joinedSrc = allText.join('\n');
+  for (const name of INDIRECT_NAMES) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const declared = new RegExp(`const\\s+[A-Z][A-Z0-9_]*_FILE\\s*=\\s*'${escaped}'`).test(joinedSrc)
+      || new RegExp(`join\\([^\\n]*,\\s*'${escaped}'\\)`).test(joinedSrc);
+    assert.ok(declared, `间接名 ${name} 在 ts-src 找不到 *_FILE 声明或落盘点`);
   }
   assert.ok(names.size > 50, `扫描到的条目太少（${names.size}），正则或路径可能失效`);
   const unclassified = [];

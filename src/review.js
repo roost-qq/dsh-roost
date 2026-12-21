@@ -120,7 +120,16 @@ const AT_RE = /@[^\s@，。！？、,:;；]{1,32}/g;
 const setOf = (re, s) => new Set(String(s ?? '').match(re) || []);
 /** 批19 P3-1：否定语素（中文按出现次数守恒；英文按词边界，避免 nothing 之类的误伤） */
 const NEG_ZH_RE = /没有|不|没|别|未|勿|莫|无|非|甭|休/g;
-const NEG_EN_RE = /(?<![A-Za-z])(?:not|no|never|don't|doesn't|didn't|can't|won't)(?![A-Za-z])/gi;
+/**
+ * 批23（237 · B-03）：英文否定词表补齐常见缩约与 cannot。
+ *  · 保持 `(?<![A-Za-z])…(?![A-Za-z])` 词边界：nothing / notable / cannon 不算否定；
+ *  · cannot 独立词，含 cannot 的长词（词边界内）不误伤；
+ *  · 弯引号 `’`（U+2019）在 `negCounts` / `negClauseCounts` 入口归一为 `'` 后匹配，
+ *    不改动原文（只影响判据）。
+ */
+const NEG_EN_RE = /(?<![A-Za-z])(?:not|no|never|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|wasn't|weren't|shouldn't|couldn't|wouldn't|haven't|hasn't|hadn't|ain't|mustn't)(?![A-Za-z])/gi;
+/** 批23（237 · B-03）：分句边界（中英文标点 + 换行）；用于否定位置/分句守卫 */
+const NEG_CLAUSE_SPLIT_RE = /[,.;!?，。！？；\r\n]+/;
 /**
  * 批20（224）：非否定复合词豁免表 —— 「字面含否定字、但词义与否定无关」的固定词。
  *
@@ -166,20 +175,50 @@ const NEG_ZH_EXEMPT_RE = new RegExp(NEG_ZH_EXEMPT
     .join('|'), 'g');
 /** 把豁免复合词替换为等长中性占位（NUL 不命中任何否定正则），避免吞掉相邻真否定 */
 const maskNegExempt = (s) => s.replace(NEG_ZH_EXEMPT_RE, (m) => '\u0000'.repeat(m.length));
+/** 弯引号归一（仅匹配用；U+2019 → ASCII 单引号） */
+const normNegApos = (s) => s.replace(/\u2019/g, "'");
 function negCounts(s) {
     const out = new Map();
     const add = (k) => { out.set(k, (out.get(k) || 0) + 1); };
-    for (const x of maskNegExempt(s).match(NEG_ZH_RE) || [])
+    const t = normNegApos(String(s ?? ''));
+    for (const x of maskNegExempt(t).match(NEG_ZH_RE) || [])
         add(`zh:${x}`);
-    for (const x of s.match(NEG_EN_RE) || [])
+    for (const x of t.match(NEG_EN_RE) || [])
         add(`en:${x.toLowerCase()}`);
     return out;
+}
+/**
+ * 批23（237 · B-03）：分句否定计数向量。
+ *
+ * 全局计数守恒不够：「我不喜欢这个，但我喜欢那个」→「我喜欢这个，但我不喜欢那个」
+ * 两侧都是 2 个「不」，但否定换了分句（立场翻转）。按 `NEG_CLAUSE_SPLIT_RE`
+ * 切分句，每句取否定总数（中英合计），形成数组逐位比较；数组不等即拒。
+ * 误拒口径：仅重排标点/合并或拆分分句会改变向量（保守回退原文，安全方向）。
+ */
+function negClauseCounts(s) {
+    const t = normNegApos(String(s ?? ''));
+    return t
+        .split(NEG_CLAUSE_SPLIT_RE)
+        .filter((c) => c.length > 0)
+        .map((c) => {
+        const zh = (maskNegExempt(c).match(NEG_ZH_RE) || []).length;
+        const en = (c.match(NEG_EN_RE) || []).length;
+        return zh + en;
+    });
 }
 const sameCounts = (a, b) => {
     if (a.size !== b.size)
         return false;
     for (const [k, v] of a)
         if (b.get(k) !== v)
+            return false;
+    return true;
+};
+const sameVec = (a, b) => {
+    if (a.length !== b.length)
+        return false;
+    for (let i = 0; i < a.length; i += 1)
+        if (a[i] !== b[i])
             return false;
     return true;
 };
@@ -221,6 +260,10 @@ export function diffGuard(before, after, mode = 'tone') {
      * 再对残留的真否定计数；rewrite 档仍不查，理由码与回退语义不变。
      */
     if (mode !== 'rewrite' && !sameCounts(negCounts(a), negCounts(b))) {
+        return { ok: false, why: '否定词变了' };
+    }
+    /** 批23（237 · B-03）：次数守恒但换了分句位置同样拒（立场翻转） */
+    if (mode !== 'rewrite' && !sameVec(negClauseCounts(a), negClauseCounts(b))) {
         return { ok: false, why: '否定词变了' };
     }
     return { ok: true, why: '' };

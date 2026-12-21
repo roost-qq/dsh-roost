@@ -550,19 +550,32 @@ export function safeAuthWarnText(e: any): string {
   s = s.replace(/\bBearer\s+[^\s'"，。；）),;"]+/gi, 'Bearer ***');
   /** 常见令牌前缀 → *** */
   s = s.replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_]{16,}|ghp_[A-Za-z0-9]{16,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,})/g, '***');
+  /**
+   * 批23（237 · B-04）：JSON/键值敏感键名扩展（裸 tok/auth/passwd/pwd/credential/key 也遮）。
+   * 前缀 `(?:^|[^A-Za-z0-9_-])` 保证词边界：keyboard / monkey=1 / score=100 不误伤；
+   * 先遮引号内可含空格的值（`"token":"abc def ghi"` → `"token":"***"`），再遮无引号值。
+   */
+  const kvKeys = 'access[_-]?token|token|secret|password|passwd|pwd|api[_-]?key|credentials?|auth|tok|key';
+  const kvPrefix = `((?:^|[^A-Za-z0-9_-])["']?(?:${kvKeys})["']?\\s*[:=]\\s*)`;
+  s = s.replace(new RegExp(`${kvPrefix}"(?!Bearer\\b)([^"]*)"`, 'gi'), '$1"***"');
+  s = s.replace(new RegExp(`${kvPrefix}'(?!Bearer\\b)([^']*)'`, 'gi'), "$1'***'");
   /** JSON/键值片段里的敏感键：值 → ***（保留键名与引号；Bearer 已处理，不重复遮） */
-  s = s.replace(/((?:^|[^A-Za-z0-9_-])["']?(?:access[_-]?token|token|secret|password|api[_-]?key)["']?\s*[:=]\s*["']?)(?!Bearer\b)[^"'\s,;}&]+/gi, '$1***');
+  s = s.replace(new RegExp(`${kvPrefix}(?!Bearer\\b)[^"'\\s,;}&]+`, 'gi'), '$1***');
   /** Authorization 头值（非 Bearer）整体 → *** */
   s = s.replace(/((?:^|[^A-Za-z0-9_-])["']?authorization["']?\s*[:=]\s*["']?)(?!Bearer\b)(?:[A-Za-z]+\s+)?[^"'\s,;}&]+/gi, '$1***');
   /** UNC 路径 \\server\share\... → <路径> */
   s = s.replace(/\\\\[^\\\s'"，。；）)]+\\[^\s'"，。；）)]*/g, '<路径>');
-  /** Windows 盘符路径 → <路径>（负向后行避免把 https:// 的 s:/ 当盘符） */
-  s = s.replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])[^\s'"，。；）)]*/g, '<路径>');
+  /**
+   * Windows 盘符路径 → <路径>（负向后行避免把 https:// 的 s:/ 当盘符）；
+   * 批23（237 · B-04）：放宽为 `[A-Za-z]:[\\/]+`，覆盖 C://Users//alice//x.json 双斜杠盘符。
+   */
+  s = s.replace(/(?<![A-Za-z0-9])[A-Za-z]:[\\/]+[^\s'"，。；）)]*/g, '<路径>');
   /**
    * POSIX 绝对路径 → <路径>（批21 补：引号/等号/括号/逗号后的 `/tmp/...` 同样脱敏；
-   * `https://` 的 `/` 前是 `:` 不在前缀集合内，不会误吞 URL）
+   * `https://` 的 `/` 前是 `:` 不在前缀集合内，不会误吞 URL）。
+   * 批23（237 · B-04）：补 `~/` 家目录路径（`~` 后必须紧跟 `/`，a~b 与 URL 不受影响）。
    */
-  s = s.replace(/(^|[\s(（'"“”‘’`=,，\[\]])\/[^\s'"，。；）)）”’\]]*/g, '$1<路径>');
+  s = s.replace(/(^|[\s(（'"“”‘’`=,，\[\]])(?:\/|~\/)[^\s'"，。；）)）”’\]]*/g, '$1<路径>');
   s = s.replace(/\s+/g, ' ').trim();
   return s.length > 160 ? `${s.slice(0, 157)}...` : s;
 }
