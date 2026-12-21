@@ -2638,7 +2638,11 @@ export function apply(ctx) {
          * 迟早出现「面板上改了生效、一键配对改了不生效」——而且这种不对称
          * 只有真机点一次才发现。
          */
-        const applyCfg = (patch) => (cfg = patchConfig(patch));
+        const applyCfg = (patch) => {
+            cfg = patchConfig(patch);
+            recheckAfterConfigChange('config');
+            return cfg;
+        };
         const setup = createSetup({
             cfgOf: () => cfg,
             // 面板改配置时要同时更新这里的 cfg 引用，否则下次 detect 还是旧路径
@@ -4801,6 +4805,29 @@ export function apply(ctx) {
          * @param {object} body  提交的配置（会被就地改动：删 `__revision`、回填端口）
          * @param {{mode?:string}} [opts] `mode: 'full'` 整份替换，其余局部合并
          */
+        /**
+         * 215：配置落定后复核在跑任务（委派 runtime + 后台任务运行器）。
+         * 空引用安全：未启用/未创建的实例不新建；异常旁路不阻断保存返回。
+         * 只对已有实例调 `recheck`，不重复创建、不产生额外副作用。
+         */
+        function recheckAfterConfigChange(source) {
+            if (delegationRuntime && typeof delegationRuntime.recheck === 'function') {
+                try {
+                    delegationRuntime.recheck(source);
+                }
+                catch (e) {
+                    log.warn(`委派任务配置复核失败：${e?.message ?? e}`);
+                }
+            }
+            try {
+                if (typeof bgRunner !== 'undefined' && bgRunner && typeof bgRunner.recheck === 'function') {
+                    bgRunner.recheck(source);
+                }
+            }
+            catch (e) {
+                log.warn(`后台任务配置复核失败：${e?.message ?? e}`);
+            }
+        }
         function applyConfigBody(body, { mode } = {}) {
             /**
              * 保存语义由**显式模式**决定，默认走局部（`patch`）。
@@ -4957,6 +4984,8 @@ export function apply(ctx) {
                 if (cfg.roostHost?.enabled)
                     roost.start();
             }
+            /** 215：配置落定后复核在跑任务（撤权/关开关/换主人/换 bot 时中止并保留通知） */
+            recheckAfterConfigChange('config');
             return {
                 status: 200,
                 body: {
@@ -4996,7 +5025,11 @@ export function apply(ctx) {
             personas,
             cfgOf: () => cfg,
             loadDiskCfg: () => loadConfig(),
-            saveCfg: (next) => (cfg = saveConfig(next)),
+            saveCfg: (next) => {
+                cfg = saveConfig(next);
+                recheckAfterConfigChange('config');
+                return cfg;
+            },
             clearRefs: (ids) => clearByChatRefs(ids),
             onWrite: (info) => { try {
                 stabilityWriteHook?.(info);
@@ -13564,6 +13597,11 @@ export function apply(ctx) {
         function ensureDelegation() {
             if (cfg.chat?.subagent?.enabled !== true) {
                 if (delegationRuntime) {
+                    /** 215：关闭时先复核并中止在跑任务（含子会话 jobs 清理），再走既有降级重置 */
+                    try {
+                        delegationRuntime.recheck('config');
+                    }
+                    catch { }
                     try {
                         delegationRuntime.resetDegradation();
                     }
@@ -13613,6 +13651,33 @@ export function apply(ctx) {
                         recordUsage: (u) => { void Promise.resolve(recordSessionTurn(u)).catch(() => { }); },
                         audit: (entry) => audit(entry),
                         degradeNotice: (info) => delegationNotifyDegrade(info),
+                        /** 215：资格快照/复核口径（owner 与 bot 身份均取宿主现有口径，不另起一套） */
+                        ownerOf: () => {
+                            try {
+                                return ownerId();
+                            }
+                            catch {
+                                return '';
+                            }
+                        },
+                        botIdOf: () => {
+                            try {
+                                const id = subscriptionIdentityOf();
+                                return String(id.botId || id.selfId || '');
+                            }
+                            catch {
+                                return '';
+                            }
+                        },
+                        /** 215：子会话后台作业清理（共享 jobs 服务，按 job.owner 过滤） */
+                        getJobs: () => {
+                            try {
+                                return ctx.get?.('jobs') ?? ctx.jobs ?? null;
+                            }
+                            catch {
+                                return null;
+                            }
+                        },
                     },
                 });
                 const loaded = delegationRuntime.load();
@@ -24956,6 +25021,7 @@ export function apply(ctx) {
                         return send(res, 400, { ok: false, message: '要给 add 或 remove' });
                     }
                     cfg = patchConfig({ ownerAliases: next });
+                    recheckAfterConfigChange('owner');
                     send(res, 200, { ok: true, aliases: cfg.ownerAliases });
                 }),
                 /**

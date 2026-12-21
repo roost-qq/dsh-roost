@@ -613,6 +613,58 @@ export function createBgRunner(opts = {}) {
         }
         return { task: viewOf(next), changed: true };
     }
+    /**
+     * 215 权限/配置复核：按当前 `backgroundSettings(cfg)` 检查 active 任务。
+     * `background.enabled !== true` 或 `task.kind` 不在 `enabledKinds` 里 → 不允许：
+     * queued 走既有取消路径落 cancelled（附 error.message），running 走既有取消
+     * 机制（cancelRequested + abort + 宽限定时器）；仍允许的不动；幂等。
+     */
+    function recheck(reason = 'config') {
+        const summary = {
+            checked: 0,
+            cancelled: [],
+            cancelling: [],
+            reasons: {},
+        };
+        if (stopped)
+            return summary;
+        const trigger = clipText(reason, 40) || 'config';
+        const bg = cfg();
+        const kinds = Array.isArray(bg.kinds) ? bg.kinds : [];
+        for (const t of tasks.slice()) {
+            if (!t || !BG_ACTIVE.has(t.status))
+                continue;
+            summary.checked += 1;
+            let why = '';
+            if (bg.enabled !== true)
+                why = 'background_disabled';
+            else if (!kinds.includes(String(t.kind ?? '')))
+                why = 'kind_disabled';
+            if (!why)
+                continue;
+            if (t.status === 'running' && t.cancelRequested === true)
+                continue;
+            const id = String(t.id);
+            const msg = `权限或配置已变更（${why === 'background_disabled' ? '后台任务已关闭' : '任务类型已停用'}）`;
+            const r = cancel(id);
+            const cur = findTask(id);
+            if (!r || !r.changed || !cur)
+                continue;
+            if (t.status === 'queued' && cur.status === 'cancelled') {
+                updateTask({ ...cur, error: { code: 'aborted', message: msg } });
+                auditEntry('bg.task.recheck', `id=${id} status=cancelled reason=${why} trigger=${trigger}`);
+                summary.cancelled.push(id);
+                summary.reasons[id] = why;
+            }
+            else if (t.status === 'running' && cur.status === 'running' && cur.cancelRequested === true) {
+                updateTask({ ...cur, error: { code: 'aborted', message: msg } });
+                auditEntry('bg.task.recheck', `id=${id} status=running reason=${why} trigger=${trigger}`);
+                summary.cancelling.push(id);
+                summary.reasons[id] = why;
+            }
+        }
+        return summary;
+    }
     /** 列表快照（只读白名单视图）：按 seq 新→旧，默认最近 50 条、上限 200 */
     function snapshot(opts2 = {}) {
         const status = String(opts2.status ?? '').trim();
@@ -665,6 +717,7 @@ export function createBgRunner(opts = {}) {
         start,
         submit,
         cancel,
+        recheck,
         snapshot,
         view,
         clear,
