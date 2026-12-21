@@ -16,6 +16,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer as createNetServer } from 'node:net';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, readdirSync, renameSync, realpathSync, statSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import { join, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createLease } from './lease.js';
@@ -1589,7 +1590,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
     mkdirSync(botsDir, { recursive: true });
     const file = join(botsDir, `${name}.json`);
     const cfg = { id: name, name, appId: String(appId).trim(), appSecret: String(appSecret).trim(), enabled: true };
-    writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf8');
+    writeFileAtomic(file, JSON.stringify(cfg, null, 2));
 
     // 面板配置：给个默认端口，已经有的端口不覆盖（用户可能改过）
     const g = join(dir, 'config', 'bot.json');
@@ -1601,7 +1602,7 @@ export function createSetup({ cfgOf, setCfg, dataDir, log = () => {}, installer 
     global.webui = { openBrowser: false, ...(global.webui || {}) };
     // 没有就挑一个空着的（8080 常被别的本地服务占掉）
     if (!global.webui.port) global.webui.port = await pickPort();
-    writeFileSync(g, JSON.stringify(global, null, 2), 'utf8');
+    writeFileAtomic(g, JSON.stringify(global, null, 2));
 
     log(`已写入机器人配置 ${file}`);
 

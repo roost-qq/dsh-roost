@@ -372,6 +372,7 @@ import { createSchedule } from './autotelic-schedule.js';
 import { createBook } from './autotelic-book.js';
 import { evaluatePurposeTick, planNextFire, markPurposeDelivered } from './purpose-schedule.js';
 import { createJournal as createAutotelicJournal, buildDailyPage } from './autotelic-reflect.js';
+import { writeFileAtomic } from './atomic.js';
 import { createOutboundPolicy } from './outbound-policy.js';
 import { outboundPanelView } from './outbound-panel-view.js';
 import { createPurposePolicy, createSharedBudget } from './outbound-purpose-policy.js';
@@ -2638,7 +2639,11 @@ export function apply(ctx) {
          * 迟早出现「面板上改了生效、一键配对改了不生效」——而且这种不对称
          * 只有真机点一次才发现。
          */
-        const applyCfg = (patch) => (cfg = patchConfig(patch));
+        const applyCfg = (patch) => {
+            cfg = patchConfig(patch);
+            recheckAfterConfigChange('config');
+            return cfg;
+        };
         const setup = createSetup({
             cfgOf: () => cfg,
             // 面板改配置时要同时更新这里的 cfg 引用，否则下次 detect 还是旧路径
@@ -3847,11 +3852,7 @@ export function apply(ctx) {
             }
         };
         const writeExtPins = (next) => {
-            const file = extPinsPath();
-            const tmp = `${file}.tmp-${process.pid}`;
-            mkdirSync(dataDir(), { recursive: true });
-            writeFileSync(tmp, `${JSON.stringify(next ?? {}, null, 2)}\n`, 'utf8');
-            renameSync(tmp, file);
+            writeFileAtomic(extPinsPath(), `${JSON.stringify(next ?? {}, null, 2)}\n`);
         };
         const extMarket = createExtMarket({
             dir: dataDir(), registry: extRegistry, extGroups, extPatch, capStore, log,
@@ -4261,6 +4262,39 @@ export function apply(ctx) {
             }
             return artifact;
         };
+        /**
+         * 216 自驱观察房间允许口径（观察同步 + 执行前复核共用一份）：
+         *   · 主人私聊（owner 原始 openid 或 private:<owner>）允许；
+         *   · 其它 private: / 已识别 c2c、dm 私聊一律跳过（非主人私聊）；
+         *   · 群聊按宿主现有 group 配置口径：responseModeOf === 'off' 不允许，其余允许；
+         *   · 取不到口径（既非主人私聊也不是已知群）保守跳过，不静默串群。
+         */
+        const autotelicChatAllowed = (chatId) => {
+            const cid = String(chatId || '').trim();
+            if (!cid)
+                return { allowed: false, reason: '缺少 chatId' };
+            const owner = String(ownerId() || '').trim();
+            if (owner && (cid === owner || cid === `private:${owner}`))
+                return { allowed: true };
+            if (cid.startsWith('private:'))
+                return { allowed: false, reason: '非主人私聊' };
+            let kind = '';
+            try {
+                kind = String(turnScenes.get(cid)?.kind || '');
+            }
+            catch {
+                kind = '';
+            }
+            if (kind === 'c2c' || kind === 'dm')
+                return { allowed: false, reason: '非主人私聊' };
+            if (kind === 'group' || kind === 'guild') {
+                const mode = responseModeOf(cfg, cid);
+                if (mode === 'off')
+                    return { allowed: false, reason: '群响应模式为 off' };
+                return { allowed: true };
+            }
+            return { allowed: false, reason: '房间口径未知（未识别群/非主人私聊），保守跳过' };
+        };
         const autotelic = createAutotelic({
             dir: dataDir(),
             cfgOf: () => cfg.autotelic || {},
@@ -4273,6 +4307,8 @@ export function apply(ctx) {
             reviewer: autotelicReviewer,
             /** 观察层（P1）：decide 用真实观察而不是账本行 */
             observe: autotelicObserve,
+            /** 216 房间允许判定：执行前复核房间是否仍允许 */
+            isChatAllowed: autotelicChatAllowed,
             /**
              * 按人遗忘：提到已遗忘的人的观察不进决策。
              * 闭包延迟取值——`forgetFilter` 建在下面（比这里晚），调用时已初始化；
@@ -4801,6 +4837,29 @@ export function apply(ctx) {
          * @param {object} body  提交的配置（会被就地改动：删 `__revision`、回填端口）
          * @param {{mode?:string}} [opts] `mode: 'full'` 整份替换，其余局部合并
          */
+        /**
+         * 215：配置落定后复核在跑任务（委派 runtime + 后台任务运行器）。
+         * 空引用安全：未启用/未创建的实例不新建；异常旁路不阻断保存返回。
+         * 只对已有实例调 `recheck`，不重复创建、不产生额外副作用。
+         */
+        function recheckAfterConfigChange(source) {
+            if (delegationRuntime && typeof delegationRuntime.recheck === 'function') {
+                try {
+                    delegationRuntime.recheck(source);
+                }
+                catch (e) {
+                    log.warn(`委派任务配置复核失败：${e?.message ?? e}`);
+                }
+            }
+            try {
+                if (typeof bgRunner !== 'undefined' && bgRunner && typeof bgRunner.recheck === 'function') {
+                    bgRunner.recheck(source);
+                }
+            }
+            catch (e) {
+                log.warn(`后台任务配置复核失败：${e?.message ?? e}`);
+            }
+        }
         function applyConfigBody(body, { mode } = {}) {
             /**
              * 保存语义由**显式模式**决定，默认走局部（`patch`）。
@@ -4957,6 +5016,8 @@ export function apply(ctx) {
                 if (cfg.roostHost?.enabled)
                     roost.start();
             }
+            /** 215：配置落定后复核在跑任务（撤权/关开关/换主人/换 bot 时中止并保留通知） */
+            recheckAfterConfigChange('config');
             return {
                 status: 200,
                 body: {
@@ -4996,7 +5057,11 @@ export function apply(ctx) {
             personas,
             cfgOf: () => cfg,
             loadDiskCfg: () => loadConfig(),
-            saveCfg: (next) => (cfg = saveConfig(next)),
+            saveCfg: (next) => {
+                cfg = saveConfig(next);
+                recheckAfterConfigChange('config');
+                return cfg;
+            },
             clearRefs: (ids) => clearByChatRefs(ids),
             onWrite: (info) => { try {
                 stabilityWriteHook?.(info);
@@ -6809,7 +6874,7 @@ export function apply(ctx) {
         function applyReviewPlan(plan, ctxPlan) {
             const stats = {
                 facts: 0, updated: 0, degraded: 0, profiles: 0, autoTags: 0, relations: 0,
-                chat: false, shortTerm: false, suppressed: 0, skipped: 0,
+                chat: false, shortTerm: false, suppressed: 0, skipped: 0, chatSkipped: 0,
             };
             const out = { ok: true, stats };
             let actions = [];
@@ -7030,9 +7095,26 @@ export function apply(ctx) {
                     }
                     if (a.type === 'chat.save') {
                         try {
-                            const r = chatProfiles.save(a.chatId, a.patch, { source: 'auto' });
+                            const targetChat = String(a.chatId ?? '');
+                            const chatKey = targetChat.trim().toLowerCase();
+                            const snapshots = ctxPlan?.chatRevisions instanceof Map ? ctxPlan.chatRevisions : null;
+                            const normRev = (v) => (typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v >= 0 ? v : 0);
+                            /** 无回合快照信息的旧计划动作按保守策略作废（宁可漏写也不回写旧结果） */
+                            if (!snapshots || !snapshots.has(chatKey)) {
+                                stats.chatSkipped += 1;
+                                continue;
+                            }
+                            const expected = snapshots.get(chatKey);
+                            const current = chatProfiles.get(targetChat)?.editRevision;
+                            if (normRev(expected) !== normRev(current)) {
+                                stats.chatSkipped += 1;
+                                continue;
+                            }
+                            const r = chatProfiles.save(a.chatId, a.patch, { source: 'auto', expectRevision: expected });
                             if (r?.ok)
                                 stats.chat = true;
+                            else if (r?.stale)
+                                stats.chatSkipped += 1;
                         }
                         catch { }
                         continue;
@@ -7199,6 +7281,8 @@ export function apply(ctx) {
                 catch { }
                 return out;
             })();
+            /** 回合快照：审核模型调用前记录群印象版本，执行 chat.save 时据此作废旧结果 */
+            const chatRevisionAtStart = chatProfiles.get(cid)?.editRevision;
             const prompt = buildReviewPrompt({
                 now: nowMs, day, kind: knd,
                 botName: String(cfg.botName || cfg.name || '我'),
@@ -7287,6 +7371,7 @@ export function apply(ctx) {
                 } })(),
                 chatImpressionEnabled: cfg.memory?.chatImpression !== false,
                 chatRow: chatProfiles.get(cid),
+                chatRevisions: new Map([[String(cid).trim().toLowerCase(), chatRevisionAtStart]]),
                 shortTermEnabled: rc.shortTerm.enabled,
                 shortTermHours: rc.shortTerm.hours,
                 shortTermChars: rc.shortTerm.chars,
@@ -7335,6 +7420,7 @@ export function apply(ctx) {
                 updated,
                 profiles: Number(st.profiles || 0),
                 chat: Boolean(st.chat),
+                chatSkipped: Number(st.chatSkipped || 0),
                 shortTerm: Boolean(st.shortTerm),
                 relations: Number(st.relations || 0),
                 count: window.length,
@@ -7493,11 +7579,13 @@ export function apply(ctx) {
              * **这是有意为之**：宁可少写一行群印象，也不去猜/持久化类型。
              */
             isGroupChatId: (cid) => turnScenes.get(String(cid || ''))?.kind === 'group',
+            /** 群印象版本快照：consolidate 在调模型前取，用户手改/清空后旧自动结果作废 */
+            revisionOf: (cid) => chatProfiles.get(String(cid || ''))?.editRevision,
             /** 落盘交给 `chatProfiles.save()`（内部已按 80/120/80 截断并吞写盘异常） */
-            onChatProfile: ({ chatId, profile }) => {
+            onChatProfile: ({ chatId, profile, expectRevision }) => {
                 if (cfg.memory?.chatImpression === false)
                     return { ok: false, skipped: [], message: '开关已关' };
-                return chatProfiles.save(chatId, profile, { source: 'auto' });
+                return chatProfiles.save(chatId, profile, { source: 'auto', expectRevision });
             },
             /** 巩固时补算日记向量（之前漏了这一步，语义检索的向量路一直是空的） */
             embed: embedder,
@@ -13564,6 +13652,11 @@ export function apply(ctx) {
         function ensureDelegation() {
             if (cfg.chat?.subagent?.enabled !== true) {
                 if (delegationRuntime) {
+                    /** 215：关闭时先复核并中止在跑任务（含子会话 jobs 清理），再走既有降级重置 */
+                    try {
+                        delegationRuntime.recheck('config');
+                    }
+                    catch { }
                     try {
                         delegationRuntime.resetDegradation();
                     }
@@ -13613,6 +13706,33 @@ export function apply(ctx) {
                         recordUsage: (u) => { void Promise.resolve(recordSessionTurn(u)).catch(() => { }); },
                         audit: (entry) => audit(entry),
                         degradeNotice: (info) => delegationNotifyDegrade(info),
+                        /** 215：资格快照/复核口径（owner 与 bot 身份均取宿主现有口径，不另起一套） */
+                        ownerOf: () => {
+                            try {
+                                return ownerId();
+                            }
+                            catch {
+                                return '';
+                            }
+                        },
+                        botIdOf: () => {
+                            try {
+                                const id = subscriptionIdentityOf();
+                                return String(id.botId || id.selfId || '');
+                            }
+                            catch {
+                                return '';
+                            }
+                        },
+                        /** 215：子会话后台作业清理（共享 jobs 服务，按 job.owner 过滤） */
+                        getJobs: () => {
+                            try {
+                                return ctx.get?.('jobs') ?? ctx.jobs ?? null;
+                            }
+                            catch {
+                                return null;
+                            }
+                        },
                     },
                 });
                 const loaded = delegationRuntime.load();
@@ -14438,11 +14558,11 @@ export function apply(ctx) {
                                 const list = JSON.parse(readFileSync(file, 'utf8'));
                                 const arr = Array.isArray(list) ? list : [];
                                 arr.push({ at: Date.now(), text: body, reason: String(reason || '').slice(0, 200) });
-                                writeFileSync(file, JSON.stringify(arr.slice(-20), null, 2), 'utf8');
+                                writeFileAtomic(file, JSON.stringify(arr.slice(-20), null, 2));
                                 return { ok: true, message: '现在是安静时段，这句先攒着（没丢，安静结束再交出去）' };
                             }
                             catch {
-                                writeFileSync(file, JSON.stringify([{ at: Date.now(), text: body, reason: String(reason || '').slice(0, 200) }], null, 2), 'utf8');
+                                writeFileAtomic(file, JSON.stringify([{ at: Date.now(), text: body, reason: String(reason || '').slice(0, 200) }], null, 2));
                                 return { ok: true, message: '现在是安静时段，这句先攒着' };
                             }
                         }
@@ -17492,6 +17612,8 @@ export function apply(ctx) {
                         journal,
                         observe: autotelicObserve,
                         ownerId: () => ownerId(),
+                        /** 216 只同步允许的房间（主人私聊/按群配置允许的群；口径未知保守跳过只 warn 一次） */
+                        isChatAllowed: autotelicChatAllowed,
                         log: (s) => log.warn(s),
                     });
                     chatObserveSync.collect();
@@ -17641,7 +17763,7 @@ export function apply(ctx) {
                                 if (!r?.ok)
                                     left.push(item);
                             }
-                            writeFileSync(f, JSON.stringify(left.slice(-20), null, 2), 'utf8');
+                            writeFileAtomic(f, JSON.stringify(left.slice(-20), null, 2));
                             if (left.length < arr.length)
                                 log.info(`安静结束：转交 ${arr.length - left.length} 条攒下的话`);
                         }
@@ -21288,21 +21410,38 @@ export function apply(ctx) {
                                 const chatId = String(arg?.chatId ?? '').trim();
                                 if (!chatId)
                                     return send(res, 400, { ok: false, message: '缺群 chatId' });
-                                const r = chatProfiles.save(chatId, {
-                                    vibe: arg?.vibe, topics: arg?.topics, impression: arg?.impression,
-                                }, { source: 'manual' });
+                                const patch = {};
+                                for (const f of ['vibe', 'topics', 'impression']) {
+                                    if (arg && typeof arg === 'object' && Object.prototype.hasOwnProperty.call(arg, f) && arg[f] !== undefined) {
+                                        patch[f] = arg[f];
+                                    }
+                                }
+                                if (arg && typeof arg === 'object' && Object.prototype.hasOwnProperty.call(arg, 'autoUpdate') && arg.autoUpdate !== undefined) {
+                                    const au = arg.autoUpdate;
+                                    if (au !== null && typeof au !== 'boolean') {
+                                        return send(res, 400, { ok: false, message: 'autoUpdate 只能是 true / false / null' });
+                                    }
+                                    patch.autoUpdate = au;
+                                }
+                                const r = chatProfiles.save(chatId, patch, { source: 'manual' });
                                 /** G1-06：群印象手动保存成功后记稳定度旁路事件（失败只 log，不改返回） */
                                 if (r?.ok !== false)
                                     stabilityRefreshChatImpression(chatId, { actor: 'panel', detail: 'chatprofile-save' });
                                 return send(res, 200, r);
                             }
-                            /** 阶段6：清空某个群的印象档案（不动记忆本体） */
+                            /** 阶段6：清空某个群的印象档案（保留空行；不动记忆本体；disableAuto/noRegen 关本群自动整理） */
                             case 'chatprofile.clear': {
                                 const chatId = String(arg?.chatId ?? '').trim();
                                 if (!chatId)
                                     return send(res, 400, { ok: false, message: '缺群 chatId' });
-                                const ok = chatProfiles.clear(chatId);
-                                return send(res, 200, { ok, message: ok ? '这个群的印象清了' : '没找到这个群' });
+                                const disableAuto = arg?.disableAuto === true || arg?.noRegen === true;
+                                const ok = chatProfiles.clear(chatId, { disableAuto });
+                                return send(res, 200, {
+                                    ok,
+                                    message: ok
+                                        ? (disableAuto ? '这个群的印象清了，已关闭本群自动整理' : '这个群的印象清了')
+                                        : '没找到这个群',
+                                });
                             }
                             /** U46 批 A：交还自动生成（只解锁、保留文本；缺省全部三栏） */
                             case 'chatprofile.unlock': {
@@ -22776,6 +22915,9 @@ export function apply(ctx) {
                             impression: r.impression || '',
                             /** U46 批 A：人工锁定的字段（缺省 []；面板徽章/交还自动用） */
                             ownerFields: Array.isArray(r.ownerFields) ? r.ownerFields : [],
+                            /** 217：按群自动整理开关（null = 跟随全局）与版本号（防过期回写） */
+                            autoUpdate: typeof r.autoUpdate === 'boolean' ? r.autoUpdate : null,
+                            editRevision: Number(r.editRevision) || 0,
                             at: Number(r.at) || 0,
                         })),
                         authz: memory.authz(chatId),
@@ -24956,6 +25098,7 @@ export function apply(ctx) {
                         return send(res, 400, { ok: false, message: '要给 add 或 remove' });
                     }
                     cfg = patchConfig({ ownerAliases: next });
+                    recheckAfterConfigChange('owner');
                     send(res, 200, { ok: true, aliases: cfg.ownerAliases });
                 }),
                 /**
@@ -27420,7 +27563,8 @@ export function apply(ctx) {
                     /** 面板用 POST body 传 round，别只从 query 取——否则审计里轮次恒为 0 */
                     const body = await bodyOf(req);
                     const round = Math.max(0, Number(body.round ?? u.searchParams.get('round')) || 0);
-                    const r = await autotelic.decide({ round });
+                    /** 216：手动触发允许重选第一个窗口（定时决策只选未见过窗口） */
+                    const r = await autotelic.decide({ round, manual: true });
                     return send(res, r.ok ? 200 : 409, r);
                 }),
                 /**

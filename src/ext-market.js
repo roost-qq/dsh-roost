@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import { isIP } from 'node:net';
 import { assertSafeUrl } from './ssrf.js';
 import { join } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 import { dataDir } from './config.js';
 import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf, unknownScopesOf, validateManifest } from './ext-registry.js';
 import { verifyIndexWithSig, settleInstallClient } from './ext-trust.js';
@@ -987,7 +988,7 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
     }
     function writePkgMeta(root, meta) {
         fs.mkdirSync(root, { recursive: true });
-        fs.writeFileSync(join(root, 'pkg.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
+        writeFileAtomic(join(root, 'pkg.json'), `${JSON.stringify(meta, null, 2)}\n`);
     }
     /**
      * 校验一棵包树是否与索引声明相符。algo2 优先、索引只给 algo1 字段时再按

@@ -24,6 +24,7 @@
  */
 
 import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import { join, delimiter, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -346,7 +347,7 @@ export function remove(name) {
     const cur = JSON.parse(readFileSync(file, 'utf8'));
     if (cur?.dependencies && Object.hasOwn(cur.dependencies, pkg)) {
       delete cur.dependencies[pkg];
-      writeFileSync(file, `${JSON.stringify(cur, null, 2)}\n`, 'utf8');
+      writeFileAtomic(file, `${JSON.stringify(cur, null, 2)}\n`);
     }
   } catch { /* 手装的包没有 package.json，很正常 */ }
 
@@ -683,10 +684,9 @@ export function install(name = FFMPEG, {
         if (Object.hasOwn(WHITELIST, k)) deps[k] = String(v);
       }
       deps[pkg] = WHITELIST[pkg].range;
-      writeFileSync(
+      writeFileAtomic(
         file,
         `${JSON.stringify({ name: 'dsh-roost-deps', private: true, dependencies: deps }, null, 2)}\n`,
-        'utf8',
       );
     } catch (e) {
       return { ok: false, name: pkg, message: `准备目录失败：${e?.message ?? e}` };

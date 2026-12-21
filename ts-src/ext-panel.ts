@@ -27,7 +27,7 @@ import { dataDir } from './config.js';
  * `"false"` 时 `!== false` 判成「仍然有效」，等于关掉了一个还能用的令牌。
  */
 import { isOff } from './toggle.js';
-import { writeJsonAtomic as writeJsonAtomicShared } from './atomic.js';
+import { writeFileAtomic, writeJsonAtomic as writeJsonAtomicShared } from './atomic.js';
 import { BUCKETS, resolvePolicy } from './capabilities.js';
 import { V1_SCOPES } from './api-v1.js';
 import { USAGE_CHAR_LIMIT } from './ext-usage.js';
@@ -131,10 +131,7 @@ export function createRejectionLog({ dir = dataDir(), now = () => Date.now(), ma
     };
     try {
       const next = [...prior, row].slice(-Math.max(1, max));
-      const tmp = join(dir, `.ext-rejections.${process.pid}.${randomBytes(3).toString('hex')}.tmp`);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(tmp, `${next.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
-      fs.renameSync(tmp, file);
+      writeFileAtomic(file, `${next.map((r) => JSON.stringify(r)).join('\n')}\n`);
     } catch (e) {
       log.warn?.(`拒绝诊断写入失败（旁路，不影响拦截）：${e?.message ?? e}`);
       return { ok: false, reason: 'write_failed', row };

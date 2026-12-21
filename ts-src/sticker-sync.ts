@@ -26,6 +26,7 @@ import {
   readdirSync, statSync, copyFileSync, mkdirSync, existsSync,
   writeFileSync, readFileSync,
 } from 'node:fs';
+import { writeJsonAtomic } from './atomic.js';
 import { join, extname, basename } from 'node:path';
 
 import { UNCATEGORIZED } from './stickers.js';
@@ -180,8 +181,7 @@ export function createStickerSync({ dataDir, stickers, log = () => {} }: any) {
 
   const writeLedger = (done) => {
     try {
-      mkdirSync(join(dataDir, 'stickers'), { recursive: true });
-      writeFileSync(ledgerPath(), JSON.stringify({ done, at: Date.now() }, null, 2));
+      writeJsonAtomic(ledgerPath(), { done, at: Date.now() }, { indent: 2 });
     } catch (e) {
       /** 账本写不进去只影响「下次会重复同步」，不该让整次操作失败 */
       log(`同步账本写不进去：${e.message}`);

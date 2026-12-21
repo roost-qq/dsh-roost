@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { dataDir, loadConfig } from './config.js';
 import { findProfileDir } from './update.js';
 import { redactText } from './redact.js';
+import { retryFileBusy } from './atomic.js';
 export const BLOCK_BEGIN = '# >>> dsh-roost managed extensions (do not edit) >>>';
 export const BLOCK_END = '# <<< dsh-roost managed extensions <<<';
 /**
@@ -232,7 +233,7 @@ depsDir = null, log = () => { }, } = {}) {
             const check = assertManagedShape(written.slice(begin, end + BLOCK_END.length));
             if (!check.ok)
                 throw new Error(`写后校验失败：${check.problems.join('；')}`);
-            fs.renameSync(tmp, file);
+            retryFileBusy(() => fs.renameSync(tmp, file));
             return { ...result, written: true, backup: bak };
         }
         catch (e) {

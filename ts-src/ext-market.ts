@@ -21,6 +21,7 @@ import { isIP } from 'node:net';
 import { assertSafeUrl } from './ssrf.js';
 import { join } from 'node:path';
 
+import { writeFileAtomic } from './atomic.js';
 import { dataDir } from './config.js';
 import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf, unknownScopesOf, validateManifest } from './ext-registry.js';
 import { verifyIndexWithSig, settleInstallClient } from './ext-trust.js';
@@ -939,7 +940,7 @@ export function createExtMarket({
 
   function writePkgMeta(root, meta) {
     fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(join(root, 'pkg.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
+    writeFileAtomic(join(root, 'pkg.json'), `${JSON.stringify(meta, null, 2)}\n`);
   }
 
   /**

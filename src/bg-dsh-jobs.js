@@ -20,7 +20,7 @@
  *   · 裁剪：终态按 `keepTerminalDays` / `keepTerminalMax` 裁旧。
  */
 import nodeFs from 'node:fs';
-import { writeJsonAtomic } from './atomic.js';
+import { retryFileBusy, writeJsonAtomic } from './atomic.js';
 import { redactText } from './redact.js';
 import { newAttemptId, classifySendResult } from './delivery-receipt.js';
 import { backgroundSettings } from './config.js';
@@ -381,7 +381,7 @@ function archiveCorrupt(fs, file, ms, warn) {
     while (fs.existsSync(target))
         target = `${file}.corrupt-${ms}-${n++}`;
     try {
-        fs.renameSync(file, target);
+        retryFileBusy(() => fs.renameSync(file, target));
         return target;
     }
     catch {

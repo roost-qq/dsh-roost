@@ -21,8 +21,8 @@
 
 import fs from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 
+import { writeFileAtomic } from './atomic.js';
 import { dataDir } from './config.js';
 
 export const EXT_MEMORY_DIR = 'ext-memory';
@@ -93,16 +93,8 @@ export function createExtMemoryStore({ dir = dataDir(), log = () => {}, now = ()
 
   function writeAtomic(id, data) {
     fs.mkdirSync(root, { recursive: true });
-    // 随机后缀是并发安全的关键，不是装饰（§5.1:488）。
-    const tmp = join(root, `.${id}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
-    const text = `${JSON.stringify(data, null, 2)}\n`;
-    try {
-      fs.writeFileSync(tmp, text, 'utf8');
-      fs.renameSync(tmp, fileOf(id));
-    } catch (e) {
-      try { fs.rmSync(tmp, { force: true }); } catch { /* 已不存在 */ }
-      throw e;
-    }
+    // 统一走 writeFileAtomic：随机独占 tmp（含 pid+随机段）+ 失败清理 + Windows 占用重试。
+    writeFileAtomic(fileOf(id), `${JSON.stringify(data, null, 2)}\n`);
   }
 
   function ids() {

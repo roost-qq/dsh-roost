@@ -23,8 +23,8 @@
  */
 
 import fs from 'node:fs';
-import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 
 /** 允许的字段类型。刻意没有 `path` / `file`。 */
 export const CONFIG_TYPES = Object.freeze(['string', 'number', 'boolean', 'select', 'array', 'object']);
@@ -411,11 +411,9 @@ export function createExtConfig({ dir, extRoot = dir, log = () => {} }: any = {}
   };
 
   function writeAtomic(file, value, mode = 0o600) {
+    /** 密钥目录必须 0700：writeFileAtomic 的默认 mkdir 不带 mode，这里先建好再交给它 */
     fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
-    fs.renameSync(tmp, file);
-    try { fs.chmodSync(file, mode); } catch { /* Windows 忽略 mode */ }
+    writeFileAtomic(file, `${JSON.stringify(value, null, 2)}\n`, { mode, mkdir: false });
   }
 
   /** 非敏感值（坏文件按空处理，不崩）。 */

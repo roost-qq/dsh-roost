@@ -528,10 +528,16 @@ test('decide()：账本 recent().rows 正确喂进 planner，无 planner 明确�
     const planner = { decideRound: async (o) => { seen = o; return { outcome: 'all-dead', candidates: [], verdicts: [], tickets: [] }; } };
     const e = createAutotelic({ dir, cfgOf: () => ({ enabled: true }), log: () => {}, planner });
     e.think({ manual: true }); // 造一条账本行
+    /** 216：本地窗口（无观察层时退回账本行）需 ≥2 条且至少 2 个不同时间戳 */
+    const ledgerFile = ledgerPath(dir);
+    const first = readFileSync(ledgerFile, 'utf8').trim().split('\n').pop();
+    const parsed = JSON.parse(first);
+    appendLedger(ledgerFile, { kind: 'step', payload: { project: '再确认一次' }, note: '账本第二条（不同时间）', at: 2000 });
+    assert.ok(parsed);
     const r = await e.decide({ round: 2 });
-    assert.equal(r.ok, true);
+    assert.equal(r.ok, true, r.why || r.error || '');
     assert.ok(Array.isArray(seen.observations), 'observations 应是数组');
-    assert.ok(seen.observations.length > 0, '账本里那行要喂进观察窗');
+    assert.ok(seen.observations.length > 0, '账本里的观察要喂进本地观察窗');
   } finally { cleanup(dir); }
 });
 
@@ -591,8 +597,9 @@ test('按人遗忘：提到已遗忘的人的观察不进决策（hideText）', 
     const planner = { decideRound: async (o) => { seen = o; return { outcome: 'all-dead', candidates: [], verdicts: [], tickets: [] }; } };
     const observe = {
       list: () => ([
-        { id: 'o1', ts: 1, source: 'chat', tag: '牵挂', text: '小明说他在准备考试' },
-        { id: 'o2', ts: 2, source: 'chat', tag: '好奇', text: '主人想换个键盘' },
+        { id: 'o1', ts: 1, source: 'chat', tag: '牵挂', text: '小明说他在准备考试', chatId: 'room-hide' },
+        { id: 'o2', ts: 2, source: 'chat', tag: '好奇', text: '主人想换个键盘', chatId: 'room-hide' },
+        { id: 'o3', ts: 3, source: 'chat', tag: '好奇', text: '主人想整理一下书桌', chatId: 'room-hide' },
       ]),
     };
     const e = createAutotelic({
@@ -605,6 +612,6 @@ test('按人遗忘：提到已遗忘的人的观察不进决策（hideText）', 
     });
     const r = await e.decide({ round: 1 });
     assert.equal(r.ok, true, r.error || '');
-    assert.deepEqual(seen.observations.map((o) => o.id), ['o2'], '提到小明的那条被挡掉');
+    assert.deepEqual(seen.observations.map((o) => o.id), ['o2', 'o3'], '提到小明的那条被挡掉，其余同窗保留');
   } finally { cleanup(dir); }
 });

@@ -15,7 +15,7 @@
  */
 import fs from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { writeFileAtomic } from './atomic.js';
 import { assertSafePersonaId, isSafePersonaId } from './persona-supplement.js';
 export const MAX_REF_BYTES = 5 * 1024 * 1024;
@@ -164,7 +164,7 @@ export function createPersonaRefs({ dataDir } = {}) {
         const payload = { v: REF_INDEX_VERSION, images: idx.images || [] };
         writeFileAtomic(indexPathOf(personaId), `${JSON.stringify(payload, null, 2)}\n`);
     }
-    /** 图片写入：同目录 `*.tmp-<pid>` 再 rename（元数据不写半截） */
+    /** 图片写入：走 writeFileAtomic（随机独占 tmp + Windows 占用重试；元数据不写半截） */
     function writeImageFile(dir, file, buf) {
         const target = join(dir, file);
         try {
@@ -173,19 +173,8 @@ export function createPersonaRefs({ dataDir } = {}) {
                 return target;
         }
         catch { }
-        const tmp = join(dir, `${file}.tmp-${process.pid}-${randomBytes(3).toString('hex')}`);
-        try {
-            fs.writeFileSync(tmp, buf);
-            fs.renameSync(tmp, target);
-            return target;
-        }
-        catch (e) {
-            try {
-                fs.rmSync(tmp, { force: true });
-            }
-            catch { }
-            throw e;
-        }
+        writeFileAtomic(target, buf);
+        return target;
     }
     /** 列出一个人的参考图（元数据副本；非法 id 返回空列表） */
     function list(personaId) {

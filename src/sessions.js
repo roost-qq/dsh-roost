@@ -19,9 +19,9 @@
  *
  * 现在的做法：写前重读磁盘做合并、原子替换、删除记墓碑、损坏先备份再降级。
  */
-import { readFileSync, writeFileSync, renameSync, mkdirSync, copyFileSync, readdirSync, unlinkSync, } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { readFileSync, mkdirSync, copyFileSync, readdirSync, unlinkSync, } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 /**
  * 墓碑的兜底存活时长。
  *
@@ -190,10 +190,8 @@ export function createSessions({ dataDir, log = () => { } }) {
             /** 墓碑：显式删掉的键不许被磁盘上的旧版本复活 */
             for (const k of tombs.keys())
                 delete merged.chats[k];
-            /** 随机 tmp 名：固定 `file + '.tmp'` 只防断电半文件，不防两个写者互盖 */
-            const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-            writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
-            renameSync(tmp, file);
+            /** 原子替换统一走 writeFileAtomic（随机独占 tmp + Windows 占用重试），合并/墓碑逻辑不动 */
+            writeFileAtomic(file, JSON.stringify(merged, null, 2));
             /**
              * **落盘成功就清墓碑**：墓碑的语义是「还没写下去的删除意图」，写完即失效。
              *

@@ -208,7 +208,7 @@ test('A7：脏 ownerFields（非数组/未知键/重复/空数组）读入归一
 
 /* ---------------- A8：返回值 / recent / get 透出；clear 连带清锁 ---------------- */
 
-test('A8：save 返回与 recent/get 透出 ownerFields；clear 删行连带清锁', () => {
+test('A8：save 返回与 recent/get 透出 ownerFields；217 clear 保留空行并清锁', () => {
   const f = fresh();
   try {
     const p = f.store();
@@ -220,8 +220,13 @@ test('A8：save 返回与 recent/get 透出 ownerFields；clear 删行连带清�
     assert.deepEqual(p.recent(0)[0].ownerFields, ['vibe', 'topics', 'impression']);
 
     assert.equal(p.clear('g1'), true);
-    assert.equal(p.get('g1'), null);
-    assert.equal(f.raw().length, 0, 'clear 删行');
+    const cleared = p.get('g1');
+    assert.ok(cleared, '217：clear 保留空行（不删行）');
+    assert.equal(cleared.vibe, '');
+    assert.equal(cleared.topics, '');
+    assert.equal(cleared.impression, '');
+    assert.ok(!cleared.ownerFields || cleared.ownerFields.length === 0, 'clear 清锁');
+    assert.equal(f.raw().length, 1, 'clear 后盘上仍有一行空行');
 
     const auto = p.save('g1', { vibe: '自动气氛', topics: '自动话题', impression: '自动印象' }, { source: 'auto' });
     assert.equal(auto.ok, true);
@@ -229,7 +234,7 @@ test('A8：save 返回与 recent/get 透出 ownerFields；clear 删行连带清�
     assert.deepEqual(auto.skipped, []);
     const row = p.get('g1');
     assert.equal(row.vibe, '自动气氛');
-    assert.ok(!row.ownerFields, 'clear 后重建的行不带旧锁');
+    assert.ok(!row.ownerFields, 'clear 后空行不带旧锁，自动可再写入');
   } finally { f.done(); }
 });
 

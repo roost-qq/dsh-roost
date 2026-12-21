@@ -8,7 +8,8 @@
  *
  * 复用 purpose-schedule 的时段与直方图函数（同口径，不重复实现）。
  */
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { writeJsonAtomic } from './atomic.js';
 import {
   inQuietHours, quietEndAfter, nextDayStartAfter, bestReplyHourShift,
 } from './purpose-schedule.js';
@@ -120,7 +121,7 @@ export function createSchedule({
     if (!f) return;
     try {
       if (hooks.write) hooks.write(f, state);
-      else writeFileSync(f, JSON.stringify(state, null, 2), 'utf8');
+      else writeJsonAtomic(f, state, { indent: 2 });
     } catch (e) { hooks.onError?.(e); }
   };
 

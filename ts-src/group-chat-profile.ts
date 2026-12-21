@@ -52,6 +52,25 @@ export function clip(s, max) {
   return a.length <= max ? a.join('') : a.slice(0, max).join('');
 }
 
+/** 归一 editRevision：非负整数；缺失/脏值一律归 0（旧数据无此字段视为 0） */
+function normalizeEditRevision(raw: any): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+}
+
+/**
+ * 解析控制字段 autoUpdate：仅当 patch 显式含该键且值为 true/false/null 才有效。
+ * undefined 不得当 null（否则会把「没传」误删成跟随全局）。
+ */
+function parseAutoUpdatePatch(patch: any): { valid: boolean; value?: boolean | null } {
+  if (!patch || typeof patch !== 'object' || !Object.prototype.hasOwnProperty.call(patch, 'autoUpdate')) {
+    return { valid: false };
+  }
+  const v = patch.autoUpdate;
+  if (v === null) return { valid: true, value: null };
+  if (typeof v === 'boolean') return { valid: true, value: v };
+  return { valid: false };
+}
+
 /** 规范化/校验一条群印象的 patch；没有可写字段返回 ok:false */
 export function normalizeChatPatch(patch: any = {}) {
   const fields = CHAT_FIELDS;
@@ -88,6 +107,10 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
       const of = normalizeOwnerFields(r.ownerFields);
       if (of.length) r.ownerFields = of;
       else delete r.ownerFields;
+      /** autoUpdate 只认布尔；脏值丢弃（缺省 = 跟随全局） */
+      if (typeof r.autoUpdate !== 'boolean') delete r.autoUpdate;
+      /** editRevision 归一为非负整数；旧数据缺失/脏值统一为 0 */
+      r.editRevision = normalizeEditRevision(r.editRevision);
     }
     return rows;
   }
@@ -133,25 +156,39 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
      * `source = 'manual'`（默认，旧调用语义不变）：
      *   · 只处理 patch 里显式出现的键；非空 → 写入并锁进 ownerFields；
      *   · 显式传空串 → 该栏写空并从 ownerFields 移除（交还自动生成）。
+     *   · 另接受控制字段 `autoUpdate`（true/false 写入、null 删除该键回到跟随全局）；
+     *     只有控制字段也可保存；undefined 不当 null。
      * `source = 'auto'`（自动生成）：
+     *   · 本行 `autoUpdate === false` → 跳过（不写盘、不动 at/revision）；
+     *   · 显式传 `expectRevision` 且与当前 editRevision 不符 → `stale:true`
+     *     不写盘、不改 at/revision、不重建行；
      *   · 先归一，再剔除 ownerFields 命中的键；剩余非空才写；
      *   · 全部被锁/为空 → 不写盘、不动 at，返回 `{ ok:false, skipped, message:'已锁定，跳过' }`。
-     *   · 现读内存行再判锁：生成期间面板手改先落盘则本次自动写入被跳过。
+     *   · 成功写入时 editRevision+1、at 更新。
      *
-     * @returns {{ok:boolean, message?:string, ownerFields?:string[], written?:string[], skipped?:string[]}}
+     * @returns {{ok:boolean, message?:string, ownerFields?:string[], written?:string[], skipped?:string[], stale?:boolean}}
      */
-    save(chatId, patch: any = {}, { source = 'manual' }: any = {}) {
+    save(chatId, patch: any = {}, opts: any = {}) {
+      const { source = 'manual' } = opts || {};
       const k = keyOf(chatId);
       if (!k) return { ok: false, message: '缺群 chatId' };
-      const n = normalizeChatPatch(patch);
-      if (!n.ok) {
-        if (source === 'auto') return { ok: false, skipped: [], message: n.message };
-        return { ok: false, message: n.message };
-      }
       const all = load();
       let row = all.find((r) => keyOf(r.chatId) === k);
 
       if (source === 'auto') {
+        if (row?.autoUpdate === false) {
+          return { ok: false, skipped: [], message: '本群已关闭自动整理' };
+        }
+        /** 只有调用方显式给了 expectRevision 键才校验（旧调用不传保持兼容） */
+        if (Object.prototype.hasOwnProperty.call(opts, 'expectRevision')) {
+          const expected = normalizeEditRevision(opts.expectRevision);
+          const current = normalizeEditRevision(row?.editRevision);
+          if (expected !== current) {
+            return { ok: false, skipped: [], stale: true, message: '群印象已被编辑或清空，本次自动结果作废' };
+          }
+        }
+        const n = normalizeChatPatch(patch);
+        if (!n.ok) return { ok: false, skipped: [], message: n.message };
         const locked = new Set(normalizeOwnerFields(row?.ownerFields));
         const written: string[] = [];
         const skipped: string[] = [];
@@ -162,49 +199,65 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
           if (v) written.push(f);
         }
         if (!written.length) return { ok: false, skipped, message: '已锁定，跳过' };
+        const prevRev = normalizeEditRevision(row?.editRevision);
         if (!row) {
           if (all.length >= max) all.splice(0, all.length - max + 1);
-          row = { chatId: String(chatId).trim() };
+          row = { chatId: String(chatId).trim(), editRevision: 0 };
           all.push(row);
         }
         for (const f of written) row[f] = n.patch[f];
         row.at = now();
+        row.editRevision = prevRev + 1;
         save();
         /** U46 批 B：自动写入真实落盘后该群注入文本立即失效 */
         invalidateInject(chatId);
         return { ok: true, written, skipped };
       }
 
+      const n = normalizeChatPatch(patch);
+      const au = parseAutoUpdatePatch(patch);
+      if (!n.ok && !au.valid) return { ok: false, message: n.message };
       if (!row) {
         if (all.length >= max) all.splice(0, all.length - max + 1);
-        row = { chatId: String(chatId).trim() };
+        row = { chatId: String(chatId).trim(), editRevision: 0 };
         all.push(row);
       }
-      const manual = new Set(normalizeOwnerFields(row.ownerFields));
-      for (const f of CHAT_FIELDS) {
-        if (!Object.prototype.hasOwnProperty.call(n.patch, f)) continue;
-        const v = n.patch[f];
-        row[f] = v;
-        if (v) manual.add(f);
-        else manual.delete(f);
+      const prevRev = normalizeEditRevision(row.editRevision);
+      if (n.ok) {
+        const manual = new Set(normalizeOwnerFields(row.ownerFields));
+        for (const f of CHAT_FIELDS) {
+          if (!Object.prototype.hasOwnProperty.call(n.patch, f)) continue;
+          const v = n.patch[f];
+          row[f] = v;
+          if (v) manual.add(f);
+          else manual.delete(f);
+        }
+        if (manual.size) row.ownerFields = CHAT_FIELDS.filter((f) => manual.has(f));
+        else delete row.ownerFields;
       }
-      if (manual.size) row.ownerFields = CHAT_FIELDS.filter((f) => manual.has(f));
-      else delete row.ownerFields;
+      if (au.valid) {
+        if (au.value === null) delete row.autoUpdate;
+        else row.autoUpdate = au.value;
+      }
       row.at = now();
-      /** 三字段全空视为清空这个群的印象（不是删行，留着空壳让用户看得见清过） */
+      row.editRevision = prevRev + 1;
       save();
       /** U46 批 B：手工保存当场作废该群注入缓存，下一轮立即反映新值 */
       invalidateInject(chatId);
+      const hasContent = n.ok && Boolean(n.patch.vibe || n.patch.topics || n.patch.impression);
       return {
         ok: true,
-        message: (n.patch.vibe || n.patch.topics || n.patch.impression) ? '群印象已保存' : '群印象已清空',
+        message: hasContent ? '群印象已保存' : (n.ok ? '群印象已清空' : '已保存'),
         ownerFields: row.ownerFields || [],
+        autoUpdate: typeof row.autoUpdate === 'boolean' ? row.autoUpdate : null,
+        editRevision: row.editRevision,
       };
     },
 
     /**
      * 交还自动生成：只从 ownerFields 移除（缺省全部三栏），保留当前文本、不改 at。
-     * 清空某栏（`save` 传空串）等价于逐栏解锁；`clear` 删行连带清锁。
+     * 有实际变更时 editRevision+1（生成中的旧自动结果随之作废）。
+     * 清空某栏（`save` 传空串）等价于逐栏解锁；`clear` 保留空行并清锁。
      */
     unlock(chatId, fields?: any) {
       const k = keyOf(chatId);
@@ -218,6 +271,7 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
       if (next.length === cur.length) return { ok: true, ownerFields: next };
       if (next.length) row.ownerFields = next;
       else delete row.ownerFields;
+      row.editRevision = normalizeEditRevision(row.editRevision) + 1;
       save();
       return { ok: true, ownerFields: next };
     },
@@ -226,8 +280,9 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
     text({ chatId, limit = 3 }: any = {}) {
       const list = limit > 0 ? this.recent(limit) : this.recent(0);
       const picked = chatId ? list.filter((r) => keyOf(r.chatId) === keyOf(chatId)) : list;
-      if (!picked.length) return '';
-      return picked.map((r) => {
+      const nonEmpty = picked.filter((r) => CHAT_FIELDS.some((f) => String(r[f] ?? '').trim()));
+      if (!nonEmpty.length) return '';
+      return nonEmpty.map((r) => {
         const name = clip(r.name || r.chatId, 24);
         return `· ${oneLine(name)}：${oneLine(clip(r.vibe || '', VIBE_MAX))}`
           + (r.topics ? `（常聊：${oneLine(clip(r.topics, TOPICS_MAX))}）` : '')
@@ -284,15 +339,27 @@ export function createGroupChatProfiles({ file, now = () => Date.now(), max = GR
       return value;
     },
 
-    clear(chatId) {
+    /**
+     * 清空某群三栏：**保留空行**（不删行），三字段清空、删除 ownerFields、
+     * editRevision+1、at 更新；`disableAuto===true` 时同时置 `autoUpdate=false`。
+     * 找不到该群返回 false（保持既有返回语义）。
+     */
+    clear(chatId, opts: any = {}) {
       const k = keyOf(chatId);
-      const cur = load();
-      const next = k ? cur.filter((r) => keyOf(r.chatId) !== k) : [];
-      if (next.length === cur.length && k) return false;
-      rows = next;
+      if (!k) return false;
+      const all = load();
+      const row = all.find((r) => keyOf(r.chatId) === k);
+      if (!row) return false;
+      row.vibe = '';
+      row.topics = '';
+      row.impression = '';
+      delete row.ownerFields;
+      row.editRevision = normalizeEditRevision(row.editRevision) + 1;
+      row.at = now();
+      if (opts?.disableAuto === true) row.autoUpdate = false;
       save();
       /** U46 批 B：清空该群后注入文本立即消失（连带清掉它的缓存项） */
-      if (k) invalidateInject(chatId); else injectCache.clear();
+      invalidateInject(chatId);
       return true;
     },
   };

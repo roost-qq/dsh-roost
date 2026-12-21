@@ -22,7 +22,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import {
-  existsSync, realpathSync, statSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync,
+  existsSync, realpathSync, statSync, mkdirSync, readFileSync,
   openSync, readSync, closeSync,
 } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -33,6 +33,7 @@ import { chatOf, isPrivateKind, normalizeKind } from './inbound.js';
 import { historyRowOf } from './ledger-read.js';
 import { EXT_ID_RE } from './ext-registry.js';
 import { tuwenProblem } from './tuwen.js';
+import { writeFileAtomic } from './atomic.js';
 import {
   classifyRoostCall, resolveExtTarget, narrowMsgSend,
   EXT_ROOST_READONLY, EXT_ROOST_CALLABLE, EXT_ROOST_SEND,
@@ -1362,14 +1363,10 @@ export function createExtApiHooks({
         return bad(`内容太大（${buf.length} 字节，上限 ${DATA_MAX_BYTES} 字节 = ${DATA_MAX_BYTES / 1024}KB）`);
       }
 
-      const tmp = `${p.abs}.${process.pid}.tmp`;
       try {
-        mkdirSync(dirname(p.abs), { recursive: true });
-        writeFileSync(tmp, buf);
-        renameSync(tmp, p.abs);
+        /** 原子写（随机独占 tmp + Windows 占用重试）；失败时 tmp 由 writeFileAtomic 清理 */
+        writeFileAtomic(p.abs, buf);
       } catch (e) {
-        /** 清掉半成品：留着的 .tmp 会被下次写入覆盖，但目录里多一个垃圾 */
-        try { rmSync(tmp, { force: true }); } catch { /* 清不掉就算了 */ }
         /**
          * 文件名过长 / NTFS 备用数据流这类是**参数问题**（400），不是宿主故障。
          * 报 500 会让扩展以为宿主坏了、不敢重试正确写法。

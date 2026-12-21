@@ -568,10 +568,97 @@ export function createDelegationRuntime(options = {}) {
             return '';
         }
     }
+    function jobsService() {
+        try {
+            const c = caps();
+            if (typeof c.getJobs === 'function')
+                return c.getJobs() ?? null;
+            if (c.jobs)
+                return c.jobs;
+            if (typeof c.getService === 'function')
+                return c.getService('jobs') ?? null;
+            const dsh = c.dsh ?? c.ctx;
+            if (dsh)
+                return dsh.get?.('jobs') ?? dsh.jobs ?? null;
+        }
+        catch { /* 取不到 jobs 服务按缺失处理 */ }
+        return null;
+    }
+    /**
+     * 定向清理子会话派生的后台作业（DSH `jobs` 服务是共享的）：
+     * 只 kill `job.owner === childId` 的作业，每个独立 try/catch，失败只告警，
+     * 不阻断其它作业、不阻断任务收尾；jobs 服务/方法缺失静默跳过。
+     */
+    function stopChildJobs(childId, reason = 'task-finished') {
+        const child = String(childId ?? '');
+        const out = { attempted: 0, stopped: 0, failed: 0 };
+        if (!child)
+            return out;
+        const c = caps();
+        if (typeof c.stopChildJobs === 'function') {
+            try {
+                const r = c.stopChildJobs(child, String(reason));
+                if (r && typeof r === 'object') {
+                    out.attempted = Number(r.attempted) || 0;
+                    out.stopped = Number(r.stopped) || 0;
+                    out.failed = Number(r.failed) || 0;
+                }
+                return out;
+            }
+            catch (e) {
+                out.failed += 1;
+                log.warn(`子会话后台作业停止失败：${msgOf(e)}`);
+                return out;
+            }
+        }
+        const jobs = jobsService();
+        if (!jobs || typeof jobs.kill !== 'function')
+            return out;
+        let list = [];
+        if (typeof jobs.list === 'function') {
+            try {
+                const raw = jobs.list(child);
+                list = Array.isArray(raw) ? raw : [];
+            }
+            catch (e) {
+                try {
+                    const raw = jobs.list();
+                    list = Array.isArray(raw) ? raw : [];
+                }
+                catch (e2) {
+                    log.warn(`读取子会话后台作业失败：${msgOf(e2 ?? e)}`);
+                    return out;
+                }
+            }
+        }
+        for (const job of list) {
+            if (!job || typeof job !== 'object')
+                continue;
+            if (String(job.owner ?? '') !== child)
+                continue;
+            out.attempted += 1;
+            try {
+                const r = jobs.kill(job.id, child, String(reason));
+                if (r === false) {
+                    out.failed += 1;
+                    log.warn(`子会话后台作业停止失败（${oneLine(job.id, 40)}）`);
+                }
+                else {
+                    out.stopped += 1;
+                }
+            }
+            catch (e) {
+                out.failed += 1;
+                log.warn(`子会话后台作业停止失败（${oneLine(job.id, 40)}）：${msgOf(e)}`);
+            }
+        }
+        return out;
+    }
     function interruptChild(child, why = 'user') {
         const id = String(child ?? '');
         if (!id)
             return;
+        stopChildJobs(id, why);
         const c = caps();
         if (typeof c.interruptChild === 'function') {
             try {
@@ -588,6 +675,129 @@ export function createDelegationRuntime(options = {}) {
             getSubagents()?.cancel?.(id, { kind: 'user' });
         }
         catch { }
+    }
+    /* ---------------- 215 权限/配置复核 ---------------- */
+    function currentOwner() {
+        try {
+            const c = caps();
+            if (typeof c.ownerOf === 'function')
+                return { known: true, value: String(c.ownerOf() ?? '').trim() };
+            if (c.ownerId !== undefined)
+                return { known: true, value: String(c.ownerId ?? '').trim() };
+        }
+        catch { /* 取不到按未知处理 */ }
+        return { known: false, value: '' };
+    }
+    function currentBotId() {
+        try {
+            const c = caps();
+            if (typeof c.botIdOf === 'function')
+                return String(c.botIdOf() ?? '').trim();
+            if (typeof c.identityOf === 'function') {
+                const id = c.identityOf();
+                return String(id?.botId || id?.selfId || '').trim();
+            }
+            if (c.botId !== undefined)
+                return String(c.botId ?? '').trim();
+        }
+        catch { /* 取不到按未知处理 */ }
+        return '';
+    }
+    /** 任务资格快照：start/后续任务创建时固化 scope/room/kind/bucket/ownerId/botId */
+    function captureAuthSnapshot(t, spec = {}) {
+        const cur = currentOwner();
+        const bot = currentBotId();
+        return {
+            scope: t?.scope === 'workspace' ? 'workspace' : 'host',
+            room: String(t?.room ?? ''),
+            kind: String(t?.chatKind ?? t?.kind ?? spec?.chatKind ?? spec?.kind ?? 'c2c'),
+            bucket: String(t?.bucket ?? spec?.bucket ?? ''),
+            ownerId: cur.known ? cur.value : String(spec?.ownerId ?? t?.user ?? '').trim(),
+            botId: bot || String(spec?.botId ?? t?.botId ?? '').trim(),
+        };
+    }
+    function snapshotOf(t) {
+        const s = t?.authSnapshot && typeof t.authSnapshot === 'object' ? t.authSnapshot : null;
+        if (s) {
+            return {
+                scope: s.scope === 'workspace' ? 'workspace' : 'host',
+                room: String(s.room ?? t?.room ?? ''),
+                kind: String(s.kind ?? t?.chatKind ?? 'c2c'),
+                bucket: String(s.bucket ?? t?.bucket ?? ''),
+                ownerId: String(s.ownerId ?? ''),
+                botId: String(s.botId ?? ''),
+            };
+        }
+        return {
+            scope: t?.scope === 'workspace' ? 'workspace' : 'host',
+            room: String(t?.room ?? ''),
+            kind: String(t?.chatKind ?? 'c2c'),
+            bucket: String(t?.bucket ?? ''),
+            ownerId: String(t?.user ?? ''),
+            botId: String(t?.botId ?? ''),
+        };
+    }
+    function checkEligibility(task) {
+        const cfg = cfgOf() || {};
+        const sub = normalizeChatSubagent(cfg?.chat?.subagent);
+        if (sub.enabled !== true)
+            return { ok: false, reason: 'subagent_disabled' };
+        const snap = snapshotOf(task);
+        const kind = snap.kind;
+        const isGroup = kind === 'group' || kind === 'guild';
+        if (isGroup && sub.allowInGroup !== true)
+            return { ok: false, reason: 'group_disabled' };
+        if (snap.scope === 'host') {
+            if (cfg?.chat?.tools === false)
+                return { ok: false, reason: 'tools_disabled' };
+            const resolved = resolveTaskScope({ cfg, bucket: snap.bucket, kind });
+            if (resolved.scope !== 'host')
+                return { ok: false, reason: 'scope_revoked' };
+        }
+        const cur = currentOwner();
+        if (cur.known && String(snap.ownerId ?? '') !== cur.value)
+            return { ok: false, reason: 'owner_changed' };
+        const bot = currentBotId();
+        if (snap.botId && bot && snap.botId !== bot)
+            return { ok: false, reason: 'bot_changed' };
+        return { ok: true };
+    }
+    /**
+     * 按当前配置/owner/bot 复核在跑（starting/running）任务：
+     * 不合资格的走既有 interrupt 终态（interrupted），通知保持 pending、不自动重跑；
+     * 仍合资格的任务不改（不重置 deadline、不改台账）；幂等。
+     */
+    function recheck(reason = 'config') {
+        const label = oneLine(reason, 40) || 'config';
+        const summary = { checked: 0, interrupted: [], reasons: {} };
+        if (disposed)
+            return summary;
+        for (const t of [...tasks]) {
+            if (!t || !isActive(t))
+                continue;
+            summary.checked += 1;
+            let verdict;
+            try {
+                verdict = checkEligibility(t);
+            }
+            catch (e) {
+                log.warn(`任务资格复核失败：${msgOf(e)}`);
+                continue;
+            }
+            if (verdict && verdict.ok === true)
+                continue;
+            const why = String(verdict?.reason || 'ineligible');
+            const done = finishTask(String(t.id), 'interrupted', {
+                errorCode: ABORTED,
+                errorMessage: '权限或配置已变更，任务已中断，结果未知，未自动重跑',
+            });
+            if (done && done.state === 'interrupted') {
+                summary.interrupted.push(String(t.id));
+                summary.reasons[String(t.id)] = why;
+                audit('task.recheck', done, { code: ABORTED, label: `${label}:${why}` });
+            }
+        }
+        return summary;
     }
     function attributeUsage(task, run) {
         try {
@@ -832,6 +1042,7 @@ export function createDelegationRuntime(options = {}) {
             };
         }
         t.promptMode = String(spec.mode ?? 'start');
+        t.authSnapshot = captureAuthSnapshot(t, spec);
         const chk = typeof store.checkAction === 'function' ? store.checkAction('start') : { ok: true };
         if (!chk.ok)
             return chk;
@@ -1121,6 +1332,7 @@ export function createDelegationRuntime(options = {}) {
             run.deadlineTimer = null;
         }
         active.delete(id);
+        let stoppedViaInterrupt = false;
         if (run) {
             if (run.onNotice)
                 noticeHandlers.set(id, run.onNotice);
@@ -1131,9 +1343,12 @@ export function createDelegationRuntime(options = {}) {
                 catch { }
                 if (state === 'timeout' || state === 'cancelled' || state === 'interrupted') {
                     interruptChild(next.child, state);
+                    stoppedViaInterrupt = true;
                 }
             }
         }
+        if (!stoppedViaInterrupt && next.child)
+            stopChildJobs(next.child, state);
         setTask(id, next);
         const saved = persist(at);
         if (!saved?.ok)
@@ -1472,6 +1687,7 @@ export function createDelegationRuntime(options = {}) {
         next.chatKind = old.chatKind || old.kind || 'c2c';
         next.sessionKey = old.sessionKey || old.room || '';
         next.promptMode = opts.mode || 'start';
+        next.authSnapshot = captureAuthSnapshot(next, input);
         if (opts.resumeInfo)
             next.resumeInfo = opts.resumeInfo;
         if (input?.onNotice)
@@ -1669,7 +1885,7 @@ export function createDelegationRuntime(options = {}) {
     }
     return {
         load, start, status, steer, cancel, accept, rework, resume, retry, forget, dispose,
-        deliverNotice,
+        deliverNotice, recheck, stopChildJobs,
         probe, checkSupport, resetDegradation, classifyStartFailure,
         supportInfo: () => supportInfo(),
         get degraded() { return degraded; },

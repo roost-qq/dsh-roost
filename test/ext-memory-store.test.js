@@ -151,9 +151,13 @@ test('G4-10 候选池：默认只搜可见命名空间，all:true 才全搜，�
  */
 test('G7-2 写入临时名必须唯一（防退回固定 .tmp 名）', () => {
   const src = fs.readFileSync(new URL('../ts-src/ext-memory-store.ts', import.meta.url), 'utf8');
-  assert.match(src, /randomUUID\(\)|randomBytes\(/, '临时文件名必须带随机后缀');
+  /** 218：统一改走 writeFileAtomic；随机独占 tmp / pid 约束由 atomic.ts 统一保证 */
+  assert.match(src, /writeFileAtomic\(/, '扩展记忆落盘必须走统一原子写（独占随机 tmp）');
+  const atomicSrc = fs.readFileSync(new URL('../ts-src/atomic.ts', import.meta.url), 'utf8');
+  assert.match(atomicSrc, /randomBytes\(/, '临时文件名必须带随机后缀');
+  assert.match(atomicSrc, /\$\{process\.pid\}/, '临时名应带进程号，避免多进程撞名');
+  assert.match(atomicSrc, /openSync\(tmp, 'wx'/, '临时文件必须独占创建（wx），不能覆盖已有 tmp');
   assert.ok(!/`\.\$\{id\}\.tmp`/.test(src), '不能退回固定 `.<id>.tmp`（并发写会互相覆盖）');
-  assert.match(src, /\$\{process\.pid\}/, '临时名应带进程号，避免多进程撞名');
 });
 
 test('G4-11 listRanked 不读 ext-memory/：静态约束 + 候选池按需', (t) => {

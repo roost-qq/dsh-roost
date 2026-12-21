@@ -6,7 +6,8 @@
  * 生命周期不一样，混在一起升级和迁移都麻烦。
  */
 
-import { readFileSync, writeFileSync, chmodSync, mkdirSync, existsSync, renameSync } from 'node:fs';
+import { readFileSync, chmodSync, mkdirSync, existsSync, renameSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -3932,7 +3933,7 @@ export function saveConfig(next) {
   if (cfg.roostHost) cfg.roostHost.imageRefs = normalizeImageRefs(cfg.roostHost.imageRefs);
   /** F2 B0：后台任务配置存盘归一化（与 loadConfig 同一口径） */
   cfg.background = backgroundSettings(cfg.background);
-  writeFileSync(FILE(), JSON.stringify(cfg, null, 2), 'utf8');
+  writeFileAtomic(FILE(), JSON.stringify(cfg, null, 2), { mode: 0o600 });
   /**
    * 权限收紧：这份文件里有 `roostHost.token`、`server.token`、几个 apiKey。
    *

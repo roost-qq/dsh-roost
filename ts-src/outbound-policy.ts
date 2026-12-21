@@ -19,6 +19,7 @@
 
 import fs from 'node:fs'
 import { join } from 'node:path'
+import { writeFileAtomic } from './atomic.js'
 
 // ── 常量（契约第三节「账本」） ───────────────────────────────────────────────
 
@@ -203,12 +204,9 @@ export function createOutboundPolicy(opts: any = {}) {
   function saveLedger() {
     if (!fsEnabled) return
     try {
-      if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true })
       const payload = { version: LEDGER_VERSION, items: ledgerArray() }
       const file = join(dataDir, LEDGER_FILE)
-      const tmp = `${file}.tmp`
-      fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8')
-      fs.renameSync(tmp, file)
+      writeFileAtomic(file, JSON.stringify(payload))
     } catch (err) {
       stats.errors++
       log(`[outbound-policy] 账本落盘失败：${err && err.message ? err.message : err}`)

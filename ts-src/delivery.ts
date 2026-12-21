@@ -41,9 +41,8 @@
  * （节奏按天滚，账要留几天给人核对），混在一起以后谁都不敢清。
  */
 
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
-import { dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 
 /** 一条消息最多留几天等结果。超过就当没结果，别让文件无限长 */
 export const TTL_MS = 3 * 86_400_000;
@@ -118,14 +117,8 @@ export function createDeliveryTrack({ file, channelOf, now = () => Date.now(), l
   function save() {
     const m = load();
     try {
-      mkdirSync(dirname(file), { recursive: true });
-      /**
-       * 随机 tmp 名。固定 `file + '.tmp'` 只防「断电留半个文件」，
-       * 不防两个写者同时写同一个临时文件——后写的会覆盖前一个还没 rename 的内容。
-       */
-      const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-      writeFileSync(tmp, JSON.stringify(m, null, 2), 'utf8');
-      renameSync(tmp, file); // 原子替换，断电不会留半个文件
+      /** 原子替换（随机独占 tmp + Windows 占用重试），断电不会留半个文件 */
+      writeFileAtomic(file, JSON.stringify(m, null, 2));
     } catch {
       /* 写不进去就算了，不能因为记账把这一轮弄挂 */
     }

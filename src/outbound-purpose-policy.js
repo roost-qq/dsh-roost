@@ -47,8 +47,9 @@
 //   <dataDir>/shared-budget.json    两个策略源共享的按 ownerQQ 预算域
 //   没给 dataDir（或给空）时全部退化为内存，不碰磁盘。
 // ---------------------------------------------------------------------------
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 import { inHourWindow, nextWindowStart } from './outbound-time-window.js';
 import { isOff } from './features.js';
 const MINUTE = 60_000;
@@ -122,10 +123,7 @@ function writeJsonFile(file, value, log) {
     if (!file)
         return;
     try {
-        mkdirSync(dirname(file), { recursive: true });
-        const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}`;
-        writeFileSync(tmp, JSON.stringify(value), 'utf8');
-        renameSync(tmp, file);
+        writeFileAtomic(file, JSON.stringify(value));
     }
     catch (error) {
         log?.warn?.(`策略源落盘失败（不影响内存态）：${error?.message || error}`);

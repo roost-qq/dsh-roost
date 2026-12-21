@@ -7,7 +7,7 @@
  *
  * 这里只管状态与文本，不碰配置、不碰 QQ 通道、不注册工具。
  */
-import { writeFileSync } from 'node:fs';
+import { writeJsonAtomic } from './atomic.js';
 import { join } from 'node:path';
 import { OUTPUT_TOOLS, shouldHideOutputPrompt, toolWasDenied } from './permissions.js';
 /** 落盘最多保留多少个会话的挂载结果，避免长期运行无限增长 */
@@ -317,7 +317,7 @@ export function createQqToolState({ dirOf, log = () => { }, waitMs = 2000 } = {}
             sessions.delete(oldest);
         }
         try {
-            writeFileSync(join(dirOf(), 'tool-state.json'), JSON.stringify({
+            writeJsonAtomic(join(dirOf(), 'tool-state.json'), {
                 at: entry.at,
                 chatId: entry.chatId,
                 ok: entry.ok,
@@ -325,7 +325,7 @@ export function createQqToolState({ dirOf, log = () => { }, waitMs = 2000 } = {}
                 mode: entry.mode,
                 reason: entry.reason,
                 sessions: ordered(),
-            }, null, 2));
+            }, { indent: 2, mkdir: false });
         }
         catch (e) {
             /** 落盘只是可观测性；失败不影响主流程，但不能一声不吭 */

@@ -8,7 +8,7 @@
  * 这里只管状态与文本，不碰配置、不碰 QQ 通道、不注册工具。
  */
 
-import { writeFileSync } from 'node:fs';
+import { writeJsonAtomic } from './atomic.js';
 import { join } from 'node:path';
 import { OUTPUT_TOOLS, shouldHideOutputPrompt, toolWasDenied } from './permissions.js';
 
@@ -346,7 +346,7 @@ export function createQqToolState({ dirOf, log = () => {}, waitMs = 2000 }: any 
       sessions.delete(oldest);
     }
     try {
-      writeFileSync(join(dirOf(), 'tool-state.json'), JSON.stringify({
+      writeJsonAtomic(join(dirOf(), 'tool-state.json'), {
         at: entry.at,
         chatId: entry.chatId,
         ok: entry.ok,
@@ -354,7 +354,7 @@ export function createQqToolState({ dirOf, log = () => {}, waitMs = 2000 }: any 
         mode: entry.mode,
         reason: entry.reason,
         sessions: ordered(),
-      }, null, 2));
+      }, { indent: 2, mkdir: false });
     } catch (e) {
       /** 落盘只是可观测性；失败不影响主流程，但不能一声不吭 */
       log(`工具挂载状态写盘失败：${e?.message || e}`);

@@ -23,7 +23,8 @@
  * 合成一本的话，贴一张图会把「我还想跟你说句话」的额度吃掉。
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { writeJsonAtomic } from './atomic.js';
 import { join, dirname } from 'node:path';
 
 /** 默认配置。`config.js` 里有一份同样的默认值，这里兜底是为了单测能脱离配置跑 */
@@ -142,8 +143,7 @@ export function createStickerPost({
 
   const writeState = (s) => {
     try {
-      mkdirSync(dirname(statePath()), { recursive: true });
-      writeFileSync(statePath(), JSON.stringify(s, null, 2));
+      writeJsonAtomic(statePath(), s, { indent: 2 });
     } catch (e) {
       /** 记不上账只影响「今天多贴一张」，不值得让这次发送算失败 */
       log(`贴表情记账写不进去：${e?.message ?? e}`);

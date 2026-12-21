@@ -55,6 +55,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, copyFileSync, readdirSync, statSync, unlinkSync, } from 'node:fs';
 import { join, basename, extname, dirname } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 import { writeSidecar, SIDECAR } from './sticker-manage.js';
 import { dimsOf, dimsOfPath } from './image-size.js';
 /** 索引格式版本。字段变了就 +1，老文件整份弃用（重建比迁移省事） */
@@ -288,11 +289,8 @@ export function createGallery({ dataDir, stickers = null, log = () => { }, now =
         if (!dirty)
             return;
         try {
-            mkdirSync(dir, { recursive: true });
             const s = load();
-            const tmp = `${indexPath}.tmp`;
-            writeFileSync(tmp, JSON.stringify({ ...s, seqIndex: seqIndexOf(s) }, null, 2), 'utf8');
-            renameSync(tmp, indexPath);
+            writeFileAtomic(indexPath, JSON.stringify({ ...s, seqIndex: seqIndexOf(s) }, null, 2));
             dirty = false;
         }
         catch (e) {
