@@ -26980,6 +26980,24 @@ window.__ModuleLoader__.load({
             }) : null);
         }
         /**
+         * 放行占位的陈旧阈值（毫秒）：与 `ts-src/review.ts` 的 `RELEASING_STALE_MS` 同值（120000）。
+         * 后端 `release()` 对 `decision:'releasing'` 只在 `now - releasingAt < 120000` 时挡回，
+         * 超时可重新领取；面板据此把陈旧的「放行中…」放开成可点的「重新放行」。
+         */
+        const RELEASING_STALE_MS = 120000;
+        /**
+         * 判断一条日志的 `releasing` 占位是否已陈旧（236 U-01）。
+         * `releasingAt` 缺失/非法按陈旧处理（后端仍会再做一次 120s 校验兜底）。
+         */
+        function isReleasingStale(it, now = Date.now()) {
+            if (String(it?.decision ?? '') !== 'releasing')
+                return false;
+            const at = Number(it?.releasingAt);
+            if (!it?.releasingAt || !Number.isFinite(at))
+                return true;
+            return now - at >= RELEASING_STALE_MS;
+        }
+        /**
          * 审核（052）：发送前审核的观测页 —— 状态卡 + 最近 50 条 + 放行 + 清空。
          *
          * 为什么只做「观测 + 放行 + 清空」，不做 inline 编辑器：这一层的日常动作只有
@@ -27000,6 +27018,12 @@ window.__ModuleLoader__.load({
             /** 批19：旧配置缺 review 键的升级告知（后端 reviewLegacy；「知道了」仅本次隐藏，刷新仍在） */
             const [legacyAck, setLegacyAck] = useState(false);
             const [reviewTouched, setReviewTouched] = useState(false);
+            /** 236：30s 重渲染一次，让超过 120s 的 releasing 行自动变为可「重新放行」（卸载清定时器） */
+            const [, setTick] = useState(0);
+            useEffect(() => {
+                const timer = setInterval(() => setTick((n) => n + 1), 30000);
+                return () => clearInterval(timer);
+            }, []);
             /**
              * 数字框用「草稿 + 失焦落库」。
              *
@@ -27047,6 +27071,7 @@ window.__ModuleLoader__.load({
             const DECISION_TONE = {
                 pass: 'ok', fixed: 'ok', released: 'ok',
                 blocked: 'bad', skipped: 'warn', fallback: 'warn', releasing: 'warn',
+                quota_exceeded: 'warn',
             };
             const DECISION_HINT = {
                 pass: '模型看过了，一个字没改',
@@ -27056,6 +27081,7 @@ window.__ModuleLoader__.load({
                 fallback: '降级直发（连续失败后按 onRepeatedFailure 走）',
                 released: '被拦下后由主人在面板上放行',
                 releasing: '正在放行（等发送结果；超时后可重新放行）',
+                quota_exceeded: '今日审核额度用完，降级直发（原文未审）',
             };
             const patch = async (next, okText) => {
                 if (!saveCfg) {
@@ -27152,6 +27178,7 @@ window.__ModuleLoader__.load({
             const rowOf = (it) => {
                 const id = String(it?.id ?? '');
                 const decision = String(it?.decision ?? '');
+                const stale = isReleasingStale(it);
                 const dims = Array.isArray(it?.dims) && it.dims.length ? it.dims.join('、') : '—';
                 const scene = SCENE_LABEL[String(it?.scene ?? '')] || String(it?.scene ?? '—');
                 return h('div', { key: id || undefined, className: 'roost-item', style: { display: 'block', padding: '8px 0' } }, h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, h('span', {
@@ -27165,11 +27192,19 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'd', title: '本版还没记 token 用量' }, 'tokens —'), it?.degraded ? h('span', { className: 'roost-pill warn' }, '降级') : null, decision === 'blocked' || decision === 'releasing'
                     ? h('button', {
                         type: 'button', className: 'roost-btn', style: { marginLeft: 'auto' },
-                        disabled: !!releasing || saving || decision === 'releasing',
-                        title: decision === 'releasing' ? '正在放行，等发送结果' : '把这条被拦下的原文直接发出去',
-                        onClick: () => { if (decision === 'blocked')
+                        disabled: !!releasing || saving || (decision === 'releasing' && !stale),
+                        title: decision === 'blocked'
+                            ? '把这条被拦下的原文直接发出去'
+                            : stale
+                                ? '上次放行超过 2 分钟没有结果，按陈旧占位重新放行（后端会再校验一次）'
+                                : '正在放行，等发送结果（超过 2 分钟后可重新放行）',
+                        onClick: () => { if (decision === 'blocked' || (decision === 'releasing' && stale))
                             doRelease(id); },
-                    }, decision === 'releasing' || releasing === id ? '放行中…' : '放行')
+                    }, releasing === id
+                        ? '放行中…'
+                        : decision === 'releasing'
+                            ? (stale ? '重新放行' : '放行中…')
+                            : '放行')
                     : null), it?.reason ? h('div', { className: 'd', style: { marginTop: 4 } }, '原因：' + String(it.reason)) : null, h('div', {
                     className: 'roost-mono',
                     style: { marginTop: 4, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11.5, lineHeight: 1.7, opacity: 0.92 },
@@ -27179,7 +27214,7 @@ window.__ModuleLoader__.load({
                 ? h('div', {
                     className: 'roost-note roost-warn-panel',
                     style: { marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
-                }, h('span', { style: { flex: '1 1 320px' } }, '检测到旧版配置：发送前审核现默认开启（每条外发多一次模型调用；连续 3 次失败会按设置拦截）。可在本页关闭或改档位。'), h('button', { type: 'button', className: 'roost-btn', onClick: () => setLegacyAck(true) }, '知道了'))
+                }, h('span', { style: { flex: '1 1 320px' } }, '检测到旧版配置：发送前审核现默认开启（每条外发多一次模型调用；tone / rewrite 档单次审核失败即拦下不发，连续 3 次失败后按「失败策略」继续拦下或降级直发；proofread 档失败走本地兜底照发）。可在本页关闭或改档位。'), h('button', { type: 'button', className: 'roost-btn', onClick: () => setLegacyAck(true) }, '知道了'))
                 : null, h(Sec, { n: '01', title: '总开关与档位' }, row('发送前把正文过一遍模型', r.enabled !== false, '关掉等于这层审核不存在：错字、跑偏的语气都会直接发出去。', (next) => patch({ enabled: next }, next ? '已开启' : '已关闭')), h('div', { className: 'roost-item' }, h('span', { className: 't' }, '审核档位', h('span', { className: 'd' }, ' · ' + (MODE_HINT[r.mode] || MODE_HINT.tone))), h('div', { style: { marginLeft: 'auto', minWidth: 220 } }, h(Dropdown, {
                 className: 'roost-input',
                 style: { width: '100%', padding: '3px 8px', fontSize: 11.5 },
@@ -27230,7 +27265,7 @@ window.__ModuleLoader__.load({
                     : h('div', { className: 'roost-empty' }, '还没有记录。审核开着的时候，每条外发文本都会在这里留一条（含私聊正文的本地副本）。')), h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' } }, h('button', {
                 type: 'button', className: 'roost-btn', disabled: saving,
                 onClick: () => reload?.(),
-            }, '刷新'), h('span', { className: 'd' }, '新的在前；文件里只留最近 200 条（环形），这页显示 50 条。只有 blocked 的行能放行。'))), h(Sec, { n: '05', title: '在哪儿看 / 怎么排查' }, h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h('button', {
+            }, '刷新'), h('span', { className: 'd' }, '新的在前；文件里只留最近 200 条（环形），这页显示 50 条。只有 blocked 的行能放行；放行中途中断超过 2 分钟的 releasing 行可「重新放行」。'))), h(Sec, { n: '05', title: '在哪儿看 / 怎么排查' }, h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h('button', {
                 type: 'button', className: 'roost-btn',
                 onClick: () => { if (setTab)
                     setTab('config'); },
@@ -32800,6 +32835,10 @@ window.__ModuleLoader__.load({
         exports.PeopleTab = PeopleTab;
         exports.BackupTab = BackupTab;
         exports.MemoryTab = MemoryTab;
+        /** 236 U-01/U-08：审核页交互（陈旧 releasing 可重放、quota_exceeded 映射）直接渲染断言 */
+        exports.ReviewTab = ReviewTab;
+        exports.isReleasingStale = isReleasingStale;
+        exports.RELEASING_STALE_MS = RELEASING_STALE_MS;
         /**
          * 导出给测试盯住。这个函数出过一次「拿配置端口冒充实际端口」的事故——
          * 语法合法、渲染不炸、测试全绿，但面板在撒谎。纯函数才能被断言。
