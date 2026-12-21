@@ -18,8 +18,9 @@
  *   4. **任务在内存里。** 进度不落盘：DSH 重启后任务没了，重新点一次就行。
  *      落盘反而会留下「上次那个任务到底跑完没有」的悬案。
  */
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join, basename, extname, resolve as resolvePath, sep } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 /** 侧车文件后缀，与 `stickers.js` 的 SIDECAR 一致 */
 export const SIDECAR = '.tags';
 /** 一张图最多几个标签：再多对选题没帮助，只占提示词 */
@@ -120,7 +121,7 @@ export function writeSidecar(abs, tags, note = '') {
             unlinkSync(f);
         return { ok: true, tags: [], note: '' };
     }
-    writeFileSync(f, `${clean.join(', ')}${n ? `; ${n}` : ''}\n`, 'utf8');
+    writeFileAtomic(f, `${clean.join(', ')}${n ? `; ${n}` : ''}\n`, { mkdir: false });
     return { ok: true, tags: clean, note: n };
 }
 /**

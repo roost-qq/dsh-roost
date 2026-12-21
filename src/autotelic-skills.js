@@ -7,9 +7,10 @@
  * （模型自评一律丢弃）。文件尾旧接口 P3.1/P4.2 未移植（我方无消费方）。
  * 只改 store import 指向本仓 autotelic-store.js（语义等价），函数体逐字保留。
  */
-import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, copyFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, readdirSync, copyFileSync, unlinkSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { readJson, writeJson } from './autotelic-store.js';
+import { writeFileAtomic } from './atomic.js';
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const LAYERS = ['memory', 'skills', 'instinct', 'archive'];
 const LAYER_PRIORITY = ['instinct', 'skills', 'archive', 'memory']; // 同 id 多层并存时，进化到最高层的版本赢（与 get/recordOutcome/archive 一致）
@@ -147,7 +148,7 @@ export function createSkillStore(root, opts = {}) {
     }
     function writeDoc(layer, doc) {
         mkdirSync(dirOf(layer), { recursive: true });
-        writeFileSync(fileOf(layer, doc.meta.id), serialize(doc), 'utf8');
+        writeFileAtomic(fileOf(layer, doc.meta.id), serialize(doc));
         touchIndex();
     }
     function listDocs(layer) {
@@ -417,7 +418,7 @@ export function createSkillStore(root, opts = {}) {
             const prev = existsSync(file) ? readFileSync(file, 'utf8') : '';
             const re = new RegExp(`${ADDON_START(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${ADDON_END}\\n?`, 'g');
             const next = (prev.replace(re, '').trimEnd() + '\n\n' + addonText(id, title, content) + '\n');
-            writeFileSync(file, next, 'utf8');
+            writeFileAtomic(file, next, { mkdir: false });
         }
         catch (error) {
             log(`人格卡附加段写不了（只影响附加段）：${error?.message || error}`);
@@ -431,7 +432,7 @@ export function createSkillStore(root, opts = {}) {
         const next = raw.replace(new RegExp(`<!-- instinct:[^\\n]*start -->[\\s\\S]*?<!-- instinct:end -->\\n?`, 'g'), '');
         if (next === raw)
             return false;
-        writeFileSync(file, next, 'utf8');
+        writeFileAtomic(file, next, { mkdir: false });
         return true;
     }
     // ===== 淘汰 / 归档 / 回滚 =====
@@ -596,7 +597,7 @@ export function writeUserModule({ dir, id, code } = {}) {
     const file = join(dir, key, 'index.mjs');
     try {
         mkdirSync(join(dir, key), { recursive: true });
-        writeFileSync(file, code, 'utf8');
+        writeFileAtomic(file, code);
     }
     catch (error) {
         return { ok: false, why: `写不了：${error?.message || error}` };
