@@ -20358,6 +20358,8 @@ export function apply(ctx) {
                                 const r = await extMarket.updateAll(arg?.ids, {
                                     confirmScopes: arg?.confirmScopes === true,
                                     ...(arg?.confirmTier !== undefined ? { confirmTier: arg.confirmTier } : {}),
+                                    /** 批19 P2-1：严格模式下缺必填的已装扩展不得借批量更新重新启用 */
+                                    enableGate: (id) => extPanel.enableGate(id),
                                 });
                                 if ((r?.results || []).some((x) => x.ok))
                                     syncSharedDepsDirs();

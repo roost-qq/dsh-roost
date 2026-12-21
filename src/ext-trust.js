@@ -22,6 +22,8 @@
  *      `{ ok:false, code:'VERIFY_FAILED', reason }`，绝不能被降级吞掉。
  *
  * 公钥：`EMBEDDED_PUBKEY` 与框架 `trust.js` 同值（32 字节 Ed25519 公钥 base64）。
+ * `extensions.marketPubkey` 覆盖时接受三种格式：PEM（`BEGIN PUBLIC KEY`）、
+ * 裸 32 字节 Ed25519 公钥 base64、标准 DER SPKI 公钥 base64；只收 Ed25519。
  * 轮换方式：框架发版更换内置公钥后，同步改这里的常量（或由宿主通过
  * `extensions.marketPubkey` 覆盖）；不要在运行期从网络取公钥，那等于把签名
  * 校验交给同一条通道。
@@ -49,9 +51,25 @@ export function canonicalizeJson(v) {
     const keys = Object.keys(obj).sort();
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJson(obj[k])}`).join(',')}}`;
 }
+/** 只收 Ed25519 公钥：其它算法即使格式合法也不放行 */
+function ed25519KeyOf(key) {
+    try {
+        return key && key.asymmetricKeyType === 'ed25519' ? key : null;
+    }
+    catch {
+        return null;
+    }
+}
 /**
- * 把 PEM / 裸 base64 / JWK 统一成 KeyObject（与框架 `trust.js` 的
- * `publicKeyFrom` 同做法：裸 32 字节按 OKP/Ed25519 JWK 导入）。
+ * 把 PEM / 裸 base64 / DER SPKI base64 / JWK 统一成 KeyObject。
+ *
+ * 支持三种文本格式（去首尾空白，容忍 base64 中的换行/空白）：
+ *   1. PEM（含 `BEGIN PUBLIC KEY`）；
+ *   2. 裸 32 字节 Ed25519 公钥 base64（按 OKP/Ed25519 JWK 导入）；
+ *   3. 标准 DER SPKI 公钥 base64（典型 44 字节；`createPublicKey({format:'der',type:'spki'})`）。
+ * 三种都必须是 Ed25519，否则返回 null（按验签失败处理，不抛）。
+ *
+ * 对应 config：`extensions.marketPubkey` 可覆盖内置公钥。
  *
  * @param {string} text
  */
@@ -61,14 +79,18 @@ export function publicKeyFrom(text) {
         return null;
     try {
         if (t.includes('BEGIN PUBLIC KEY'))
-            return createPublicKey(t);
-        const raw = Buffer.from(t, 'base64');
-        if (raw.length !== 32)
-            return null;
-        return createPublicKey({
-            key: { kty: 'OKP', crv: 'Ed25519', x: raw.toString('base64url') },
-            format: 'jwk',
-        });
+            return ed25519KeyOf(createPublicKey(t));
+        const raw = Buffer.from(t.replace(/\s+/g, ''), 'base64');
+        if (raw.length === 32) {
+            return ed25519KeyOf(createPublicKey({
+                key: { kty: 'OKP', crv: 'Ed25519', x: raw.toString('base64url') },
+                format: 'jwk',
+            }));
+        }
+        if (raw.length > 0) {
+            return ed25519KeyOf(createPublicKey({ key: raw, format: 'der', type: 'spki' }));
+        }
+        return null;
     }
     catch {
         return null;
