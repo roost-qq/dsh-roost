@@ -118,6 +118,26 @@ const NUM_RE = /\d+(?:[.,]\d+)*/g;
 const URL_RE = /https?:\/\/[^\s<>"'）)】]+/gi;
 const AT_RE = /@[^\s@，。！？、,:;；]{1,32}/g;
 const setOf = (re, s) => new Set(String(s ?? '').match(re) || []);
+/** 批19 P3-1：否定语素（中文按出现次数守恒；英文按词边界，避免 nothing 之类的误伤） */
+const NEG_ZH_RE = /没有|不|没|别|未|勿|莫|无|非|甭|休/g;
+const NEG_EN_RE = /(?<![A-Za-z])(?:not|no|never|don't|doesn't|didn't|can't|won't)(?![A-Za-z])/gi;
+function negCounts(s) {
+    const out = new Map();
+    const add = (k) => { out.set(k, (out.get(k) || 0) + 1); };
+    for (const x of s.match(NEG_ZH_RE) || [])
+        add(`zh:${x}`);
+    for (const x of s.match(NEG_EN_RE) || [])
+        add(`en:${x.toLowerCase()}`);
+    return out;
+}
+const sameCounts = (a, b) => {
+    if (a.size !== b.size)
+        return false;
+    for (const [k, v] of a)
+        if (b.get(k) !== v)
+            return false;
+    return true;
+};
 const sameSet = (a, b) => {
     if (a.size !== b.size)
         return false;
@@ -149,6 +169,10 @@ export function diffGuard(before, after, mode = 'tone') {
         return { ok: false, why: '@对象变了' };
     if (mode !== 'rewrite' && a.length >= 8 && b.length < a.length * 0.6) {
         return { ok: false, why: '删得太多' };
+    }
+    /** 批19 P3-1：否定翻转（「我同意」→「我不同意」）数字/链接/@ 都不变，必须单独守 */
+    if (mode !== 'rewrite' && !sameCounts(negCounts(a), negCounts(b))) {
+        return { ok: false, why: '否定词变了' };
     }
     return { ok: true, why: '' };
 }
@@ -382,6 +406,8 @@ export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.
  * @param {(o:{scene:string,target:string,text:string})=>Promise<any>} o.send
  * @param {() => number} [o.now]
  */
+/** 放行占位超时（毫秒）：超过视为上次放行中途崩溃/中断，可被重新领取 */
+export const RELEASING_STALE_MS = 120_000;
 export function createReviewRoutes({ store, send, now = () => Date.now() } = {}) {
     /** 倒序（新的在前），`limit` 夹在 1–200 */
     function list({ limit = 50 } = {}) {
@@ -406,24 +432,49 @@ export function createReviewRoutes({ store, send, now = () => Date.now() } = {})
             return { status: 404, ok: false, reason: 'not_found', message: '没有这条记录（可能已被环形淘汰）' };
         if (rec.decision === 'released')
             return { status: 200, ok: false, reason: 'already_released', message: '这条已经放行过了' };
-        if (rec.decision !== 'blocked')
+        if (rec.decision === 'releasing') {
+            /** 批19 P1-1：同步占位后的并发第二请求；超过陈旧阈值视为上次中断，可重领 */
+            const startedAt = Number(rec.releasingAt || 0);
+            if (now() - startedAt < RELEASING_STALE_MS) {
+                return { status: 200, ok: false, reason: 'releasing', message: '这条正在放行，别重复点' };
+            }
+        }
+        else if (rec.decision !== 'blocked') {
             return { status: 200, ok: false, reason: 'not_blocked', message: '这条不是被拦下的，没有放行的语义' };
+        }
         const target = String(rec.chatId ?? '');
         if (!target)
             return { status: 200, ok: false, reason: 'no_target', message: '这条没记下发给谁，放行不了' };
         if (typeof send !== 'function')
             return { status: 500, ok: false, reason: 'no_channel', message: '发送通道不可用' };
+        /**
+         * 任何 await 之前同步占位：get 到 update 之间没有 await（JS 单线程），
+         * 并发的第二请求会看到 `releasing` 被挡回，不会各发一次原文。
+         */
+        const claimed = store.update(rec.id, { decision: 'releasing', releasingAt: now() });
+        if (!claimed)
+            return { status: 404, ok: false, reason: 'not_found', message: '没有这条记录（可能已被环形淘汰）' };
+        const rollback = () => {
+            try {
+                const cur = store.get(rec.id);
+                if (cur && cur.decision === 'releasing')
+                    store.update(rec.id, { decision: 'blocked', releasingAt: null });
+            }
+            catch { /* 回滚失败不得掩盖原错误 */ }
+        };
         let r;
         try {
             r = await send({ scene: String(rec.scene ?? 'c2c'), target, text: String(rec.before ?? '') });
         }
         catch (e) {
+            rollback();
             return { status: 200, ok: false, reason: 'send_failed', message: `发送失败：${e?.message ?? e}` };
         }
         if (r?.ok === false) {
+            rollback();
             return { status: 200, ok: false, reason: 'send_failed', message: String(r?.message || '发送失败') };
         }
-        store.update(rec.id, { decision: 'released', releasedAt: now() });
+        store.update(rec.id, { decision: 'released', releasedAt: now(), releasingAt: null });
         return { status: 200, ok: true, id: rec.id };
     }
     /**

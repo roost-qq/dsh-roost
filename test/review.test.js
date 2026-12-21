@@ -60,11 +60,12 @@ test('T1 shouldSkip：纯表情/纯标点/太短/整条链接都不审，正常�
 /* ---------------- T2 proofread 命中 ---------------- */
 
 test('T2 proofread：模型只改一个错字 → decision=fixed 且采用模型结果', () => {
-  const runTurn = fakeTurn(jsonFix('今天天气很不错', ['typo']));
+  /** 批19：原夹具「不很不错→很不错」删了一个否定语素，diffGuard 现会按越界回退；换成不涉否定的错字 */
+  const runTurn = fakeTurn(jsonFix('今天天气很晴朗', ['typo']));
   const r = createReviewer({ runTurn, cfg: () => ({ mode: 'proofread' }) });
-  return r.review({ text: '今天天气不很不错', scene: 'group', chatId: 'g1' }).then((out) => {
+  return r.review({ text: '今天天气很晴郎', scene: 'group', chatId: 'g1' }).then((out) => {
     assert.equal(out.decision, 'fixed');
-    assert.equal(out.after, '今天天气很不错');
+    assert.equal(out.after, '今天天气很晴朗');
     assert.equal(out.mode, 'proofread');
     assert.deepEqual(out.dims, ['typo']);
   });
@@ -160,11 +161,11 @@ test('T10 模型返回非 JSON：blocked，reason 含 bad_json', async () => {
 });
 
 test('T10b 前后带一句话也能抠出 JSON（不因此误判 bad_json）', async () => {
-  const runTurn = fakeTurn(`好的，改完了：${jsonFix('今天天气很不错')}`);
+  const runTurn = fakeTurn(`好的，改完了：${jsonFix('今天天气很晴朗')}`);
   const r = createReviewer({ runTurn, cfg: () => ({ mode: 'tone' }) });
-  const out = await r.review({ text: '今天天气不很不错' });
+  const out = await r.review({ text: '今天天气很晴郎' });
   assert.equal(out.decision, 'fixed');
-  assert.equal(out.after, '今天天气很不错');
+  assert.equal(out.after, '今天天气很晴朗');
 });
 
 /* ---------------- T11 按场景关 ---------------- */

@@ -31807,6 +31807,9 @@ window.__ModuleLoader__.load({
       const [err, setErr] = useState('')
       const [askClear, setAskClear] = useState(false)
       const [releasing, setReleasing] = useState('')
+      /** 批19：旧配置缺 review 键的升级告知（后端 reviewLegacy；「知道了」仅本次隐藏，刷新仍在） */
+      const [legacyAck, setLegacyAck] = useState(false)
+      const [reviewTouched, setReviewTouched] = useState(false)
       /**
        * 数字框用「草稿 + 失焦落库」。
        *
@@ -31854,7 +31857,7 @@ window.__ModuleLoader__.load({
        */
       const DECISION_TONE = {
         pass: 'ok', fixed: 'ok', released: 'ok',
-        blocked: 'bad', skipped: 'warn', fallback: 'warn',
+        blocked: 'bad', skipped: 'warn', fallback: 'warn', releasing: 'warn',
       }
       const DECISION_HINT = {
         pass: '模型看过了，一个字没改',
@@ -31863,6 +31866,7 @@ window.__ModuleLoader__.load({
         skipped: '跳过没审（太短 / 该场景关着 / 审核忙）',
         fallback: '降级直发（连续失败后按 onRepeatedFailure 走）',
         released: '被拦下后由主人在面板上放行',
+        releasing: '正在放行（等发送结果；超时后可重新放行）',
       }
 
       const patch = async (next, okText) => {
@@ -31875,6 +31879,8 @@ window.__ModuleLoader__.load({
            * 吞掉的表现是「显示开着、实际没开」（`client.ts:30823` 那条注释）。
            */
           if (res && res.ok === false) { setErr(res.error || res.message || '保存失败'); return false }
+          /** 保存过 review 后后端落盘已有 review 键，旧配置告知不再出现 */
+          setReviewTouched(true)
           toast?.(okText || '已保存')
           return true
         } catch (e) {
@@ -31962,13 +31968,13 @@ window.__ModuleLoader__.load({
              */
             h('span', { className: 'd', title: '本版还没记 token 用量' }, 'tokens —'),
             it?.degraded ? h('span', { className: 'roost-pill warn' }, '降级') : null,
-            decision === 'blocked'
+            decision === 'blocked' || decision === 'releasing'
               ? h('button', {
                   type: 'button', className: 'roost-btn', style: { marginLeft: 'auto' },
-                  disabled: !!releasing || saving,
-                  title: '把这条被拦下的原文直接发出去',
-                  onClick: () => doRelease(id),
-                }, releasing === id ? '放行中…' : '放行')
+                  disabled: !!releasing || saving || decision === 'releasing',
+                  title: decision === 'releasing' ? '正在放行，等发送结果' : '把这条被拦下的原文直接发出去',
+                  onClick: () => { if (decision === 'blocked') doRelease(id) },
+                }, decision === 'releasing' || releasing === id ? '放行中…' : '放行')
               : null,
           ),
           it?.reason ? h('div', { className: 'd', style: { marginTop: 4 } }, '原因：' + String(it.reason)) : null,
@@ -31987,6 +31993,15 @@ window.__ModuleLoader__.load({
           '配置还在读（开关和数字框暂时点不动）。一直这样的话点最下面「去配置全文核一遍」看看 /config 接口。'),
         err ? h('div', { className: 'roost-empty', style: { color: 'var(--bad, #e5484d)', marginBottom: 8 } }, err) : null,
 
+        log?.reviewLegacy === true && !legacyAck && !reviewTouched
+          ? h('div', {
+              className: 'roost-note roost-warn-panel',
+              style: { marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
+            },
+              h('span', { style: { flex: '1 1 320px' } },
+                '检测到旧版配置：发送前审核现默认开启（每条外发多一次模型调用；连续 3 次失败会按设置拦截）。可在本页关闭或改档位。'),
+              h('button', { type: 'button', className: 'roost-btn', onClick: () => setLegacyAck(true) }, '知道了'))
+          : null,
         h(Sec, { n: '01', title: '总开关与档位' },
           row('发送前把正文过一遍模型', r.enabled !== false,
             '关掉等于这层审核不存在：错字、跑偏的语气都会直接发出去。',

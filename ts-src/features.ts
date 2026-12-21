@@ -132,6 +132,18 @@ export const FEATURES = [
     offHint: '她不能再主动查，但每轮自动带上的那几条记忆照常。',
   },
   {
+    /** 批19 P1-3：发送前审核（默认开 + tone，主人 2026-12-13 拍板）；关掉等于这层不存在 */
+    id: 'review',
+    label: '发送前审核',
+    desc: '外发前把正文过一遍模型（改错字 / 调语气；失败会按设置拦下）',
+    source: 'config',
+    path: ['review', 'enabled'],
+    requires: NONE,
+    affects: NONE,
+    offHint: '关掉后外发不再送审（错字/跑偏语气直接发出）；审核页仍可单独再打开',
+    default: true,
+  },
+  {
     /**
      * 169 B2（158 §9.2）：记忆整理混合式重做开关，默认开。
      * 关掉 = 回到旧版凌晨 consolidate 写 facts/档案/群印象（单写者二选一，不双写）。
@@ -949,7 +961,7 @@ export const FEATURE_GROUPS = [
   {
     /** 高级项：默认折叠（前端 Sec 02 按 `advanced` 收进 details），避免一上来 20+ 个开关淹没用户 */
     id: 'advanced', label: '高级 · 新功能（逐步开放）', advanced: true,
-    ids: ['retentionFactsMode', 'retentionJournalMode', 'retentionThresholdPct', 'retentionMinProtectDays', 'moodEffects', 'profiles', 'events', 'leakGuard', 'bridge', 'extensions', 'chatSubagent'],
+    ids: ['retentionFactsMode', 'retentionJournalMode', 'retentionThresholdPct', 'retentionMinProtectDays', 'moodEffects', 'profiles', 'events', 'leakGuard', 'bridge', 'extensions', 'chatSubagent', 'review'],
   },
 ];
 
@@ -1053,6 +1065,8 @@ export const FEATURE_HOME = {
   leakGuard: 'security',
   bridge: 'ext',
   extensions: 'ext',
+  /** 批19 P1-3：审核页自身承接总开关（另有档位/场景/模型控件） */
+  review: 'review',
 };
 
 /** 某个页面该承接哪些开关 id（顺序跟随 `FEATURES` 声明顺序） */
