@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 /** 临时文件名带进程号 + 随机段：同进程并发、多进程共用目录都不会撞 */
-function tmpNameOf(file) {
+export function tmpNameOf(file) {
     return join(dirname(file), `.${basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
 }
 /** Windows 瞬时占用重试的错误码：杀毒 / 索引 / 同步盘短时占用文件时会抛这几类 */
@@ -60,6 +60,29 @@ export function retryFileBusy(operation, opts = {}) {
             if (platform !== 'win32' || delay > 80 || !BUSY_CODES.has(error?.code))
                 throw error;
             sleep(delay);
+        }
+    }
+}
+/**
+ * `retryFileBusy` 的异步版本：与同步版共用 `BUSY_CODES` 与延迟序列
+ * `5 → 10 → 20 → 40 → 80 ms`（共 6 次尝试），同样只对 Windows 上的
+ * 瞬时占用错误重试、只包单次文件操作。
+ *
+ * @param {() => Promise<T> | T} operation 待重试的单次文件操作（可返回 Promise）
+ * @param {{ platform?: string, sleep?: (ms: number) => void | Promise<void> }} [opts]
+ *   测试可注入平台与睡眠；默认异步 `setTimeout`
+ */
+export async function retryFileBusyAsync(operation, opts = {}) {
+    const platform = opts.platform ?? process.platform;
+    const sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    for (let delay = 5;; delay *= 2) {
+        try {
+            return await operation();
+        }
+        catch (error) {
+            if (platform !== 'win32' || delay > 80 || !BUSY_CODES.has(error?.code))
+                throw error;
+            await sleep(delay);
         }
     }
 }
