@@ -113,6 +113,11 @@ test('默认路径真实抛错：.restore-auth-reset.json 为目录 → writeAut
     assert.ok(!w.includes(data) && !w.includes('roost-snap-polish-'), `临时目录路径泄漏：${w}`);
     assert.ok(!/[A-Za-z]:[\\/]/.test(w), `盘符路径泄漏：${w}`);
     assert.ok(!line.includes(data) && !line.includes('roost-snap-polish-'), `日志路径泄漏：${line}`);
+  } else {
+    /** POSIX（Linux CI）：rename 的 '/tmp/...' 引号路径同样必须脱敏，否则尾句会被 200 截断 */
+    assert.ok(w.includes('<路径>'), `POSIX 引号路径应脱敏为 <路径>：${w}`);
+    assert.ok(!w.includes('roost-snap-polish-'), `POSIX 临时目录路径泄漏：${w}`);
+    assert.ok(!line.includes('roost-snap-polish-'), `POSIX 日志路径泄漏：${line}`);
   }
   assert.equal(statSync(markerDir).isDirectory(), true, '.restore-auth-reset.json 目录应仍在（未被删/替换）');
 });
@@ -243,4 +248,19 @@ test('多行/大量空白超长错误：空白压缩后限长、日志单行无�
   assert.ok(warn.startsWith('[roost] 回滚后授权清理失败'));
   assert.ok(warn.endsWith('...'));
   assert.ok(!w.includes('k'.repeat(200)) && !warn.includes('k'.repeat(200)));
+});
+
+test('POSIX 引号路径脱敏（跨平台字符串）：/tmp 引号/等号/括号均遮，URL 不被误吞', () => {
+  const r = safeAuthWarnText(new Error("EISDIR: illegal operation on a directory, rename '/tmp/roost-x/a.tmp' -> '/tmp/roost-x/a'"));
+  assert.ok(r.includes('<路径>'), `引号 POSIX 路径应脱敏：${r}`);
+  assert.ok(!r.includes('/tmp/roost-x'), `POSIX 路径泄漏：${r}`);
+  assert.equal((r.match(/<路径>/g) || []).length, 2, `两个路径都应脱敏：${r}`);
+  assert.ok(r.includes(' -> '), '错误结构应保留');
+
+  const r2 = safeAuthWarnText(new Error('open "/var/log/x.log" failed, path=/home/u/.env'));
+  assert.ok(!r2.includes('/var/log') && !r2.includes('/home/u'), `双引号/等号后路径泄漏：${r2}`);
+
+  const r3 = safeAuthWarnText(new Error('request https://example.com/v1/items failed'));
+  assert.ok(r3.includes('https://example.com'), `URL 主机不应被当成路径吞掉：${r3}`);
+  assert.ok(!r3.startsWith('https:<路径>'), `URL scheme 后内容不应被吞：${r3}`);
 });
