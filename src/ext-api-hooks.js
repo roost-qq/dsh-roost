@@ -1661,8 +1661,12 @@ lastChatOf = () => '', log = () => { }, } = {}) {
             const maxLimit = Math.min(Math.max(Math.round(Number(conf.maxLimit) || 500), 1), 2000);
             const asked = Math.max(Math.round(Number(body?.limit) || 100), 1);
             const limit = Math.min(asked, maxLimit);
-            /** 只有真被夹过才带这个字段：扩展要能区分「我要的它给了」和「被砍了」 */
-            const clampedTo = asked > maxLimit ? maxLimit : 0;
+            /**
+             * 只有真被夹过才带这个字段：扩展要能区分「我要的它给了」和「被砍了」。
+             * `around` 的窗口按 `before/after` 单独夹（见下面），与无关的 `limit` 无关，
+             * 不能沿用这里的 `clampedTo`（否则传个大 `limit` 会误报）。
+             */
+            const clampedTo = op !== 'around' && asked > maxLimit ? maxLimit : 0;
             const include = Array.isArray(body?.include) && body.include.length
                 ? body.include.map((x) => String(x)).filter((x) => ['text', 'sender', 'time', 'attachments'].includes(x))
                 : (Array.isArray(conf.defaultInclude) && conf.defaultInclude.length
@@ -1794,8 +1798,29 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                     const n = Number(v);
                     return Number.isFinite(n) ? n : d;
                 };
-                const before = Math.min(Math.max(num(body?.before, 20), 0), 200);
-                const after = Math.min(Math.max(num(body?.after, 20), 0), 200);
+                const wantBefore = Math.min(Math.max(num(body?.before, 20), 0), 200);
+                const wantAfter = Math.min(Math.max(num(body?.after, 20), 0), 200);
+                /**
+                 * 窗口总行数（中心 + 前 + 后）超过 `maxLimit` 时按上限夹：
+                 * 保中心、按比例分配前后，余量先补「后」再补「前」（不浪费额度）。
+                 */
+                let before = wantBefore;
+                let after = wantAfter;
+                let aroundClampedTo = 0;
+                if (wantBefore + wantAfter + 1 > maxLimit) {
+                    const avail = maxLimit - 1;
+                    const span = wantBefore + wantAfter;
+                    let b2 = span === 0 ? 0 : Math.min(wantBefore, Math.floor((avail * wantBefore) / span));
+                    let a2 = Math.min(wantAfter, avail - b2);
+                    if (b2 + a2 < avail) {
+                        a2 += Math.min(wantAfter - a2, avail - b2 - a2);
+                        if (b2 + a2 < avail)
+                            b2 += Math.min(wantBefore - b2, avail - b2 - a2);
+                    }
+                    before = b2;
+                    after = a2;
+                    aroundClampedTo = maxLimit;
+                }
                 const got = src.historyAround({ chatId, messageId, before, after, from, to });
                 if (got.error) {
                     return { status: 500, body: { ok: false, error: 'internal', reason: 'query_failed', message: '账本查询失败（已记日志）' } };
@@ -1811,16 +1836,28 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                         },
                     };
                 }
+                /**
+                 * 防御：按上限分配后 `historyAround` 正常不会超；万一超了（账本实现变动），
+                 * 以中心为锚裁到 `maxLimit`，保证任何输入 `rows.length <= maxLimit`。
+                 */
+                let aroundRows = got.rows;
+                if (aroundClampedTo && aroundRows.length > maxLimit) {
+                    let centerAt = aroundRows.findIndex((r) => [r?.msgId, r?.msg_id, r?.id].some((v) => v != null && String(v) === messageId));
+                    if (centerAt < 0)
+                        centerAt = Math.min(before, aroundRows.length - 1);
+                    const start = Math.max(0, Math.min(centerAt - before, aroundRows.length - maxLimit));
+                    aroundRows = aroundRows.slice(start, start + maxLimit);
+                }
                 return {
                     status: 200,
                     body: {
                         ok: true,
                         op,
                         chatId,
-                        rows: got.rows.map((r) => historyRowOf(r, { include, ownerId })),
+                        rows: aroundRows.map((r) => historyRowOf(r, { include, ownerId })),
                         next: got.next,
                         hasMore: got.hasMore,
-                        ...(clampedTo ? { clampedTo } : {}),
+                        ...(aroundClampedTo ? { clampedTo: aroundClampedTo } : {}),
                     },
                 };
             }

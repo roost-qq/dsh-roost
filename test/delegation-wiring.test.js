@@ -496,9 +496,18 @@ test('W11 cordis.patch.yml：新增两个子 preset、工具白名单收紧、�
   const wsBlock = yml.slice(wsStart);
   assert.match(subBlock, /id:\s*roost-subagent\b/);
   assert.match(subBlock, /name:\s*'@deepseek-ai\/dsh-agent-preset'/);
-  for (const pkg of ['dsh-time-context', 'dsh-tool-fs\'', 'dsh-tool-fs-search', 'dsh-tool-bash', 'dsh-tool-pwsh', 'dsh-compaction-basic', 'dsh-compaction-tool-result-pruner']) {
+  for (const pkg of ['dsh-time-context', 'dsh-tool-fs\'', 'dsh-tool-bash', 'dsh-tool-pwsh', 'dsh-compaction-basic', 'dsh-compaction-tool-result-pruner']) {
     assert.ok(subBlock.includes(pkg), `子 preset 缺 ${pkg}`);
   }
+  /**
+   * P2-5（批19）：`@deepseek-ai/dsh-tool-fs-search` 未真机确认本机 DSH 自带，
+   * 先不挂（缺包会让 preset 加载失败 → 子任务降级 PRESET_UNAVAILABLE）。
+   * 去注释行后不得出现该工具的挂载（注释里保留的恢复说明不算）；防无声恢复。
+   */
+  const subActive = subBlock.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.equal(subActive.includes('tool-fs-search'), false, 'preset-roost-subagent 暂不得挂工具 tool-fs-search');
+  assert.equal(subActive.includes('dsh-tool-fs-search'), false, 'preset-roost-subagent 暂不得挂 @deepseek-ai/dsh-tool-fs-search');
+  assert.match(subBlock, /PRESET_UNAVAILABLE/, '移除说明里要写明缺包加载失败的降级与恢复条件');
   for (const bad of ['dsh-persona', 'dsh-tool-subagent', 'dsh-tool-subagent-control', 'dsh-roost']) {
     assert.equal(subBlock.includes(bad), false, `子 preset 不得包含 ${bad}`);
   }

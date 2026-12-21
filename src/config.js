@@ -2710,7 +2710,8 @@ export function normalizeAffinity(a) {
      * 档位：空 = 内置九档；非法**整份**回退内置，并把「哪一档重叠」打进日志
      * 让用户知道自己的表被换掉了（静默截断比回退更坏——他以为只丢了一档）。
      */
-    if (a.levels === undefined || a.levels === null) {
+    if (a.levels === undefined || a.levels === null || (Array.isArray(a.levels) && a.levels.length === 0)) {
+        /** 空数组与「未设」同义（DEFAULTS 就是 `[]`）：静默用内置九档，不告警 */
         a.levels = levelsOf();
     }
     else {
