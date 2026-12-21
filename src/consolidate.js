@@ -666,6 +666,12 @@ isGroupChatId = () => false,
  */
 onChatProfile = null, 
 /**
+ * 群印象版本快照（可选）：chatId → 当前 editRevision（行不存在可为 undefined）。
+ * 在调模型前取一次，随 onChatProfile 作为 expectRevision 透传，生成期间用户手改/清空
+ * 则旧自动结果作废；不传保持旧测试兼容。
+ */
+revisionOf = null, 
+/**
  * U43 批 B：L3 人物档案限幅上下文（可选；不传 = 关闭、零行为）。
  * 宿主提供 `{ config(), events(), anchorOf(key), recordEvent(ev), audit(entry) }`；
  * 纯函数 `guardProfileWrite` 负责计算，事件/审计失败吞掉不影响巩固。
@@ -984,10 +990,18 @@ legacyWrites = true } = {}) {
                      */
                     const revocation = l3Candidates(window);
                     let plan = null;
+                    /** 群印象版本快照：必须在调模型/构建输入之前取（生成期间用户手改/清空可被识别） */
+                    let chatRevision;
                     /** 没有可复核的行、也没有可作废的，就别花这次调用（老行为，别退化） */
                     if (generate && (items.length || (revocation || []).length)) {
                         try {
                             modelCalls += 1;
+                            try {
+                                chatRevision = typeof revisionOf === 'function' ? revisionOf(chatId) : undefined;
+                            }
+                            catch {
+                                chatRevision = undefined;
+                            }
                             const prompt = buildPrompt({
                                 day: target, chatName, items, revocation,
                                 facts: legacy ? factsForPrompt(chatId) : [],
@@ -1050,7 +1064,7 @@ legacyWrites = true } = {}) {
                         const cp = isGroup ? parseChatProfile(plan.chat, { max: ciChars() }) : null;
                         if (cp) {
                             try {
-                                const ret = onChatProfile({ chatId, day: target, profile: cp });
+                                const ret = onChatProfile({ chatId, day: target, profile: cp, expectRevision: chatRevision });
                                 /** U46 批 A：仅真实写入才计 chatProfiles；被人工锁定跳过计 chatProfilesSkipped。
                                  *  旧回调返回 undefined 仍按成功计（向后兼容既有测试/调用方）。 */
                                 if (ret && ret.ok === false) {

@@ -64,7 +64,14 @@ test('quick(chatprofile.save/clear) 真 host 跑通', async () => {
     assert.equal(b.chatProfiles()[0].vibe, '热闹');
     r = await b.quick('chatprofile.clear', { chatId: 'g1' });
     assert.equal(r.ok, true);
-    assert.equal(b.chatProfiles().length, 0);
+    assert.equal(b.chatProfiles().length, 1, '217：clear 保留空行');
+    const cleared = b.chatProfiles()[0];
+    assert.equal(cleared.chatId, 'g1');
+    assert.equal(cleared.vibe, '');
+    assert.equal(cleared.topics, '');
+    assert.equal(cleared.impression, '');
+    assert.ok(!cleared.ownerFields || cleared.ownerFields.length === 0);
+    assert.ok(cleared.editRevision >= 2, '清空递增版本');
   } finally { b.done(); }
 });
 

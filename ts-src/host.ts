@@ -6707,7 +6707,7 @@ export function apply(ctx) {
   function applyReviewPlan(plan: any, ctxPlan: any) {
     const stats = {
       facts: 0, updated: 0, degraded: 0, profiles: 0, autoTags: 0, relations: 0,
-      chat: false, shortTerm: false, suppressed: 0, skipped: 0,
+      chat: false, shortTerm: false, suppressed: 0, skipped: 0, chatSkipped: 0,
     };
     const out: any = { ok: true, stats };
     let actions: any[] = [];
@@ -6864,8 +6864,18 @@ export function apply(ctx) {
         }
         if (a.type === 'chat.save') {
           try {
-            const r: any = chatProfiles.save(a.chatId, a.patch, { source: 'auto' });
+            const targetChat = String(a.chatId ?? '');
+            const chatKey = targetChat.trim().toLowerCase();
+            const snapshots = ctxPlan?.chatRevisions instanceof Map ? ctxPlan.chatRevisions : null;
+            const normRev = (v: any) => (typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v >= 0 ? v : 0);
+            /** 无回合快照信息的旧计划动作按保守策略作废（宁可漏写也不回写旧结果） */
+            if (!snapshots || !snapshots.has(chatKey)) { stats.chatSkipped += 1; continue; }
+            const expected = snapshots.get(chatKey);
+            const current = chatProfiles.get(targetChat)?.editRevision;
+            if (normRev(expected) !== normRev(current)) { stats.chatSkipped += 1; continue; }
+            const r: any = chatProfiles.save(a.chatId, a.patch, { source: 'auto', expectRevision: expected });
             if (r?.ok) stats.chat = true;
+            else if (r?.stale) stats.chatSkipped += 1;
           } catch {}
           continue;
         }
@@ -7010,6 +7020,8 @@ export function apply(ctx) {
       } catch {}
       return out;
     })();
+    /** 回合快照：审核模型调用前记录群印象版本，执行 chat.save 时据此作废旧结果 */
+    const chatRevisionAtStart = chatProfiles.get(cid)?.editRevision;
     const prompt = buildReviewPrompt({
       now: nowMs, day, kind: knd,
       botName: String((cfg as any).botName || (cfg as any).name || '我'),
@@ -7088,6 +7100,7 @@ export function apply(ctx) {
       profileRows: (() => { try { return profiles.recent(0) || []; } catch { return []; } })(),
       chatImpressionEnabled: cfg.memory?.chatImpression !== false,
       chatRow: chatProfiles.get(cid),
+      chatRevisions: new Map([[String(cid).trim().toLowerCase(), chatRevisionAtStart]]),
       shortTermEnabled: rc.shortTerm.enabled,
       shortTermHours: rc.shortTerm.hours,
       shortTermChars: rc.shortTerm.chars,
@@ -7127,6 +7140,7 @@ export function apply(ctx) {
       updated,
       profiles: Number(st.profiles || 0),
       chat: Boolean(st.chat),
+      chatSkipped: Number(st.chatSkipped || 0),
       shortTerm: Boolean(st.shortTerm),
       relations: Number(st.relations || 0),
       count: window.length,
@@ -7259,10 +7273,12 @@ export function apply(ctx) {
      * **这是有意为之**：宁可少写一行群印象，也不去猜/持久化类型。
      */
     isGroupChatId: (cid) => turnScenes.get(String(cid || ''))?.kind === 'group',
+    /** 群印象版本快照：consolidate 在调模型前取，用户手改/清空后旧自动结果作废 */
+    revisionOf: (cid) => chatProfiles.get(String(cid || ''))?.editRevision,
     /** 落盘交给 `chatProfiles.save()`（内部已按 80/120/80 截断并吞写盘异常） */
-    onChatProfile: ({ chatId, profile }) => {
+    onChatProfile: ({ chatId, profile, expectRevision }) => {
       if (cfg.memory?.chatImpression === false) return { ok: false, skipped: [], message: '开关已关' };
-      return chatProfiles.save(chatId, profile, { source: 'auto' });
+      return chatProfiles.save(chatId, profile, { source: 'auto', expectRevision });
     },
     /** 巩固时补算日记向量（之前漏了这一步，语义检索的向量路一直是空的） */
     embed: embedder,
@@ -20544,20 +20560,37 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             case 'chatprofile.save': {
               const chatId = String(arg?.chatId ?? '').trim();
               if (!chatId) return send(res, 400, { ok: false, message: '缺群 chatId' });
-              const r = chatProfiles.save(chatId, {
-                vibe: arg?.vibe, topics: arg?.topics, impression: arg?.impression,
-              }, { source: 'manual' });
+              const patch: any = {};
+              for (const f of ['vibe', 'topics', 'impression']) {
+                if (arg && typeof arg === 'object' && Object.prototype.hasOwnProperty.call(arg, f) && arg[f] !== undefined) {
+                  patch[f] = arg[f];
+                }
+              }
+              if (arg && typeof arg === 'object' && Object.prototype.hasOwnProperty.call(arg, 'autoUpdate') && arg.autoUpdate !== undefined) {
+                const au = arg.autoUpdate;
+                if (au !== null && typeof au !== 'boolean') {
+                  return send(res, 400, { ok: false, message: 'autoUpdate 只能是 true / false / null' });
+                }
+                patch.autoUpdate = au;
+              }
+              const r = chatProfiles.save(chatId, patch, { source: 'manual' });
               /** G1-06：群印象手动保存成功后记稳定度旁路事件（失败只 log，不改返回） */
               if (r?.ok !== false) stabilityRefreshChatImpression(chatId, { actor: 'panel', detail: 'chatprofile-save' });
               return send(res, 200, r);
             }
 
-            /** 阶段6：清空某个群的印象档案（不动记忆本体） */
+            /** 阶段6：清空某个群的印象档案（保留空行；不动记忆本体；disableAuto/noRegen 关本群自动整理） */
             case 'chatprofile.clear': {
               const chatId = String(arg?.chatId ?? '').trim();
               if (!chatId) return send(res, 400, { ok: false, message: '缺群 chatId' });
-              const ok = chatProfiles.clear(chatId);
-              return send(res, 200, { ok, message: ok ? '这个群的印象清了' : '没找到这个群' });
+              const disableAuto = arg?.disableAuto === true || arg?.noRegen === true;
+              const ok = chatProfiles.clear(chatId, { disableAuto });
+              return send(res, 200, {
+                ok,
+                message: ok
+                  ? (disableAuto ? '这个群的印象清了，已关闭本群自动整理' : '这个群的印象清了')
+                  : '没找到这个群',
+              });
             }
 
             /** U46 批 A：交还自动生成（只解锁、保留文本；缺省全部三栏） */
@@ -21998,6 +22031,9 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             impression: r.impression || '',
             /** U46 批 A：人工锁定的字段（缺省 []；面板徽章/交还自动用） */
             ownerFields: Array.isArray(r.ownerFields) ? r.ownerFields : [],
+            /** 217：按群自动整理开关（null = 跟随全局）与版本号（防过期回写） */
+            autoUpdate: typeof r.autoUpdate === 'boolean' ? r.autoUpdate : null,
+            editRevision: Number(r.editRevision) || 0,
             at: Number(r.at) || 0,
           })),
           authz: memory.authz(chatId),

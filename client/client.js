@@ -2401,6 +2401,39 @@ window.__ModuleLoader__.load({
                 },
             }, arm ? confirmLabel : label);
         }
+        /**
+         * 217：群印象清空确认（两步按钮 + 可选「同时关闭本群自动整理」复选）。
+         * 已关闭自动整理的群不显示复选项；默认不勾。
+         */
+        function ChatClearConfirm({ label, confirmLabel, onConfirm, autoDisabled = false, style = null }) {
+            const [arm, setArm] = useState(false);
+            const [alsoDisable, setAlsoDisable] = useState(false);
+            useEffect(() => {
+                if (!arm)
+                    return;
+                const t = setTimeout(() => { setArm(false); setAlsoDisable(false); }, 4000);
+                return () => clearTimeout(t);
+            }, [arm]);
+            return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 6, ...(style || {}) } }, arm && !autoDisabled
+                ? h('label', { style: { fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('input', {
+                    type: 'checkbox', checked: alsoDisable,
+                    onChange: (e) => setAlsoDisable(Boolean(e?.target?.checked)),
+                }), '同时关闭本群自动整理')
+                : null, h('button', {
+                type: 'button',
+                className: 'roost-btn danger' + (arm ? ' armed' : ''),
+                onClick: () => {
+                    if (!arm) {
+                        setArm(true);
+                        return;
+                    }
+                    setArm(false);
+                    const disableAuto = !autoDisabled && alsoDisable;
+                    setAlsoDisable(false);
+                    onConfirm({ disableAuto });
+                },
+            }, arm ? confirmLabel : label));
+        }
         /* ---------------- 概览 ---------------- */
         /**
          * 端口那一节到底该显示什么。**纯函数，好测**。
@@ -9972,10 +10005,31 @@ window.__ModuleLoader__.load({
                 }))
                 : null), 
             /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
-            h(Sec, { title: `群印象（${chatProfiles.length}）` }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。'), chatProfiles.length
+            h(Sec, { title: `群印象（${chatProfiles.length}）` }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。可按群设置自动整理开关（跟随全局 / 开启 / 关闭）；清空只清该群三栏、保留空行，不动记忆本体。'), chatProfiles.length
                 ? h('div', { style: { display: 'grid', gap: 8 } }, chatProfiles.map((c) => {
                     const locked = Array.isArray(c.ownerFields) ? c.ownerFields : [];
-                    return h('div', { key: c.chatId, className: 'roost-item' }, h('div', { style: { flex: '1 1 auto', minWidth: 0 } }, h('b', null, c.name || c.chatId), h('div', { className: 'roost-note', style: { margin: 0 } }, ...[['vibe', '气氛'], ['topics', '常聊'], ['impression', '印象']].map(([k, label]) => h('span', { key: k, style: { marginRight: 8 } }, `${label}：${c[k] || '（还没写）'}`, h('span', { style: { marginLeft: 4, fontSize: 11, opacity: 0.75 } }, locked.includes(k) ? '［手改锁定］' : '［自动］')))), chatEditId === c.chatId
+                    const isEmpty = !String(c.vibe || '').trim() && !String(c.topics || '').trim() && !String(c.impression || '').trim();
+                    const autoVal = c.autoUpdate === true ? 'true' : c.autoUpdate === false ? 'false' : 'default';
+                    const autoDisabled = c.autoUpdate === false;
+                    return h('div', { key: c.chatId, className: 'roost-item' }, h('div', { style: { flex: '1 1 auto', minWidth: 0 } }, h('b', null, c.name || c.chatId), isEmpty
+                        ? h('div', { className: 'roost-note', style: { margin: 0 } }, '（已清空）')
+                        : h('div', { className: 'roost-note', style: { margin: 0 } }, ...[['vibe', '气氛'], ['topics', '常聊'], ['impression', '印象']].map(([k, label]) => h('span', { key: k, style: { marginRight: 8 } }, `${label}：${c[k] || '（还没写）'}`, h('span', { style: { marginLeft: 4, fontSize: 11, opacity: 0.75 } }, locked.includes(k) ? '［手改锁定］' : '［自动］')))), h('div', { className: 'roost-note', style: { margin: '4px 0 0', display: 'flex', alignItems: 'center', gap: 4 } }, h('span', null, '自动整理：'), h(Dropdown, {
+                        value: autoVal,
+                        onChange: async (e) => {
+                            const v = String(e?.target?.value ?? 'default');
+                            const autoUpdate = v === 'true' ? true : v === 'false' ? false : null;
+                            try {
+                                const r = await quick('chatprofile.save', { chatId: c.chatId, autoUpdate });
+                                toast(r?.message || '已保存', r?.ok === false ? 'err' : 'ok');
+                                if (r?.ok !== false)
+                                    reload && reload();
+                            }
+                            catch (err) {
+                                toast('保存失败：' + err.message, 'err');
+                            }
+                        },
+                        style: { fontSize: 12 },
+                    }, h('option', { value: 'default' }, '跟随全局'), h('option', { value: 'true' }, '开启'), h('option', { value: 'false' }, '关闭'))), chatEditId === c.chatId
                         ? h('div', null, h('div', { className: 'roost-note', style: { margin: '4px 0 0' } }, '手改后锁定，清空该栏交还自动。'), ...[['vibe', '气氛'], ['topics', '常聊什么'], ['impression', '印象']].map(([k, label]) => h('label', {
                             key: k, style: { display: 'block', marginTop: 4, fontSize: 12 },
                         }, label + (locked.includes(k) ? '（手改锁定）' : '（自动）'), h('input', {
@@ -9988,10 +10042,11 @@ window.__ModuleLoader__.load({
                         }, chatEditBusy ? '保存中…' : '保存'), h('button', {
                             type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
                             onClick: () => { setChatEditId(''); setChatEditForm(null); },
-                        }, '取消'), h(ConfirmLink, {
+                        }, '取消'), h(ChatClearConfirm, {
                             label: '清空这个群的印象', confirmLabel: '确认清空',
-                            onConfirm: async () => {
-                                const r = await quick('chatprofile.clear', { chatId: c.chatId });
+                            autoDisabled,
+                            onConfirm: async ({ disableAuto }) => {
+                                const r = await quick('chatprofile.clear', { chatId: c.chatId, disableAuto: disableAuto === true });
                                 toast(r?.message || '清了');
                                 setChatEditId('');
                                 setChatEditForm(null);

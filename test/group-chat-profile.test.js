@@ -43,7 +43,7 @@ test('save 新建与更新，chatId 归一（大小写）', () => {
   } finally { f.done(); }
 });
 
-test('get / clear / text', () => {
+test('get / clear / text（217：clear 保留空行，三字段空、text 不出正文）', () => {
   const f = fresh();
   try {
     const p = f.store();
@@ -52,8 +52,15 @@ test('get / clear / text', () => {
     assert.match(p.text({ chatId: 'g1' }), /安静/);
     assert.match(p.text({ chatId: 'g1' }), /常聊：看书/);
     assert.equal(p.text({ chatId: 'nope' }), '');
+    const beforeRev = p.get('g1').editRevision;
     assert.equal(p.clear('g1'), true);
-    assert.equal(p.get('g1'), null);
+    const row = p.get('g1');
+    assert.ok(row, 'clear 不再删行');
+    assert.equal(row.vibe, '');
+    assert.equal(row.topics, '');
+    assert.equal(row.impression, '');
+    assert.equal(row.editRevision, beforeRev + 1);
+    assert.equal(p.text({ chatId: 'g1' }), '', '全空行不产出正文');
   } finally { f.done(); }
 });
 
