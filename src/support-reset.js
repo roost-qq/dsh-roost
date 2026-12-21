@@ -78,6 +78,8 @@ export const DSH_CLEAR_NAMES = Object.freeze([
     'autotelic-journal', 'memory-review-state.json', 'forget-archive.json',
     'events.json', 'delivery.json', 'menu-slot.json', 'dreams', 'dream-seeds.json',
     'journal.jsonl',
+    // 批23 B-02：间接落盘名（dirOf()/STATE_FILE/WAITING_FILE/LEDGER_FILE）此前漏在白名单外
+    'review-log.json', 'autotelic-state.json', 'autotelic-ledger.jsonl', 'waiting-observations.json',
 ]);
 /** 这些**绝不能**挪走：config=设置、secrets/凭证、personas/extensions=装的东西、onnx=运行依赖 */
 export const DSH_KEEP_NAMES = Object.freeze([

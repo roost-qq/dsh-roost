@@ -21007,6 +21007,8 @@ export function apply(ctx) {
                                 }
                                 if (p.config) {
                                     cfg = patchConfig(p.config);
+                                    /** 批23 B-01：功能开关写配置与 /config 同口径，落定后复核在跑任务（关委派/工具即撤权中止） */
+                                    recheckAfterConfigChange('feature:' + id);
                                 }
                                 else if (p.store) {
                                     if (!capStore.enabled()) {

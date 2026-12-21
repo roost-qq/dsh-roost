@@ -20151,6 +20151,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               }
               if (p.config) {
                 cfg = patchConfig(p.config);
+                /** 批23 B-01：功能开关写配置与 /config 同口径，落定后复核在跑任务（关委派/工具即撤权中止） */
+                recheckAfterConfigChange('feature:' + id);
               } else if (p.store) {
                 if (!capStore.enabled()) {
                   return send(res, 409, { ok: false, message: '这个开关存在能力策略里，先去「能力」页点「启用」' });
