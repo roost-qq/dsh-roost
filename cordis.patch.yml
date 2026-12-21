@@ -157,9 +157,11 @@
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
-          - id: tool-fs-search          # 若本机 DSH 未装该包会启动失败；待真机确认后再保留
-            name: '@deepseek-ai/dsh-tool-fs-search'
-            config: { sampleOverCapGlobResults: false }
+          # `@deepseek-ai/dsh-tool-fs-search` 是否随本机 DSH 自带未真机确认，先不挂：
+          # 缺包会让整个 preset 加载失败（子任务降级 PRESET_UNAVAILABLE）。真机确认自带后按下面三行恢复。
+          # - id: tool-fs-search
+          #   name: '@deepseek-ai/dsh-tool-fs-search'
+          #   config: { sampleOverCapGlobResults: false }
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'

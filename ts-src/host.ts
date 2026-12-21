@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve, extname, relative, sep } from 'node:p
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
-import { loadConfig, loadConfigForRecheck, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, backgroundSettings, formatSpan, currentBotId } from './config.js';
+import { loadConfig, loadConfigForRecheck, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, backgroundSettings, formatSpan, currentBotId, isReviewLegacyDefault } from './config.js';
 import { callStatus } from './provider-health.js';
 import { redactText, redactValue, addSecretProvider } from './redact.js';
 import { configBundleNote } from './support-config.js';
@@ -865,7 +865,7 @@ export function apply(ctx) {
   try {
     const rb = pendingRollback(dataDir());
     if (rb && !readRollbackJournal(dataDir())) {
-      const rbr: any = applyPendingRollback({ root: dataDir(), now: Date.now() });
+      const rbr: any = applyPendingRollback({ root: dataDir(), now: Date.now(), log });
       if (rbr?.applied) {
         log.info(`已回滚到快照 ${rbr.snapshotId}（回滚前数据已归档为 ${rbr.archiveId}）`);
       } else if (rbr?.error) {
@@ -18553,7 +18553,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        */
       route('/review/log', (req, res) => {
         const u = new URL(req.url ?? '/', 'http://x');
-        return send(res, 200, reviewRoutes.list({ limit: u.searchParams.get('limit') }));
+        /** 批19 P1-3：additive 字段——旧版缺 review 键的配置在审核页显示升级告知（不新开路由） */
+        return send(res, 200, { ...reviewRoutes.list({ limit: u.searchParams.get('limit') }), reviewLegacy: isReviewLegacyDefault() });
       }),
 
       /**
@@ -19530,6 +19531,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
               const r = await extMarket.updateAll(arg?.ids, {
                 confirmScopes: arg?.confirmScopes === true,
                 ...(arg?.confirmTier !== undefined ? { confirmTier: arg.confirmTier } : {}),
+                /** 批19 P2-1：严格模式下缺必填的已装扩展不得借批量更新重新启用 */
+                enableGate: (id) => extPanel.enableGate(id),
               });
               if ((r?.results || []).some((x) => x.ok)) syncSharedDepsDirs();
               return send(res, 200, r);
@@ -24909,7 +24912,15 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       /** 批 2：历史快照列表（按 createdAt 倒序；只读 snapshot.json，不逐个算哈希）。 */
       route(`/backup/snapshots`, (req, res) => {
         if (req.method !== 'GET') return send(res, 405, { ok: false, message: '只支持 GET' });
-        return send(res, 200, { ok: true, snapshots: listSnapshots(dataDir()) });
+        const legacyItems = (listBackups(dataDir()) || [])
+          .filter((x: any) => x.kind === 'full')
+          .map((x: any) => ({ name: x.name, bytes: x.bytes, at: x.at }));
+        return send(res, 200, {
+          ok: true,
+          snapshots: listSnapshots(dataDir()),
+          /** 批19 P2-7：旧版 backups/*.zip 整包不进快照回滚列表，只提示数量与去向（additive） */
+          legacyZips: { count: legacyItems.length, items: legacyItems },
+        });
       }),
 
       /**
@@ -24934,7 +24945,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           return send(res, 200, { ok: true, pending });
         } catch (e: any) {
           const code = e?.code === 'ROLLBACK_CONFLICT' ? 409 : 400;
-          return send(res, code, { ok: false, message: e?.message ?? String(e) });
+          let message = String(e?.message ?? e);
+          if (/\.zip$/i.test(snapshotId) && /快照 id 不合法/.test(message)) {
+            message += '；旧版整包备份（backups/*.zip）不在快照回滚列表，请用「导入本地备份」恢复';
+          }
+          return send(res, code, { ok: false, message });
         }
       }),
 

@@ -2710,7 +2710,8 @@ export function normalizeAffinity(a) {
      * 档位：空 = 内置九档；非法**整份**回退内置，并把「哪一档重叠」打进日志
      * 让用户知道自己的表被换掉了（静默截断比回退更坏——他以为只丢了一档）。
      */
-    if (a.levels === undefined || a.levels === null) {
+    if (a.levels === undefined || a.levels === null || (Array.isArray(a.levels) && a.levels.length === 0)) {
+        /** 空数组与「未设」同义（DEFAULTS 就是 `[]`）：静默用内置九档，不告警 */
         a.levels = levelsOf();
     }
     else {
@@ -3559,6 +3560,32 @@ function normalizeSubagentBeforeMerge(box) {
         ...box,
         chat: { ...box.chat, subagent: normalizeChatSubagent(box.chat.subagent) },
     };
+}
+/**
+ * 批19 P1-3：旧版配置缺 `review` 键的判定（升级告知用，不持久化新键）。
+ *
+ * 规则（与 loadConfig 的读盘口径一致）：
+ *   · 已有可解析的 `config.json`（对象）且顶层没有 `review` 键，或 `review` 为
+ *     null / 非对象 → true（旧配置静默吃到「默认开 + tone」）；
+ *   · 无文件（新装）/ 空文件 / 坏文件回落 / 已有 review 对象 → false。
+ * 用户一旦保存过 review（哪怕只 `{mode:'tone'}`），文件里就有对象 → 立刻转 false。
+ */
+export function isReviewLegacyDefault() {
+    try {
+        const text = readFileSync(FILE(), 'utf8');
+        if (!text.trim())
+            return false;
+        const saved = JSON.parse(text);
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved))
+            return false;
+        if (!Object.prototype.hasOwnProperty.call(saved, 'review'))
+            return true;
+        const rv = saved.review;
+        return !(rv && typeof rv === 'object' && !Array.isArray(rv));
+    }
+    catch {
+        return false;
+    }
 }
 export function loadConfig() {
     /**

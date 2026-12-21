@@ -2747,7 +2747,7 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
      *
      * @param {string[]} [ids] 只更新这几条（面板勾选时用）；不传 = 全部有更新的
      */
-    async function updateAll(ids = [], { confirmScopes = false, confirmTier } = {}) {
+    async function updateAll(ids = [], { confirmScopes = false, confirmTier, enableGate = null } = {}) {
         const want = new Set((Array.isArray(ids) ? ids : []).map((x) => String(x ?? '').trim()).filter(Boolean));
         const scan = await detectUpdates();
         if (scan.ok !== true) {
@@ -2856,6 +2856,26 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                         : installNotice(derived, { name: entry?.name ?? row.id }),
                 });
                 continue;
+            }
+            /**
+             * 批19 P2-1：严格模式闸（宿主注入 `enableGate`）。与单件安装 / 源码安装同一条闸：
+             * 已装扩展缺必填时不许借「全部更新」重新启用；不下载、不落盘、不动启用状态。
+             * 未传 `enableGate`（旧调用方）或闸返回 ok 时行为与原先逐字一致。
+             */
+            if (typeof enableGate === 'function') {
+                const gate = enableGate(row.id);
+                if (gate && gate.ok === false) {
+                    updated.push({
+                        id: row.id,
+                        name: row.name || row.id,
+                        ok: false,
+                        reason: String(gate.reason || 'strict_required'),
+                        skipped: 'strict-required',
+                        missing: Array.isArray(gate.missing) ? [...gate.missing] : [],
+                        message: String(gate.message || gate.reason || '严格模式下不能启用'),
+                    });
+                    continue;
+                }
             }
             let one;
             try {

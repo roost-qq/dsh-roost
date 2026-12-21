@@ -27,7 +27,7 @@ import {
 /** 面板里真实存在的二级页签 key（与 client.js 的 TABS 对齐，只列本次涉及开关的页） */
 const REAL_TABS = new Set([
   'overview', 'talk', 'her', 'mood', 'memory', 'people',
-  'caps', 'express', 'stickers', 'groupchat', 'awake', 'security', 'ext',
+  'caps', 'express', 'stickers', 'groupchat', 'awake', 'security', 'ext', 'review',
 ]);
 
 test('每个可见开关都恰好有一个家，没有遗漏', () => {
@@ -36,9 +36,9 @@ test('每个可见开关都恰好有一个家，没有遗漏', () => {
   assert.deepEqual(unknown, [], `FEATURE_HOME 指向了不存在的开关：${unknown.join(', ')}`);
 });
 
-test('FEATURE_HOME 覆盖数 = 可见开关数 = 42（191 新增出站去重阈值/窗口/最短长度三项）', () => {
+test('FEATURE_HOME 覆盖数 = 可见开关数 = 43（191 三项 + 批19 review）', () => {
   const visible = visibleFeatures();
-  assert.equal(visible.length, 42);
+  assert.equal(visible.length, 43);
   assert.equal(Object.keys(FEATURE_HOME).length, visible.length);
 });
 

@@ -325,6 +325,36 @@ test('T2b 路由：表名不在白名单 → 400，且不是 500', { skip }, asy
   }
 });
 
+test('T2c 路由（批19 P2-4）：原型键 db/table → 400 中文白名单，不 500 不泄内部错', { skip }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'roost-db-proto-route-'));
+  await seed(dir);
+  const { call, off } = await bootHost(dir);
+  try {
+    for (const bad of ['__proto__', 'constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
+      const viaDb = await call('/db/query?db=' + encodeURIComponent(bad));
+      assert.equal(viaDb.status, 400, `db=${bad} 应 400，实际 ${viaDb.status} ${viaDb.text.slice(0, 200)}`);
+      assert.equal(viaDb.json.ok, false);
+      assert.match(viaDb.json.message, /白名单/);
+      assert.ok(!/slice is not a function|Cannot read properties|TypeError/.test(viaDb.text), '不许泄内部错误');
+
+      const viaTable = await call('/db/query?db=journal&table=' + encodeURIComponent(bad));
+      assert.equal(viaTable.status, 400, `table=${bad} 应 400，实际 ${viaTable.status}`);
+      assert.equal(viaTable.json.ok, false);
+      assert.match(viaTable.json.message, /白名单/);
+      assert.ok(!/slice is not a function|Cannot read properties|TypeError/.test(viaTable.text));
+
+      const post = await call('/db/query', { method: 'POST', body: { db: bad } });
+      assert.equal(post.status, 400, `POST db=${bad} 应 400`);
+    }
+    /** 合法请求仍 200，没被加固误伤 */
+    const ok = await call('/db/query?db=journal&table=journal&limit=2');
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.rows.length, 2);
+  } finally {
+    off?.();
+  }
+});
+
 test('路由：正常翻页 / 筛选 / 单行全文 / 导出 CSV', { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'roost-db-route2-'));
   await seed(dir);

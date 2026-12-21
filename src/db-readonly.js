@@ -126,13 +126,31 @@ function refuse(message) {
     e.code = 'DB_REFUSED';
     return e;
 }
+/**
+ * 只读自己的键：**不许走原型链**。
+ *
+ * `obj[key]` 对 `__proto__` / `constructor` / `toString` 等会命中原型上的东西
+ * （返回真值甚至函数），让白名单校验被绕过并在后面以 TypeError 炸成 500。
+ * 所有「字符串键查表」都经这里，未知键一律 undefined。
+ */
+function ownGet(obj, key) {
+    const k = String(key ?? '');
+    if (!Object.prototype.hasOwnProperty.call(obj, k))
+        return undefined;
+    return obj[k];
+}
+/** 库名 → 允许的表清单（拷贝；未知库/原型键回空数组，由调用方决定拒或空） */
+function allowedOf(dbKey) {
+    const list = ownGet(ALLOWED_TABLES, dbKey);
+    return Array.isArray(list) ? list.slice() : [];
+}
 /** 库名 → 库文件；未知库返回空串（由 `normalizeQuery` 先拒，这里只做兜底） */
 export function dbFileOf(dbKey) {
-    return DB_FILES[String(dbKey ?? '')] || '';
+    return ownGet(DB_FILES, dbKey) || '';
 }
 /** 表名 → 元数据。只在白名单校验通过后调用 */
 export function metaOf(table) {
-    return TABLE_META[String(table ?? '')] || null;
+    return ownGet(TABLE_META, table) || null;
 }
 /** 这张表的对外列清单（拿不到就是空数组，不抛） */
 export function columnsOf(table) {
@@ -220,12 +238,12 @@ export function normalizeQuery(filters = {}) {
     if (!dbFileOf(db)) {
         throw refuse(`库不在白名单：${db}（只允许 ${DB_KEYS.join(' / ')}）`);
     }
-    const allowed = (ALLOWED_TABLES[db] || []).slice();
+    const allowed = allowedOf(db);
     /** 表缺省 = 该库第一张表（老调用只传 `table` 或什么都不传，行为不变） */
     const table = textOf(f.table) || allowed[0] || '';
     if (!allowed.includes(table)) {
         /** 说清「它在另一个库」比一句「不在白名单」有用得多 */
-        const owner = DB_KEYS.find((k) => k !== db && (ALLOWED_TABLES[k] || []).includes(table));
+        const owner = DB_KEYS.find((k) => k !== db && allowedOf(k).includes(table));
         throw refuse(`表不在白名单：${db}.${table}（${db} 只允许 ${allowed.join(' / ')}）`
             + (owner ? `；${table} 属于 ${owner} 库，要用 db=${owner}` : ''));
     }
@@ -364,7 +382,7 @@ function orderOf(f) {
  *   `name` 与 `table` 同值，留着是因为 031 的面板与测试都按 `name` 取值
  */
 export function listTables(db, dbKey = 'journal') {
-    const allowed = (ALLOWED_TABLES[dbKey] || []).slice();
+    const allowed = allowedOf(dbKey);
     const out = [];
     for (const name of allowed) {
         let rows = 0;
