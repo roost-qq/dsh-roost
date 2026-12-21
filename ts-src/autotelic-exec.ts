@@ -296,13 +296,33 @@ export function createExecV5({
   }
 
   /**
-   * 执行一张行动单。终态 ∈ done / failed / aborted / rejected / queued（queued 非终态，等 confirm）。
-   * @param {object} ticket 行动单（见文件头契约）
-   * @param {object} [opts] { plan } —— plan.reviewRound(ticket, outcome) 是 B 的复盘入口
+   * 216 证据守卫：执行前/异步步骤返回后重读观察/配置；不满足返回拒绝原因串，放行返回 ''。
+   * 守卫由上层（autotelic.execute）注入，执行器自身不读全量观察。
    */
-  async function run(ticket, { plan }: any = {}) {
+  async function guardError(verify, ticket) {
+    if (typeof verify !== 'function') return ''
+    try {
+      const g = await verify(ticket)
+      if (g && g.ok === false) return String(g.why || g.reason || '证据快照已变化或房间不再允许')
+      if (g === false) return '证据快照已变化或房间不再允许'
+      return ''
+    } catch (e) {
+      return `证据守卫出错：${e?.message || e}`
+    }
+  }
+
+  /**
+   * 执行一张行动单。终态 ∈ done / failed / aborted / rejected / queued / blocked（queued 非终态，等 confirm）。
+   * @param {object} ticket 行动单（见文件头契约）
+   * @param {object} [opts] { plan, verify } —— plan.reviewRound(ticket, outcome) 是 B 的复盘入口；
+   *   verify(ticket) 是 216 证据快照守卫（执行前与每步异步返回后复核）
+   */
+  async function run(ticket, { plan, verify }: any = {}) {
     const err = ticketError(ticket)
     if (err) return settle({ ...ticket, steps: [] }, { status: 'rejected', why: err, plan })
+
+    const blockedWhy = await guardError(verify, ticket)
+    if (blockedWhy) return settle(ticket, { status: 'blocked', why: blockedWhy, plan })
 
     // 硬禁区：任何一步命中 → 整单直接拒，不执行任何一步
     for (const step of ticket.steps) {
@@ -314,12 +334,12 @@ export function createExecV5({
     const touchSteps = ticket.steps.map((s, i) => [s, i]).filter(([s]) => (LEVELS.includes(s.level) ? s.level : 'touch-owner') === 'touch-owner')
     const autoConfirm = sOf().autoConfirmOwner === true
     if (touchSteps.length && !autoConfirm) {
-      pendingConfirms.set(ticket.id, { ticket, plan, expiresAt: now() + confirmWindowMs(), touchIndexes: touchSteps.map(([, i]) => i) })
+      pendingConfirms.set(ticket.id, { ticket, plan, verify, expiresAt: now() + confirmWindowMs(), touchIndexes: touchSteps.map(([, i]) => i) })
       auditNote?.({ kind: 'autotelic/ticket-queued', tool: 'exec-v5', args: { ticket: ticket.id, tag: ticket.tag }, outcome: 'touch-owner 等确认' })
       return { status: 'queued', ticketId: ticket.id, why: 'touch-owner 行动默认排队等主人确认' }
     }
 
-    return execute(ticket, { plan }, touchSteps.map(([, i]) => i))
+    return execute(ticket, { plan, verify }, touchSteps.map(([, i]) => i))
   }
 
   /** 确认队列里的一单放行（面板/主人确认后调用）。过期先自动取消。 */
@@ -331,7 +351,7 @@ export function createExecV5({
       return settle(item.ticket, { status: 'aborted', why: '确认窗口超时，自动取消', plan: item.plan })
     }
     pendingConfirms.delete(String(ticketId))
-    return execute(item.ticket, { plan: item.plan }, item.touchIndexes)
+    return execute(item.ticket, { plan: item.plan, verify: item.verify }, item.touchIndexes)
   }
 
   /** 确认队列里的一单取消（面板「取消」按钮，2026-11-17）：不执行任何一步，直接 aborted 收场。 */
@@ -358,7 +378,7 @@ export function createExecV5({
   }
 
   /** 实际按序执行各步（read-only / write-data 自由；touch-owner 走到这说明已豁免或已确认）。 */
-  async function execute(ticket, { plan }, touchIndexes = []) {
+  async function execute(ticket, { plan, verify }: any, touchIndexes = []) {
     const budgetMax = Number(ticket.budget?.maxSteps) > 0 ? Number(ticket.budget.maxSteps) : ticket.steps.length
     const results = []
     let doneCount = 0
@@ -368,6 +388,10 @@ export function createExecV5({
     for (let i = 0; i < ticket.steps.length; i++) {
       const step = ticket.steps[i]
       const level = LEVELS.includes(step.level) ? step.level : 'touch-owner'
+
+      /** 216：每步执行前复核证据快照/房间允许（排队确认放行后、逐步推进前） */
+      const preWhy = await guardError(verify, ticket)
+      if (preWhy) { status = 'blocked'; why = preWhy; break }
 
       // 预算：耗尽即 aborted，不续命（§3.5）
       if (doneCount >= budgetMax) { status = 'aborted'; why = `步数预算耗尽（${budgetMax}）`; break }
@@ -386,11 +410,17 @@ export function createExecV5({
           results.push({ i, level, skipped: 'downgraded-diary', observation: `自查答不出「删掉主人会损失什么」（${check.loss || '无 loss'}），降级只写日记` })
           continue
         }
+        /** 216：发言自查是异步步骤，返回后再复核一次证据快照/房间允许 */
+        const checkWhy = await guardError(verify, ticket)
+        if (checkWhy) { status = 'blocked'; why = checkWhy; break }
       }
 
       const r = await runOneStep(ticket, step, { index: i, level, ticket })
       doneCount++
       results.push({ i, level, ok: r.ok, observation: r.observation.slice(0, 300) })
+      /** 216：异步步骤返回后立刻复核；快照/权限已变则停止后续步骤并按 blocked 收场 */
+      const postWhy = await guardError(verify, ticket)
+      if (postWhy) { status = 'blocked'; why = postWhy; break }
       if (!r.ok) { status = 'failed'; why = `第 ${i + 1} 步失败（重试后仍失败）：${r.observation.slice(0, 120)}`; break }
       /**
        * 24h 频控记账（P2-A 修复）：**必须等真发出去之后才记**。

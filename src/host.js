@@ -4265,6 +4265,39 @@ export function apply(ctx) {
             }
             return artifact;
         };
+        /**
+         * 216 自驱观察房间允许口径（观察同步 + 执行前复核共用一份）：
+         *   · 主人私聊（owner 原始 openid 或 private:<owner>）允许；
+         *   · 其它 private: / 已识别 c2c、dm 私聊一律跳过（非主人私聊）；
+         *   · 群聊按宿主现有 group 配置口径：responseModeOf === 'off' 不允许，其余允许；
+         *   · 取不到口径（既非主人私聊也不是已知群）保守跳过，不静默串群。
+         */
+        const autotelicChatAllowed = (chatId) => {
+            const cid = String(chatId || '').trim();
+            if (!cid)
+                return { allowed: false, reason: '缺少 chatId' };
+            const owner = String(ownerId() || '').trim();
+            if (owner && (cid === owner || cid === `private:${owner}`))
+                return { allowed: true };
+            if (cid.startsWith('private:'))
+                return { allowed: false, reason: '非主人私聊' };
+            let kind = '';
+            try {
+                kind = String(turnScenes.get(cid)?.kind || '');
+            }
+            catch {
+                kind = '';
+            }
+            if (kind === 'c2c' || kind === 'dm')
+                return { allowed: false, reason: '非主人私聊' };
+            if (kind === 'group' || kind === 'guild') {
+                const mode = responseModeOf(cfg, cid);
+                if (mode === 'off')
+                    return { allowed: false, reason: '群响应模式为 off' };
+                return { allowed: true };
+            }
+            return { allowed: false, reason: '房间口径未知（未识别群/非主人私聊），保守跳过' };
+        };
         const autotelic = createAutotelic({
             dir: dataDir(),
             cfgOf: () => cfg.autotelic || {},
@@ -4277,6 +4310,8 @@ export function apply(ctx) {
             reviewer: autotelicReviewer,
             /** 观察层（P1）：decide 用真实观察而不是账本行 */
             observe: autotelicObserve,
+            /** 216 房间允许判定：执行前复核房间是否仍允许 */
+            isChatAllowed: autotelicChatAllowed,
             /**
              * 按人遗忘：提到已遗忘的人的观察不进决策。
              * 闭包延迟取值——`forgetFilter` 建在下面（比这里晚），调用时已初始化；
@@ -17557,6 +17592,8 @@ export function apply(ctx) {
                         journal,
                         observe: autotelicObserve,
                         ownerId: () => ownerId(),
+                        /** 216 只同步允许的房间（主人私聊/按群配置允许的群；口径未知保守跳过只 warn 一次） */
+                        isChatAllowed: autotelicChatAllowed,
                         log: (s) => log.warn(s),
                     });
                     chatObserveSync.collect();
@@ -27486,7 +27523,8 @@ export function apply(ctx) {
                     /** 面板用 POST body 传 round，别只从 query 取——否则审计里轮次恒为 0 */
                     const body = await bodyOf(req);
                     const round = Math.max(0, Number(body.round ?? u.searchParams.get('round')) || 0);
-                    const r = await autotelic.decide({ round });
+                    /** 216：手动触发允许重选第一个窗口（定时决策只选未见过窗口） */
+                    const r = await autotelic.decide({ round, manual: true });
                     return send(res, r.ok ? 200 : 409, r);
                 }),
                 /**

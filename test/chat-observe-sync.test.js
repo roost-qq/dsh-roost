@@ -40,6 +40,7 @@ test('聊天观察：窗口 100 条，两轮同步不重写——旧 limit:60 �
   /** 100 条主人私聊，按天铺开——显著度门控要过，得写够分量的句子 */
   const rows = Array.from({ length: 100 }, (_, i) => ({
     role: 'user',
+    chatId: 'owner1',
     text: `我认真说一件事第${i}条：今天心情很不好，睡不好觉，需要你记住这件事。`,
     at: 1_700_000_000_000 + i * 60_000,
   }));
@@ -57,6 +58,7 @@ test('聊天观察：进程重启后从观察层已有记录当基线，不重�
   const file = fresh(t);
   const rows = Array.from({ length: 30 }, (_, i) => ({
     role: 'user',
+    chatId: 'owner1',
     text: `我要认真告诉你一件事第${i}条，这件事让我很困扰。`,
     at: 1_700_000_000_000 + i * 60_000,
   }));
@@ -70,7 +72,7 @@ test('聊天观察：进程重启后从观察层已有记录当基线，不重�
     flushMs: 1,
     maxBuffer: 1,
   });
-  for (const r of rows) first.append({ source: 'chat', tag: '牵挂', text: r.text, ts: r.at });
+  for (const r of rows) first.append({ source: 'chat', tag: '牵挂', text: r.text, ts: r.at, chatId: r.chatId });
   first.flush();
   assert.equal(firstWritten.length, 30, '第一批确实落盘了');
 
@@ -99,10 +101,10 @@ test('聊天观察：非主人/空正文跳过，纠偏走专用通道', (t) => 
   observe.observeCorrection = (text) => { corrections.push(text); return true; };
   const journal = {
     listChat: () => [
-      { role: 'user', text: '别再做这件事了', at: 1 },
-      { role: 'system', text: '系统消息不该进观察', at: 2 },
-      { role: 'user', text: '   ', at: 3 },
-      { role: 'bot', text: '我自己说的话也算一条观察吗？这件事真的很困扰我。', at: 4 },
+      { role: 'user', chatId: 'owner1', text: '别再做这件事了', at: 1 },
+      { role: 'system', chatId: 'owner1', text: '系统消息不该进观察', at: 2 },
+      { role: 'user', chatId: 'owner1', text: '   ', at: 3 },
+      { role: 'bot', chatId: 'owner1', text: '我自己说的话也算一条观察吗？这件事真的很困扰我。', at: 4 },
     ],
   };
   const sync = createChatObserveSync({ journal, observe, ownerId: () => 'owner1' });
@@ -122,8 +124,8 @@ test('聊天观察：limit 可调小验证滑动淘汰，超出后旧 key 可重
   const seeded = createChatObserveSync({
     journal: { listChat: () => [] },
     observe: { list: () => [
-      { ts: 1, text: 'A' }, { ts: 2, text: 'B' }, { ts: 3, text: 'C' },
-      { ts: 4, text: 'D' }, { ts: 5, text: 'E' },
+      { ts: 1, chatId: '', text: 'A' }, { ts: 2, chatId: '', text: 'B' }, { ts: 3, chatId: '', text: 'C' },
+      { ts: 4, chatId: '', text: 'D' }, { ts: 5, chatId: '', text: 'E' },
     ], append: () => {} },
     ownerId: () => 'owner1',
     limit: 3,

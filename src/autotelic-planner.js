@@ -6,7 +6,7 @@
  * 三个 turn 全部依赖注入——我方接 agentV1.prompt 包装的 run()，不依赖对方 hub.runSystemTurn。
  * 无出处候选作废在 parseIntents（纯函数，见 autotelic-plan.js），约束前置否决在 autotelic-constraint.js。
  */
-import { buildSystemPrefix, createPrefixCache, assembleIntentInput, buildIntentPrompt, parseIntents, shuffle, trimGateInput, buildGatePrompt, parseGateVerdicts, buildTicket, estimateTokens, DEFAULT_BUDGETS, } from './autotelic-plan.js';
+import { buildSystemPrefix, buildRoomSystemPrefix, createPrefixCache, assembleIntentInput, buildIntentPrompt, parseIntents, shuffle, trimGateInput, buildGatePrompt, parseGateVerdicts, buildTicket, estimateTokens, DEFAULT_BUDGETS, } from './autotelic-plan.js';
 import { createDecisionLog } from './autotelic-decisions.js';
 export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({}), intentTurn = null, gateTurn = null, reviewTurn = null, now = () => Date.now(), rng = Math.random, log = null } = {}) {
     /** 稳定前缀缓存（P3）：人格/本能/约束三样没变就不重拼 */
@@ -40,20 +40,25 @@ export function createPlanner({ decisionFile = '', hub = {}, settings = () => ({
          *   变更才重拼；不传则退回 buildSystemPrefix 现拼——两条路径不并存）
          * @returns {{outcome:'tickets'|'all-dead'|'error', candidates, deadReasons, verdicts, whys, tickets, dropped}}
          */
-        async decideRound({ round = 0, persona = {}, constraintRulesText = '', observations = [], selfState = '', skillIndex = '', backgroundHistory = '', ticketBudget = {}, systemPrefix = '', maxCandidates = 4 } = {}) {
+        async decideRound({ round = 0, persona = {}, constraintRulesText = '', observations = [], selfState = '', skillIndex = '', backgroundHistory = '', ticketBudget = {}, systemPrefix = '', maxCandidates = 4, scope = null } = {}) {
             const out = { outcome: 'all-dead', candidates: [], deadReasons: [], verdicts: [], whys: [], tickets: [], dropped: [] };
             const logLine = createDecisionLog({ file: decisionFile, now });
             try {
                 // —— ① 意图生成 ——
+                /** 216 房间绑定：房间窗口不注入全局人格摘要/技能索引，只用房间前缀（约束段）+ 窗口标注；本地窗口保持原行为 */
+                const roomBound = scope?.kind === 'room' || (!!String(scope?.chatId || '').trim() && scope?.kind !== 'local');
                 /** 外部传了就用外部；没传走缓存（内容没变复用上次结果，省重拼） */
-                const prefix = String(systemPrefix || '').trim()
-                    || prefixCache.get({ personaSummary: persona.summary, instinctExtra: persona.instinctExtra, constraintRulesText });
+                const prefix = roomBound
+                    ? buildRoomSystemPrefix({ constraintRulesText })
+                    : (String(systemPrefix || '').trim()
+                        || prefixCache.get({ personaSummary: persona.summary, instinctExtra: persona.instinctExtra, constraintRulesText }));
                 const assembled = assembleIntentInput({
-                    prefix, selfState, skillIndex, observations, backgroundHistory,
+                    prefix, selfState, skillIndex: roomBound ? '' : skillIndex, observations, backgroundHistory,
                     maxInputTokens: budgetOf('intentMaxInputTokens', DEFAULT_BUDGETS.intentMaxInputTokens),
+                    scope,
                 });
                 out.dropped = assembled.dropped;
-                const raw = await doIntent(assembled.text + '\n' + buildIntentPrompt(), { timeoutMs: 120000, noTools: true, key: 'intent', maxOutputTokens: budgetOf('intentMaxOutputTokens', DEFAULT_BUDGETS.intentMaxOutputTokens) });
+                const raw = await doIntent(assembled.text + '\n' + buildIntentPrompt({ scope }), { timeoutMs: 120000, noTools: true, key: 'intent', maxOutputTokens: budgetOf('intentMaxOutputTokens', DEFAULT_BUDGETS.intentMaxOutputTokens) });
                 const parsed = parseIntents(raw, { observations, maxCandidates });
                 out.candidates = parsed.candidates;
                 out.deadReasons = parsed.deadReasons;

@@ -13,6 +13,12 @@ import { randomUUID } from 'node:crypto';
 import { DEFAULT_TAGS, isValidTag } from './autotelic-tags.js';
 
 export const OBSERVE_SOURCES = ['chat', 'emotion', 'activity', 'note']
+/** 房间字段上限（trim 后截断）；空串表示非房间/本地来源 */
+export const OBSERVE_CHAT_ID_MAX = 120
+
+export function normalizeObserveChatId(value) {
+  return String(value ?? '').trim().slice(0, OBSERVE_CHAT_ID_MAX)
+}
 
 // —— 主人纠偏语句（§3.6 最高优先级反馈）：「别做X / 别再X / 不要再X / 别X了」——
 // 命中后：写一条 source=note 的高显著度观察 + emit 事件（抑制表 feedback.json 归成员 C，
@@ -114,7 +120,7 @@ export function createObserve({
    * 追加一条观察。校验 source/tag/显著度，通过后进缓冲（不立即写盘）。
    * @returns {{ok:boolean, reason?:string, row?:object}}
    */
-  function append({ source, tag, text, salience, ts }: any = {}) {
+  function append({ source, tag, text, salience, ts, chatId }: any = {}) {
     if (!OBSERVE_SOURCES.includes(source)) return { ok: false, reason: 'bad-source' }
     const tags = tagsOf() || DEFAULT_TAGS
     const t = String(tag ?? '').trim()
@@ -123,7 +129,9 @@ export function createObserve({
     if (!body) return { ok: false, reason: 'empty-text' }
     const sal = Math.max(0, Math.min(1, Number(salience ?? salienceOf(body))))
     if (sal < minSalience) return { ok: false, reason: 'low-salience' } // 显著度门控：太淡的记不住
-    const row = { id: randomUUID(), ts: Number(ts) || now(), source, tag: t, text: body, salience: sal }
+    /** 房间归属（216）：chat 行可带房间；本地来源（emotion/activity/note）缺省空串 */
+    const cid = normalizeObserveChatId(chatId)
+    const row = { id: randomUUID(), ts: Number(ts) || now(), source, tag: t, text: body, salience: sal, chatId: cid }
     buffer.push(row)
     if (buffer.length >= maxBuffer) flush()
     else scheduleFlush()
@@ -137,7 +145,7 @@ export function createObserve({
     const tags = tagsOf() || DEFAULT_TAGS
     // 纠偏观察的 tag：优先用被抑制行为自己的 tag（调用方传入且合法），否则落一个合法默认
     const rowTag = isValidTag(tag, tags) ? tag : (isValidTag('牵挂', tags) ? '牵挂' : tags[0])
-    const r = append({ source: 'note', tag: rowTag, text: `主人纠偏：${hit.phrase}`, salience: 1 })
+    const r = append({ source: 'note', tag: rowTag, text: `主人纠偏：${hit.phrase}`, salience: 1, chatId: '' })
     if (r.ok) hooks.onCorrection?.({ target: hit.target, tag: rowTag, text: String(text ?? ''), row: r.row })
     return { ...hit, result: r }
   }
@@ -158,13 +166,28 @@ export function createObserve({
 
   /**
    * 时间窗列表（旧→新）。
-   * @param {{since?:number, until?:number, source?:string, tag?:string, limit?:number}} [o]
+   * @param {{since?:number, until?:number, source?:string, tag?:string, limit?:number, chatId?:string}} [o]
+   *   `chatId` 不传 / undefined = 不过滤（旧行为）；传非空 = 精确匹配该房间；
+   *   传空串 = 本地来源窗口（仅 `source !== 'chat'` 的行）。
+   *   旧行没有 chatId：不会被任何房间窗口命中，也不会因 chatId:'' 混入本地窗口
+   *   （chatId:'' 已把 source=chat 排除）；`source === 'chat'` 且无 chatId 的行即被隔离。
    */
-  function list({ since = 0, until = Number.POSITIVE_INFINITY, source = '', tag = '', limit = 200 }: any = {}) {
-    const rows = readAll().filter((r) => r
-      && r.ts >= since && r.ts <= until
-      && (!source || r.source === source)
-      && (!tag || r.tag === tag))
+  function list({ since = 0, until = Number.POSITIVE_INFINITY, source = '', tag = '', limit = 200, chatId }: any = {}) {
+    const rows = readAll().filter((r) => {
+      if (!r || !(r.ts >= since && r.ts <= until)) return false
+      if (source && r.source !== source) return false
+      if (tag && r.tag !== tag) return false
+      if (chatId !== undefined && chatId !== null) {
+        const cid = normalizeObserveChatId(chatId)
+        if (cid) {
+          /** 房间窗口：仅 source=chat 且 chatId 精确一致；无 chatId 旧 chat 行不进任何房间 */
+          return r.source === 'chat' && normalizeObserveChatId(r.chatId) === cid
+        }
+        /** 本地窗口：仅非 chat 来源 */
+        return r.source !== 'chat'
+      }
+      return true
+    })
     return rows.length > limit ? rows.slice(-limit) : rows
   }
 
@@ -218,6 +241,7 @@ export function createEmotionBridge({ fetchEmotions = null, observe }: any = {})
         text,
         salience: Number.isFinite(it?.salience) ? it.salience : 0.6,
         ts: Number(it?.ts) || now,
+        chatId: '',
       });
       if (r?.ok) written.push(r.row);
     }

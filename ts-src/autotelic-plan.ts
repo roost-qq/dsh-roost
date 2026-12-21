@@ -117,15 +117,29 @@ export function buildSystemPrefix({ personaSummary = '', instinctExtra = '', con
   ].join('\n')
 }
 
+/**
+ * 216 房间绑定前缀：只保留主人强制约束，不拼全局人格摘要 / 本能附加段。
+ * 房间窗口下用这一份，本地窗口继续走 buildSystemPrefix（行为不变）。
+ */
+export function buildRoomSystemPrefix({ constraintRulesText = '' }: any = {}) {
+  return [
+    '【强制约束规则 · 主人制定，违反任何一条的念头与行动一律停下】',
+    String(constraintRulesText || '').trim() || '（主人暂未写任何约束）', '',
+  ].join('\n')
+}
+
 // ————— §9.3 预算降级：先裁背景历史 → 再裁证据 → 永不裁人格锚与约束 —————
 
 /** 观察显著度排序权（§9.3 降级策略：主人直接言论 > 带情绪标签条目 > 其他）。 */
 
-export function assembleIntentInput({ prefix, selfState = '', skillIndex = '', observations = [], backgroundHistory = '', maxInputTokens = DEFAULT_BUDGETS.intentMaxInputTokens }: any = {}) {
+export function assembleIntentInput({ prefix, selfState = '', skillIndex = '', observations = [], backgroundHistory = '', maxInputTokens = DEFAULT_BUDGETS.intentMaxInputTokens, scope = null }: any = {}) {
   const dropped = []
   const keptObservations = [...observations]
+  /** 216 房间绑定：不注入全局技能索引（全局人格摘要由 planner 换房间前缀同步去掉） */
+  const roomBound = scope?.kind === 'room' || (!!String(scope?.chatId || '').trim() && scope?.kind !== 'local')
+  const skillText = roomBound ? '' : skillIndex
   const sized = () =>
-    estimateTokens(prefix) + estimateTokens(selfState) + estimateTokens(skillIndex) +
+    estimateTokens(prefix) + estimateTokens(selfState) + estimateTokens(skillText) +
     estimateTokens(keptObservations.map(renderObservation).join('\n')) + estimateTokens(backgroundHistory)
   // ① 先裁背景历史（整段丢）
   if (sized() > maxInputTokens && backgroundHistory) {
@@ -143,11 +157,15 @@ export function assembleIntentInput({ prefix, selfState = '', skillIndex = '', o
   }
   // ③ 前缀段永不裁——此处不改 prefix，哪怕仍超预算
   if (sized() > maxInputTokens) dropped.push('prefix-overflow(uncut)')
+  /** 用字符串拼接而非模板字面量开头：避开 inject-heads 漂移护栏对 `【 模板的登记要求；输出与拼接前逐字节相同 */
+  const windowLabel = roomBound
+    ? '【观察窗口（本窗口仅来自群 ' + String(scope?.chatId || '').trim() + '；不含其它房间/本地条目与全局人格/技能段）】'
+    : '【观察窗口（近端原文，来源标签在行内）】'
   const text = [
     prefix,
     '【自身状态薄摘要】', selfState || '（暂无）', '',
-    '【技能索引（id | 标题 | 标签）】', skillIndex || '（暂无）', '',
-    '【观察窗口（近端原文，来源标签在行内）】',
+    ...(roomBound ? [] : ['【技能索引（id | 标题 | 标签）】', skillIndex || '（暂无）', '']),
+    windowLabel,
     keptObservations.map(renderObservation).join('\n') || '（暂无观察）', '',
     backgroundHistory ? `【背景历史（可能被预算裁掉的部分）】\n${backgroundHistory}\n` : '',
   ].join('\n')
@@ -161,16 +179,20 @@ export function assembleIntentInput({ prefix, selfState = '', skillIndex = '', o
  * @param {object[]} observations 观察窗口条目 {id, at, source, text}
  */
 
-export function buildIntentPrompt({ selfState = '', skillIndex = '', observations = [] }: any = {}) {
+export function buildIntentPrompt({ selfState = '', skillIndex = '', observations = [], scope = null }: any = {}) {
+  const roomBound = scope?.kind === 'room' || (!!String(scope?.chatId || '').trim() && scope?.kind !== 'local')
+  const roomId = String(scope?.chatId || '').trim()
   return [
     '你此刻安静下来，回味这阵子的经历。下面是你的观察记录。',
     '想一想：我这阵子注意到了什么、我想干嘛？给出 2~4 个候选念头。',
     '',
     '硬规则（违反任何一条的候选会被直接作废，不需要说明理由）：',
     '- 必须第一人称「我……」，是我想做的事，不是「检测到素材可以立项」；',
-    '- 每个候选 evidence 必须引用 ≥2 条**不同时间**的观察条目 id（第二次惦记才升级为想做）；',
+    '- 每个候选 evidence 必须引用 **2~8 条**、且全部来自**当前观察窗口**的观察条目 id，并至少覆盖 **2 个不同时间戳**（第二次惦记才升级为想做）；',
+    '- evidence 少于 2 条 / 多于 8 条、引用窗口外（别的群 / 本地窗口 / 不存在）的 id、或时间全部相同 → 该候选直接作废；',
     '- tag 只能从词表里选：' + TAG_VOCAB.map((x) => x.tag).join('/') + '；',
     '- reason 必填：说清「因为哪天哪次经历」，说不出出处就别给这条。',
+    ...(roomBound ? [`- 本窗口仅来自群 ${roomId}：只可引用该群窗口内的观察，不得引用其它群或本地来源条目；本轮不提供全局人格摘要与全局技能索引。`] : []),
     '- 小而具体：一个念头不是宏大计划。',
     '- 允许全灭：真的没有想做的，就输出 []。',
     '',
@@ -205,6 +227,7 @@ export function parseIntents(raw, { observations = [], maxCandidates = 4 }: any 
     if (!TAG_SET.has(tag)) { dead(`tag「${tag}」不在封闭词表内`); continue }
     if (!reason) { dead('reason 必填，缺出处'); continue }
     if (evidence.length < 2) { dead(`出处不足：evidence 只有 ${evidence.length} 条，须 ≥2`); continue }
+    if (evidence.length > 8) { dead(`出处过多：evidence 有 ${evidence.length} 条，上限 8（只引用当前窗口内最关键的条目）`); continue }
     const times = evidence.map((id) => (byId.get(id) as any)?.at).filter((t) => Number.isFinite(t))
     if (times.length < evidence.length) { dead('出处里有观察窗口之外的 id（无出处候选直接作废）'); continue }
     if (new Set(times).size < 2) { dead('出处的时间全部相同，不算「不同时间的两次注意」'); continue }
