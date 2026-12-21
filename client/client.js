@@ -10005,7 +10005,7 @@ window.__ModuleLoader__.load({
                 }))
                 : null), 
             /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
-            h(Sec, { title: `群印象（${chatProfiles.length}）` }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她对每个群的印象：气氛、常聊什么、整体印象。每日整理会顺带自动生成；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。可按群设置自动整理开关（跟随全局 / 开启 / 关闭）；清空只清该群三栏、保留空行，不动记忆本体。'), chatProfiles.length
+            h(Sec, { title: `群印象（${chatProfiles.length}）` }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她对每个群的印象：气氛、常聊什么、整体印象。自动整理会顺带生成（对话中自动整理开启时由对话中整理/补漏写，关闭时由凌晨巩固写）；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。可按群设置自动整理开关（跟随全局 / 开启 / 关闭）；「开启」仅表示本群不单独关闭，全局自动整理/群印象关闭时仍不生成；清空只清该群三栏、保留空行，不动记忆本体。'), chatProfiles.length
                 ? h('div', { style: { display: 'grid', gap: 8 } }, chatProfiles.map((c) => {
                     const locked = Array.isArray(c.ownerFields) ? c.ownerFields : [];
                     const isEmpty = !String(c.vibe || '').trim() && !String(c.topics || '').trim() && !String(c.impression || '').trim();
@@ -10047,7 +10047,7 @@ window.__ModuleLoader__.load({
                             autoDisabled,
                             onConfirm: async ({ disableAuto }) => {
                                 const r = await quick('chatprofile.clear', { chatId: c.chatId, disableAuto: disableAuto === true });
-                                toast(r?.message || '清了');
+                                toast(r?.ok === false ? ('没清掉：' + (r?.message || '请稍后再试')) : (r?.message || '清了'));
                                 setChatEditId('');
                                 setChatEditForm(null);
                                 reload && reload();
@@ -10567,9 +10567,12 @@ window.__ModuleLoader__.load({
                         setSnapshots((prev) => (Array.isArray(prev) ? prev : []));
                     if (r && r.ok !== false)
                         setLegacyZips(r.legacyZips && Number(r.legacyZips.count) > 0 ? r.legacyZips : null);
+                    else
+                        setLegacyZips(null);
                 }
                 catch {
                     setSnapshots((prev) => (Array.isArray(prev) ? prev : []));
+                    setLegacyZips(null);
                 }
             };
             useEffect(() => {
@@ -10592,8 +10595,10 @@ window.__ModuleLoader__.load({
                         setSnapshots([]);
                     if (r && r.ok !== false)
                         setLegacyZips(r.legacyZips && Number(r.legacyZips.count) > 0 ? r.legacyZips : null);
-                }).catch(() => { if (!gone)
-                    setSnapshots([]); });
+                }).catch(() => { if (!gone) {
+                    setSnapshots([]);
+                    setLegacyZips(null);
+                } });
                 return () => { gone = true; };
             }, [mem]);
             /**
@@ -10950,7 +10955,7 @@ window.__ModuleLoader__.load({
                 disabled: busy || snapBusy || !!pending || !!rollbackPending || !!snapshotJob,
                 onClick: createFullSnapshot,
             }, snapBusy ? '备份中…' : '立即完整备份'), h('span', { className: 'roost-note', style: { margin: 0 } }, '完整目录快照存在本机 backups/snapshots/，不打包、不推送。')), legacyZips && Number(legacyZips.count) > 0
-                ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } }, `另有 ${legacyZips.count} 份旧版整包备份（backups/*.zip），不在快照回滚列表；如需恢复请用「导入本地备份」。`)
+                ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } }, `另有 ${legacyZips.count} 份旧版整包备份（backups/*.zip），不在快照回滚列表；如需恢复请用第 01 节的「导入备份（zip）」，或第 03 节该份整包的「用它恢复」。`)
                 : null, snapshots === null
                 ? h('div', { className: 'roost-empty' }, '读取历史快照…')
                 : snapshots.length
@@ -19141,7 +19146,7 @@ window.__ModuleLoader__.load({
                 }, h('div', { className: 'l' }, h('div', null, `已导出 ${bundle.name}`), h('div', { className: 'v' }, `${Math.max(1, Math.round((bundle.size || 0) / 1024))} KB · ${bundle.dir || ''}`)), btn('open-bundle-dir', '打开目录', () => openDir('data'), { busy: opening === 'data' }))
                 : null), 
             /* 05 恢复与清理：先选动作，再手输确认词；服务端独立验一遍 */
-            h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '05'), '恢复与清理'), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '恢复默认设置'), h('div', { className: 'v' }, '只重置设置；凭证与连接引导保留，数据一条不动')), btn('reset-fw', '框架', () => beginDanger('reset', 'framework')), btn('reset-dsh', 'dsh-roost', () => beginDanger('reset', 'dsh')), btn('reset-both', '两边', () => beginDanger('reset', 'both'))), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '清除所有数据'), h('div', { className: 'v' }, '记忆 / 日志 / 图库先挪进 backups，不直接删；清框架前会先停框架')), btn('clear-fw', '框架', () => beginDanger('clear', 'framework')), btn('clear-dsh', 'dsh-roost', () => beginDanger('clear', 'dsh')), btn('clear-both', '两边', () => beginDanger('clear', 'both'))), danger
+            h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '05'), '恢复与清理'), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '恢复默认设置'), h('div', { className: 'v' }, '只重置设置；凭证与连接引导保留，数据一条不动')), btn('reset-fw', '框架', () => beginDanger('reset', 'framework')), btn('reset-dsh', 'dsh-roost', () => beginDanger('reset', 'dsh')), btn('reset-both', '两边', () => beginDanger('reset', 'both'))), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '清除所有数据'), h('div', { className: 'v' }, '记忆 / 日志 / 图库 / 群印象 / 自驱与委派记录 / 后台任务记录等；先挪进 backups，不直接删；清框架前会先停框架')), btn('clear-fw', '框架', () => beginDanger('clear', 'framework')), btn('clear-dsh', 'dsh-roost', () => beginDanger('clear', 'dsh')), btn('clear-both', '两边', () => beginDanger('clear', 'both'))), danger
                 ? h('div', {
                     key: 'danger',
                     style: {
@@ -22971,6 +22976,13 @@ window.__ModuleLoader__.load({
                             tier: r.tier || '', tierLabel: r.tierLabel || '', tierColor: r.tierColor || '',
                             confirm: r.confirm || '', risks: r.risks || [], message: r.message || '',
                         });
+                        return r;
+                    }
+                    /** 批23 · 238（U-11）：与 marketAct 同一套严格模式分支——点名缺失项并展开设置 */
+                    if (r?.reason === 'strict_required') {
+                        const miss = Array.isArray(r.missing) ? r.missing : [];
+                        toast(`没启用：缺 ${miss.length} 项必填（${miss.join('、')}）。补齐后再点一次安装`);
+                        await openCfg(r.id || `${repo}@${ref}`);
                         return r;
                     }
                     toast(r?.message || (r?.ok ? '已从源码安装' : '源码安装失败'));
