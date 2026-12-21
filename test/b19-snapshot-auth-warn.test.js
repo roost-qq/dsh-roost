@@ -102,6 +102,7 @@ test('脱敏与截断：路径不进 warnings、超长截断、总长 ≤200', a
   assert.ok(!w.includes('alice'), `脱敏失败，仍含用户名/路径：${w}`);
   assert.ok(w.includes('[路径]') || w.includes('<路径>'), `应替换为 <路径>：${w}`);
   assert.ok(!w.includes(longTail), '超长尾部的长串不得原样出现');
+  assert.ok(!w.includes('SUPERSECRET'), `tok 值不得原样出现（批23/237 补断言）：${w}`);
   assert.ok(w.includes('...'), `超长应截断带省略号：${w}`);
 });
 
