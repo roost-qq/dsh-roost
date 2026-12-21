@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createJournal } from '../src/journal.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => {};
 const noopOff = () => noop;
@@ -78,7 +79,7 @@ async function boot({
 
   const cleanups = [];
   const config = {
-    server: { port: 17339 },
+    server: { port: await freePort() },
     ownerAliases: ['owner1'],
     speakUp: { chatId: 'owner1' },
     roostHost: { url: 'http://127.0.0.1:6999', token: 'test-token', enabled: false },
