@@ -642,6 +642,17 @@ function collectEntriesSync(dir) {
  * `.restore-failed.json`（`kind:'rollback'`）；无残留则清 pending/journal/stage
  * 可重试，有残留则保留现场并在标记里记 `residual`（下次启动只自愈不重跑）。
  */
+/**
+ * 授权清理失败提示脱敏：去掉盘符/绝对路径、压空白、截断。
+ * 错误消息可能带数据目录（含用户名）或超长堆栈，不能原样进返回值/日志。
+ */
+function safeAuthWarnText(e) {
+    let s = String(e?.message ?? e ?? '未知错误');
+    s = s.replace(/[A-Za-z]:[\\/][^\s'"，。；）)]*/g, '<路径>');
+    s = s.replace(/(^|[\s(（])\/[^\s'"，。；）)]*/g, '$1<路径>');
+    s = s.replace(/\s+/g, ' ').trim();
+    return s.length > 160 ? `${s.slice(0, 157)}...` : s;
+}
 export function applyPendingRollback(opts = {}) {
     const root = typeof opts === 'string' ? opts : opts.root;
     if (!root)
@@ -925,10 +936,26 @@ export function applyPendingRollback(opts = {}) {
         writeRollbackJournal(rootPath, journal);
     }
     catch { }
+    /**
+     * 批19 P2-3：授权清理失败不再空吞。旧授权（ownerAliases/permissions/scopes/
+     * persona-ownership）可能残留，必须留日志 + 返回值 warnings（脱敏、≤200 字）；
+     * 回滚本身仍算成功（文件已换好、journal/stage 清理照做）。
+     * `opts.sanitizeAuth` 仅测试注入，默认 `sanitizeRestoredAuth`。
+     */
+    const warnings = [];
+    const sanitizeImpl = typeof opts.sanitizeAuth === 'function' ? opts.sanitizeAuth : sanitizeRestoredAuth;
     try {
-        sanitizeRestoredAuth(rootPath, { now });
+        sanitizeImpl(rootPath, { now });
     }
-    catch { /* 授权清理失败不阻断回滚收尾 */ }
+    catch (e) {
+        const msg = `回滚后授权清理失败（${safeAuthWarnText(e)}），请检查 ownerAliases/permissions/scopes`;
+        warnings.push(msg.slice(0, 200));
+        try {
+            const logger = opts.log && typeof opts.log.warn === 'function' ? opts.log : console;
+            logger.warn(`[roost] ${msg}`);
+        }
+        catch { /* 日志失败不得影响回滚收尾 */ }
+    }
     try {
         clearRollbackJournal(rootPath);
     }
@@ -952,6 +979,7 @@ export function applyPendingRollback(opts = {}) {
         archive: archiveRel,
         files: entries.length,
         archived: journal.archived.length,
+        ...(warnings.length ? { warnings } : {}),
     };
 }
 /**

@@ -803,7 +803,7 @@ export function apply(ctx) {
         try {
             const rb = pendingRollback(dataDir());
             if (rb && !readRollbackJournal(dataDir())) {
-                const rbr = applyPendingRollback({ root: dataDir(), now: Date.now() });
+                const rbr = applyPendingRollback({ root: dataDir(), now: Date.now(), log });
                 if (rbr?.applied) {
                     log.info(`已回滚到快照 ${rbr.snapshotId}（回滚前数据已归档为 ${rbr.archiveId}）`);
                 }
@@ -25926,7 +25926,15 @@ export function apply(ctx) {
                 route(`/backup/snapshots`, (req, res) => {
                     if (req.method !== 'GET')
                         return send(res, 405, { ok: false, message: '只支持 GET' });
-                    return send(res, 200, { ok: true, snapshots: listSnapshots(dataDir()) });
+                    const legacyItems = (listBackups(dataDir()) || [])
+                        .filter((x) => x.kind === 'full')
+                        .map((x) => ({ name: x.name, bytes: x.bytes, at: x.at }));
+                    return send(res, 200, {
+                        ok: true,
+                        snapshots: listSnapshots(dataDir()),
+                        /** 批19 P2-7：旧版 backups/*.zip 整包不进快照回滚列表，只提示数量与去向（additive） */
+                        legacyZips: { count: legacyItems.length, items: legacyItems },
+                    });
                 }),
                 /**
                  * 批 2：预约历史回滚（重启后生效）或取消预约。
@@ -25953,7 +25961,11 @@ export function apply(ctx) {
                     }
                     catch (e) {
                         const code = e?.code === 'ROLLBACK_CONFLICT' ? 409 : 400;
-                        return send(res, code, { ok: false, message: e?.message ?? String(e) });
+                        let message = String(e?.message ?? e);
+                        if (/\.zip$/i.test(snapshotId) && /快照 id 不合法/.test(message)) {
+                            message += '；旧版整包备份（backups/*.zip）不在快照回滚列表，请用「导入本地备份」恢复';
+                        }
+                        return send(res, code, { ok: false, message });
                     }
                 }),
                 /**

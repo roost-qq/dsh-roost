@@ -11982,6 +11982,8 @@ window.__ModuleLoader__.load({
       const [schemaHealth, setSchemaHealth] = useState(null)
       /** null = 还没读到（显示读取中）；[] = 确实没有快照 */
       const [snapshots, setSnapshots] = useState(null)
+      /** 旧版 backups/*.zip 整包（不在快照回滚列表，只提示数量与恢复方式） */
+      const [legacyZips, setLegacyZips] = useState(null)
       const [snapBusy, setSnapBusy] = useState(false)
       const [rollbackBusy, setRollbackBusy] = useState(false)
       const [ackBusy, setAckBusy] = useState(false)
@@ -12002,6 +12004,7 @@ window.__ModuleLoader__.load({
           const r = await get(`/backup/snapshots`)
           if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
           else setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
+          if (r && r.ok !== false) setLegacyZips(r.legacyZips && Number(r.legacyZips.count) > 0 ? r.legacyZips : null)
         } catch {
           setSnapshots((prev) => (Array.isArray(prev) ? prev : []))
         }
@@ -12020,6 +12023,7 @@ window.__ModuleLoader__.load({
           if (gone) return
           if (r && r.ok !== false && Array.isArray(r.snapshots)) setSnapshots(r.snapshots)
           else setSnapshots([])
+          if (r && r.ok !== false) setLegacyZips(r.legacyZips && Number(r.legacyZips.count) > 0 ? r.legacyZips : null)
         }).catch(() => { if (!gone) setSnapshots([]) })
         return () => { gone = true }
       }, [mem])
@@ -12437,6 +12441,10 @@ window.__ModuleLoader__.load({
             }, snapBusy ? '备份中…' : '立即完整备份'),
             h('span', { className: 'roost-note', style: { margin: 0 } },
               '完整目录快照存在本机 backups/snapshots/，不打包、不推送。')),
+          legacyZips && Number(legacyZips.count) > 0
+            ? h('div', { className: 'roost-note roost-warn-panel', style: { marginBottom: 8 } },
+                `另有 ${legacyZips.count} 份旧版整包备份（backups/*.zip），不在快照回滚列表；如需恢复请用「导入本地备份」。`)
+            : null,
           snapshots === null
             ? h('div', { className: 'roost-empty' }, '读取历史快照…')
             : snapshots.length

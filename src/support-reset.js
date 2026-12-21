@@ -68,6 +68,16 @@ export const DSH_CLEAR_NAMES = Object.freeze([
     'speakup.json', 'mind-model.json', 'ext-proactive.json', 'ext-rejections.jsonl',
     'feedback.json', 'feedback-events.jsonl', 'autotelic-skills', 'consolidate-progress.json',
     'avatars', 'gallery', 'images', 'stickers', 'ext-memory',
+    // 批19 P1-4：漏在白名单外的状态/记忆/任务记录（逐项对账见交付报告）
+    'affinity.json', 'usage.json', 'usage', 'chat-profiles.json',
+    'observations.jsonl', 'decisions.jsonl', 'delegation', 'background', 'image-refs',
+    'impressions.json', 'short-term.json', 'profiles.json', 'persons.json', 'notes', 'proposals',
+    'reminders.json', 'wakeup.json', 'takeover.json', 'say-pending.json',
+    'speakup-reminders.json', 'opening-pending.json', 'pending-aliases.json',
+    'persona-ownership.json', 'autotelic-schedule.json', 'autotelic-ledger.json',
+    'autotelic-journal', 'memory-review-state.json', 'forget-archive.json',
+    'events.json', 'delivery.json', 'menu-slot.json', 'dreams', 'dream-seeds.json',
+    'journal.jsonl',
 ]);
 /** 这些**绝不能**挪走：config=设置、secrets/凭证、personas/extensions=装的东西、onnx=运行依赖 */
 export const DSH_KEEP_NAMES = Object.freeze([

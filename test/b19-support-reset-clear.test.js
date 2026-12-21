@@ -1,0 +1,116 @@
+/**
+ * 批19 · P1-4（221）：清数据白名单补漏 + dataDir 写入全面对账护栏。
+ *
+ * 基线缺陷（7aecb6a）：`DSH_CLEAR_NAMES` 漏了 `affinity.json`、`usage.json`、
+ * `usage/`、`chat-profiles.json`（以及其它她记住的状态/任务记录）——清数据时
+ * 这些既不清也不进 backups/<stamp>/。这里锁住新增名单、计划目标、与 KEEP
+ * 不交集，并用源码护栏扫描 ts-src 里所有 `join(dataDir(), '<字面量>')`，
+ * 每一项必须归入 CLEAR / KEEP / 显式豁免表（豁免表逐项注释原因）。
+ *
+ * 跑法：node --test test/b19-support-reset-clear.test.js
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { basename, join } from 'node:path';
+
+import {
+  clearDataPlan, DSH_CLEAR_NAMES, DSH_KEEP_NAMES,
+} from '../src/support-reset.js';
+
+const MUST_ADD = ['affinity.json', 'usage.json', 'usage', 'chat-profiles.json'];
+
+/**
+ * 不加入 CLEAR 的显式豁免（每项给出原因）。运行态/缓存/程序性目录：
+ *   activate-error.log   激活失败诊断日志（排障用，非记忆）
+ *   autotelic-env.json   Python 解释器探测缓存（24h 自动重建）
+ *   ext-pins.json        已装扩展固定版本管理状态（与 extensions 同语义）
+ *   memory-review.lock   运行锁文件
+ *   media-cache          入站图片读缓存（纯缓存可重建，备份也 SKIP）
+ *   modules              她自写的用户模块代码（程序性目录，独立管理）
+ *   onnx-models / onnx-runtime / tts-models / tts-runtime / tts-edge  可重装运行时与模型
+ *   ports.json           端口租约（运行态锁）
+ *   rewrite-backups      改写迁移前的备份（属备份，不主动删）
+ *   roost                框架安装目录（程序，不是数据）
+ *   scripts              已装扩展脚本（程序性目录，与 extensions 同语义）
+ *   workspace            工作区文件（可能被 DSH 工作区引用，非记忆/日志/图库）
+ */
+const EXEMPT = new Set([
+  'activate-error.log', 'autotelic-env.json', 'ext-pins.json', 'memory-review.lock',
+  'media-cache', 'modules', 'ports.json',
+  'rewrite-backups', 'roost', 'scripts', 'tts-edge', 'tts-models', 'tts-runtime', 'workspace',
+]);
+
+test('CLEAR 名单含全部必补项；无重复；与 KEEP 不交集', () => {
+  for (const name of MUST_ADD) assert.ok(DSH_CLEAR_NAMES.includes(name), `CLEAR 缺 ${name}`);
+  for (const name of ['observations.jsonl', 'decisions.jsonl', 'delegation', 'background',
+    'image-refs', 'impressions.json', 'short-term.json', 'profiles.json', 'persons.json',
+    'notes', 'reminders.json', 'wakeup.json', 'takeover.json', 'say-pending.json',
+    'opening-pending.json', 'persona-ownership.json', 'autotelic-schedule.json',
+    'autotelic-ledger.json', 'autotelic-journal', 'dreams', 'dream-seeds.json']) {
+    assert.ok(DSH_CLEAR_NAMES.includes(name), `对账补漏项缺 ${name}`);
+  }
+  assert.equal(new Set(DSH_CLEAR_NAMES).size, DSH_CLEAR_NAMES.length, 'CLEAR 名单有重复');
+  const overlap = DSH_CLEAR_NAMES.filter((n) => DSH_KEEP_NAMES.includes(n));
+  assert.deepEqual(overlap, [], 'CLEAR 与 KEEP 不得交集');
+});
+
+test('clearDataPlan(dsh)：jobs 含四必有项，目标都在 backups/<stamp>/ 下', () => {
+  const plan = clearDataPlan({ side: 'dsh', dshDir: join(process.cwd(), 'fixture-data'), stamp: 'clear-t' });
+  assert.equal(plan.ok, true);
+  const byFrom = new Map(plan.jobs.map((j) => [basename(j.from), j]));
+  for (const name of MUST_ADD) {
+    const job = byFrom.get(name);
+    assert.ok(job, `计划缺 ${name}`);
+    assert.equal(job.side, 'dsh');
+    assert.ok(job.to.includes(join('backups', 'clear-t')), `${name} 目标应在 backups/clear-t 下`);
+    assert.equal(basename(job.to), name);
+  }
+  assert.ok(byFrom.has('background') && byFrom.has('delegation'), '任务/委派记录应进清理计划');
+  assert.equal(plan.jobs.length, DSH_CLEAR_NAMES.length);
+});
+
+test('豁免表里的运行态/缓存/程序目录没有被误加进 CLEAR 或 KEEP', () => {
+  for (const name of EXEMPT) {
+    assert.equal(DSH_CLEAR_NAMES.includes(name), false, `${name} 不应被清`);
+    assert.equal(DSH_KEEP_NAMES.includes(name), false, `${name} 也不该塞进 KEEP`);
+  }
+});
+
+test('clearDataPlan 的 kept 与 structure 保持原语义（kept=DSH_KEEP_NAMES，jobs 名无路径分隔符）', () => {
+  const plan = clearDataPlan({ side: 'dsh', dshDir: join(process.cwd(), 'fixture-data'), stamp: 'clear-k' });
+  assert.deepEqual(plan.kept, [...DSH_KEEP_NAMES]);
+  for (const job of plan.jobs) {
+    const name = basename(job.from);
+    assert.ok(name && name !== '.' && name !== '..', `非法条目名：${job.from}`);
+    assert.equal(job.from.endsWith(name), true);
+  }
+  const bad = clearDataPlan({ side: 'dsh', dshDir: '/' });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, 'dsh-dir');
+});
+
+test('源码护栏：ts-src 里所有 join(dataDir(), \'<字面量>\') 均已归类（CLEAR/KEEP/豁免）', () => {
+  const dir = new URL('../ts-src', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+  const srcDir = decodeURIComponent(dir);
+  const names = new Set();
+  for (const f of fs.readdirSync(srcDir)) {
+    if (!f.endsWith('.ts')) continue;
+    const text = fs.readFileSync(path.join(srcDir, f), 'utf8');
+    const re = /join\(\s*dataDir\(\)\s*,\s*'([^']+)'/g;
+    let m;
+    while ((m = re.exec(text))) names.add(m[1]);
+  }
+  assert.ok(names.size > 50, `扫描到的条目太少（${names.size}），正则或路径可能失效`);
+  const unclassified = [];
+  for (const name of names) {
+    const top = name.split('/')[0];
+    const ok = DSH_CLEAR_NAMES.includes(name) || DSH_CLEAR_NAMES.includes(top)
+      || DSH_KEEP_NAMES.includes(name) || DSH_KEEP_NAMES.includes(top)
+      || EXEMPT.has(name) || EXEMPT.has(top);
+    if (!ok) unclassified.push(name);
+  }
+  assert.deepEqual(unclassified, [], `未归类的 dataDir 条目（加到 CLEAR/KEEP/EXEMPT 并说明原因）：${unclassified.join(', ')}`);
+});
