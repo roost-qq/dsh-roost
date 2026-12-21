@@ -22,7 +22,8 @@
  *   2. **只装白名单**。面板上能点的东西如果能让机器执行任意包，那面板
  *      被改一下就等于交出了整台机器。白名单是这条链路的唯一闸门。
  */
-import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, readdirSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import { join, delimiter, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -340,7 +341,7 @@ export function remove(name) {
         const cur = JSON.parse(readFileSync(file, 'utf8'));
         if (cur?.dependencies && Object.hasOwn(cur.dependencies, pkg)) {
             delete cur.dependencies[pkg];
-            writeFileSync(file, `${JSON.stringify(cur, null, 2)}\n`, 'utf8');
+            writeFileAtomic(file, `${JSON.stringify(cur, null, 2)}\n`);
         }
     }
     catch { /* 手装的包没有 package.json，很正常 */ }
@@ -669,7 +670,7 @@ export function install(name = FFMPEG, { log = () => { }, timeoutMs = 300_000, r
                     deps[k] = String(v);
             }
             deps[pkg] = WHITELIST[pkg].range;
-            writeFileSync(file, `${JSON.stringify({ name: 'dsh-roost-deps', private: true, dependencies: deps }, null, 2)}\n`, 'utf8');
+            writeFileAtomic(file, `${JSON.stringify({ name: 'dsh-roost-deps', private: true, dependencies: deps }, null, 2)}\n`);
         }
         catch (e) {
             return { ok: false, name: pkg, message: `准备目录失败：${e?.message ?? e}` };

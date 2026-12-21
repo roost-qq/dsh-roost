@@ -60,6 +60,7 @@ import {
 } from 'node:fs';
 import { join, basename, extname, dirname } from 'node:path';
 
+import { writeFileAtomic } from './atomic.js';
 import { writeSidecar, SIDECAR } from './sticker-manage.js';
 import { dimsOf, dimsOfPath } from './image-size.js';
 
@@ -290,11 +291,8 @@ export function createGallery({ dataDir, stickers = null, log = () => {}, now = 
   const flush = () => {
     if (!dirty) return;
     try {
-      mkdirSync(dir, { recursive: true });
       const s = load();
-      const tmp = `${indexPath}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ ...s, seqIndex: seqIndexOf(s) }, null, 2), 'utf8');
-      renameSync(tmp, indexPath);
+      writeFileAtomic(indexPath, JSON.stringify({ ...s, seqIndex: seqIndexOf(s) }, null, 2));
       dirty = false;
     } catch (e) {
       log(`图库索引写盘失败：${e?.message ?? e}`);

@@ -13,7 +13,7 @@
  */
 import fs from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { writeJsonAtomic } from './atomic.js';
+import { retryFileBusy, writeJsonAtomic } from './atomic.js';
 import { emptyReviewState, normalizeReviewState } from './memory-review.js';
 export const REVIEW_STORE_VERSION = 1;
 /** 紧凑写盘（158 §5.5 指定 `{indent:0}`） */
@@ -83,7 +83,7 @@ function archiveCorrupt(file, ms, warn) {
         while (fs.existsSync(target))
             target = `${file}.corrupt-${ms}-${n++}`;
         try {
-            fs.renameSync(file, target);
+            retryFileBusy(() => fs.renameSync(file, target));
             return target;
         }
         catch (e) {

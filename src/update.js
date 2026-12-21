@@ -14,7 +14,8 @@
  * 这时候跑 installBundle，pnpm 会把链接换成真实目录 —— 开发链路直接断掉。
  * 所以第一步永远是判断"我是怎么装的"。
  */
-import { readFileSync, writeFileSync, existsSync, renameSync, lstatSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, lstatSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import { join, dirname, win32 as wpath, posix as ppath } from 'node:path';
 import { homedir } from 'node:os';
 import { compareVersion } from './version.js';
@@ -990,9 +991,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
         const bak = `${f}.roost-bak`;
         writeFileSync(bak, before, 'utf8');
         // 原子写：半截 yaml 会让 pnpm 之后所有操作都失败
-        const tmp = `${f}.tmp`;
-        writeFileSync(tmp, r.text, 'utf8');
-        renameSync(tmp, f);
+        writeFileAtomic(f, r.text);
         return { changed: true, file: f, backup: bak };
     }
     /**

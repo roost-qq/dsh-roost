@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import { writeJsonAtomic } from './atomic.js';
+import { retryFileBusy, writeJsonAtomic } from './atomic.js';
 import { emptyReviewState, normalizeReviewState } from './memory-review.js';
 
 export const REVIEW_STORE_VERSION = 1;
@@ -82,7 +82,7 @@ function archiveCorrupt(file: string, ms: number, warn: (m: string) => void): st
     let n = 1;
     while (fs.existsSync(target)) target = `${file}.corrupt-${ms}-${n++}`;
     try {
-      fs.renameSync(file, target);
+      retryFileBusy(() => fs.renameSync(file, target));
       return target;
     } catch (e: any) {
       try {

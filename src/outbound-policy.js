@@ -18,6 +18,7 @@
 // 边界：本文件只回答「能不能发 / 记没记账」，不自己发消息（发由 hub 做）。
 import fs from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 // ── 常量（契约第三节「账本」） ───────────────────────────────────────────────
 const LEDGER_FILE = 'ledger.json';
 const LEDGER_VERSION = 1;
@@ -195,13 +196,9 @@ export function createOutboundPolicy(opts = {}) {
         if (!fsEnabled)
             return;
         try {
-            if (!fs.existsSync(dataDir))
-                fs.mkdirSync(dataDir, { recursive: true });
             const payload = { version: LEDGER_VERSION, items: ledgerArray() };
             const file = join(dataDir, LEDGER_FILE);
-            const tmp = `${file}.tmp`;
-            fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
-            fs.renameSync(tmp, file);
+            writeFileAtomic(file, JSON.stringify(payload));
         }
         catch (err) {
             stats.errors++;

@@ -16,7 +16,7 @@
  *   · `load()` 不自动写盘（恢复结果由调用方/下次 save 落盘）。
  */
 import nodeFs from 'node:fs';
-import { writeFileAtomic, writeJsonAtomic } from './atomic.js';
+import { retryFileBusy, writeFileAtomic, writeJsonAtomic } from './atomic.js';
 import { pruneTasks, recoverOnLoad, isTaskState, } from './delegation-model.js';
 import { fail, TASK_DISABLED } from './subagent-bridge.js';
 export const DELEGATION_STORE_VERSION = 1;
@@ -149,7 +149,7 @@ function archiveCorrupt(fs, file, at, warn) {
     while (fs.existsSync(target))
         target = `${file}.corrupt-${at}-${n++}`;
     try {
-        fs.renameSync(file, target);
+        retryFileBusy(() => fs.renameSync(file, target));
         return target;
     }
     catch (e) {

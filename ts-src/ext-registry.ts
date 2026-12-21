@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
 
+import { writeFileAtomic } from './atomic.js';
 import { dataDir, sharedDir } from './config.js';
 import { normalizeUiSpec } from './ext-ui.js';
 import { normalizeConfigSpec } from './ext-config.js';
@@ -387,7 +388,7 @@ export function createExtRegistry({
     if (sha) all[id] = sha;
     else delete all[id];
     try {
-      fs.writeFileSync(manifestShaPath(), JSON.stringify(all, null, 2) + '\n', 'utf8');
+      writeFileAtomic(manifestShaPath(), JSON.stringify(all, null, 2) + '\n');
     } catch (e) {
       log.warn?.(`清单指纹写不进去（${id}）：${e?.message ?? e}`);
     }
@@ -888,10 +889,7 @@ export function createClientStore({ dir = dataDir(), log = () => {} }: any = {})
   }
 
   function writeAll(clients) {
-    fs.mkdirSync(dir, { recursive: true });
-    const tmp = join(dir, `.${CLIENTS_FILE}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
-    fs.writeFileSync(tmp, `${JSON.stringify({ clients }, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmp, file);
+    writeFileAtomic(file, `${JSON.stringify({ clients }, null, 2)}\n`);
   }
 
   return {
@@ -961,12 +959,9 @@ export function createExtSecrets({ dir = dataDir(), log = () => {} }: any = {}) 
   };
 
   function writeSecret(id, token, ref) {
+    /** 密钥目录必须 0700：先按 0700 建好目录，再交给 writeFileAtomic 排他原子替换（0600） */
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    const tmp = join(root, `.${id}.${randomBytes(4).toString('hex')}.tmp`);
-    fs.writeFileSync(tmp, `${JSON.stringify({ token, ref })}\n`, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, fileOf(id));
-    // Windows 会忽略 mode，chmod 失败不算错误；POSIX 上确保 0600。
-    try { fs.chmodSync(fileOf(id), 0o600); } catch { /* 平台差异 */ }
+    writeFileAtomic(fileOf(id), `${JSON.stringify({ token, ref })}\n`, { mode: 0o600, mkdir: false });
   }
 
   function issue(id, store, { scopes }: any = {}) {

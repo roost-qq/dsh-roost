@@ -21,7 +21,7 @@
  *     `postReply` 收的是 `payload.reply.url` 的 HTTP 地址，外部可控就是 SSRF 面。
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync, statSync, mkdirSync, writeFileSync, renameSync, rmSync, openSync, readSync, closeSync, } from 'node:fs';
+import { existsSync, realpathSync, statSync, mkdirSync, openSync, readSync, closeSync, } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { shouldFire } from './speakup.js';
 import { currentBotId, sharedDir } from './config.js';
@@ -29,6 +29,7 @@ import { chatOf, isPrivateKind, normalizeKind } from './inbound.js';
 import { historyRowOf } from './ledger-read.js';
 import { EXT_ID_RE } from './ext-registry.js';
 import { tuwenProblem } from './tuwen.js';
+import { writeFileAtomic } from './atomic.js';
 import { classifyRoostCall, resolveExtTarget, narrowMsgSend, EXT_ROOST_READONLY, EXT_ROOST_CALLABLE, EXT_ROOST_SEND, } from './ext-roost.js';
 /** 规则本体搬到 `tuwen.js`（模型侧的 `<<card:>>` 也用同一份），这里继续对外导出。 */
 export { tuwenProblem };
@@ -1413,18 +1414,11 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                 /** 报实际字节数：`Math.round(x/1024)` 会把 512KB+1 舍成 512KB，提示自相矛盾 */
                 return bad(`内容太大（${buf.length} 字节，上限 ${DATA_MAX_BYTES} 字节 = ${DATA_MAX_BYTES / 1024}KB）`);
             }
-            const tmp = `${p.abs}.${process.pid}.tmp`;
             try {
-                mkdirSync(dirname(p.abs), { recursive: true });
-                writeFileSync(tmp, buf);
-                renameSync(tmp, p.abs);
+                /** 原子写（随机独占 tmp + Windows 占用重试）；失败时 tmp 由 writeFileAtomic 清理 */
+                writeFileAtomic(p.abs, buf);
             }
             catch (e) {
-                /** 清掉半成品：留着的 .tmp 会被下次写入覆盖，但目录里多一个垃圾 */
-                try {
-                    rmSync(tmp, { force: true });
-                }
-                catch { /* 清不掉就算了 */ }
                 /**
                  * 文件名过长 / NTFS 备用数据流这类是**参数问题**（400），不是宿主故障。
                  * 报 500 会让扩展以为宿主坏了、不敢重试正确写法。

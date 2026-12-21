@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { dataDir, loadConfig } from './config.js';
 import { findProfileDir } from './update.js';
 import { redactText } from './redact.js';
+import { retryFileBusy } from './atomic.js';
 
 export const BLOCK_BEGIN = '# >>> dsh-roost managed extensions (do not edit) >>>';
 export const BLOCK_END = '# <<< dsh-roost managed extensions <<<';
@@ -225,7 +226,7 @@ export function createExtPatch({
       if (begin < 0 || end < begin) throw new Error('写后受管块标记丢失');
       const check = assertManagedShape(written.slice(begin, end + BLOCK_END.length));
       if (!check.ok) throw new Error(`写后校验失败：${check.problems.join('；')}`);
-      fs.renameSync(tmp, file);
+      retryFileBusy(() => fs.renameSync(tmp, file));
       return { ...result, written: true, backup: bak };
     } catch (e) {
       if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });

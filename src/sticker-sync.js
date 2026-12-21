@@ -22,6 +22,7 @@
  * 把它们拖进 `开心/`、`无语/` 这类目录——**目录名就是唯一的语义**。
  */
 import { readdirSync, statSync, copyFileSync, mkdirSync, existsSync, writeFileSync, readFileSync, } from 'node:fs';
+import { writeJsonAtomic } from './atomic.js';
 import { join, extname, basename } from 'node:path';
 import { UNCATEGORIZED } from './stickers.js';
 import { dimsOfPath } from './image-size.js';
@@ -169,8 +170,7 @@ export function createStickerSync({ dataDir, stickers, log = () => { } }) {
     };
     const writeLedger = (done) => {
         try {
-            mkdirSync(join(dataDir, 'stickers'), { recursive: true });
-            writeFileSync(ledgerPath(), JSON.stringify({ done, at: Date.now() }, null, 2));
+            writeJsonAtomic(ledgerPath(), { done, at: Date.now() }, { indent: 2 });
         }
         catch (e) {
             /** 账本写不进去只影响「下次会重复同步」，不该让整次操作失败 */

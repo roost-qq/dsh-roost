@@ -24,7 +24,7 @@
  *   没有 node:sqlite（Node 22.0~22.4）时回落到 JSONL 追加 + 内存索引，
  *   功能一样、检索退化为线性扫描——日记这条线不能因为环境差异就断掉。
  */
-import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, unlinkSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, appendFileSync, unlinkSync, copyFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { writeFileAtomic } from './atomic.js';
 import { indexText, indexTerms, queryTerms, matchExpr, passesCoverage, coverage, } from './tokenize.js';
@@ -327,7 +327,7 @@ function createSqliteStore(file, log) {
         needVacuum = true;
         try {
             ensureDir(vacuumMark);
-            writeFileSync(vacuumMark, String(Date.now()), 'utf8');
+            writeFileAtomic(vacuumMark, String(Date.now()));
         }
         catch { }
     }

@@ -16,6 +16,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, renameSync, lstatSync } from 'node:fs';
+import { writeFileAtomic } from './atomic.js';
 import { join, dirname, win32 as wpath, posix as ppath } from 'node:path';
 import { homedir } from 'node:os';
 import { compareVersion } from './version.js';
@@ -979,9 +980,7 @@ export function createUpdater({ ctx, registry, profileDir, fetchImpl = globalThi
     const bak = `${f}.roost-bak`;
     writeFileSync(bak, before, 'utf8');
     // 原子写：半截 yaml 会让 pnpm 之后所有操作都失败
-    const tmp = `${f}.tmp`;
-    writeFileSync(tmp, r.text, 'utf8');
-    renameSync(tmp, f);
+    writeFileAtomic(f, r.text);
     return { changed: true, file: f, backup: bak };
   }
 

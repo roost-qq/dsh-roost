@@ -372,6 +372,7 @@ import { createSchedule } from './autotelic-schedule.js';
 import { createBook } from './autotelic-book.js';
 import { evaluatePurposeTick, planNextFire, markPurposeDelivered } from './purpose-schedule.js';
 import { createJournal as createAutotelicJournal, buildDailyPage } from './autotelic-reflect.js';
+import { writeFileAtomic } from './atomic.js';
 import { createOutboundPolicy } from './outbound-policy.js';
 import { outboundPanelView } from './outbound-panel-view.js';
 import { createPurposePolicy, createSharedBudget } from './outbound-purpose-policy.js';
@@ -3851,11 +3852,7 @@ export function apply(ctx) {
             }
         };
         const writeExtPins = (next) => {
-            const file = extPinsPath();
-            const tmp = `${file}.tmp-${process.pid}`;
-            mkdirSync(dataDir(), { recursive: true });
-            writeFileSync(tmp, `${JSON.stringify(next ?? {}, null, 2)}\n`, 'utf8');
-            renameSync(tmp, file);
+            writeFileAtomic(extPinsPath(), `${JSON.stringify(next ?? {}, null, 2)}\n`);
         };
         const extMarket = createExtMarket({
             dir: dataDir(), registry: extRegistry, extGroups, extPatch, capStore, log,
@@ -14561,11 +14558,11 @@ export function apply(ctx) {
                                 const list = JSON.parse(readFileSync(file, 'utf8'));
                                 const arr = Array.isArray(list) ? list : [];
                                 arr.push({ at: Date.now(), text: body, reason: String(reason || '').slice(0, 200) });
-                                writeFileSync(file, JSON.stringify(arr.slice(-20), null, 2), 'utf8');
+                                writeFileAtomic(file, JSON.stringify(arr.slice(-20), null, 2));
                                 return { ok: true, message: '现在是安静时段，这句先攒着（没丢，安静结束再交出去）' };
                             }
                             catch {
-                                writeFileSync(file, JSON.stringify([{ at: Date.now(), text: body, reason: String(reason || '').slice(0, 200) }], null, 2), 'utf8');
+                                writeFileAtomic(file, JSON.stringify([{ at: Date.now(), text: body, reason: String(reason || '').slice(0, 200) }], null, 2));
                                 return { ok: true, message: '现在是安静时段，这句先攒着' };
                             }
                         }
@@ -17766,7 +17763,7 @@ export function apply(ctx) {
                                 if (!r?.ok)
                                     left.push(item);
                             }
-                            writeFileSync(f, JSON.stringify(left.slice(-20), null, 2), 'utf8');
+                            writeFileAtomic(f, JSON.stringify(left.slice(-20), null, 2));
                             if (left.length < arr.length)
                                 log.info(`安静结束：转交 ${arr.length - left.length} 条攒下的话`);
                         }

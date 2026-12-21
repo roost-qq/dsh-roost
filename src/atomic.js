@@ -29,6 +29,40 @@ import { basename, dirname, join } from 'node:path';
 function tmpNameOf(file) {
     return join(dirname(file), `.${basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
 }
+/** Windows 瞬时占用重试的错误码：杀毒 / 索引 / 同步盘短时占用文件时会抛这几类 */
+const BUSY_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+/** 同步睡眠（不阻塞事件循环以外的依赖，不引入库）；失败（无 SharedArrayBuffer 等）直接忽略 */
+function sleepSync(ms) {
+    try {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    }
+    catch { }
+}
+/**
+ * 重试单次文件操作（`renameSync` / `unlinkSync` 等），只对 Windows 上的
+ * 瞬时占用错误（`EBUSY` / `EPERM` / `EACCES`）退避重试。
+ *
+ * 延迟序列 `5 → 10 → 20 → 40 → 80 ms`（失败后等 5ms，依次翻倍；再失败即
+ * 原样抛出最后一次错误，共 6 次尝试）。**只包单次文件操作，绝不重放业务
+ * 逻辑**——否则一次重试可能把已成功的副作用做第二遍。
+ *
+ * @param {() => T} operation 待重试的单次文件操作
+ * @param {{ platform?: string, sleep?: (ms: number) => void }} [opts] 测试可注入平台与睡眠
+ */
+export function retryFileBusy(operation, opts = {}) {
+    const platform = opts.platform ?? process.platform;
+    const sleep = opts.sleep ?? sleepSync;
+    for (let delay = 5;; delay *= 2) {
+        try {
+            return operation();
+        }
+        catch (error) {
+            if (platform !== 'win32' || delay > 80 || !BUSY_CODES.has(error?.code))
+                throw error;
+            sleep(delay);
+        }
+    }
+}
 /**
  * 原子写一个文件。
  *
@@ -37,12 +71,23 @@ function tmpNameOf(file) {
  * @param {object} [opts]
  * @param {number} [opts.mode] 文件权限（如 `0o600`）；Windows 忽略
  * @param {boolean} [opts.mkdir] 是否自动建父目录，默认 true
+ * @param {object} [opts.fsImpl] 测试用 fs 注入（默认 node:fs）
+ * @param {string} [opts.platform] 测试用平台注入（传给 retryFileBusy）
+ * @param {(ms: number) => void} [opts.sleep] 测试用睡眠注入（传给 retryFileBusy）
  * @returns {string} 目标路径
  */
-export function writeFileAtomic(file, data, { mode, mkdir = true } = {}) {
+export function writeFileAtomic(file, data, { mode, mkdir = true, fsImpl, platform, sleep } = {}) {
+    const f = fsImpl || fs;
+    const retryOpts = {};
+    if (platform !== undefined)
+        retryOpts.platform = platform;
+    if (sleep !== undefined)
+        retryOpts.sleep = sleep;
     if (mkdir)
-        fs.mkdirSync(dirname(file), { recursive: true });
+        f.mkdirSync(dirname(file), { recursive: true });
     const tmp = tmpNameOf(file);
+    /** 只有 `wx` 独占创建成功后才拥有这个 tmp；EEXIST 撞名时绝不能清别人的 tmp */
+    let created = false;
     /**
      * 没显式给 `mode` 时**继承目标文件现有的权限**（2026-11 复核）。
      *
@@ -55,16 +100,27 @@ export function writeFileAtomic(file, data, { mode, mkdir = true } = {}) {
     let useMode = mode;
     if (!useMode) {
         try {
-            useMode = fs.statSync(file).mode & 0o777;
+            useMode = f.statSync(file).mode & 0o777;
         }
         catch {
             /* 目标不存在（首次创建）：按 umask 默认即可 */
         }
     }
     try {
-        fs.writeFileSync(tmp, data, useMode ? { encoding: 'utf8', mode: useMode } : 'utf8');
+        /** 独占创建（`wx`）：极端撞名时直接失败，绝不覆盖别的写者正在写的 tmp */
+        const fd = f.openSync(tmp, 'wx', useMode || 0o666);
+        created = true;
+        try {
+            f.writeFileSync(fd, data, useMode ? { encoding: 'utf8' } : 'utf8');
+        }
+        finally {
+            try {
+                f.closeSync(fd);
+            }
+            catch { }
+        }
         /**
-         * Windows 会忽略 `mode`，POSIX 上 `writeFileSync` 又受 umask 影响，
+         * Windows 会忽略 `mode`，POSIX 上 `openSync` 又受 umask 影响，
          * 所以显式再 chmod 一次；失败不算错误（FAT / 网络盘不支持）。
          *
          * **Windows 上直接跳过**（2026-12 实测）：那边 `chmod` 只能切只读位，
@@ -75,19 +131,22 @@ export function writeFileAtomic(file, data, { mode, mkdir = true } = {}) {
          */
         if (useMode && process.platform !== 'win32') {
             try {
-                fs.chmodSync(tmp, useMode);
+                f.chmodSync(tmp, useMode);
             }
             catch { }
         }
-        fs.renameSync(tmp, file);
+        /** Windows 瞬时占用（杀毒/索引/同步盘）会让 rename 抛 EBUSY/EPERM/EACCES：这里统一退避重试 */
+        retryFileBusy(() => f.renameSync(tmp, file), retryOpts);
         return file;
     }
     catch (e) {
-        /** 写一半失败：tmp 留在目录里会被备份 / 扫描器当成真文件，清掉 */
-        try {
-            fs.rmSync(tmp, { force: true });
+        /** 写一半失败：tmp 留在目录里会被备份 / 扫描器当成真文件，清掉（仅清自己创建的） */
+        if (created) {
+            try {
+                retryFileBusy(() => f.unlinkSync(tmp), retryOpts);
+            }
+            catch { }
         }
-        catch { }
         throw e;
     }
 }

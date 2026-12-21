@@ -17,7 +17,7 @@
  */
 
 import nodeFs from 'node:fs';
-import { writeFileAtomic, writeJsonAtomic } from './atomic.js';
+import { retryFileBusy, writeFileAtomic, writeJsonAtomic } from './atomic.js';
 import {
   pruneTasks,
   recoverOnLoad,
@@ -160,7 +160,7 @@ function archiveCorrupt(fs: any, file: string, at: number, warn: (m: string) => 
   let n = 1;
   while (fs.existsSync(target)) target = `${file}.corrupt-${at}-${n++}`;
   try {
-    fs.renameSync(file, target);
+    retryFileBusy(() => fs.renameSync(file, target));
     return target;
   } catch (e: any) {
     try {

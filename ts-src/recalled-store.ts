@@ -11,7 +11,7 @@
  */
 
 import nodeFs from 'node:fs';
-import { writeFileAtomic, writeJsonAtomic } from './atomic.js';
+import { retryFileBusy, writeFileAtomic, writeJsonAtomic } from './atomic.js';
 
 export const RECALLED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 export const RECALLED_STORE_VERSION = 1;
@@ -104,7 +104,7 @@ export function createRecalledStore({ file, now, log, ttlMs = RECALLED_KEEP_MS, 
       let n = 1;
       while (fs.existsSync(archived)) archived = `${file}.corrupt-${at}-${n++}`;
       try {
-        fs.renameSync(file, archived);
+        retryFileBusy(() => fs.renameSync(file, archived));
         warn(`撤回记录损坏，已归档到 ${archived}，本次从空记录继续`);
       } catch (e: any) {
         warn(`撤回记录损坏且归档失败：${String(e?.message ?? e).slice(0, 120)}`);

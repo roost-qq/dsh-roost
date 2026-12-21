@@ -338,7 +338,7 @@ function createSqliteStore(file, log) {
     needVacuum = true;
     try {
       ensureDir(vacuumMark);
-      writeFileSync(vacuumMark, String(Date.now()), 'utf8');
+      writeFileAtomic(vacuumMark, String(Date.now()));
     } catch {}
   }
 

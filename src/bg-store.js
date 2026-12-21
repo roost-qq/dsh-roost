@@ -14,7 +14,7 @@
  *     写入前把上一版合法主文件留到 `.bak`（损坏的旧文件不会覆盖好 `.bak`）。
  */
 import nodeFs from 'node:fs';
-import { writeJsonAtomic } from './atomic.js';
+import { retryFileBusy, writeJsonAtomic } from './atomic.js';
 import { BG_STATUSES, recoverOnLoad } from './bg-tasks.js';
 export const BG_STORE_VERSION = 1;
 function nowOf(now) {
@@ -88,7 +88,7 @@ function archiveCorrupt(fs, file, ms, warn) {
     while (fs.existsSync(target))
         target = `${file}.corrupt-${ms}-${n++}`;
     try {
-        fs.renameSync(file, target);
+        retryFileBusy(() => fs.renameSync(file, target));
         return target;
     }
     catch (e) {

@@ -42,15 +42,13 @@
 
 import {
   readFileSync,
-  writeFileSync,
-  renameSync,
   mkdirSync,
   copyFileSync,
   readdirSync,
   unlinkSync,
 } from 'node:fs';
-import { randomBytes } from 'node:crypto';
 import { basename, dirname } from 'node:path';
+import { writeFileAtomic } from './atomic.js';
 
 /** 同时最多暂存几条：正常只会有一两条，50 是防异常路径无限堆 */
 const MAX_ENTRIES = 50;
@@ -268,9 +266,7 @@ export function createPendingOpenings({
   function save() {
     /** 读盘失败过：这一轮不写，避免用空表覆盖盘上还能救的内容 */
     if (ioFailed) return false;
-    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     try {
-      mkdirSync(dirname(file), { recursive: true });
       /**
        * **只落指针**（`{ at }`），正文一律不上盘：见文件头「盘上只存指针」。
        * 这里显式重建一份 map，不要图省事直接 `JSON.stringify({ chats: map })`
@@ -279,17 +275,10 @@ export function createPendingOpenings({
       const pointers = Object.create(null);
       for (const [k, v] of Object.entries<any>(map)) pointers[k] = { at: Number(v?.at) || 0 };
       const body = JSON.stringify({ version: DISK_VERSION, chats: pointers }, null, 2);
-      /** 随机 tmp 名：固定 `.tmp` 只防断电半文件，不防两个写者互盖 */
-      writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 });
-      renameSync(tmp, file);
+      /** 统一走 writeFileAtomic（随机独占 tmp + 0600 + Windows 占用重试）；失败清 tmp 由它负责 */
+      writeFileAtomic(file, body, { mode: 0o600 });
       return true;
     } catch (e) {
-      /** 失败要把 tmp 删掉，否则持续失败会在目录里堆一串半文件 */
-      try {
-        unlinkSync(tmp);
-      } catch {
-        /* 删不掉就算了，不能因为清理失败把主流程搞挂 */
-      }
       log(`压缩开场暂存写盘失败：${e.message}`);
       return false;
     }
