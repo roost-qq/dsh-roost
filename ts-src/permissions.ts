@@ -269,6 +269,49 @@ export function planNoToolsDeny(tools, extraNames = []) {
 }
 
 /**
+ * 全量 deny 轮（审核轮 / 插件过滤生成轮）的 deny 清单：**当前挂着的全部工具**，
+ * 一个都不保留。
+ *
+ * 与 `planNoToolsDeny` 的关键差别：`noTools` 是追问轮「只准说话、不准动手」，
+ * 留下 `NO_TOOLS_KEEP` 三件表达通道；审核轮与插件过滤生成轮连 `qq_send` /
+ * `qq_close` / `qq_send_file` 也不许有——模型只许输出一段文本/表达式，
+ * 任何工具调用都是越界（审核层尤其不能变成第二条外发通道）。
+ *
+ * 与 `planGuestTools` 同理，名字只从 `tools.schemas()` 取（并入 `extraNames`
+ * 预知名）：`tools.restrict()` 会校验名字，混进一个不存在的就整批拒绝。
+ * 清单为空 / 读不出 / 没有 `schemas()` 一律返回 `ok:false`（fail-closed）：
+ * 禁不掉就别跑，不能当成「没东西可禁」。
+ *
+ * 做成纯函数是为了能测：给它一个假的 tools，看它算出来什么。
+ *
+ * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名）
+ * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
+ */
+export function planDenyAllTools(tools, extraNames = []) {
+  if (!tools || typeof tools.schemas !== 'function') {
+    return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
+  }
+
+  let list;
+  try {
+    list = tools.schemas();
+  } catch (e) {
+    return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+  }
+
+  const have = new Set(
+    (Array.isArray(list) ? list : [])
+      .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
+      .filter(Boolean),
+  );
+  if (Array.isArray(extraNames)) for (const n of extraNames) if (n) have.add(String(n));
+  if (!have.size) return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+
+  return { ok: true, deny: [...have] };
+}
+
+/**
  * **输出通道**：这两个不算「能力」，是「怎么说话」。
  *
  * 人格写 `tools: []` 的意思是「别让它碰这台机器」，不是「别让它开口」。

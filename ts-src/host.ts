@@ -40,7 +40,7 @@ import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES } from './media-cache.js';
 import { createImageRefs } from './image-refs.js';
 import { createLocalFallbackFetcher } from './image-local-fallback.js';
-import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
+import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, planDenyAllTools, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
 import { FEATURES, FEATURE_GROUPS, FEATURE_HOME, visibleFeatures, visibleGroups, readFeatures, readSettings, rawFeature, forcedDenyTools, patchForFeature, cannotEnable, featureDef, kindOf, normalizeSetting, isOff, isOn } from './features.js';
@@ -1129,7 +1129,7 @@ export function apply(ctx) {
     }
   }
 
-  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }: { mode?: any; bucket?: any; chatId?: any; personaTools?: any; denyExtra?: any[]; noTools?: boolean; extraAllow?: string[]; forceMain?: boolean; keepReadOnly?: boolean; reviewOnly?: boolean; [key: string]: any }): any {
+  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, denyAll = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }: { mode?: any; bucket?: any; chatId?: any; personaTools?: any; denyExtra?: any[]; noTools?: boolean; denyAll?: boolean; extraAllow?: string[]; forceMain?: boolean; keepReadOnly?: boolean; reviewOnly?: boolean; [key: string]: any }): any {
     const t = agent?.ctx?.tools;
     if (!t || typeof t.restrict !== 'function') {
       return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
@@ -1162,6 +1162,35 @@ export function apply(ctx) {
         };
       } catch (e) {
         return { ok: false, reason: `${e?.message || e}（清单：${plan.deny.join('、')}）`, fatal: true };
+      }
+    }
+
+    /**
+     * `denyAll`：这一轮**一个工具都不给**（审核轮 / 插件过滤生成轮用）。
+     *
+     * 与 `noTools` 的区别：不留 `NO_TOOLS_KEEP` 三件（`qq_send` / `qq_close` /
+     * `qq_send_file`），也不留 `roost_task` —— 这两轮模型只许输出文本，任何工具
+     * 调用都是越界。放在 noTools 之后、reviewOnly 与能力策略之前，后面任何策略
+     * 都绕不过它。读不出清单 → `fatal:true`（禁不掉就别跑）。
+     */
+    if (denyAll) {
+      /** 167：预知名并入；默认关时为空，行为不变 */
+      const preDenyAll = loaderPreknown(agent);
+      const plan = preDenyAll.length ? planDenyAllTools(t, preDenyAll) : planDenyAllTools(t);
+      /** 禁不掉就别跑：`fatal` 是给调用方的信号（放弃这一轮） */
+      if (!plan.ok) return { ok: false, reason: plan.reason, fatal: true };
+      const deny = plan.deny;
+      try {
+        const off = deny.length ? t.restrict({ deny }) : () => {};
+        qqToolRegistry.setDenied(agent, deny);
+        return {
+          ok: true,
+          off: qqToolRegistry.wrapRestore(agent, off),
+          names: deny,
+          ...(deny.length ? {} : { nothing: true }),
+        };
+      } catch (e) {
+        return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）`, fatal: true };
       }
     }
 
@@ -1777,7 +1806,7 @@ export function apply(ctx) {
    * 它一调就是**真发出去**，审核层反而成了第二条外发通道。
    *
    * 与 `systemTurn()` 的区别只有一处——中间多套了一层 `restrictTurnTools`。
-   * 不复用 `systemTurn` 是因为它不暴露 agent，而 `noTools` 必须在
+   * 不复用 `systemTurn` 是因为它不暴露 agent，而 `denyAll` 必须在
    * `turns.run` 之前落到 agent 上（参照 `host.ts` 追问轮那处用法）。
    *
    * 会话固定为 `system:review`：`agentFor` 按 chatId 复用，所以侧栏只会建
@@ -1836,49 +1865,67 @@ export function apply(ctx) {
       } catch (e) {
         log.warn(`review.model 套用失败，按当前模型审：${e?.message ?? e}`);
       }
+      /**
+       * 全量收口（`denyAll`）：审核轮**一个工具都不给**，连 `NO_TOOLS_KEEP`
+       * 三件也不留——旧 `noTools` 会留下 `qq_send` 等，随即被二次核验判死，
+       * 每一条正常消息都必抛 → `model_error` → `blocked`（批25 修）。
+       */
       const cut = restrictTurnTools(agent, {
-        mode: 'all', bucket: 'owner', chatId: chat.chatId, noTools: true,
+        mode: 'all', bucket: 'owner', chatId: chat.chatId, denyAll: true,
       });
-      /** 限制没落地就**不跑**：带着全量工具硬跑等于这条限制从未存在 */
-      if (!cut?.ok) throw new Error(`审核轮工具限制没落地：${cut?.reason || 'unknown'}`);
-      /**
-       * `noTools` 的保留名单是 `NO_TOOLS_KEEP`（`qq_send` / `qq_close` /
-       * `qq_send_file`，追问轮要发言所以留着）。审核轮一个都不许留——
-       * 这里再核一次：真还挂着就放弃这一轮（fail-closed，按 model_error 走分档）。
-       */
+      /** 只有真正发起过模型调用才记 usage（必抛/未调模型路径不写空账） */
+      let modelStarted = false;
       try {
-        const left = (agent?.ctx?.tools?.schemas?.() || [])
-          .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
-        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
-        if (danger.length) throw new Error(`审核轮还留着 ${danger.join('、')}`);
-      } catch (e) {
-        if (String(e?.message || '').startsWith('审核轮还留着')) throw e;
-        /** `schemas()` 本身读不出来不算致命：`restrict` 已经把工具收走了 */
-      }
-      /**
-       * **预算从这里起算**（051c）：上面那几步（排队、`agentFor`、工具收口）
-       * 都不是模型时间，不该吃掉 `timeoutMs`。放在 `turns.run` **紧前**是最
-       * 干净的位置——再往前挪就把非模型耗时算进去了。
-       */
-      onStart?.();
-      try {
-        return await turns.run(agent, String(prompt ?? ''), {
-          source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
-          timeoutMs,
-        });
-      } catch (e: any) {
-        /** U03：模型真错归因（凭据失效会转成 ModelUnavailable 并记 5 分钟冷却） */
-        const mapped = modelAvailability.modelFailure(reviewProvider, e);
-        throw mapped instanceof ModelUnavailable ? mapped : e;
+        /** 限制没落地就**不跑**：带着全量工具硬跑等于这条限制从未存在 */
+        if (!cut?.ok) throw new Error(`审核轮工具限制没落地：${cut?.reason || 'unknown'}`);
+        /**
+         * 二次核验（保留）：`denyAll` 之后 `qq_send` / `qq_close` / `qq_send_file`
+         * 任一还挂着就放弃这一轮（fail-closed，按 model_error 走分档）。
+         */
+        try {
+          const left = (agent?.ctx?.tools?.schemas?.() || [])
+            .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+          const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
+          if (danger.length) throw new Error(`审核轮还留着 ${danger.join('、')}`);
+        } catch (e) {
+          if (String(e?.message || '').startsWith('审核轮还留着')) throw e;
+          /** `schemas()` 本身读不出来不算致命：`restrict` 已经把工具收走了 */
+        }
+        /**
+         * **预算从这里起算**（051c）：上面那几步（排队、`agentFor`、工具收口）
+         * 都不是模型时间，不该吃掉 `timeoutMs`。放在 `turns.run` **紧前**是最
+         * 干净的位置——再往前挪就把非模型耗时算进去了。
+         */
+        onStart?.();
+        try {
+          modelStarted = true;
+          return await turns.run(agent, String(prompt ?? ''), {
+            source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
+            timeoutMs,
+          });
+        } catch (e: any) {
+          /** U03：模型真错归因（凭据失效会转成 ModelUnavailable 并记 5 分钟冷却） */
+          const mapped = modelAvailability.modelFailure(reviewProvider, e);
+          throw mapped instanceof ModelUnavailable ? mapped : e;
+        } finally {
+          /** 088-2a：审核轮独立会话 `system:review`，来源 review；模型取实际生效的审核模型 */
+          if (modelStarted) {
+            await recordSessionTurn({
+              meterKey: chat.chatId,
+              sessionId: reviewSid || sessions.get(chat.sessionKey) || '',
+              source: 'review',
+              model: usageModelNameOf(agent, chat.chatId, chat.kind) || String(parsedModel?.model || ''),
+              personaId: personaByChat.get(chat.chatId) || '',
+            });
+          }
+        }
       } finally {
-        /** 088-2a：审核轮独立会话 `system:review`，来源 review；模型取实际生效的审核模型 */
-        await recordSessionTurn({
-          meterKey: chat.chatId,
-          sessionId: reviewSid || sessions.get(chat.sessionKey) || '',
-          source: 'review',
-          model: usageModelNameOf(agent, chat.chatId, chat.kind) || String(parsedModel?.model || ''),
-          personaId: personaByChat.get(chat.chatId) || '',
-        });
+        /**
+         * 工具限制必须在本轮结束时还原（正常与异常路径恰好一次）。
+         * `system:review` 是长期复用会话，DSH `tools.restrict()` 每次 append
+         * 一层，不还原会随消息量无限累积。
+         */
+        try { cut?.off?.(); } catch {}
       }
     } finally {
       /** 无论成败都要放门，否则后面每一轮都堵在这条链上 */
@@ -1895,10 +1942,11 @@ export function apply(ctx) {
   const pluginFilterQueue = createReviewQueue();
 
   /**
-   * 插件过滤生成轮：照 `reviewTurn` 建 `system:plugin-filter` 窗口 + noTools + 15s。
+   * 插件过滤生成轮：照 `reviewTurn` 建 `system:plugin-filter` 窗口 + denyAll + 15s。
    *
-   * 模型只能输出一条表达式，一个工具都不给；工具限制没落地或残留
-   * `qq_send` 等保留工具时直接放弃这一轮（fail-closed）。
+   * 模型只能输出一条表达式，一个工具都不给（`denyAll`：连 `NO_TOOLS_KEEP`
+   * 三件也不留）；工具限制没落地或残留 `qq_send` 等工具时直接放弃这一轮
+   * （fail-closed），本轮结束（含异常）还原工具层。
    */
   async function pluginFilterTurn(input, { timeoutMs = 15000 }: any = {}) {
     const system = typeof input === 'string' ? '' : String(input?.system ?? '');
@@ -1919,35 +1967,46 @@ export function apply(ctx) {
     try {
       const { agent, sessionId: filterSid } = await agentFor(chat);
       const filterProvider = String(modelStateOf(chat.chatId, chat.kind).effective?.provider ?? '');
+      /** 全量收口（`denyAll`）：与审核轮同口径，一个工具都不给 */
       const cut = restrictTurnTools(agent, {
-        mode: 'all', bucket: 'owner', chatId: chat.chatId, noTools: true,
+        mode: 'all', bucket: 'owner', chatId: chat.chatId, denyAll: true,
       });
-      if (!cut?.ok) throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
+      /** 只有真正发起过模型调用才记 usage（必抛/未调模型路径不写空账） */
+      let modelStarted = false;
       try {
-        const left = (agent?.ctx?.tools?.schemas?.() || [])
-          .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
-        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
-        if (danger.length) throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
-      } catch (e) {
-        if (String(e?.message || '').startsWith('插件过滤轮还留着')) throw e;
-      }
-      try {
-        return await turns.run(agent, text, {
-          source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
-          timeoutMs: budget,
-        });
-      } catch (e: any) {
-        const mapped = modelAvailability.modelFailure(filterProvider, e);
-        throw mapped instanceof ModelUnavailable ? mapped : e;
+        if (!cut?.ok) throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
+        try {
+          const left = (agent?.ctx?.tools?.schemas?.() || [])
+            .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+          const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
+          if (danger.length) throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
+        } catch (e) {
+          if (String(e?.message || '').startsWith('插件过滤轮还留着')) throw e;
+        }
+        try {
+          modelStarted = true;
+          return await turns.run(agent, text, {
+            source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
+            timeoutMs: budget,
+          });
+        } catch (e: any) {
+          const mapped = modelAvailability.modelFailure(filterProvider, e);
+          throw mapped instanceof ModelUnavailable ? mapped : e;
+        } finally {
+          if (modelStarted) {
+            await recordSessionTurn({
+              meterKey: chat.chatId,
+              sessionId: filterSid || sessions.get(chat.sessionKey) || '',
+              source: 'system',
+              extId: 'plugin-filter',
+              model: usageModelNameOf(agent, chat.chatId, chat.kind),
+              personaId: personaByChat.get(chat.chatId) || '',
+            });
+          }
+        }
       } finally {
-        await recordSessionTurn({
-          meterKey: chat.chatId,
-          sessionId: filterSid || sessions.get(chat.sessionKey) || '',
-          source: 'system',
-          extId: 'plugin-filter',
-          model: usageModelNameOf(agent, chat.chatId, chat.kind),
-          personaId: personaByChat.get(chat.chatId) || '',
-        });
+        /** 正常与异常路径都恰好还原一次：`system:plugin-filter` 是长期复用会话 */
+        try { cut?.off?.(); } catch {}
       }
     } finally {
       release();
