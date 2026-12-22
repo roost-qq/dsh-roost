@@ -116,8 +116,17 @@ window.__ModuleLoader__.load({
          * 小图直接给浏览器，省一次 fetch + 重编码；大图（壁纸、长截图）一屏铺
          * 二十张会把面板拖死——先降采样成 320px 宽的 JPEG 再显示，顺手存到
          * 服务端，下次打开就是几十 KB。
+         *
+         * 阈值必须和后端视觉模型的上限对齐：`ts-src/gallery-organize.ts` 的
+         * `MAX_B64 = 400_000`（base64 字符数）。base64 长度 = 4 * ceil(n / 3)，
+         * 原图 300,000 字节正好是 400,000 字符，再大 1 字节就超限。以前写
+         * `700 * 1024`，原图 300,001 ~ 716,800 字节的图既超上限、又不够生成
+         * 缩略图，整理永远报「图太大」——这就是死区。
+         *
+         * 注意**不能写成 300 * 1024（307,200）**：那还留着 300,001 ~ 307,199
+         * 约 7KB 的死区；这里就是精确的 300_000（= Math.floor(400_000 / 4) * 3）。
          */
-        const THUMB_MIN = 700 * 1024;
+        const THUMB_MIN = 300_000;
         /** 首次创建工作区的默认名字；只影响「还叫目录名」的那些，用户改过的不动 */
         const DEFAULT_WORKSPACE_TITLE = 'Roost·QQ';
         /**
@@ -11785,7 +11794,7 @@ window.__ModuleLoader__.load({
             /** 反馈与冷却（阶段 1 对齐）：没人回多久算负反馈、冷到多少先停一停 */
             h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 5 } }, '反馈与冷却'), h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 6 } }, '主动投递后没人回，过这么久记一次负反馈；冷到阈值先 park，半衰期越短忘得越快。'), h('div', { className: 'roost-at-rows' }, h(AtRow, { label: '没人回多久算负反馈', hint: '小时；默认 48' }, h(NumRow, { label: '等', k: 'responseWindowHours', min: 1, max: 720, suffix: '小时' })), h(AtRow, { label: '冷到多少先 park', hint: '默认 3；到点先暂停这类方向' }, h(NumRow, { label: '阈值', k: 'chillParkThreshold', min: 1, max: 20, suffix: '级' })), h(AtRow, { label: '冷度半衰期', hint: '默认 14 天；越小忘得越快' }, h(NumRow, { label: '半衰期', k: 'chillHalfLifeDays', min: 1, max: 365, suffix: '天' })))), 
             /** 执行区：贴一张行动单 JSON，走三级分级/硬禁区/确认队列（阶段 4） */
-            h('div', { className: 'roost-note', style: { marginTop: 8 } }, h('div', { style: { fontSize: 12, marginBottom: 4 } }, '执行行动单（贴 JSON；touch-owner 类会先排队等确认）'), h('textarea', {
+            h('div', { className: 'roost-note', style: { marginTop: 8 } }, h('div', { style: { fontSize: 12, marginBottom: 4 } }, '执行行动单（贴 JSON；touch-owner 类会先排队等确认）'), h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 4 } }, '旧式无快照单需写 "legacy": true；带 evidenceSnapshot 的行动单照常（216 守卫）'), h('textarea', {
                 value: ticketDraft,
                 onChange: (e) => setTicketDraft(e.target.value),
                 placeholder: '{"id":"t1","intent":"整理笔记","tag":"未完成","steps":[{"desc":"读一遍","level":"read-only"}],"budget":{"maxSteps":4,"timeoutMs":120000},"ownerSide":false}',
@@ -19146,7 +19155,7 @@ window.__ModuleLoader__.load({
                 }, h('div', { className: 'l' }, h('div', null, `已导出 ${bundle.name}`), h('div', { className: 'v' }, `${Math.max(1, Math.round((bundle.size || 0) / 1024))} KB · ${bundle.dir || ''}`)), btn('open-bundle-dir', '打开目录', () => openDir('data'), { busy: opening === 'data' }))
                 : null), 
             /* 05 恢复与清理：先选动作，再手输确认词；服务端独立验一遍 */
-            h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '05'), '恢复与清理'), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '恢复默认设置'), h('div', { className: 'v' }, '只重置设置；凭证与连接引导保留，数据一条不动')), btn('reset-fw', '框架', () => beginDanger('reset', 'framework')), btn('reset-dsh', 'dsh-roost', () => beginDanger('reset', 'dsh')), btn('reset-both', '两边', () => beginDanger('reset', 'both'))), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '清除所有数据'), h('div', { className: 'v' }, '记忆 / 日志 / 图库 / 群印象 / 自驱与委派记录 / 后台任务记录等；先挪进 backups，不直接删；清框架前会先停框架')), btn('clear-fw', '框架', () => beginDanger('clear', 'framework')), btn('clear-dsh', 'dsh-roost', () => beginDanger('clear', 'dsh')), btn('clear-both', '两边', () => beginDanger('clear', 'both'))), danger
+            h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '05'), '恢复与清理'), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '恢复默认设置'), h('div', { className: 'v' }, '只重置设置；凭证与连接引导保留，数据一条不动')), btn('reset-fw', '框架', () => beginDanger('reset', 'framework')), btn('reset-dsh', 'dsh-roost', () => beginDanger('reset', 'dsh')), btn('reset-both', '两边', () => beginDanger('reset', 'both'))), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '清除所有数据'), h('div', { className: 'v' }, '记忆 / 日志 / 图库 / 群印象 / 自驱与委派记录 / 后台任务记录 / 纯缓存与诊断（媒体缓存、激活诊断日志、端口租约等）等；先挪进 backups，不直接删；清框架前会先停框架')), btn('clear-fw', '框架', () => beginDanger('clear', 'framework')), btn('clear-dsh', 'dsh-roost', () => beginDanger('clear', 'dsh')), btn('clear-both', '两边', () => beginDanger('clear', 'both'))), danger
                 ? h('div', {
                     key: 'danger',
                     style: {

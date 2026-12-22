@@ -561,7 +561,7 @@ test('复盘闭环（P1）：reviewer 注入后 execute 把它作为 plan.review
     const executor = { async run(_t, opts) { gotPlan = opts?.plan; return { status: 'done' }; } };
     const reviewer = async () => ({ ok: true });
     const at = createAutotelic({ dir, cfgOf: () => ({}), executor, reviewer, log: () => {} });
-    await at.execute({ id: 'x', intent: 'i', tag: 't', steps: [] });
+    await at.execute({ id: 'x', intent: 'i', tag: 't', steps: [], legacy: true });
     assert.equal(typeof gotPlan?.reviewRound, 'function', 'plan.reviewRound 必须传下去');
     await gotPlan.reviewRound({ ticketId: 'x' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -573,7 +573,7 @@ test('复盘闭环（P1）：没注入 reviewer 时执行器第二参不含 plan
     let gotOpts = 'unset';
     const executor = { async run(_t, opts) { gotOpts = opts; return { status: 'done' }; } };
     const at = createAutotelic({ dir, cfgOf: () => ({}), executor, log: () => {} });
-    await at.execute({ id: 'x', intent: 'i', tag: 't', steps: [] });
+    await at.execute({ id: 'x', intent: 'i', tag: 't', steps: [], legacy: true });
     assert.deepEqual(gotOpts, {}, '不注入 reviewer 时传空对象');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

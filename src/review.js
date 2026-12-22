@@ -46,6 +46,41 @@ export const LOCAL_DIM_UNSAFE_REWRITE = 'unsafe_rewrite';
 export const LOCAL_DIM_BUSY = 'busy';
 /** 排队等不到执行权时抛的错误码（`host.ts` 的 `reviewTurn` 抛，这里认） */
 export const REVIEW_BUSY = 'REVIEW_BUSY';
+/** 审核子系统/模型输出失败的 reason 全集（`fail()` 的三档）；工具回执按它分档 */
+export const REVIEW_INFRA_REASONS = ['model_error', 'timeout', 'bad_json'];
+/**
+ * `qq_send` 被审核拦下（`decision === 'blocked'`）时回给模型的文案（N3）。
+ *
+ * `blocked` 实际只来自 `fail()`：`model_error` / `timeout` / `bad_json` 都是
+ * **审核子系统/模型输出失败**，不是「内容被否决」。旧版 `qq_send` 回执把三类
+ * 一律说成内容没过、让模型换说法，模型会当成语气问题，同一轮连续重试
+ * `qq_send`（会话日志实证 3 次），白烧模型调用与审核排队。
+ *
+ * 分档：
+ *  · 基础设施/输出失败（含缺失/空 reason）→ 明说审核服务异常、这条没有发出去、
+ *    不是内容被否决，并明确本轮不要重试发送；
+ *  · 其它/未知 reason（预留给未来的内容否决）→ 保留旧口径「别原样重发，换个说法」，
+ *    避免把内容否决说成服务故障。
+ *
+ * 返回 `{ ok:false, message }`，`ok` 语义不变（没发出去）；additive 的 `code`
+ * 区分两档（`review_unavailable` / `review_blocked`）。只用于 `qq_send` 回执，
+ * 不改 `review()` 的返回结构，也不影响其它链路。
+ */
+export function reviewBlockedToolMessage(reason) {
+    const r = String(reason ?? '').trim();
+    if (!r || REVIEW_INFRA_REASONS.includes(r)) {
+        return {
+            ok: false,
+            code: 'review_unavailable',
+            message: `发送前审核服务异常（${r || 'unknown'}），审核未完成，这条没有发出去；这是审核通道临时故障，不是内容被否决，本轮不要重试发送、不要原样重发。`,
+        };
+    }
+    return {
+        ok: false,
+        code: 'review_blocked',
+        message: `这条没过发送前审核（${r}），别原样重发，换个说法。`,
+    };
+}
 /**
  * 063：审核模型规格。
  *  · `provider/model`（第一个 `/` 切；`model` 可再含 `/`）
@@ -393,13 +428,18 @@ const clipText = (s) => {
     const t = String(s ?? '');
     return t.length > REVIEW_TEXT_CLIP ? `${t.slice(0, REVIEW_TEXT_CLIP)}…` : t;
 };
+/** `update()` 写盘失败时抛出的错误码（批25 · 拍板 4B） */
+export const REVIEW_STORE_WRITE_FAILED = 'REVIEW_STORE_WRITE_FAILED';
 /**
  * `review-log.json` 的落盘层。
  *
  * 与路由分开（`createReviewRoutes` 只读它），是为了 T17 能拿一个假 store 测
  * 「放行真的发出去 + 幂等」，不必起宿主。
+ *
+ * `writeJson`（批25 新增，可选）：实际写盘函数，默认 `writeJsonAtomic` 不变；
+ * 单测可注入一个按需抛错的写盘器来稳定复现「磁盘写失败」，不必赌真实文件系统。
  */
-export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.now(), log = null } = {}) {
+export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.now(), log = null, writeJson = writeJsonAtomic } = {}) {
     const fileOf = () => join(String(dirOf?.() ?? ''), 'review-log.json');
     function read() {
         const file = fileOf();
@@ -422,7 +462,7 @@ export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.
         const file = fileOf();
         try {
             mkdirSync(dirname(file), { recursive: true });
-            writeJsonAtomic(file, list, { indent: 0 });
+            writeJson(file, list, { indent: 0 });
             return true;
         }
         catch (e) {
@@ -455,7 +495,14 @@ export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.
             return null;
         return read().find((r) => String(r?.id ?? '') === key) || null;
     }
-    /** 就地更新一条（`release` 用）。找不到返回 null */
+    /**
+     * 就地更新一条（`release` 用）。找不到返回 null。
+     *
+     * 批25（拍板 4B）：`save()` 返回 false 时**抛错**而不是静默吞掉——放行状态机
+     * 全靠这条写盘（占位 releasing / 成功 released）。写不进去还返回 next，调用方
+     * 会误以为已落盘：占位丢了会重复发送，released 丢了可再次放行。
+     * `append` / `clear` 语义不变（仍只 warn、不抛）。
+     */
     function update(id, patch) {
         const key = String(id ?? '');
         const list = read();
@@ -464,7 +511,11 @@ export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.
             return null;
         const next = { ...list[i], ...(patch || {}) };
         list[i] = next;
-        save(list);
+        if (!save(list)) {
+            const err = new Error('review-log 写盘失败');
+            err.code = REVIEW_STORE_WRITE_FAILED;
+            throw err;
+        }
         return next;
     }
     /**
@@ -543,7 +594,17 @@ export function createReviewRoutes({ store, send, now = () => Date.now() } = {})
          * 任何 await 之前同步占位：get 到 update 之间没有 await（JS 单线程），
          * 并发的第二请求会看到 `releasing` 被挡回，不会各发一次原文。
          */
-        const claimed = store.update(rec.id, { decision: 'releasing', releasingAt: now() });
+        let claimed;
+        try {
+            claimed = store.update(rec.id, { decision: 'releasing', releasingAt: now() });
+        }
+        catch {
+            /**
+             * 批25（拍板 4B）：占位没落盘就绝不能发——发了却没留下 releasing，
+             * 并发/重试会再发一遍。写盘失败按 500 明确告知「原文没有发出」。
+             */
+            return { status: 500, ok: false, reason: 'storage_failed', message: '审核日志写盘失败，原文没有发出' };
+        }
         if (!claimed)
             return { status: 404, ok: false, reason: 'not_found', message: '没有这条记录（可能已被环形淘汰）' };
         const rollback = () => {
@@ -566,7 +627,25 @@ export function createReviewRoutes({ store, send, now = () => Date.now() } = {})
             rollback();
             return { status: 200, ok: false, reason: 'send_failed', message: String(r?.message || '发送失败') };
         }
-        store.update(rec.id, { decision: 'released', releasedAt: now(), releasingAt: null });
+        /**
+         * 批25（拍板 4B）：原文已经发出，最终 released 必须落盘才算放行完成。
+         * 写不进去（或记录已被环形淘汰、update 返回 null）时不能报 ok:true——那会让
+         * 调用方以为已放行完毕，而磁盘恢复后这条仍是 blocked、还能再点一次导致重发。
+         * 带 sent:true 明确告诉调用方「原文已发出，别再发」。
+         */
+        let persisted;
+        try {
+            persisted = store.update(rec.id, { decision: 'released', releasedAt: now(), releasingAt: null });
+        }
+        catch {
+            persisted = null;
+        }
+        if (persisted === null) {
+            return {
+                status: 500, ok: false, reason: 'released_not_persisted', sent: true,
+                message: '原文已发出，但放行状态写入失败（磁盘/权限）；请勿重复放行，先检查磁盘',
+            };
+        }
         return { status: 200, ok: true, id: rec.id };
     }
     /**
@@ -680,7 +759,16 @@ export function createReviewer({ runTurn, cfg = () => ({}), quota = null, log = 
      */
     let failStreak = 0;
     const modeOf = (conf, humanAuthored) => {
-        /** 主人自己在面板写的话：强制降级成 proofread，只改错别字 */
+        /**
+         * `humanAuthored`：仅对**主人本人手写 / 亲手编辑**的文本生效，命中时强制
+         * 降级成 proofread（只改错别字）。
+         *
+         * 当前生产链路的 7 处 `reviewer.review(` 调用（主回复、`qq_send`、主动搭话、
+         * 安静结束攒话、任务验收、频道发帖、扩展 API）文本均为模型生成、模型草稿
+         * 或扩展转发——**没有真实主人手写入口，未接线**，所以调用方均不传
+         * `humanAuthored`（不要把模型生成内容标成 true）。以后接入主人手写/编辑
+         * 入口时必须**显式传 `humanAuthored: true`**。
+         */
         if (humanAuthored === true)
             return 'proofread';
         const m = String(conf?.mode ?? '').trim();

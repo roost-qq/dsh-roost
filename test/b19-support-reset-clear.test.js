@@ -27,6 +27,9 @@ const MUST_ADD_B23 = [
   'review-log.json', 'autotelic-state.json', 'autotelic-ledger.jsonl', 'waiting-observations.json',
 ];
 
+/** 批25 · 1B：原豁免的纯缓存/诊断/运行态租约 4 项纳入 CLEAR（仍只挪进 backups 不删除） */
+const MUST_ADD_B25 = ['media-cache', 'activate-error.log', 'autotelic-env.json', 'ports.json'];
+
 /**
  * 间接落盘名显式清单（来源 file:line）：
  *   review-log.json           ts-src/review.ts:374 join(String(dirOf?.() ?? ''), 'review-log.json')
@@ -41,23 +44,23 @@ const INDIRECT_NAMES = [
 ];
 
 /**
- * 不加入 CLEAR 的显式豁免（每项给出原因）。运行态/缓存/程序性目录：
- *   activate-error.log   激活失败诊断日志（排障用，非记忆）
- *   autotelic-env.json   Python 解释器探测缓存（24h 自动重建）
+ * 不加入 CLEAR 的显式豁免（每项给出原因）。运行态/程序性目录：
  *   ext-pins.json        已装扩展固定版本管理状态（与 extensions 同语义）
  *   memory-review.lock   运行锁文件
- *   media-cache          入站图片读缓存（纯缓存可重建，备份也 SKIP）
  *   modules              她自写的用户模块代码（程序性目录，独立管理）
  *   onnx-models / onnx-runtime / tts-models / tts-runtime / tts-edge  可重装运行时与模型
- *   ports.json           端口租约（运行态锁）
  *   rewrite-backups      改写迁移前的备份（属备份，不主动删）
  *   roost                框架安装目录（程序，不是数据）
  *   scripts              已装扩展脚本（程序性目录，与 extensions 同语义）
  *   workspace            工作区文件（可能被 DSH 工作区引用，非记忆/日志/图库）
+ *
+ * 批25 · 1B（主人拍板）：原豁免的 4 个纯缓存/诊断/运行态租约项——media-cache（入站图片
+ * 读缓存）、activate-error.log（激活失败诊断日志）、autotelic-env.json（Python 解释器
+ * 探测缓存，24h 自动重建）、ports.json（端口租约）——已纳入 CLEAR，不再豁免；
+ * 仍只挪进 backups/<stamp>/ 不直接删。
  */
 const EXEMPT = new Set([
-  'activate-error.log', 'autotelic-env.json', 'ext-pins.json', 'memory-review.lock',
-  'media-cache', 'modules', 'ports.json',
+  'ext-pins.json', 'memory-review.lock', 'modules',
   'rewrite-backups', 'roost', 'scripts', 'tts-edge', 'tts-models', 'tts-runtime', 'workspace',
 ]);
 
@@ -85,6 +88,26 @@ test('批23 B-02：CLEAR 含 4 个间接落盘名，clearDataPlan 会清它们',
   const plan = clearDataPlan({ side: 'dsh', dshDir: join(process.cwd(), 'fixture-data'), stamp: 'clear-b23' });
   const names = plan.jobs.map((j) => basename(j.from));
   for (const name of MUST_ADD_B23) assert.ok(names.includes(name), `计划缺 ${name}`);
+});
+
+test('批25 1B：CLEAR 含 4 个原豁免缓存/诊断/租约项，不在 KEEP、不再豁免，clearDataPlan 会挪进 backups', () => {
+  for (const name of MUST_ADD_B25) {
+    assert.ok(DSH_CLEAR_NAMES.includes(name), `CLEAR 缺 ${name}`);
+    assert.equal(DSH_KEEP_NAMES.includes(name), false, `${name} 不应进 KEEP`);
+    assert.equal(EXEMPT.has(name), false, `${name} 已纳入 CLEAR，不应再留在豁免表`);
+  }
+  assert.equal(new Set(DSH_CLEAR_NAMES).size, DSH_CLEAR_NAMES.length, 'CLEAR 名单有重复');
+  const plan = clearDataPlan({ side: 'dsh', dshDir: join(process.cwd(), 'fixture-data'), stamp: 'clear-b25' });
+  assert.equal(plan.ok, true);
+  const byFrom = new Map(plan.jobs.map((j) => [basename(j.from), j]));
+  for (const name of MUST_ADD_B25) {
+    const job = byFrom.get(name);
+    assert.ok(job, `计划缺 ${name}`);
+    assert.equal(job.side, 'dsh');
+    assert.ok(job.to.includes(join('backups', 'clear-b25')), `${name} 目标应在 backups/clear-b25 下`);
+    assert.equal(basename(job.to), name);
+    assert.equal(plan.kept.includes(name), false, `${name} 不应在 kept`);
+  }
 });
 
 test('clearDataPlan(dsh)：jobs 含四必有项，目标都在 backups/<stamp>/ 下', () => {

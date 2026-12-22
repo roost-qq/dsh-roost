@@ -41,6 +41,8 @@ export function usageFromStreamChunk(chunk) {
         return null;
     return usage;
 }
+/** 单张 base64 上限；导出供测试断言它与 `gallery-organize.ts` 的 `MAX_B64` 对齐 */
+export const MAX_B64 = 400_000;
 /**
  * 让模型看一眼**外部图片**（扩展抽的视频帧），换一段文字回来。
  *
@@ -70,7 +72,6 @@ export function createLlmVision({ getCtx = () => null, cfgOf = () => ({}), model
      */
     const say = typeof log === 'function' ? log : () => { };
     const MAX_IMAGES = 4;
-    const MAX_B64 = 400_000;
     return async function vision(body = {}) {
         const prompt = String(body?.prompt ?? '').slice(0, 2000).trim();
         const raw = Array.isArray(body?.images) ? body.images : [];

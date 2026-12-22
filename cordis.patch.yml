@@ -36,6 +36,15 @@
               complete: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
+          # 246：DSH web profile 把全局 tool-web 设 disabled: true，preset 必须自挂才有
+          # web_search / web_fetch；⚠️ 改后需重启 DSH（preset 只在加载 patch 时读）。
+          # web_search 另受 DSH 凭据 / searchReady 约束（DeepSeek 登录态或 DEEPSEEK_API_KEY），
+          # web_fetch 走匿名 HTTP 通常可用；群友能否用 web 工具归能力页档位管，本处不放开白名单。
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
           - id: tool-bash
@@ -99,6 +108,15 @@
               complete: true
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
+          # 246：DSH web profile 把全局 tool-web 设 disabled: true，preset 必须自挂才有
+          # web_search / web_fetch；⚠️ 改后需重启 DSH（preset 只在加载 patch 时读）。
+          # web_search 另受 DSH 凭据 / searchReady 约束（DeepSeek 登录态或 DEEPSEEK_API_KEY），
+          # web_fetch 走匿名 HTTP 通常可用；群友能否用 web 工具归能力页档位管，本处不放开白名单。
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
           - id: tool-bash

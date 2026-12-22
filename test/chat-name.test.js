@@ -119,3 +119,39 @@ test('withContinued：幂等，已带后缀不再拼', () => {
   assert.equal(withContinued('QQ · 摸鱼群'), 'QQ · 摸鱼群（续）');
   assert.equal(withContinued('QQ · 摸鱼群（续）'), 'QQ · 摸鱼群（续）');
 });
+
+/* ---------------- 244-B（N4）：标题不重复叠「QQ · 」前缀 ---------------- */
+
+test('244-B 标题：名字已带「QQ · 」前缀时原样返回，不再叠第二层', () => {
+  assert.equal(sessionTitle(G('QQ · 刷抖音')), 'QQ · 刷抖音');
+  assert.equal(
+    sessionTitle({ kind: 'system', chatId: 'system:douyin', name: 'QQ · 刷抖音' }),
+    'QQ · 刷抖音',
+    'system:douyin 既有 name 已带前缀，不能再拼成 QQ · QQ · 刷抖音',
+  );
+  assert.equal(sessionTitle(G('刷抖音')), 'QQ · 刷抖音', '没前缀的照旧补一层');
+});
+
+test('244-B 标题：旧映射已叠成「QQ · QQ · 刷抖音」→ rename 修回单层', () => {
+  const r = nextTitle(G('QQ · 刷抖音'), 'QQ · QQ · 刷抖音');
+  assert.equal(r.rename, true);
+  assert.equal(r.want, 'QQ · 刷抖音');
+});
+
+test('244-B 标题：带前缀名字收敛后不再抖动', () => {
+  const r = nextTitle(G('QQ · 刷抖音'), 'QQ · 刷抖音');
+  assert.equal(r.rename, false);
+  assert.equal(r.want, 'QQ · 刷抖音');
+});
+
+test('244-B 标题：空名/群占位/哨兵不变，续篇叠前缀也修回单层', () => {
+  assert.equal(sessionTitle(G('')), 'QQ · 群 D4E5F6');
+  assert.equal(sessionTitle(C2C('')), 'QQ · 私聊 D4E5F6');
+  assert.equal(sessionTitle(G('主动搭话')), 'QQ · 群 D4E5F6');
+  assert.equal(sessionTitle(G('自测')), 'QQ · 群 D4E5F6');
+  assert.equal(isSentinelTitle('QQ · 主动搭话'), true);
+  const cont = nextTitle(G('QQ · 刷抖音'), 'QQ · QQ · 刷抖音' + CONTINUED_SUFFIX);
+  assert.equal(cont.rename, true);
+  assert.equal(cont.want, 'QQ · 刷抖音' + CONTINUED_SUFFIX, '续篇标记要跟着走且只留一层前缀');
+  assert.equal(withContinued('QQ · 刷抖音'), 'QQ · 刷抖音' + CONTINUED_SUFFIX);
+});

@@ -40,7 +40,7 @@ import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES } from './media-cache.js';
 import { createImageRefs } from './image-refs.js';
 import { createLocalFallbackFetcher } from './image-local-fallback.js';
-import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
+import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, planDenyAllTools, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
 import { FEATURES, FEATURE_GROUPS, FEATURE_HOME, visibleFeatures, visibleGroups, readFeatures, readSettings, rawFeature, forcedDenyTools, patchForFeature, cannotEnable, featureDef, kindOf, normalizeSetting, isOff, isOn } from './features.js';
@@ -112,7 +112,7 @@ import { createExtPersona, composePersonaText } from './ext-persona.js';
 import { createExtConfigHooks } from './ext-config-hooks.js';
 import { createExtMemoryEdit } from './ext-memory-edit.js';
 import { createExtObserve } from './ext-observe.js';
-import { createReviewer, createReviewLog, createReviewRoutes, createReviewQueue, parseReviewModel } from './review.js';
+import { createReviewer, createReviewLog, createReviewRoutes, createReviewQueue, parseReviewModel, reviewBlockedToolMessage } from './review.js';
 import { createExtAct } from './ext-act.js';
 import { createSubscriptionApiHooks } from './ext-subscriptions-hooks.js';
 /** 订阅会话别名（S4b）：别名值只在 ext-origin-alias 定义，宿主这里只取状态（ownerId / 最近授权群） */
@@ -1129,7 +1129,7 @@ export function apply(ctx) {
     }
   }
 
-  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }: { mode?: any; bucket?: any; chatId?: any; personaTools?: any; denyExtra?: any[]; noTools?: boolean; extraAllow?: string[]; forceMain?: boolean; keepReadOnly?: boolean; reviewOnly?: boolean; [key: string]: any }): any {
+  function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, denyAll = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }: { mode?: any; bucket?: any; chatId?: any; personaTools?: any; denyExtra?: any[]; noTools?: boolean; denyAll?: boolean; extraAllow?: string[]; forceMain?: boolean; keepReadOnly?: boolean; reviewOnly?: boolean; [key: string]: any }): any {
     const t = agent?.ctx?.tools;
     if (!t || typeof t.restrict !== 'function') {
       return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
@@ -1162,6 +1162,35 @@ export function apply(ctx) {
         };
       } catch (e) {
         return { ok: false, reason: `${e?.message || e}（清单：${plan.deny.join('、')}）`, fatal: true };
+      }
+    }
+
+    /**
+     * `denyAll`：这一轮**一个工具都不给**（审核轮 / 插件过滤生成轮用）。
+     *
+     * 与 `noTools` 的区别：不留 `NO_TOOLS_KEEP` 三件（`qq_send` / `qq_close` /
+     * `qq_send_file`），也不留 `roost_task` —— 这两轮模型只许输出文本，任何工具
+     * 调用都是越界。放在 noTools 之后、reviewOnly 与能力策略之前，后面任何策略
+     * 都绕不过它。读不出清单 → `fatal:true`（禁不掉就别跑）。
+     */
+    if (denyAll) {
+      /** 167：预知名并入；默认关时为空，行为不变 */
+      const preDenyAll = loaderPreknown(agent);
+      const plan = preDenyAll.length ? planDenyAllTools(t, preDenyAll) : planDenyAllTools(t);
+      /** 禁不掉就别跑：`fatal` 是给调用方的信号（放弃这一轮） */
+      if (!plan.ok) return { ok: false, reason: plan.reason, fatal: true };
+      const deny = plan.deny;
+      try {
+        const off = deny.length ? t.restrict({ deny }) : () => {};
+        qqToolRegistry.setDenied(agent, deny);
+        return {
+          ok: true,
+          off: qqToolRegistry.wrapRestore(agent, off),
+          names: deny,
+          ...(deny.length ? {} : { nothing: true }),
+        };
+      } catch (e) {
+        return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）`, fatal: true };
       }
     }
 
@@ -1777,7 +1806,7 @@ export function apply(ctx) {
    * 它一调就是**真发出去**，审核层反而成了第二条外发通道。
    *
    * 与 `systemTurn()` 的区别只有一处——中间多套了一层 `restrictTurnTools`。
-   * 不复用 `systemTurn` 是因为它不暴露 agent，而 `noTools` 必须在
+   * 不复用 `systemTurn` 是因为它不暴露 agent，而 `denyAll` 必须在
    * `turns.run` 之前落到 agent 上（参照 `host.ts` 追问轮那处用法）。
    *
    * 会话固定为 `system:review`：`agentFor` 按 chatId 复用，所以侧栏只会建
@@ -1836,49 +1865,67 @@ export function apply(ctx) {
       } catch (e) {
         log.warn(`review.model 套用失败，按当前模型审：${e?.message ?? e}`);
       }
+      /**
+       * 全量收口（`denyAll`）：审核轮**一个工具都不给**，连 `NO_TOOLS_KEEP`
+       * 三件也不留——旧 `noTools` 会留下 `qq_send` 等，随即被二次核验判死，
+       * 每一条正常消息都必抛 → `model_error` → `blocked`（批25 修）。
+       */
       const cut = restrictTurnTools(agent, {
-        mode: 'all', bucket: 'owner', chatId: chat.chatId, noTools: true,
+        mode: 'all', bucket: 'owner', chatId: chat.chatId, denyAll: true,
       });
-      /** 限制没落地就**不跑**：带着全量工具硬跑等于这条限制从未存在 */
-      if (!cut?.ok) throw new Error(`审核轮工具限制没落地：${cut?.reason || 'unknown'}`);
-      /**
-       * `noTools` 的保留名单是 `NO_TOOLS_KEEP`（`qq_send` / `qq_close` /
-       * `qq_send_file`，追问轮要发言所以留着）。审核轮一个都不许留——
-       * 这里再核一次：真还挂着就放弃这一轮（fail-closed，按 model_error 走分档）。
-       */
+      /** 只有真正发起过模型调用才记 usage（必抛/未调模型路径不写空账） */
+      let modelStarted = false;
       try {
-        const left = (agent?.ctx?.tools?.schemas?.() || [])
-          .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
-        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
-        if (danger.length) throw new Error(`审核轮还留着 ${danger.join('、')}`);
-      } catch (e) {
-        if (String(e?.message || '').startsWith('审核轮还留着')) throw e;
-        /** `schemas()` 本身读不出来不算致命：`restrict` 已经把工具收走了 */
-      }
-      /**
-       * **预算从这里起算**（051c）：上面那几步（排队、`agentFor`、工具收口）
-       * 都不是模型时间，不该吃掉 `timeoutMs`。放在 `turns.run` **紧前**是最
-       * 干净的位置——再往前挪就把非模型耗时算进去了。
-       */
-      onStart?.();
-      try {
-        return await turns.run(agent, String(prompt ?? ''), {
-          source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
-          timeoutMs,
-        });
-      } catch (e: any) {
-        /** U03：模型真错归因（凭据失效会转成 ModelUnavailable 并记 5 分钟冷却） */
-        const mapped = modelAvailability.modelFailure(reviewProvider, e);
-        throw mapped instanceof ModelUnavailable ? mapped : e;
+        /** 限制没落地就**不跑**：带着全量工具硬跑等于这条限制从未存在 */
+        if (!cut?.ok) throw new Error(`审核轮工具限制没落地：${cut?.reason || 'unknown'}`);
+        /**
+         * 二次核验（保留）：`denyAll` 之后 `qq_send` / `qq_close` / `qq_send_file`
+         * 任一还挂着就放弃这一轮（fail-closed，按 model_error 走分档）。
+         */
+        try {
+          const left = (agent?.ctx?.tools?.schemas?.() || [])
+            .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+          const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
+          if (danger.length) throw new Error(`审核轮还留着 ${danger.join('、')}`);
+        } catch (e) {
+          if (String(e?.message || '').startsWith('审核轮还留着')) throw e;
+          /** `schemas()` 本身读不出来不算致命：`restrict` 已经把工具收走了 */
+        }
+        /**
+         * **预算从这里起算**（051c）：上面那几步（排队、`agentFor`、工具收口）
+         * 都不是模型时间，不该吃掉 `timeoutMs`。放在 `turns.run` **紧前**是最
+         * 干净的位置——再往前挪就把非模型耗时算进去了。
+         */
+        onStart?.();
+        try {
+          modelStarted = true;
+          return await turns.run(agent, String(prompt ?? ''), {
+            source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
+            timeoutMs,
+          });
+        } catch (e: any) {
+          /** U03：模型真错归因（凭据失效会转成 ModelUnavailable 并记 5 分钟冷却） */
+          const mapped = modelAvailability.modelFailure(reviewProvider, e);
+          throw mapped instanceof ModelUnavailable ? mapped : e;
+        } finally {
+          /** 088-2a：审核轮独立会话 `system:review`，来源 review；模型取实际生效的审核模型 */
+          if (modelStarted) {
+            await recordSessionTurn({
+              meterKey: chat.chatId,
+              sessionId: reviewSid || sessions.get(chat.sessionKey) || '',
+              source: 'review',
+              model: usageModelNameOf(agent, chat.chatId, chat.kind) || String(parsedModel?.model || ''),
+              personaId: personaByChat.get(chat.chatId) || '',
+            });
+          }
+        }
       } finally {
-        /** 088-2a：审核轮独立会话 `system:review`，来源 review；模型取实际生效的审核模型 */
-        await recordSessionTurn({
-          meterKey: chat.chatId,
-          sessionId: reviewSid || sessions.get(chat.sessionKey) || '',
-          source: 'review',
-          model: usageModelNameOf(agent, chat.chatId, chat.kind) || String(parsedModel?.model || ''),
-          personaId: personaByChat.get(chat.chatId) || '',
-        });
+        /**
+         * 工具限制必须在本轮结束时还原（正常与异常路径恰好一次）。
+         * `system:review` 是长期复用会话，DSH `tools.restrict()` 每次 append
+         * 一层，不还原会随消息量无限累积。
+         */
+        try { cut?.off?.(); } catch {}
       }
     } finally {
       /** 无论成败都要放门，否则后面每一轮都堵在这条链上 */
@@ -1895,10 +1942,11 @@ export function apply(ctx) {
   const pluginFilterQueue = createReviewQueue();
 
   /**
-   * 插件过滤生成轮：照 `reviewTurn` 建 `system:plugin-filter` 窗口 + noTools + 15s。
+   * 插件过滤生成轮：照 `reviewTurn` 建 `system:plugin-filter` 窗口 + denyAll + 15s。
    *
-   * 模型只能输出一条表达式，一个工具都不给；工具限制没落地或残留
-   * `qq_send` 等保留工具时直接放弃这一轮（fail-closed）。
+   * 模型只能输出一条表达式，一个工具都不给（`denyAll`：连 `NO_TOOLS_KEEP`
+   * 三件也不留）；工具限制没落地或残留 `qq_send` 等工具时直接放弃这一轮
+   * （fail-closed），本轮结束（含异常）还原工具层。
    */
   async function pluginFilterTurn(input, { timeoutMs = 15000 }: any = {}) {
     const system = typeof input === 'string' ? '' : String(input?.system ?? '');
@@ -1919,35 +1967,46 @@ export function apply(ctx) {
     try {
       const { agent, sessionId: filterSid } = await agentFor(chat);
       const filterProvider = String(modelStateOf(chat.chatId, chat.kind).effective?.provider ?? '');
+      /** 全量收口（`denyAll`）：与审核轮同口径，一个工具都不给 */
       const cut = restrictTurnTools(agent, {
-        mode: 'all', bucket: 'owner', chatId: chat.chatId, noTools: true,
+        mode: 'all', bucket: 'owner', chatId: chat.chatId, denyAll: true,
       });
-      if (!cut?.ok) throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
+      /** 只有真正发起过模型调用才记 usage（必抛/未调模型路径不写空账） */
+      let modelStarted = false;
       try {
-        const left = (agent?.ctx?.tools?.schemas?.() || [])
-          .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
-        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
-        if (danger.length) throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
-      } catch (e) {
-        if (String(e?.message || '').startsWith('插件过滤轮还留着')) throw e;
-      }
-      try {
-        return await turns.run(agent, text, {
-          source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
-          timeoutMs: budget,
-        });
-      } catch (e: any) {
-        const mapped = modelAvailability.modelFailure(filterProvider, e);
-        throw mapped instanceof ModelUnavailable ? mapped : e;
+        if (!cut?.ok) throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
+        try {
+          const left = (agent?.ctx?.tools?.schemas?.() || [])
+            .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+          const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
+          if (danger.length) throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
+        } catch (e) {
+          if (String(e?.message || '').startsWith('插件过滤轮还留着')) throw e;
+        }
+        try {
+          modelStarted = true;
+          return await turns.run(agent, text, {
+            source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
+            timeoutMs: budget,
+          });
+        } catch (e: any) {
+          const mapped = modelAvailability.modelFailure(filterProvider, e);
+          throw mapped instanceof ModelUnavailable ? mapped : e;
+        } finally {
+          if (modelStarted) {
+            await recordSessionTurn({
+              meterKey: chat.chatId,
+              sessionId: filterSid || sessions.get(chat.sessionKey) || '',
+              source: 'system',
+              extId: 'plugin-filter',
+              model: usageModelNameOf(agent, chat.chatId, chat.kind),
+              personaId: personaByChat.get(chat.chatId) || '',
+            });
+          }
+        }
       } finally {
-        await recordSessionTurn({
-          meterKey: chat.chatId,
-          sessionId: filterSid || sessions.get(chat.sessionKey) || '',
-          source: 'system',
-          extId: 'plugin-filter',
-          model: usageModelNameOf(agent, chat.chatId, chat.kind),
-          personaId: personaByChat.get(chat.chatId) || '',
-        });
+        /** 正常与异常路径都恰好还原一次：`system:plugin-filter` 是长期复用会话 */
+        try { cut?.off?.(); } catch {}
       }
     } finally {
       release();
@@ -11998,6 +12057,20 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       kind: 'system', name: String(windowName || `刷 ${key}`),
     };
     const { agent, sessionId: sysSid } = await agentFor(chat);
+    /**
+     * 244-A（N2）：系统轮也要收工具。
+     *
+     * 系统会话（review / plugin-filter / channel-post / 扩展短记…）的 `chat` 不带
+     * preset，`agentFor` 建会话时落进 DSH 当前默认 preset，带出全量本地工具
+     * （pwsh / tool-fs / tool-web / MCP 等）。这里在 `turns.run` 之前按 reviewOnly
+     * 口径收口：只保留 `roost_task`，其余按实际 schema 全 deny；读不到清单或限制
+     * 没落地就 fail-closed 不跑模型。系统会话本身不挂 QQ 工具（`shouldRegisterQqTools`
+     * 对 `kind === 'system'` 返回否），`roost_task` 保留可接受。
+     */
+    const cut = restrictTurnTools(agent, {
+      mode: 'all', bucket: 'owner', chatId: chat.chatId, reviewOnly: true,
+    });
+    if (!cut?.ok) throw new Error(`系统轮工具收口没落地：${cut?.reason || 'unknown'}`);
     try {
       return await turns.run(agent, String(text ?? ''), {
         source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
@@ -12009,6 +12082,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       );
       throw mapped instanceof ModelUnavailable ? mapped : e;
     } finally {
+      /** 244-A：成功/异常都要还原本轮 restrict 掩码（含 wrapRestore 的 denied 状态） */
+      try { cut?.off?.(); } catch {}
       /** 088-2a：扩展系统轮 → system，extId = name（会话键 `system:<name>`） */
       await recordSessionTurn({
         meterKey: chat.chatId,
@@ -14208,10 +14283,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           });
           if (reviewed.decision === 'blocked') {
             /**
-             * 不发送、不回群友任何东西。给模型的回执只说「没过」，
-             * 并明确**别原样重发**——原样重发会再被拦一次，白烧一轮。
+             * 不发送、不回群友任何东西。给模型的回执按 reason 分档（N3）：
+             * 审核子系统/输出失败（model_error / timeout / bad_json）不是内容
+             * 被否决——明确说「没发出去、服务异常、本轮不要重试」，不要用换说法
+             * 这类话诱导模型同一轮反复重调 `qq_send`；其它/未知 reason（预留
+             * 内容否决）才走旧口径。文案与判定统一由 review.ts 的纯函数提供。
              */
-            return { ok: false, message: `这条没过发送前审核（${reviewed.reason}），别原样重发，换个说法。` };
+            return reviewBlockedToolMessage(reviewed.reason);
           }
 
           const sent = await postReply(c.payload, at.prefix ? at.prefix + reviewed.after : reviewed.after, false, {
@@ -19458,8 +19536,19 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                * 三条不做（见 `ext-panel.enableGate` 的注释）：不拦「保存配置」
                * （否则必填永远补不上）、不在启动时停用存量、不改「什么叫必填」。
                */
-              const gate = extPanel.enableGate(arg?.id);
-              if (gate.ok === false) return send(res, 400, gate);
+              /**
+               * 批25（拍板 5B）：这道前置闸只拦**扩展 id**（`EXT_ID_RE`）。
+               * `extMarket.install` 还支持脚本路径（`SCRIPT_ID_RE`：允许数字开头、
+               * 最长 64 位，与扩展 id 规则不同，且脚本不消费 enableGate）。对所有
+               * id 一律先过 `extPanel.enableGate` 会把 `9cron` / 超 32 位脚本 id 误拒
+               * 成 `bad_id`（225 报告 §5）。非扩展 id 原样交给市场，由市场按
+               * `SCRIPT_ID_RE` / 存在性校验并走脚本路径；扩展 id 仍照旧前置过闸。
+               */
+              const installId = String(arg?.id ?? '').trim();
+              if (EXT_ID_RE.test(installId)) {
+                const gate = extPanel.enableGate(installId);
+                if (gate.ok === false) return send(res, 400, gate);
+              }
               /**
                * 清单索要敏感 scope 时返回 needs_scope_confirm，面板确认后再带 true 重试。
                * `confirmTier` 给新前端用：L3 扩展要额外确认到具体等级；旧前端不传
@@ -26534,11 +26623,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 执行一张行动单（阶段 4）：三级分级/硬禁区/确认队列在执行器里机械判定。
        * touch-owner 类默认排队等确认（返回 queued），不会直接动手。
        *
-       * 批24 · 239（231 B-08 边界固化）：本路由只校验 `Array.isArray(ticket.steps)`，
-       * 接受任意 JSON body；不含 evidenceSnapshot/chatId/windowSignature/windowKind/
-       * 非空 evidence 的 legacy steps-only 工单（如面板手填草稿）走旧式兼容路径，
-       * **不受 216 房间/窗口签名/等待名单守卫保护**；仅受总开关 `masterOff()`、面板
-       * 路由权限与执行器三级分级/硬禁区/确认队列保护。
+       * 批24 · 239（231 B-08 边界固化）+ 批25 · 2C（收口）：本路由只校验
+       * `Array.isArray(ticket.steps)`，接受任意 JSON body；不含 evidenceSnapshot/chatId/
+       * windowSignature/windowKind/非空 evidence 的 legacy steps-only 工单（如面板手填
+       * 草稿）必须显式写 `"legacy": true` 才走旧式兼容路径（无快照旧式单须显式
+       * legacy:true，仅代表无 216 守卫的兼容路径；否则拒绝，返回 409 rejected）。
+       * 该路径**不受 216 房间/窗口签名/等待名单守卫保护**；仅受总开关 `masterOff()`、
+       * 面板路由权限与执行器三级分级/硬禁区/确认队列保护。`legacy:true` 不能绕过
+       * 带证据/房间字段时的 216 证据快照/窗口签名/房间校验。
        */
       route('/autotelic/execute', async (req, res) => {
         if (masterOff()) return send(res, 409, { ok: false, message: '总开关关着，先打开再手动触发' });

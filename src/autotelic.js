@@ -1126,13 +1126,15 @@ waitingFile = '', } = {}) {
         /**
          * 216 证据快照硬校验：带快照/房间/证据的行动单一律只认不可变快照；
          * 伪造窗口外 id、窗口签名不一致、缺快照 → 直接拒绝（不执行任何一步）。
-         * 老测试/手工无证据行动单（无快照、无 chatId、无 evidence）保持旧行为。
          *
-         * 批24 · 239（231 B-08 边界固化）：以下五类触发字段（evidenceSnapshot / chatId /
-         * windowSignature / windowKind / 非空 evidence）全缺/全空的「旧式 steps-only 工单」
-         * 走 legacy 兼容路径：不校验证据快照、不注入 `verify`，**不受 216 房间/窗口签名/
-         * 等待名单守卫保护**；仅受总开关 `masterOff()`、面板路由权限与执行器三级分级/
-         * 硬禁区/确认队列保护。行为保持不变，收紧判定不在本轮范围。
+         * 批24 · 239（231 B-08 边界固化）+ 批25 · 2C（收口）：以下五类触发字段
+         * （evidenceSnapshot / chatId / windowSignature / windowKind / 非空 evidence）
+         * 全缺/全空的「旧式 steps-only 工单」走 legacy 兼容路径：不校验证据快照、
+         * 不注入 `verify`，**不受 216 房间/窗口签名/等待名单守卫保护**；仅受总开关
+         * `masterOff()`、面板路由权限与执行器三级分级/硬禁区/确认队列保护。
+         * 批25 起无快照旧式单**必须显式 `legacy: true`（严格布尔）**才放行，否则按缺快照
+         * 同形状拒绝（`ok:false, status:'rejected'`）；`legacy:true` 仅代表这条无 216 守卫的
+         * 兼容路径，needsSnapshot 为真时仍按 216 守卫校验（证据快照/窗口签名/房间），不能绕过。
          */
         const rawSnap = ticket?.evidenceSnapshot;
         const rawEvidence = Array.isArray(ticket?.evidence) ? ticket.evidence.map((x) => String(x)) : null;
@@ -1173,6 +1175,15 @@ waitingFile = '', } = {}) {
             if (rawEvidence && !rawEvidence.every((id) => ids.has(id))) {
                 return { ok: false, status: 'rejected', why: '证据 id 不在当前证据快照内（伪造/窗口外证据），拒绝执行（216）' };
             }
+        }
+        else if (ticket?.legacy !== true) {
+            /**
+             * 批25 · 2C（主人拍板）：无快照旧式 steps-only 工单不再默认放行——必须显式
+             * `legacy: true`（严格布尔 true）才走 legacy 兼容路径；否则与缺快照同形状拒绝。
+             * `legacy: true` 只对「五类触发字段全缺」生效；needsSnapshot 为真时上面的 216
+             * 守卫照常执行，不能绕过证据快照/窗口签名/房间校验。
+             */
+            return { ok: false, status: 'rejected', why: '旧式无快照行动单需显式 legacy:true 才允许执行（216 证据快照校验）' };
         }
         const c = cfg();
         /**
