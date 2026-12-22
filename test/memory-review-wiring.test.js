@@ -835,7 +835,12 @@ test('T31h：shortTerm.inject=false 或 review.enabled=false 时不注入', asyn
     try {
       let body = null;
       const t0 = Date.now();
-      while (Date.now() - t0 < 5000) {
+      /**
+       * 等待窗口 5000 → 15000：慢机 / 串行全量负载下，入站事件到 SSE 场景就绪
+       * 可能超过 5s（234 报告 §7.2 曾偶发「场景应就绪」）；放宽上限只影响失败
+       * 前的等待时长，不影响「就绪即返回」的轮询语义与断言。
+       */
+      while (Date.now() - t0 < 15000) {
         const r = await b.call('/mind?chatId=U1');
         if (r.body?.scene?.chatId === 'U1') { body = r.body; break; }
         await sleep(30);

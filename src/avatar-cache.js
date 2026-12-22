@@ -152,17 +152,24 @@ export function createAvatarCache({ dir, ttlMs = AVATAR_TTL_MS, timeoutMs = 5000
         const hit = await locate(key);
         const old = hit ? abs(hit.file) : '';
         /**
-         * **`hit.at` 要取整再比。**
+         * **`hit.at` 要取整再比，且 `aged` 钳到非负。**
          *
          * `statSync().mtimeMs` 是浮点（Linux 上带亚毫秒精度，比如 `1763000000000.7`），
          * 而 `Date.now()` 只有整毫秒。同一毫秒内写完再读，`Date.now() - at` 会是
          * **负数**，于是 `负数 < ttlMs(0)` 成立——`ttlMs: 0`（每次都该重下）被当成
          * 命中，`force` 之外的「过期刷新」也会被推迟不到 1 ms。
          *
+         * 还有一类负值：文件 `mtimeMs` 可能**超前**于 `Date.now()`（文件系统时间与
+         * 系统时钟的毫秒级偏差 / 亚毫秒进位，Windows NTFS 常见），取整后仍大于
+         * 当前时刻，裸减法的负数在 `ttlMs: 0` 下同样被误判成「还没过期」。
+         * 所以 `aged` 一律钳到非负，语义是「已过多少整毫秒，未来时间戳视为 0 ms 前
+         * 刚写」：`ttlMs: 0` 时 `0 < 0` 为假 → 每次都过期重下；`ttlMs > 0` 时未来
+         * mtime 当作刚写入 → 不误判过期。
+         *
          * 这不是理论问题：CI 上「过期后自然重新下载」那条用例就因此随机只打了一次
-         * 图床（Node 22 过、Node 24 挂）。取整之后语义是精确的「已过多少整毫秒」。
+         * 图床（Node 22 过、Node 24 挂）。取整 + 非负钳制之后语义是精确的「已过多少整毫秒」。
          */
-        const aged = Date.now() - Math.floor(hit?.at ?? 0);
+        const aged = Math.max(0, Date.now() - Math.floor(hit?.at ?? 0));
         if (hit && !force && aged < ttlMs)
             return old;
         const src = String(url || '').trim();
