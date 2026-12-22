@@ -503,6 +503,8 @@ const legacyTicket = (extra = {}) => ({
   id: 'b24-legacy-1', intent: '整理笔记', tag: goodTag,
   steps: [{ desc: '读一遍笔记', level: 'read-only' }],
   budget: { maxSteps: 2, timeoutMs: 1000 }, ownerSide: false,
+  /** 批25 · 2C：旧式无快照单须显式 legacy:true（本文件各用例语义仍为「旧式路径行为保持」） */
+  legacy: true,
   ...extra,
 });
 

@@ -26612,11 +26612,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * 执行一张行动单（阶段 4）：三级分级/硬禁区/确认队列在执行器里机械判定。
        * touch-owner 类默认排队等确认（返回 queued），不会直接动手。
        *
-       * 批24 · 239（231 B-08 边界固化）：本路由只校验 `Array.isArray(ticket.steps)`，
-       * 接受任意 JSON body；不含 evidenceSnapshot/chatId/windowSignature/windowKind/
-       * 非空 evidence 的 legacy steps-only 工单（如面板手填草稿）走旧式兼容路径，
-       * **不受 216 房间/窗口签名/等待名单守卫保护**；仅受总开关 `masterOff()`、面板
-       * 路由权限与执行器三级分级/硬禁区/确认队列保护。
+       * 批24 · 239（231 B-08 边界固化）+ 批25 · 2C（收口）：本路由只校验
+       * `Array.isArray(ticket.steps)`，接受任意 JSON body；不含 evidenceSnapshot/chatId/
+       * windowSignature/windowKind/非空 evidence 的 legacy steps-only 工单（如面板手填
+       * 草稿）必须显式写 `"legacy": true` 才走旧式兼容路径（无快照旧式单须显式
+       * legacy:true，仅代表无 216 守卫的兼容路径；否则拒绝，返回 409 rejected）。
+       * 该路径**不受 216 房间/窗口签名/等待名单守卫保护**；仅受总开关 `masterOff()`、
+       * 面板路由权限与执行器三级分级/硬禁区/确认队列保护。`legacy:true` 不能绕过
+       * 带证据/房间字段时的 216 证据快照/窗口签名/房间校验。
        */
       route('/autotelic/execute', async (req, res) => {
         if (masterOff()) return send(res, 409, { ok: false, message: '总开关关着，先打开再手动触发' });

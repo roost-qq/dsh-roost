@@ -13495,6 +13495,8 @@ window.__ModuleLoader__.load({
         /** 执行区：贴一张行动单 JSON，走三级分级/硬禁区/确认队列（阶段 4） */
         h('div', { className: 'roost-note', style: { marginTop: 8 } },
           h('div', { style: { fontSize: 12, marginBottom: 4 } }, '执行行动单（贴 JSON；touch-owner 类会先排队等确认）'),
+          h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 4 } },
+            '旧式无快照单需写 "legacy": true；带 evidenceSnapshot 的行动单照常（216 守卫）'),
           h('textarea', {
             value: ticketDraft,
             onChange: (e) => setTicketDraft(e.target.value),
@@ -22800,7 +22802,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'roost-help-row' },
             h('div', { className: 'l' },
               h('div', null, '清除所有数据'),
-              h('div', { className: 'v' }, '记忆 / 日志 / 图库 / 群印象 / 自驱与委派记录 / 后台任务记录等；先挪进 backups，不直接删；清框架前会先停框架')),
+              h('div', { className: 'v' }, '记忆 / 日志 / 图库 / 群印象 / 自驱与委派记录 / 后台任务记录 / 纯缓存与诊断（媒体缓存、激活诊断日志、端口租约等）等；先挪进 backups，不直接删；清框架前会先停框架')),
             btn('clear-fw', '框架', () => beginDanger('clear', 'framework')),
             btn('clear-dsh', 'dsh-roost', () => beginDanger('clear', 'dsh')),
             btn('clear-both', '两边', () => beginDanger('clear', 'both')),
