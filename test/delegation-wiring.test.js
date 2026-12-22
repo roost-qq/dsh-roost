@@ -27,6 +27,7 @@ import {
   READ_ONLY_KEEP,
 } from '../src/delegation-tool.js';
 import { createTask } from '../src/delegation-model.js';
+import { freePort } from './free-port-helper.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -195,7 +196,7 @@ async function boot({
   };
 
   const cfg = {
-    server: { port: 17477 },
+    server: { port: await freePort() },
     ownerAliases: ['owner1'],
     speakUp: { chatId: 'owner1' },
     roostHost: { url: 'http://127.0.0.1:6999', token: 'test-token', enabled: false },

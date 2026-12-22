@@ -1627,12 +1627,17 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
             }
             catch (e) {
                 return {
-                    ok: false, reason: 'gate_failed', id: key,
+                    ok: false, reason: 'gate_failed', id: key, skipped: 'strict-required',
                     message: `启用闸检查失败，保守拒绝安装：${e?.message ?? e}`,
                 };
             }
+            /**
+             * 批24 · 239（231 B-06）：拒闸结果补 `skipped:'strict-required'`，与 updateAll 前置闸结果
+             * 形状一致；保留 gate 自带 reason/missing/message 等全部字段。用 Object.assign 追加，
+             * 保持 `{ ...gate, ok: false }` 片段原样。
+             */
             if (gate && gate.ok === false)
-                return { ...gate, ok: false };
+                return Object.assign({ ...gate, ok: false }, { skipped: 'strict-required' });
         }
         /**
          * U50：解析要装的版本（缺省 = 顶层最新，旧索引行为零变化）。
@@ -2185,12 +2190,13 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 }
                 catch (e) {
                     return {
-                        ok: false, reason: 'gate_failed', id,
+                        ok: false, reason: 'gate_failed', id, skipped: 'strict-required',
                         message: `启用闸检查失败，保守拒绝安装：${e?.message ?? e}`,
                     };
                 }
+                /** 批24 · 239（231 B-06）：与 installInner 同形，拒闸补 `skipped:'strict-required'` 并保留 gate 字段 */
                 if (gate && gate.ok === false)
-                    return { ...gate, ok: false };
+                    return Object.assign({ ...gate, ok: false }, { skipped: 'strict-required' });
             }
             /**
              * commit 元数据（best-effort）：ref 本身是 40 位 commit 直接用；否则可注入

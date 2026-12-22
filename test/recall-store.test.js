@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import {
   createRecalledStore, normalizeRecallNotice, buildRecallSteerPrompt, RECALLED_KEEP_MS,
 } from '../src/recalled-store.js';
+import { freePort } from './free-port-helper.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -193,7 +194,7 @@ async function bootHost() {
     dir,
   };
   const cfg = {
-    server: { port: 17478 },
+    server: { port: await freePort() },
     ownerAliases: ['owner1'],
     speakUp: { chatId: 'owner1' },
     roostHost: { url: 'http://127.0.0.1:6998', token: 't', enabled: false },

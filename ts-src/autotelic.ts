@@ -1097,6 +1097,12 @@ export function createAutotelic({
      * 216 证据快照硬校验：带快照/房间/证据的行动单一律只认不可变快照；
      * 伪造窗口外 id、窗口签名不一致、缺快照 → 直接拒绝（不执行任何一步）。
      * 老测试/手工无证据行动单（无快照、无 chatId、无 evidence）保持旧行为。
+     *
+     * 批24 · 239（231 B-08 边界固化）：以下五类触发字段（evidenceSnapshot / chatId /
+     * windowSignature / windowKind / 非空 evidence）全缺/全空的「旧式 steps-only 工单」
+     * 走 legacy 兼容路径：不校验证据快照、不注入 `verify`，**不受 216 房间/窗口签名/
+     * 等待名单守卫保护**；仅受总开关 `masterOff()`、面板路由权限与执行器三级分级/
+     * 硬禁区/确认队列保护。行为保持不变，收紧判定不在本轮范围。
      */
     const rawSnap = ticket?.evidenceSnapshot;
     const rawEvidence = Array.isArray(ticket?.evidence) ? ticket.evidence.map((x) => String(x)) : null;

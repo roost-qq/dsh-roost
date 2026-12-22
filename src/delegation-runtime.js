@@ -716,6 +716,12 @@ export function createDelegationRuntime(options = {}) {
             botId: bot || String(spec?.botId ?? t?.botId ?? '').trim(),
         };
     }
+    /**
+     * 240（B-09）：任务资格快照（仅供 checkEligibility 内存判定，不落盘）。
+     * 无 `authSnapshot` 的升级前旧任务回退分支带 `legacy: true`，`checkEligibility`
+     * 据此跳过 owner/bot 比对（`t.user` 是发起人 openid，不等于 `ownerId()`），
+     * 只保留全局/群/tools/scope 配置类判据。
+     */
     function snapshotOf(t) {
         const s = t?.authSnapshot && typeof t.authSnapshot === 'object' ? t.authSnapshot : null;
         if (s) {
@@ -726,6 +732,7 @@ export function createDelegationRuntime(options = {}) {
                 bucket: String(s.bucket ?? t?.bucket ?? ''),
                 ownerId: String(s.ownerId ?? ''),
                 botId: String(s.botId ?? ''),
+                legacy: false,
             };
         }
         return {
@@ -735,6 +742,7 @@ export function createDelegationRuntime(options = {}) {
             bucket: String(t?.bucket ?? ''),
             ownerId: String(t?.user ?? ''),
             botId: String(t?.botId ?? ''),
+            legacy: true,
         };
     }
     function checkEligibility(task) {
@@ -754,6 +762,8 @@ export function createDelegationRuntime(options = {}) {
             if (resolved.scope !== 'host')
                 return { ok: false, reason: 'scope_revoked' };
         }
+        if (snap.legacy === true)
+            return { ok: true };
         const cur = currentOwner();
         if (cur.known && String(snap.ownerId ?? '') !== cur.value)
             return { ok: false, reason: 'owner_changed' };

@@ -1646,6 +1646,11 @@ export function apply(ctx) {
          * 独立台账 `dataDir()/delegation/tasks.json`，不复用 bg-*；review token/round guard 按会话 id 索引。
          */
         let delegationRuntime = null;
+        /**
+         * 240（B-07）：后台任务运行器提前声明（初始 null），在下方构造处赋值。
+         * 这样 `recheckAfterConfigChange`（定义早于构造处）只做判空、不再对 TDZ 绑定用 `typeof`。
+         */
+        let bgRunner = null;
         let delegationStore = null;
         let delegationResetArmed = false;
         const taskReviewTokens = new Map();
@@ -4852,7 +4857,7 @@ export function apply(ctx) {
                 }
             }
             try {
-                if (typeof bgRunner !== 'undefined' && bgRunner && typeof bgRunner.recheck === 'function') {
+                if (bgRunner && typeof bgRunner.recheck === 'function') {
                     bgRunner.recheck(source);
                 }
             }
@@ -10568,7 +10573,7 @@ export function apply(ctx) {
          * recoverOnLoad（遗留 running→failed/queued→cancelled，不自动重跑）。
          * 完成回执走 `sendOut` + U15（先 inflight 落盘再发，unknown 永不重发）。
          */
-        const bgRunner = createBgRunner({
+        bgRunner = createBgRunner({
             file: join(dataDir(), 'background', 'tasks.json'),
             config: () => cfg,
             now: () => Date.now(),
@@ -27587,6 +27592,12 @@ export function apply(ctx) {
                 /**
                  * 执行一张行动单（阶段 4）：三级分级/硬禁区/确认队列在执行器里机械判定。
                  * touch-owner 类默认排队等确认（返回 queued），不会直接动手。
+                 *
+                 * 批24 · 239（231 B-08 边界固化）：本路由只校验 `Array.isArray(ticket.steps)`，
+                 * 接受任意 JSON body；不含 evidenceSnapshot/chatId/windowSignature/windowKind/
+                 * 非空 evidence 的 legacy steps-only 工单（如面板手填草稿）走旧式兼容路径，
+                 * **不受 216 房间/窗口签名/等待名单守卫保护**；仅受总开关 `masterOff()`、面板
+                 * 路由权限与执行器三级分级/硬禁区/确认队列保护。
                  */
                 route('/autotelic/execute', async (req, res) => {
                     if (masterOff())

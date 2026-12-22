@@ -15,6 +15,7 @@ import { join } from 'node:path';
 
 import { createJournal } from '../src/journal.js';
 import { scopeOfOp } from '../src/ext-quick-scopes.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => {};
 const OLD = Date.now() - 200 * 86400_000;
@@ -34,7 +35,7 @@ async function boot() {
   j.add({ id: 'fresh', at: Date.now(), day: new Date().toISOString().slice(0, 10), chatId: 'g1', role: 'digest', kind: 'digest', level: 'important', text: '今天的摘要' });
   j.close();
 
-  writeFileSync(join(data, 'config.json'), JSON.stringify({ server: { port: 17331 }, memory: {} }), 'utf8');
+  writeFileSync(join(data, 'config.json'), JSON.stringify({ server: { port: await freePort() }, memory: {} }), 'utf8');
   writeFileSync(join(data, 'memory.json'), JSON.stringify({ global: [], chats: {}, meta: { global: {}, chats: {} }, personas: {}, authz: {} }), 'utf8');
   writeFileSync(join(data, 'impressions.json'), JSON.stringify({
     imps: [{ id: 'imp:old', text: '对方很细心', at: OLD, chatId: 'g1', hits: 0, crystallizedAt: 0, sourceKey: 'gist:g1' }],

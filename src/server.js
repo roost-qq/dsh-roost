@@ -187,9 +187,16 @@ export function createInboundServer({ port, ports, token = '', onTts, onTtsStatu
     const tries = (Array.isArray(ports) && ports.length ? ports : [port]).filter(Boolean);
     let idx = 0;
     let current = tries[0];
+    // 关闭标记：`close()` 可能在 EADDRINUSE 已触发、重试定时器还没跑时被调用。
+    // 没有标记的话 `server.close()` 对尚未 listen 的 server 是空操作，随后重试
+    // 会在下一个端口 listen 成功，留下没人关的孤儿监听句柄。
+    let closed = false;
+    let retryTimer = null;
     server.lastError = '';
     server.actualPort = 0;
     const listenNext = () => {
+        if (closed)
+            return;
         current = tries[idx];
         if (current == null) {
             server.lastError = `端口 ${tries[0]}–${tries[tries.length - 1]} 全被占了`;
@@ -203,8 +210,14 @@ export function createInboundServer({ port, ports, token = '', onTts, onTtsStatu
             server.lastError = `端口 ${current} 被占用`;
             log(`端口 ${current} 被占用，试下一个`);
             idx += 1;
+            // 已经 close() 了就不再排重试（否则会在下一端口起一个没人关的孤儿 server）
+            if (closed)
+                return;
             // listen 失败后 server 可以再 listen 一次
-            setTimeout(listenNext, 0);
+            retryTimer = setTimeout(() => {
+                retryTimer = null;
+                listenNext();
+            }, 0);
             return;
         }
         server.lastError = e.message || String(e);
@@ -223,7 +236,13 @@ export function createInboundServer({ port, ports, token = '', onTts, onTtsStatu
         port,
         /** 实际 bind 成功的端口（可能和配置的不一样） */
         actualPort: () => server.actualPort,
+        /** 幂等：重复调用不再排重试，也不抛 */
         close() {
+            closed = true;
+            if (retryTimer) {
+                clearTimeout(retryTimer);
+                retryTimer = null;
+            }
             try {
                 server.close();
             }
