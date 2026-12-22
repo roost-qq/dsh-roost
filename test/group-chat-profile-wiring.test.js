@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => () => {};
 
@@ -17,7 +18,7 @@ async function boot() {
   const oldEnv = process.env.DSH_ROOST_DATA;
   process.env.DSH_ROOST_DATA = data;
   const cleanups = [];
-  writeFileSync(join(data, 'config.json'), JSON.stringify({ server: { port: 17333 } }), 'utf8');
+  writeFileSync(join(data, 'config.json'), JSON.stringify({ server: { port: await freePort() } }), 'utf8');
   const routes = new Map();
   const ctx = {
     agents: { get: () => null, list: () => [], create: async () => ({ id: 'a', ctx: {} }) },

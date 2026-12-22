@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createJournal } from '../src/journal.js';
 import { scopeOfOp } from '../src/ext-quick-scopes.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => () => {};
 const NOW = Date.now();
@@ -29,7 +30,7 @@ async function boot() {
   j.add({ id: 'chat1', at: NOW, day: '2026-11-21', chatId: 'g1', role: 'user', kind: 'chat', level: 'normal', text: '普通对话不该进时间轴' });
   j.close();
 
-  writeFileSync(join(data, 'config.json'), JSON.stringify({ server: { port: 17337 }, memory: {} }), 'utf8');
+  writeFileSync(join(data, 'config.json'), JSON.stringify({ server: { port: await freePort() }, memory: {} }), 'utf8');
   writeFileSync(join(data, 'memory.json'), JSON.stringify({ global: [], chats: {}, meta: { global: {}, chats: {} }, personas: {}, authz: {} }), 'utf8');
   writeFileSync(join(data, 'impressions.json'), JSON.stringify({
     imps: [

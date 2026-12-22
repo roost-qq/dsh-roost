@@ -10,6 +10,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createJournal } from '../src/journal.js';
+import { freePort } from './free-port-helper.js';
 
 const noop = () => () => {};
 const logFn = () => {};
@@ -22,7 +23,7 @@ async function boot({ profiles, memory, persons, journalRows = [] } = {}) {
   process.env.DSH_ROOST_DATA = data;
   const cleanups = [];
   writeFileSync(join(data, 'config.json'), JSON.stringify({
-    server: { port: 17333 },
+    server: { port: await freePort() },
     ownerAliases: ['owner1'],
     memory: { enabled: true },
     profiles: { enabled: true },
