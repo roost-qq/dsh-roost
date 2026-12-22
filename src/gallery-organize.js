@@ -28,7 +28,13 @@ import { extname } from 'node:path';
 /** 并发上限。vision 是网络 IO，2 个已经能吃满一条带宽 */
 export const MAX_INFLIGHT = 2;
 /** 单张 base64 上限，和 `ext-llm.js` 的 `MAX_B64` 对齐（那边超了会直接过滤掉） */
-const MAX_B64 = 400_000;
+export const MAX_B64 = 400_000;
+/**
+ * 原图字节数的安全上限：base64 长度 = 4 * ceil(n / 3)，`n = VISION_MAX_BYTES`
+ * 时恰好等于 `MAX_B64`（300,000 字节 → 400,000 字符），再大 1 字节就超限。
+ * 客户端 `THUMB_MIN` 必须 ≤ 这个值，否则就会出现「原图超限但前端不生成缩略图」的死区。
+ */
+export const VISION_MAX_BYTES = Math.floor(MAX_B64 / 4) * 3;
 /** 问模型的话。写死在这里，不要在调用处拼——prompt 一改就得重测解析 */
 export const DESCRIBE_PROMPT = [
     '这是一张表情包或图片。只写画面上确实能看到的东西，不要猜剧情、不要编背景。',
@@ -105,6 +111,25 @@ export function parseDescribe(text) {
  * @param {(seq:number, patch:object) => void} o.apply 把标注写进图库
  * @param {number} [o.maxStreak] 连续失败多少张就收手
  */
+/**
+ * 这条失败是不是「图片太大」造成的（`imageForVision` 的尺寸报错）。
+ *
+ * 尺寸问题和模型看不看图无关：host 在起跑前已经用 `canSee` 拦过看不了图的
+ * 模型，这里再劝用户「换一个能看图的模型」只会把人带偏。所以中止文案要按
+ * 错误类型分档，判断口径集中在这个纯函数里。
+ */
+export function isImageSizeError(err) {
+    const msg = String(err?.message ?? err ?? '');
+    return msg.includes('图太大');
+}
+/**
+ * 中止文案尾部的建议语：尺寸错给尺寸指引（不劝换模型），其它错保留换模型建议。
+ */
+export function streakHintFor(err) {
+    return isImageSizeError(err)
+        ? '（这是图片尺寸问题，不是模型能力问题：先打开一次图库页生成缩略图，或换小一点的图再试）'
+        : '（换一个能看图的模型再试）';
+}
 export function createOrganizeJob({ items = [], worker, apply, concurrency = MAX_INFLIGHT, maxStreak = 5, log = () => { }, } = {}) {
     const list = Array.isArray(items) ? items.slice() : [];
     const streakLimit = Math.max(1, Number(maxStreak) || 5);
@@ -179,19 +204,29 @@ export function createOrganizeJob({ items = [], worker, apply, concurrency = MAX
                     state.last = `#${it.seq} ${[...tag].slice(0, 12).join('')}`;
             }
             catch (e) {
+                const reason = String(e?.message ?? e);
                 state.failed += 1;
-                streak += 1;
                 if (state.errors.length < 5) {
-                    state.errors.push({ seq: it.seq, file: it.file, reason: String(e?.message ?? e) });
+                    state.errors.push({ seq: it.seq, file: it.file, reason });
                 }
-                log(`图库整理跳过 #${it.seq}：${e?.message ?? e}`);
-                if (streak >= streakLimit) {
-                    state.aborted = true;
-                    state.message = `连续失败 ${streak} 张，先停了：`
-                        + `${String(e?.message ?? e).slice(0, 80)}（换一个能看图的模型再试）`;
-                    log(`图库整理中止：${state.message}`);
+                log(`图库整理跳过 #${it.seq}：${reason}`);
+                /**
+                 * 并发 2 时两路可能几乎同时失败：
+                 *   · `streak` 封顶在 `streakLimit`，不会冒出「连续失败 6 张」；
+                 *   · 谁先到上限谁定中止文案，`aborted` 之后在途那路的失败只记真实进度，
+                 *     不再二次改写 `state.message`。
+                 */
+                if (!state.aborted) {
+                    streak = Math.min(streakLimit, streak + 1);
+                    if (streak >= streakLimit) {
+                        state.aborted = true;
+                        state.message = `连续失败 ${streakLimit} 张，先停了：`
+                            + `${reason.slice(0, 80)}${streakHintFor(e)}`;
+                        log(`图库整理中止：${state.message}`);
+                    }
+                }
+                if (state.aborted)
                     return;
-                }
             }
             state.note = `第 ${state.done + state.failed}/${state.total} 张`;
         }
@@ -297,7 +332,7 @@ export function imageForVision(path, file = path, { maxB64 = MAX_B64, thumbPath 
     const buf = readFileSync(path);
     const data = buf.toString('base64');
     if (data.length > maxB64) {
-        throw new Error(`图太大（base64 ${Math.round(data.length / 1000)}KB，上限 ${Math.round(maxB64 / 1000)}KB）——打开一次图库页会自动生成缩略图，之后就能整理了`);
+        throw new Error(`图太大（base64 ${Math.round(data.length / 1000)}KB，上限 ${Math.round(maxB64 / 1000)}KB）——这是图片尺寸问题，不是模型能力问题；打开一次图库页会自动生成缩略图，之后就能整理了`);
     }
     return { data, mediaType: mediaTypeOf(file), thumb: false };
 }
