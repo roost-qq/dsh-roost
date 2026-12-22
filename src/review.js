@@ -46,6 +46,41 @@ export const LOCAL_DIM_UNSAFE_REWRITE = 'unsafe_rewrite';
 export const LOCAL_DIM_BUSY = 'busy';
 /** 排队等不到执行权时抛的错误码（`host.ts` 的 `reviewTurn` 抛，这里认） */
 export const REVIEW_BUSY = 'REVIEW_BUSY';
+/** 审核子系统/模型输出失败的 reason 全集（`fail()` 的三档）；工具回执按它分档 */
+export const REVIEW_INFRA_REASONS = ['model_error', 'timeout', 'bad_json'];
+/**
+ * `qq_send` 被审核拦下（`decision === 'blocked'`）时回给模型的文案（N3）。
+ *
+ * `blocked` 实际只来自 `fail()`：`model_error` / `timeout` / `bad_json` 都是
+ * **审核子系统/模型输出失败**，不是「内容被否决」。旧版 `qq_send` 回执把三类
+ * 一律说成内容没过、让模型换说法，模型会当成语气问题，同一轮连续重试
+ * `qq_send`（会话日志实证 3 次），白烧模型调用与审核排队。
+ *
+ * 分档：
+ *  · 基础设施/输出失败（含缺失/空 reason）→ 明说审核服务异常、这条没有发出去、
+ *    不是内容被否决，并明确本轮不要重试发送；
+ *  · 其它/未知 reason（预留给未来的内容否决）→ 保留旧口径「别原样重发，换个说法」，
+ *    避免把内容否决说成服务故障。
+ *
+ * 返回 `{ ok:false, message }`，`ok` 语义不变（没发出去）；additive 的 `code`
+ * 区分两档（`review_unavailable` / `review_blocked`）。只用于 `qq_send` 回执，
+ * 不改 `review()` 的返回结构，也不影响其它链路。
+ */
+export function reviewBlockedToolMessage(reason) {
+    const r = String(reason ?? '').trim();
+    if (!r || REVIEW_INFRA_REASONS.includes(r)) {
+        return {
+            ok: false,
+            code: 'review_unavailable',
+            message: `发送前审核服务异常（${r || 'unknown'}），审核未完成，这条没有发出去；这是审核通道临时故障，不是内容被否决，本轮不要重试发送、不要原样重发。`,
+        };
+    }
+    return {
+        ok: false,
+        code: 'review_blocked',
+        message: `这条没过发送前审核（${r}），别原样重发，换个说法。`,
+    };
+}
 /**
  * 063：审核模型规格。
  *  · `provider/model`（第一个 `/` 切；`model` 可再含 `/`）
@@ -680,7 +715,16 @@ export function createReviewer({ runTurn, cfg = () => ({}), quota = null, log = 
      */
     let failStreak = 0;
     const modeOf = (conf, humanAuthored) => {
-        /** 主人自己在面板写的话：强制降级成 proofread，只改错别字 */
+        /**
+         * `humanAuthored`：仅对**主人本人手写 / 亲手编辑**的文本生效，命中时强制
+         * 降级成 proofread（只改错别字）。
+         *
+         * 当前生产链路的 7 处 `reviewer.review(` 调用（主回复、`qq_send`、主动搭话、
+         * 安静结束攒话、任务验收、频道发帖、扩展 API）文本均为模型生成、模型草稿
+         * 或扩展转发——**没有真实主人手写入口，未接线**，所以调用方均不传
+         * `humanAuthored`（不要把模型生成内容标成 true）。以后接入主人手写/编辑
+         * 入口时必须**显式传 `humanAuthored: true`**。
+         */
         if (humanAuthored === true)
             return 'proofread';
         const m = String(conf?.mode ?? '').trim();

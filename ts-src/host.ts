@@ -112,7 +112,7 @@ import { createExtPersona, composePersonaText } from './ext-persona.js';
 import { createExtConfigHooks } from './ext-config-hooks.js';
 import { createExtMemoryEdit } from './ext-memory-edit.js';
 import { createExtObserve } from './ext-observe.js';
-import { createReviewer, createReviewLog, createReviewRoutes, createReviewQueue, parseReviewModel } from './review.js';
+import { createReviewer, createReviewLog, createReviewRoutes, createReviewQueue, parseReviewModel, reviewBlockedToolMessage } from './review.js';
 import { createExtAct } from './ext-act.js';
 import { createSubscriptionApiHooks } from './ext-subscriptions-hooks.js';
 /** 订阅会话别名（S4b）：别名值只在 ext-origin-alias 定义，宿主这里只取状态（ownerId / 最近授权群） */
@@ -14283,10 +14283,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
           });
           if (reviewed.decision === 'blocked') {
             /**
-             * 不发送、不回群友任何东西。给模型的回执只说「没过」，
-             * 并明确**别原样重发**——原样重发会再被拦一次，白烧一轮。
+             * 不发送、不回群友任何东西。给模型的回执按 reason 分档（N3）：
+             * 审核子系统/输出失败（model_error / timeout / bad_json）不是内容
+             * 被否决——明确说「没发出去、服务异常、本轮不要重试」，不要用换说法
+             * 这类话诱导模型同一轮反复重调 `qq_send`；其它/未知 reason（预留
+             * 内容否决）才走旧口径。文案与判定统一由 review.ts 的纯函数提供。
              */
-            return { ok: false, message: `这条没过发送前审核（${reviewed.reason}），别原样重发，换个说法。` };
+            return reviewBlockedToolMessage(reviewed.reason);
           }
 
           const sent = await postReply(c.payload, at.prefix ? at.prefix + reviewed.after : reviewed.after, false, {
