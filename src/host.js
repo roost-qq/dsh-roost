@@ -1646,6 +1646,11 @@ export function apply(ctx) {
          * 独立台账 `dataDir()/delegation/tasks.json`，不复用 bg-*；review token/round guard 按会话 id 索引。
          */
         let delegationRuntime = null;
+        /**
+         * 240（B-07）：后台任务运行器提前声明（初始 null），在下方构造处赋值。
+         * 这样 `recheckAfterConfigChange`（定义早于构造处）只做判空、不再对 TDZ 绑定用 `typeof`。
+         */
+        let bgRunner = null;
         let delegationStore = null;
         let delegationResetArmed = false;
         const taskReviewTokens = new Map();
@@ -4852,7 +4857,7 @@ export function apply(ctx) {
                 }
             }
             try {
-                if (typeof bgRunner !== 'undefined' && bgRunner && typeof bgRunner.recheck === 'function') {
+                if (bgRunner && typeof bgRunner.recheck === 'function') {
                     bgRunner.recheck(source);
                 }
             }
@@ -10568,7 +10573,7 @@ export function apply(ctx) {
          * recoverOnLoad（遗留 running→failed/queued→cancelled，不自动重跑）。
          * 完成回执走 `sendOut` + U15（先 inflight 落盘再发，unknown 永不重发）。
          */
-        const bgRunner = createBgRunner({
+        bgRunner = createBgRunner({
             file: join(dataDir(), 'background', 'tasks.json'),
             config: () => cfg,
             now: () => Date.now(),

@@ -614,7 +614,13 @@ test('H1 host 接线：applyConfigBody 落定后调两个 recheck（空引用安
   const helper = between(HOST_TS, 'function recheckAfterConfigChange(', 'function applyConfigBody', 'recheckAfterConfigChange');
   assert.match(helper, /delegationRuntime\.recheck\(source\)/, '调用委派 recheck');
   assert.match(helper, /bgRunner\.recheck\(source\)/, '调用后台 recheck');
-  assert.match(helper, /typeof bgRunner !== 'undefined'/, '空引用/TDZ 安全');
+  assert.match(helper, /bgRunner && typeof bgRunner\.recheck === 'function'/, '空引用安全（提前声明 + 判空）');
+  const declIdx = HOST_TS.indexOf('let bgRunner: any = null');
+  const helperIdx = HOST_TS.indexOf('function recheckAfterConfigChange(');
+  assert.ok(declIdx > 0 && helperIdx > declIdx, 'bgRunner 必须在 helper 之前以 let 提前声明（避免 TDZ）');
+  assert.equal(/typeof bgRunner(?!\.)/.test(HOST_TS), false, '不再对 bgRunner 绑定本身使用 typeof（对 TDZ 绑定不安全；仅允许 typeof bgRunner.recheck）');
+  assert.equal((HOST_TS.match(/bgRunner = createBgRunner\(\{/g) || []).length, 1, '构造处改为赋值且仅 1 处');
+  assert.equal(/const bgRunner\b/.test(HOST_TS), false, '不再用 const 延迟声明 bgRunner');
   assert.match(helper, /catch/, '异常旁路不阻断保存');
   assert.equal(/createDelegationRuntime|createBgRunner/.test(helper), false, '不因未启用而创建实例');
 
