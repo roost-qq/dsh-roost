@@ -12533,6 +12533,21 @@ export function apply(ctx) {
                 kind: 'system', name: String(windowName || `刷 ${key}`),
             };
             const { agent, sessionId: sysSid } = await agentFor(chat);
+            /**
+             * 244-A（N2）：系统轮也要收工具。
+             *
+             * 系统会话（review / plugin-filter / channel-post / 扩展短记…）的 `chat` 不带
+             * preset，`agentFor` 建会话时落进 DSH 当前默认 preset，带出全量本地工具
+             * （pwsh / tool-fs / tool-web / MCP 等）。这里在 `turns.run` 之前按 reviewOnly
+             * 口径收口：只保留 `roost_task`，其余按实际 schema 全 deny；读不到清单或限制
+             * 没落地就 fail-closed 不跑模型。系统会话本身不挂 QQ 工具（`shouldRegisterQqTools`
+             * 对 `kind === 'system'` 返回否），`roost_task` 保留可接受。
+             */
+            const cut = restrictTurnTools(agent, {
+                mode: 'all', bucket: 'owner', chatId: chat.chatId, reviewOnly: true,
+            });
+            if (!cut?.ok)
+                throw new Error(`系统轮工具收口没落地：${cut?.reason || 'unknown'}`);
             try {
                 return await turns.run(agent, String(text ?? ''), {
                     source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
@@ -12544,6 +12559,11 @@ export function apply(ctx) {
                 throw mapped instanceof ModelUnavailable ? mapped : e;
             }
             finally {
+                /** 244-A：成功/异常都要还原本轮 restrict 掩码（含 wrapRestore 的 denied 状态） */
+                try {
+                    cut?.off?.();
+                }
+                catch { }
                 /** 088-2a：扩展系统轮 → system，extId = name（会话键 `system:<name>`） */
                 await recordSessionTurn({
                     meterKey: chat.chatId,

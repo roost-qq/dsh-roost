@@ -46,7 +46,8 @@ export function realChatName(chat) {
 
 export function sessionTitle(chat) {
   const name = realChatName(chat);
-  if (name) return `QQ · ${name}`;
+  /** 244-B（N4）：名字本身已带「QQ · 」前缀（如系统窗口「QQ · 刷抖音」）就原样返回，别再叠一层 */
+  if (name) return name.startsWith('QQ · ') ? name : `QQ · ${name}`;
   const label = chat?.kind === 'c2c' ? '私聊'
     : chat?.kind === 'dm' ? '频道私信'
       : chat?.kind === 'guild' ? '子频道' : '群';
