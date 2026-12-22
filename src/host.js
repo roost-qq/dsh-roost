@@ -20366,9 +20366,20 @@ export function apply(ctx) {
                                  * 三条不做（见 `ext-panel.enableGate` 的注释）：不拦「保存配置」
                                  * （否则必填永远补不上）、不在启动时停用存量、不改「什么叫必填」。
                                  */
-                                const gate = extPanel.enableGate(arg?.id);
-                                if (gate.ok === false)
-                                    return send(res, 400, gate);
+                                /**
+                                 * 批25（拍板 5B）：这道前置闸只拦**扩展 id**（`EXT_ID_RE`）。
+                                 * `extMarket.install` 还支持脚本路径（`SCRIPT_ID_RE`：允许数字开头、
+                                 * 最长 64 位，与扩展 id 规则不同，且脚本不消费 enableGate）。对所有
+                                 * id 一律先过 `extPanel.enableGate` 会把 `9cron` / 超 32 位脚本 id 误拒
+                                 * 成 `bad_id`（225 报告 §5）。非扩展 id 原样交给市场，由市场按
+                                 * `SCRIPT_ID_RE` / 存在性校验并走脚本路径；扩展 id 仍照旧前置过闸。
+                                 */
+                                const installId = String(arg?.id ?? '').trim();
+                                if (EXT_ID_RE.test(installId)) {
+                                    const gate = extPanel.enableGate(installId);
+                                    if (gate.ok === false)
+                                        return send(res, 400, gate);
+                                }
                                 /**
                                  * 清单索要敏感 scope 时返回 needs_scope_confirm，面板确认后再带 true 重试。
                                  * `confirmTier` 给新前端用：L3 扩展要额外确认到具体等级；旧前端不传

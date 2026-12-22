@@ -428,13 +428,18 @@ const clipText = (s) => {
     const t = String(s ?? '');
     return t.length > REVIEW_TEXT_CLIP ? `${t.slice(0, REVIEW_TEXT_CLIP)}…` : t;
 };
+/** `update()` 写盘失败时抛出的错误码（批25 · 拍板 4B） */
+export const REVIEW_STORE_WRITE_FAILED = 'REVIEW_STORE_WRITE_FAILED';
 /**
  * `review-log.json` 的落盘层。
  *
  * 与路由分开（`createReviewRoutes` 只读它），是为了 T17 能拿一个假 store 测
  * 「放行真的发出去 + 幂等」，不必起宿主。
+ *
+ * `writeJson`（批25 新增，可选）：实际写盘函数，默认 `writeJsonAtomic` 不变；
+ * 单测可注入一个按需抛错的写盘器来稳定复现「磁盘写失败」，不必赌真实文件系统。
  */
-export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.now(), log = null } = {}) {
+export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.now(), log = null, writeJson = writeJsonAtomic } = {}) {
     const fileOf = () => join(String(dirOf?.() ?? ''), 'review-log.json');
     function read() {
         const file = fileOf();
@@ -457,7 +462,7 @@ export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.
         const file = fileOf();
         try {
             mkdirSync(dirname(file), { recursive: true });
-            writeJsonAtomic(file, list, { indent: 0 });
+            writeJson(file, list, { indent: 0 });
             return true;
         }
         catch (e) {
@@ -490,7 +495,14 @@ export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.
             return null;
         return read().find((r) => String(r?.id ?? '') === key) || null;
     }
-    /** 就地更新一条（`release` 用）。找不到返回 null */
+    /**
+     * 就地更新一条（`release` 用）。找不到返回 null。
+     *
+     * 批25（拍板 4B）：`save()` 返回 false 时**抛错**而不是静默吞掉——放行状态机
+     * 全靠这条写盘（占位 releasing / 成功 released）。写不进去还返回 next，调用方
+     * 会误以为已落盘：占位丢了会重复发送，released 丢了可再次放行。
+     * `append` / `clear` 语义不变（仍只 warn、不抛）。
+     */
     function update(id, patch) {
         const key = String(id ?? '');
         const list = read();
@@ -499,7 +511,11 @@ export function createReviewLog({ dirOf, max = REVIEW_LOG_MAX, now = () => Date.
             return null;
         const next = { ...list[i], ...(patch || {}) };
         list[i] = next;
-        save(list);
+        if (!save(list)) {
+            const err = new Error('review-log 写盘失败');
+            err.code = REVIEW_STORE_WRITE_FAILED;
+            throw err;
+        }
         return next;
     }
     /**
@@ -578,7 +594,17 @@ export function createReviewRoutes({ store, send, now = () => Date.now() } = {})
          * 任何 await 之前同步占位：get 到 update 之间没有 await（JS 单线程），
          * 并发的第二请求会看到 `releasing` 被挡回，不会各发一次原文。
          */
-        const claimed = store.update(rec.id, { decision: 'releasing', releasingAt: now() });
+        let claimed;
+        try {
+            claimed = store.update(rec.id, { decision: 'releasing', releasingAt: now() });
+        }
+        catch {
+            /**
+             * 批25（拍板 4B）：占位没落盘就绝不能发——发了却没留下 releasing，
+             * 并发/重试会再发一遍。写盘失败按 500 明确告知「原文没有发出」。
+             */
+            return { status: 500, ok: false, reason: 'storage_failed', message: '审核日志写盘失败，原文没有发出' };
+        }
         if (!claimed)
             return { status: 404, ok: false, reason: 'not_found', message: '没有这条记录（可能已被环形淘汰）' };
         const rollback = () => {
@@ -601,7 +627,25 @@ export function createReviewRoutes({ store, send, now = () => Date.now() } = {})
             rollback();
             return { status: 200, ok: false, reason: 'send_failed', message: String(r?.message || '发送失败') };
         }
-        store.update(rec.id, { decision: 'released', releasedAt: now(), releasingAt: null });
+        /**
+         * 批25（拍板 4B）：原文已经发出，最终 released 必须落盘才算放行完成。
+         * 写不进去（或记录已被环形淘汰、update 返回 null）时不能报 ok:true——那会让
+         * 调用方以为已放行完毕，而磁盘恢复后这条仍是 blocked、还能再点一次导致重发。
+         * 带 sent:true 明确告诉调用方「原文已发出，别再发」。
+         */
+        let persisted;
+        try {
+            persisted = store.update(rec.id, { decision: 'released', releasedAt: now(), releasingAt: null });
+        }
+        catch {
+            persisted = null;
+        }
+        if (persisted === null) {
+            return {
+                status: 500, ok: false, reason: 'released_not_persisted', sent: true,
+                message: '原文已发出，但放行状态写入失败（磁盘/权限）；请勿重复放行，先检查磁盘',
+            };
+        }
         return { status: 200, ok: true, id: rec.id };
     }
     /**
