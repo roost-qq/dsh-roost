@@ -27587,6 +27587,12 @@ export function apply(ctx) {
                 /**
                  * 执行一张行动单（阶段 4）：三级分级/硬禁区/确认队列在执行器里机械判定。
                  * touch-owner 类默认排队等确认（返回 queued），不会直接动手。
+                 *
+                 * 批24 · 239（231 B-08 边界固化）：本路由只校验 `Array.isArray(ticket.steps)`，
+                 * 接受任意 JSON body；不含 evidenceSnapshot/chatId/windowSignature/windowKind/
+                 * 非空 evidence 的 legacy steps-only 工单（如面板手填草稿）走旧式兼容路径，
+                 * **不受 216 房间/窗口签名/等待名单守卫保护**；仅受总开关 `masterOff()`、面板
+                 * 路由权限与执行器三级分级/硬禁区/确认队列保护。
                  */
                 route('/autotelic/execute', async (req, res) => {
                     if (masterOff())

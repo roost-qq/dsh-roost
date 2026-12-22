@@ -129,8 +129,10 @@ export function createExecV5({
   /** 终态写账本（book.js 只读复用：addTask 建卡 + close 定终态）+ 回调 B 的复盘。 */
   function settle(ticket, outcome) {
     // book 终态词表是 done/failed/blocked/abandoned：aborted/rejected 映射到 abandoned，原文保留在 why
+    // 批24 · 239（231 B-05）：blocked 单独落账本终态 blocked，与 aborted/rejected 区分开
     const bookStatus = outcome.status === 'done' ? 'done'
-      : outcome.status === 'failed' ? 'failed' : 'abandoned'
+      : outcome.status === 'failed' ? 'failed'
+        : outcome.status === 'blocked' ? 'blocked' : 'abandoned'
     if (book && typeof book.addTask === 'function' && typeof book.close === 'function') {
       try {
         /** 面板改 maxTasksActive 后立即生效（book 实例是启动时建的，上限要运行时同步） */
