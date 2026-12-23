@@ -124,19 +124,31 @@ test('0) recordSessionTurn：读 projections + readUsage，5s AbortController，
   assert.equal(catchBody.includes('throw '), false, '助手失败不得抛出、不得断轮');
 });
 
-test('1) reviewTurn 接线：source review、共用 system:review、模型取实际审核模型', () => {
+test('1) reviewTurn 接线（批30 无状态直调）：source review、recordOnce 记实际 model、不重复走会话记账', () => {
   const seg = reviewSeg();
   const tokens = [
-    'recordSessionTurn({',
+    'usage.recordOnce({',
     "source: 'review'",
-    'meterKey: chat.chatId',
-    'sessionId: reviewSid',
-    'usageModelNameOf(agent',
-    'parsedModel?.model',
+    'usage: billed',
+    'onUsage:',
   ];
   assert.equal(hasAll(seg, tokens), true, `缺少：${tokens.filter((t) => !seg.includes(t)).join(', ')}`);
   removeThenCheck(seg, "source: 'review'", tokens);
-  assert.ok(seg.includes("chatId: 'system:review'"), '审核会话键仍是 system:review');
+  assert.ok(!seg.includes('recordSessionTurn('), '直调无会话 turn，不得再调 recordSessionTurn');
+  assert.ok(seg.includes('model, usage: billed'), 'recordOnce 用本次解析的 model');
+});
+
+test('1b) pluginFilterTurn 接线（批30 无状态直调）：source system + extId plugin-filter', () => {
+  const seg = between(HOST, 'async function pluginFilterTurn(', 'const reviewer = createReviewer(', 'pluginFilterTurn：');
+  const tokens = [
+    'usage.recordOnce({',
+    "source: 'system'",
+    "extId: 'plugin-filter'",
+    'usage: billed',
+  ];
+  assert.equal(hasAll(seg, tokens), true, `缺少：${tokens.filter((t) => !seg.includes(t)).join(', ')}`);
+  removeThenCheck(seg, "extId: 'plugin-filter'", tokens);
+  assert.ok(!seg.includes('recordSessionTurn('), '插件过滤直调不得再调 recordSessionTurn');
 });
 
 test('2) systemTurn 接线：source system、extId=name、会话键 system:<name>', () => {

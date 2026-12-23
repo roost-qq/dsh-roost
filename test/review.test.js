@@ -266,9 +266,14 @@ test('T16 接线：host.ts 四处、channel-post / ext-api-hooks 各至少一处
     false,
     '旧的「guardOutbound 后直接 postReply」必须已经换成审核 → postReply',
   );
-  /** 审核轮必须 noTools */
-  assert.ok(host.includes('noTools: true'), '审核轮要用 restrictTurnTools 的 noTools');
-  assert.ok(host.includes('审核轮工具限制没落地'), '限制没落地要放弃这一轮');
+  /** 审核轮必须零工具（批30 263 起无状态直调：不传 tools 字段、独立审核 system、不走 turns.run 会话） */
+  const rFrom = host.indexOf('async function reviewTurn(');
+  const rTo = host.indexOf('const reviewLog = createReviewLog(', rFrom);
+  assert.ok(rFrom > 0 && rTo > rFrom, '定位不到 reviewTurn 代码段');
+  const rBody = host.slice(rFrom, rTo).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.ok(rBody.includes('runNoToolStream(') && rBody.includes('system: REVIEW_SYSTEM_PROMPT'), '审核轮要走无工具直调并带独立审核 system');
+  assert.equal(/\btools\s*:/.test(rBody), false, '审核直调参数不得声明 tools');
+  assert.equal(rBody.includes('turns.run('), false, '审核直调不再走会话 turns.run');
 });
 
 /* ---------------- T17 release ---------------- */
@@ -668,21 +673,27 @@ test('T22 兜底不悬挂：onStart 永不调用 → 约 timeoutMs*2 后 blocked
   assert.ok(ms >= 1500, `兜底是 timeoutMs*2（≈2000 ms），实际 ${ms} ms 就结束了`);
 });
 
-test('T23 源码：onStart 在 turns.run 紧前、review.ts 用 AbortController', () => {
+test('T23 源码：onStart 在模型发起前紧前调用、review.ts 用 AbortController', () => {
   const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const review = readFileSync(new URL('../ts-src/review.ts', import.meta.url), 'utf8');
+  const stripC = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
-  /** 只看 `reviewTurn` 这一段：`host.ts` 别处还有大量 `turns.run(` */
+  /** 只看剥注释后的真实代码：host.ts reviewTurn 段与 review.ts runNoToolStream 段 */
   const from = host.indexOf('async function reviewTurn(');
   assert.ok(from > 0, 'host.ts 里找不到 reviewTurn');
-  const next = host.indexOf('\n  async function ', from + 10);
-  const body = host.slice(from, next > 0 ? next : from + 4000);
+  const to = host.indexOf('const reviewLog = createReviewLog(', from);
+  assert.ok(to > from, '找不到 reviewTurn 段结束标记');
+  const body = stripC(host.slice(from, to));
+  assert.ok(body.includes('runNoToolStream(') && body.includes('onStart') && body.includes('onStart?.()'), 'reviewTurn 要把 onStart 交给直调并在回调里触发');
+  assert.equal(body.includes('turns.run('), false, 'reviewTurn 不再走 turns.run 会话');
 
-  const iStart = body.indexOf('onStart?.()');
-  const iRun = body.indexOf('turns.run(');
-  assert.ok(iStart > 0, 'reviewTurn 要真的调 onStart');
-  assert.ok(iRun > 0, 'reviewTurn 里找不到 turns.run');
-  assert.ok(iStart < iRun, 'onStart 必须在 turns.run 之前：放到之后预算还是从排队起算');
+  const hFrom = review.indexOf('export async function runNoToolStream(');
+  const hTo = review.indexOf('export function parseReviewJson(', hFrom);
+  assert.ok(hFrom >= 0 && hTo > hFrom, '找不到 runNoToolStream 函数体');
+  const helper = stripC(review.slice(hFrom, hTo));
+  const iStart = helper.indexOf('opts.onStart()');
+  const iRun = helper.indexOf('llm.stream(params)');
+  assert.ok(iStart > 0 && iRun > 0 && iStart < iRun, 'onStart 必须在 llm.stream 发起之前调用：放到之后预算还是从排队起算');
 
   assert.ok(review.includes('AbortController'), 'review.ts 要改用 AbortController');
   assert.equal(

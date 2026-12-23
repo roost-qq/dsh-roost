@@ -335,16 +335,16 @@ test('T15 host 源码契约：reviewOnly / mainDeny / planByCapabilities / 二�
     assert.match(capFn, /listToolNames\(t\)/, `${rel}：能力策略走兼容层读清单`);
     assert.doesNotMatch(capFn, /typeof t\.schemas !== 'function'\) return null/, `${rel}：能力策略不得因缺 schemas 直接 return null`);
 
-    const reviewSeg = sliceBetween(src, 'async function reviewTurn(', 'const reviewLog = createReviewLog(', `${rel} reviewTurn`);
-    assert.match(reviewSeg, /readToolSchemas\(agent\?\.ctx\?\.tools,\s*\{ scope: agent \}\)/, `${rel}：reviewTurn 二次核验走 readToolSchemas`);
-    assert.doesNotMatch(reviewSeg, /tools\?\.schemas\?\.\(\)/, `${rel}：reviewTurn 不得再直接调 schemas?.()`);
-    assert.match(reviewSeg, /审核轮还留着/, `${rel}：残留三件仍必抛`);
-    assert.match(reviewSeg, /if \(!cut\?\.ok\)\s+throw new Error/, `${rel}：限制没落地仍 fail-closed`);
+    // 批30（263）起审核与插件过滤改无状态直调 runNoToolStream（不传 tools 参数），不再走会话 restrictTurnTools 二次核验
+    const stripC = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const reviewSeg = stripC(sliceBetween(src, 'async function reviewTurn(', 'const reviewLog = createReviewLog(', `${rel} reviewTurn`));
+    assert.match(reviewSeg, /runNoToolStream\(/, `${rel}：reviewTurn 走无工具直调 runNoToolStream`);
+    assert.match(reviewSeg, /system: REVIEW_SYSTEM_PROMPT/, `${rel}：reviewTurn 传独立审核 system`);
+    assert.doesNotMatch(reviewSeg, /turns\.run\(|restrictTurnTools\(|\btools\s*:/, `${rel}：reviewTurn 不再走会话回合或工具参数`);
 
-    const filterSeg = sliceBetween(src, 'async function pluginFilterTurn(', 'const reviewer = createReviewer(', `${rel} pluginFilterTurn`);
-    assert.match(filterSeg, /readToolSchemas\(agent\?\.ctx\?\.tools,\s*\{ scope: agent \}\)/, `${rel}：pluginFilterTurn 二次核验走 readToolSchemas`);
-    assert.doesNotMatch(filterSeg, /tools\?\.schemas\?\.\(\)/, `${rel}：pluginFilterTurn 不得再直接调 schemas?.()`);
-    assert.match(filterSeg, /插件过滤轮还留着/, `${rel}：残留三件仍必抛`);
+    const filterSeg = stripC(sliceBetween(src, 'async function pluginFilterTurn(', 'const reviewer = createReviewer(', `${rel} pluginFilterTurn`));
+    assert.match(filterSeg, /runNoToolStream\(/, `${rel}：pluginFilterTurn 走无工具直调 runNoToolStream`);
+    assert.doesNotMatch(filterSeg, /turns\.run\(|restrictTurnTools\(|\btools\s*:/, `${rel}：pluginFilterTurn 不再走会话回合或工具参数`);
 
     const poolFn = sliceBetween(src, 'function currentPool()', 'const seen = Object.keys', `${rel} currentPool`);
     assert.match(poolFn, /readToolSchemas\(t,\s*\{ scope: live \}\)/, `${rel}：currentPool 走 readToolSchemas(scope)`);
