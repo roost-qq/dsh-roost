@@ -98,3 +98,72 @@ export function mergeRecentRows({ gap = [], journalRows = [], limit = 8, bodyTex
     }
     return picked.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
 }
+/**
+ * 从「可能有关的旧事」召回命中里剔除本轮消息自身（消除自我回声）。
+ *
+ * 写日记在检索之前，本轮刚入库的原话会被 `recallFor` 原样搜回来，注入成
+ * 「当时：……」与下方正文重复。两条独立判据满足其一即剔：
+ *   ① `eventIds` 与本轮入站 id 集合（`payload.id` + `payload.eventIds`）有交集——
+ *      精确匹配，极短句（< DEDUP_MIN_CHARS，如「好」）也生效；`eventIds` 缺失或
+ *      为空的行不因缺 id 被一刀切删光；
+ *   ② `h.text` 出现在 `bodyText` 里（复用 `inBody`：压空白 + DEDUP_MIN_CHARS 门槛），
+ *      兜住合并批 `eventIds` 不全或老行无 `eventIds` 的情况；`bodyText` 为空
+ *      （面板预览 / `memoryStatic`）时这一路关闭。
+ *
+ * 纯函数、不改入参；与「撤回 7 天遗忘」的 `recalledStore` 无任何关系。
+ *
+ * @param {object[]} hits 召回命中行
+ * @param {{ currentEventIds?: string[], bodyText?: string }} [opts]
+ * @returns {object[]} 过滤后的命中行（保持原顺序）
+ */
+export function filterCurrentHits(hits, { currentEventIds = [], bodyText = '' } = {}) {
+    const list = Array.isArray(hits) ? hits : [];
+    const toId = (v) => {
+        if (v === null || v === undefined)
+            return '';
+        try {
+            return String(v).trim();
+        }
+        catch {
+            return ''; // 畸形对象（如 toString 非函数）不抛错、也不参与匹配
+        }
+    };
+    const rawIds = Array.isArray(currentEventIds)
+        ? currentEventIds
+        : (currentEventIds instanceof Set ? [...currentEventIds] : []);
+    const ids = new Set();
+    for (const v of rawIds) {
+        const s = toId(v);
+        if (s)
+            ids.add(s);
+    }
+    let bodyNorm = '';
+    try {
+        bodyNorm = normText(bodyText);
+    }
+    catch { }
+    return list.filter((h) => {
+        try {
+            if (!h || typeof h !== 'object')
+                return false;
+            if (ids.size && Array.isArray(h.eventIds)) {
+                for (const id of h.eventIds) {
+                    const s = toId(id);
+                    if (s && ids.has(s))
+                        return false;
+                }
+            }
+            if (bodyNorm) {
+                try {
+                    if (inBody(h.text, bodyNorm))
+                        return false;
+                }
+                catch { }
+            }
+            return true;
+        }
+        catch {
+            return false; // 单行极端脏数据不拖垮整轮过滤
+        }
+    });
+}

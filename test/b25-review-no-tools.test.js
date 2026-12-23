@@ -108,69 +108,151 @@ test('T6 保持型：planNoToolsDeny 仍保留三件、NO_TOOLS_KEEP 未改（�
 
 /* ---------------- 源码契约：接线（ts-src 源与 src 产物都核） ---------------- */
 
-test('T7 reviewTurn 接线：改传 denyAll:true、不再传 noTools:true，覆盖两种产物', async () => {
+/**
+ * 从 `src/host.js` 真实切片加载 `reviewTurn` / `pluginFilterTurn`（去掉 TS 类型的产物可直接执行），
+ * 依赖通过 `with (sandbox)` 注入：队列与 `runNoToolStream` 用 `src/review.js` 的真实实现。
+ */
+async function loadHostTurns(overrides = {}) {
+  const reviewMod = await import('../src/review.js');
+  const { pickModelFor } = await import('../src/model-pick.js');
+  const { usageFromStreamChunk } = await import('../src/ext-llm.js');
+  const { createModelAvailability, ModelUnavailable } = await import('../src/model-availability.js');
+  const src = readSrc('src/host.js');
+  const body = `${reviewSeg(src)}\n${filterSeg(src)}`;
+  const realMa = createModelAvailability({});
+  const cfg = { review: {}, model: { default: { provider: 'p-def', model: 'm-def' } } };
+  const sandbox = {
+    reviewQueue: reviewMod.createReviewQueue(),
+    pluginFilterQueue: reviewMod.createReviewQueue(),
+    timers: { after: (fn, ms) => setTimeout(fn, ms), every: () => null, clearAll() {}, size: () => 0 },
+    ctx: { get: () => null },
+    cfg,
+    log: { warn() {}, debug() {} },
+    modelStateOf: (chatId, kind) => ({
+      effective: pickModelFor({
+        byChat: cfg.model?.byChat, byKind: cfg.model?.byKind, defaultSel: cfg.model?.default,
+        chatId, kind, globalSel: null,
+      }),
+    }),
+    pickModelFor,
+    parseReviewModel: reviewMod.parseReviewModel,
+    REVIEW_SYSTEM_PROMPT: reviewMod.REVIEW_SYSTEM_PROMPT,
+    runNoToolStream: reviewMod.runNoToolStream,
+    usageFromStreamChunk,
+    usage: { recordOnce() {} },
+    modelAvailability: realMa,
+    ModelUnavailable,
+    ...overrides,
+  };
+  const make = new Function('sandbox', `with (sandbox) { return (function() { ${body}\n return { reviewTurn, pluginFilterTurn }; })(); }`);
+  return make(sandbox);
+}
+
+/** 剥掉块注释（保留字符串字面量）：正向断言与负向断言都跑在真实代码上，防「写进注释」冒充接线 */
+const stripBlockComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, ' ');
+
+test('T7 reviewTurn 直调契约：走无工具流 helper，不传工具参数、不走 turns.run 或 agent 会话', async () => {
   for (const rel of ['ts-src/host.ts', 'src/host.js']) {
-    const seg = reviewSeg(readSrc(rel));
-    assert.match(seg, /restrictTurnTools\(agent,\s*\{[^}]*\bdenyAll:\s*true\b/, `${rel} reviewTurn 必须传 denyAll: true`);
-    assert.doesNotMatch(seg, /noTools:\s*true/, `${rel} reviewTurn 不得再传 noTools: true`);
-    assert.match(seg, /if \(!cut\?\.ok\)\s+throw new Error/, '限制没落地仍 fail-closed 抛错');
-    assert.match(seg, /审核轮还留着/, '二次核验（残留三件检查）必须保留');
-    assert.match(seg, /审核轮工具限制没落地/, '原有失败文案保留');
+    const seg = stripBlockComments(reviewSeg(readSrc(rel)));
+    assert.match(seg, /async function reviewTurn\(prompt, \{ timeoutMs = 4000, onStart = null, signal = null \}/, `${rel} 保留签名与切片标记`);
+    assert.match(seg, /runNoToolStream\(llm, params,/, `${rel} reviewTurn 必须调用 runNoToolStream 直调 helper`);
+    assert.match(seg, /system:\s*REVIEW_SYSTEM_PROMPT/, `${rel} 独立 system 角色提示传给直调参数`);
+    assert.match(seg, /ctx\.get\?\.\('llm'\)/, `${rel} llm 必须在使用时从 ctx.get('llm') 现取`);
+    assert.doesNotMatch(seg, /\bturns\.run\s*\(/, `${rel} 不得再走 turns.run 会话回合`);
+    assert.doesNotMatch(seg, /\btools\s*:/, `${rel} 不得出现 tools: 工具数组参数`);
+    assert.doesNotMatch(seg, /toolHistory/, `${rel} 不得传 toolHistory`);
+    assert.doesNotMatch(seg, /\bagentFor\s*\(|\brestrictTurnTools\s*\(|\brecordSessionTurn\s*\(|model\.select\s*\(/, `${rel} 不再建会话/收工具/改会话模型`);
+    assert.match(seg, /modelAvailability\.modelFailure\(reviewProvider,\s*e\)/, `${rel} 保留 modelFailure 凭据归因`);
+  }
+  /** helper 本体契约（ts-src 与 src 两域）：本体里真调 llm.stream(params) 且发送前校验工具参数 */
+  for (const rel of ['ts-src/review.ts', 'src/review.js']) {
+    const raw = readSrc(rel);
+    const helper = stripBlockComments(sliceBetween(raw, 'function runNoToolStream(', 'export function parseReviewJson', 'runNoToolStream'));
+    assert.match(helper, /llm\.stream\(params\)/, `${rel} helper 本体必须直调 llm.stream(params)`);
+    assert.match(helper, /params\.tools\s*!=\s*null/, `${rel} helper 发送前必须检查 tools`);
+    assert.match(helper, /collectNoToolStream\(/, `${rel} helper 必须走 collectNoToolStream 收流`);
+    assert.doesNotMatch(helper, /turns\.run\(/, `${rel} helper 不得调 turns.run`);
   }
 });
 
-test('T8 pluginFilterTurn 接线：改传 denyAll:true、不再传 noTools:true，覆盖两种产物', async () => {
+test('T8 pluginFilterTurn 直调契约：走无工具流 helper，system 独立传参、不拼 user、不走 turns.run', async () => {
   for (const rel of ['ts-src/host.ts', 'src/host.js']) {
-    const seg = filterSeg(readSrc(rel));
-    assert.match(seg, /restrictTurnTools\(agent,\s*\{[^}]*\bdenyAll:\s*true\b/, `${rel} pluginFilterTurn 必须传 denyAll: true`);
-    assert.doesNotMatch(seg, /noTools:\s*true/, `${rel} pluginFilterTurn 不得再传 noTools: true`);
-    assert.match(seg, /if \(!cut\?\.ok\)\s+throw new Error/, '限制没落地仍 fail-closed 抛错');
-    assert.match(seg, /插件过滤轮还留着/, '二次核验必须保留');
-    assert.match(seg, /插件过滤轮工具限制没落地/, '原有失败文案保留');
+    const seg = stripBlockComments(filterSeg(readSrc(rel)));
+    assert.match(seg, /runNoToolStream\(llm, params,/, `${rel} pluginFilterTurn 必须调用 runNoToolStream 直调 helper`);
+    assert.match(seg, /system,/, `${rel} input.system 独立作为 system 参数`);
+    assert.match(seg, /content:\s*\[\{\s*type:\s*'text',\s*text:\s*user\s*\}\]/, `${rel} input.user 单独作为唯一 user 消息文本`);
+    assert.doesNotMatch(seg, /\bturns\.run\s*\(/, `${rel} 不得再走 turns.run`);
+    assert.doesNotMatch(seg, /\btools\s*:/, `${rel} 不得出现 tools: 工具数组参数`);
+    assert.doesNotMatch(seg, /\$\{system\}\\n\\n\$\{user\}/, `${rel} 不得再把 system+user 拼成一个 user 字符串`);
+    assert.doesNotMatch(seg, /\bagentFor\s*\(|\brestrictTurnTools\s*\(|\brecordSessionTurn\s*\(/, `${rel} 不再建会话/收工具`);
+    assert.match(seg, /modelAvailability\.modelFailure\(filterProvider,\s*e\)/, `${rel} 保留 modelFailure 凭据归因`);
+    assert.match(seg, /kind:\s*'timeout'/, `${rel} 保留排队超时 kind:'timeout' 契约`);
   }
 });
 
-test('T9 还原契约：两函数在 restrictTurnTools 之后用 try/finally 调 cut.off 恰好一次，且位于模型调用之后', async () => {
-  for (const [label, pick] of [['reviewTurn', reviewSeg], ['pluginFilterTurn', filterSeg]]) {
+test('T9 队列与释放契约：两函数均 acquire(waitMs) 排队并在 finally 里 release() 恰好一次', async () => {
+  for (const [label, pick, queueName] of [['reviewTurn', reviewSeg, 'reviewQueue'], ['pluginFilterTurn', filterSeg, 'pluginFilterQueue']]) {
     for (const rel of ['ts-src/host.ts', 'src/host.js']) {
-      const seg = pick(readSrc(rel));
-      const restrictAt = seg.indexOf('restrictTurnTools(agent,');
-      assert.ok(restrictAt > 0, `${rel} ${label}：找不到 restrictTurnTools 调用`);
-      const offHits = seg.match(/cut\?\.off\?\.\(\)/g) || [];
-      assert.equal(offHits.length, 1, `${rel} ${label}：cut?.off?.() 必须恰好出现一次（正常/异常都只还原一次）`);
-      const offAt = seg.indexOf('cut?.off?.()');
-      const runAt = seg.indexOf('turns.run(');
-      assert.ok(runAt > restrictAt, `${rel} ${label}：turns.run 必须在 restrictTurnTools 之后`);
-      assert.ok(offAt > runAt, `${rel} ${label}：off 调用必须在模型调用之后的 finally 里，不是提前调`);
-      /** 紧邻的 try/finally：off 调用前最近一个 finally，且离它不远（在同一 finally 块内） */
-      const finBefore = seg.lastIndexOf('finally {', offAt);
-      assert.ok(finBefore > runAt, `${rel} ${label}：off 调用必须在 turns.run 之后的 finally 块中`);
-      assert.ok(offAt - finBefore < 500, `${rel} ${label}：off 调用要紧跟在 finally 块里`);
-      /** 保护二次核验与模型调用的外层 try 存在：restrict 后先 let modelStarted 再 try */
-      const flagAt = seg.indexOf('let modelStarted = false');
-      assert.ok(flagAt > restrictAt && flagAt < runAt, `${rel} ${label}：restrict 之后、turns.run 之前要声明 modelStarted`);
-      assert.match(seg.slice(flagAt, runAt), /\btry\s*\{/, `${rel} ${label}：modelStarted 之后要有 try 包住核验与模型调用`);
+      const seg = stripBlockComments(pick(readSrc(rel)));
+      assert.ok(seg.includes(`${queueName}.acquire(waitMs)`), `${rel} ${label}：必须调 ${queueName}.acquire(waitMs)`);
+      assert.match(seg, /Math\.max\(200, Math\.floor\(/, `${rel} ${label}：保留 waitMs ≥200 的有界等待`);
+      const releaseHits = seg.match(/\brelease\(\)/g) || [];
+      assert.equal(releaseHits.length, 1, `${rel} ${label}：release() 只调一次`);
+      const relAt = seg.indexOf('release();');
+      const lastFin = seg.lastIndexOf('finally {');
+      assert.ok(lastFin >= 0 && relAt > lastFin && relAt - lastFin < 400, `${rel} ${label}：release() 必须位于最外层 finally 块内`);
+      /** 切片末尾确为函数收尾（覆盖完整函数体，不是只切半截） */
+      const afterRel = seg.slice(relAt + 'release();'.length);
+      assert.ok(afterRel.includes('}') && afterRel.replace(/[}\s]/g, '').length === 0, `${rel} ${label}：release() 后应只剩闭合大括号收尾函数体`);
     }
   }
 });
 
-test('T10 usage 契约：recordSessionTurn 受 modelStarted 条件保护，且 modelStarted=true 在 turns.run 前', async () => {
-  for (const [label, pick] of [['reviewTurn', reviewSeg], ['pluginFilterTurn', filterSeg]]) {
+test('T10 usage 契约：无会话直调改走 usage.recordOnce，且只在拿到 billed 用量的 onUsage 回调里记一次', async () => {
+  for (const [label, pick, srcVal] of [['reviewTurn', reviewSeg, "'review'"], ['pluginFilterTurn', filterSeg, "'system'"]]) {
     for (const rel of ['ts-src/host.ts', 'src/host.js']) {
       const seg = pick(readSrc(rel));
-      const recHits = seg.match(/recordSessionTurn\(/g) || [];
-      assert.equal(recHits.length, 1, `${rel} ${label}：recordSessionTurn 应只有一处调用`);
-      assert.match(
-        seg,
-        /if\s*\(modelStarted\)\s*\{\s*await recordSessionTurn\(/,
-        `${rel} ${label}：recordSessionTurn 必须包在 if (modelStarted) 里（必抛/未调模型不写 usage）`,
-      );
-      const setAt = seg.search(/modelStarted\s*=\s*true/);
-      const runAt = seg.indexOf('turns.run(');
-      assert.ok(setAt > 0 && setAt < runAt, `${rel} ${label}：modelStarted=true 必须在 turns.run 之前`);
-      assert.ok((seg.match(/modelStarted\s*=\s*true/g) || []).length === 1, `${rel} ${label}：modelStarted 置真只有一处`);
+      assert.equal((seg.match(/recordSessionTurn\(/g) || []).length, 0, `${rel} ${label}：无会话直调不得再调 recordSessionTurn`);
+      assert.equal((seg.match(/usage\.recordOnce\(/g) || []).length, 1, `${rel} ${label}：usage.recordOnce 恰好一处`);
+      assert.match(seg, /onUsage:\s*\(billed\)\s*=>/, `${rel} ${label}：recordOnce 由 onUsage(billed) 回调触发`);
+      const cbIdx = seg.indexOf('onUsage:');
+      const recIdx = seg.indexOf('usage.recordOnce(');
+      assert.ok(recIdx > cbIdx && recIdx - cbIdx < 250, `${rel} ${label}：usage.recordOnce 位于 onUsage 回调体内`);
+      assert.ok(seg.includes(`source: ${srcVal}`), `${rel} ${label}：source 必须为 ${srcVal}`);
+      assert.match(seg, /usage:\s*billed\b/, `${rel} ${label}：usage 传 billed 原始量`);
     }
   }
+  assert.match(readSrc('src/review.js').slice(readSrc('src/review.js').indexOf('async function collectNoToolStream(')), /if\s*\(billed\s*&&\s*typeof onUsage\s*===\s*'function'\)/, 'collectNoToolStream 仅在拿到非空 billed 时才回调 onUsage');
+});
+
+test('T10b 行为级（不靠字符串 includes）：实跑两函数切片，fake llm.stream 收到的请求不含任何 tools/toolHistory 字段', async () => {
+  const seen = [];
+  const fakeLlm = {
+    stream: (params) => {
+      seen.push(params);
+      return (async function* () {
+        yield { type: 'text-delta', text: '{"verdict":"pass","text":"x","dims":[]}' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const { reviewTurn, pluginFilterTurn } = await loadHostTurns({
+    ctx: { get: (name) => (name === 'llm' ? fakeLlm : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p-def', model: 'm-def' }) } : null) },
+  });
+  const out1 = await reviewTurn('待审文本', { timeoutMs: 2000, signal: new AbortController().signal });
+  const out2 = await pluginFilterTurn({ system: 'S-过滤规则', user: 'U-用户需求' }, { timeoutMs: 2000 });
+  assert.equal(out1, '{"verdict":"pass","text":"x","dims":[]}');
+  assert.ok(out2.length > 0);
+  assert.equal(seen.length, 2);
+  for (const p of seen) {
+    assert.equal('tools' in p, false, '实收参数不得含 tools 键');
+    assert.equal(p.tools, undefined);
+    assert.equal('toolHistory' in p, false, '实收参数不得含 toolHistory 键');
+    assert.equal(Array.isArray(p.messages) && p.messages.length === 1, true, 'messages 恰好 1 条');
+  }
+  assert.equal(seen[0].system, (await import('../src/review.js')).REVIEW_SYSTEM_PROMPT);
+  assert.equal(seen[1].system, 'S-过滤规则');
+  assert.equal(seen[1].messages[0].content[0].text, 'U-用户需求');
 });
 
 test('T11 restrictTurnTools denyAll 分支：调 planDenyAllTools、fatal 语义、排在 noTools 后 reviewOnly/能力策略前', async () => {

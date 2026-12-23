@@ -73,7 +73,7 @@ test('R1 parseReviewModel：provider/model 切分、trim、model 可含斜杠、
 
 /* ---------------- R2 host.ts reviewTurn 接线 ---------------- */
 
-test('R2 host.ts reviewTurn：审核模型在 restrictTurnTools 前套用、清空后 force 重套默认', () => {
+test('R2 host.ts reviewTurn：cfg.review.model 解析进无状态直调参数，不污染会话模型', () => {
   const raw = readTs('host.ts');
   const from = raw.indexOf('async function reviewTurn(');
   assert.ok(from > 0, 'host.ts 里找不到 reviewTurn');
@@ -82,27 +82,37 @@ test('R2 host.ts reviewTurn：审核模型在 restrictTurnTools 前套用、清�
   assert.ok(end > from, '找不到 reviewTurn 切片终点');
   const body = stripComments(raw.slice(from, end));
 
-  const iParse = body.indexOf('parseReviewModel(');
-  const iAgent = body.indexOf('agentFor(chat)');
-  const iRestrict = body.indexOf('restrictTurnTools');
-  assert.ok(iParse > 0, 'reviewTurn 要调用 parseReviewModel');
-  assert.ok(iAgent > 0, 'reviewTurn 要调 agentFor(chat)');
-  assert.ok(iRestrict > 0, 'reviewTurn 要调 restrictTurnTools');
-  assert.ok(iAgent < iParse, 'parseReviewModel 必须在 agentFor(chat) 之后');
-  assert.ok(iParse < iRestrict, '套审核模型必须在 restrictTurnTools 之前');
-
   assert.ok(body.includes('cfg.review?.model'), '要读 cfg.review?.model');
-  assert.ok(
-    body.includes('agent.model.select({ provider, model: parsedModel.model })'),
-    '要按解析结果 select 到指定模型',
-  );
-  assert.ok(body.includes('reviewModelApplied = wantModel'), '要记录上次套过的模型规格');
-  assert.ok(/applyDefaultModel\([\s\S]*?force:\s*true/.test(body), '清空分支要 force 重套默认模型');
+  assert.ok(body.includes('parseReviewModel('), '要调 parseReviewModel 解析审核模型规格');
+  assert.ok(body.includes("ctx.get?.('llm')"), "用时现取 ctx.get('llm')");
 
   const iCond = body.indexOf('if (wantModel && parsedModel)');
-  assert.ok(iCond > 0, 'select 必须限定在 wantModel && parsedModel 条件内');
-  const iSelect = body.indexOf('model.select(');
-  assert.ok(iSelect > iCond, 'select 不能出现在条件之前（配置为空不许 select）');
+  assert.ok(iCond > 0, '覆盖模型必须限定在 wantModel && parsedModel 条件内');
+  const condBlock = body.slice(iCond);
+  assert.ok(condBlock.includes('model = parsedModel.model'), 'model 取解析后的 parsedModel.model');
+  assert.ok(
+    /reviewProvider\s*=\s*String\(parsedModel\.provider\s*\|\|\s*reviewProvider/.test(condBlock),
+    '缺 provider 时用默认/全局 provider 兜底',
+  );
+  assert.ok(body.includes('格式不合法'), '非法格式保留 warn 并回落默认模型');
+  assert.ok(body.includes('没写 provider'), '裸 model 且默认 provider 缺失时保留 warn');
+
+  /** 缺 provider 且默认 provider 也拿不到时不静默跑错 provider（warn 后抛错走 model_error） */
+  const warnIdx = body.indexOf('没写 provider');
+  assert.ok(/throw new Error/.test(body.slice(warnIdx, warnIdx + 400)), '缺 provider 兜底失败必须显式抛错');
+
+  /** 直调参数用解析出的 provider/model，不再通过会话 select 改模型 */
+  const paramsIdx = body.indexOf('const params = {');
+  assert.ok(paramsIdx > iCond, '直调参数对象在模型解析之后组装');
+  const paramsBlock = body.slice(paramsIdx, body.indexOf('runNoToolStream(', paramsIdx));
+  assert.ok(paramsBlock.includes('provider: reviewProvider') && /\bmodel,/.test(paramsBlock), '直调 params 携带解析后的 provider 与 model');
+  assert.ok(paramsBlock.includes('system: REVIEW_SYSTEM_PROMPT'), 'system 传独立审核员提示');
+  assert.ok(paramsBlock.includes('String(prompt ?? \'\')'), '唯一 user 消息文本为传入 prompt');
+
+  assert.equal(body.includes('agent.model.select'), false, '不再调 agent.model.select 污染会话模型');
+  assert.equal(body.includes('applyDefaultModel('), false, '不再调 applyDefaultModel 改会话模型');
+  assert.equal(body.includes('agentFor('), false, '不再 agentFor 建/复用 system:review 会话');
+  assert.equal(body.includes('runNoToolStream('), true, '走无状态直调 helper');
 });
 
 /* ---------------- R3 applyDefaultModel force ---------------- */
