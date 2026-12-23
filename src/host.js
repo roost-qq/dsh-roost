@@ -103,7 +103,7 @@ import { createExtPersona, composePersonaText } from './ext-persona.js';
 import { createExtConfigHooks } from './ext-config-hooks.js';
 import { createExtMemoryEdit } from './ext-memory-edit.js';
 import { createExtObserve } from './ext-observe.js';
-import { createReviewer, createReviewLog, createReviewRoutes, createReviewQueue, parseReviewModel, reviewBlockedToolMessage } from './review.js';
+import { createReviewer, createReviewLog, createReviewRoutes, createReviewQueue, parseReviewModel, reviewBlockedToolMessage, REVIEW_SYSTEM_PROMPT, runNoToolStream } from './review.js';
 import { createExtAct } from './ext-act.js';
 import { createSubscriptionApiHooks } from './ext-subscriptions-hooks.js';
 /** 订阅会话别名（S4b）：别名值只在 ext-origin-alias 定义，宿主这里只取状态（ownerId / 最近授权群） */
@@ -1759,161 +1759,131 @@ export function apply(ctx) {
             return 'c2c';
         };
         /**
-         * 审核轮串行链（051b）：**所有审核共用 `system:review` 一个会话，必须自己排队**。
+         * 审核轮串行链（051b）：审核请求串行执行 + 有界等待 + 等不到按「忙」降级直发。
          *
-         * `turns.run` 对同一会话并发是**抛 `busy` 而不是排队**（`turn.ts:581`）。
-         * 两条外发文本在审核窗口内重叠时，第二条原本会直接失败 → `tone` 档拦下
-         * → 那条回复被静默吞掉（051 验收退回项 ④）。队列语义见 `review.ts` 的
-         * `createReviewQueue`：串行执行 + 有界等待 + 等不到按「忙」降级直发。
-         *
-         * 只建一次：链是模块级的，建在 `reviewTurn` 里面就变成每次调用一条新链，
-         * 排队等于没排。
+         * 批30（263）起审核改走无状态直调 `llm.stream`，不再共用 `system:review` 会话；
+         * 队列仍保留：既避免并发同时打审核模型，又保住 `REVIEW_BUSY` → `review.ts`
+         * 归 `skipped`/`reason:'busy'` 的既有降级分档，以及 `onStart` 后才起算模型预算。
          */
         const reviewQueue = createReviewQueue();
-        /** 063：上次套给 `system:review` 的审核模型原始规格串（清空配置后据此 force 重套默认） */
-        let reviewModelApplied = '';
         /**
-         * 审核轮：**只准说话，一个工具都不给**。
+         * 审核轮：无状态直调 `llm.stream`，**零工具、零会话历史、独立审核员 system**。
          *
-         * 这不是「顺手收一下工具」，是安全边界：审核轮里模型只要能调 `qq_send`，
-         * 它一调就是**真发出去**，审核层反而成了第二条外发通道。
+         * 批30（263）前的病根：跑在 `system:review` 长期会话里，系统提示是英文编程代理
+         * （5000 字符教模型调 read/bash/skill），后续 system-reminder 还要求调工具与澄清时间，
+         * 历史累积历轮 `{"verdict":"pass"}` 导致 pass 锚定与 token 膨胀。
          *
-         * 与 `systemTurn()` 的区别只有一处——中间多套了一层 `restrictTurnTools`。
-         * 不复用 `systemTurn` 是因为它不暴露 agent，而 `denyAll` 必须在
-         * `turns.run` 之前落到 agent 上（参照 `host.ts` 追问轮那处用法）。
-         *
-         * 会话固定为 `system:review`：`agentFor` 按 chatId 复用，所以侧栏只会建
-         * 一个窗口；**不要按调用点换 name**，否则侧栏会攒一堆「发出去之前」。
+         * 现在（参照 aurabot V2 `generateModel`）：
+         *   · `llm` 用时现取 `ctx.get('llm')`（插件激活早于 `llm` 注册，抓常量会拿到 null）；
+         *   · 不传工具声明参数，模型侧只收到 `system: REVIEW_SYSTEM_PROMPT` 与 1 条 user 消息；
+         *   · 不建/不复用 agent 会话，不碰 `agent.model.select` / `applyDefaultModel`；
+         *   · 超时与取消由 `review.ts` `runWithTimeout` 管预算并经 `signal` 透传，
+         *     `runNoToolStream` 在本地循环同时响应 abort 并关闭底层迭代器。
          */
-        async function reviewTurn(prompt, { timeoutMs = 4000, onStart = null } = {}) {
-            /**
-             * 排队**有上限**：`timeoutMs / 2`（至少 200 ms）。
-             *
-             * 等不到就抛 `REVIEW_BUSY`，由 `review.ts` 归到 `skipped` 直发——
-             * 资源类失败（排不上队）不该让这句话变成哑巴；「宁可不发」只针对
-             * 审核有结论地否决与模型真错（`timeout` / `model_error` / `bad_json`）。
-             *
-             * `timeoutMs` 是**拿到执行权之后**才传给 `turns.run` 的，所以排队时间
-             * 不占模型的超时预算。
-             */
+        async function reviewTurn(prompt, { timeoutMs = 4000, onStart = null, signal = null } = {}) {
+            /** 排队上限 timeoutMs/2（≥200ms）；等不到由 `reviewQueue.acquire` 抛 `REVIEW_BUSY` */
             const waitMs = Math.max(200, Math.floor(Number(timeoutMs) / 2) || 200);
             const release = await reviewQueue.acquire(waitMs);
             try {
-                const chat = {
-                    chatId: 'system:review', sessionKey: 'system:review',
-                    kind: 'system', name: '发出去之前',
-                };
-                const { agent, sessionId: reviewSid } = await agentFor(chat);
-                /** U03：审核轮实际用的 provider，失败时归因给模型可用性 */
-                let reviewProvider = String(modelStateOf(chat.chatId, chat.kind).effective?.provider ?? '');
-                /**
-                 * 063：审核模型。配了 `cfg.review.model` 就切到它；清空后把之前套过覆盖的
-                 * 会话按默认模型重新套一次（否则 modelApplied 会让它永远停在旧覆盖上）。
-                 * 解析/套用失败只 warn，按当前模型继续（不改变 review.ts 的失败分档）。
-                 */
-                const wantModel = String(cfg.review?.model ?? '').trim();
-                const parsedModel = parseReviewModel(wantModel);
-                try {
-                    if (wantModel && parsedModel) {
-                        const cur = typeof agent?.model?.current === 'function' ? agent.model.current() : null;
-                        const provider = parsedModel.provider || String(cur?.provider ?? '').trim();
-                        if (provider && typeof agent?.model?.select === 'function') {
-                            await agent.model.select({ provider, model: parsedModel.model });
-                            reviewProvider = provider;
-                            reviewModelApplied = wantModel;
-                        }
-                        else if (!provider) {
-                            log.warn(`review.model「${wantModel}」没写 provider 且取不到当前 provider，按默认模型审`);
-                        }
-                        else {
-                            log.warn('宿主没有 agent.model.select，review.model 不生效');
-                        }
-                    }
-                    else if (wantModel && !parsedModel) {
-                        log.warn(`review.model「${wantModel}」格式不合法（应为 provider/model 或 model），按当前模型审`);
-                    }
-                    else if (!wantModel && reviewModelApplied) {
-                        reviewModelApplied = '';
-                        await applyDefaultModel(reviewSid || sessions.get(chat.sessionKey) || 'system:review', chat.chatId, chat.kind, { force: true });
-                    }
+                const llm = (() => { try {
+                    return ctx.get?.('llm');
                 }
-                catch (e) {
-                    log.warn(`review.model 套用失败，按当前模型审：${e?.message ?? e}`);
+                catch {
+                    return null;
+                } })();
+                if (!llm || typeof llm.stream !== 'function')
+                    throw new Error('宿主没有暴露 llm.stream');
+                const agentDefaultModel = (() => { try {
+                    return ctx.get?.('agentDefaultModel');
                 }
-                /**
-                 * 全量收口（`denyAll`）：审核轮**一个工具都不给**，连 `NO_TOOLS_KEEP`
-                 * 三件也不留——旧 `noTools` 会留下 `qq_send` 等，随即被二次核验判死，
-                 * 每一条正常消息都必抛 → `model_error` → `blocked`（批25 修）。
-                 */
-                const cut = restrictTurnTools(agent, {
-                    mode: 'all', bucket: 'owner', chatId: chat.chatId, denyAll: true,
-                });
-                /** 只有真正发起过模型调用才记 usage（必抛/未调模型路径不写空账） */
-                let modelStarted = false;
-                try {
-                    /** 限制没落地就**不跑**：带着全量工具硬跑等于这条限制从未存在 */
-                    if (!cut?.ok)
-                        throw new Error(`审核轮工具限制没落地：${cut?.reason || 'unknown'}`);
-                    /**
-                     * 二次核验（保留）：`denyAll` 之后 `qq_send` / `qq_close` / `qq_send_file`
-                     * 任一还挂着就放弃这一轮（fail-closed，按 model_error 走分档）。
-                     */
+                catch {
+                    return null;
+                } })();
+                const globalSel = (() => { try {
+                    return agentDefaultModel?.currentSelection?.() || null;
+                }
+                catch {
+                    return null;
+                } })();
+                /** 默认选择：与 `applyDefaultModel` 给 `system:review` 会话套用的来源完全一致 */
+                const defaultSel = (() => {
+                    let eff = null;
                     try {
-                        /** 批28 · 258：二次核验同样走兼容层（新内核只有 getAll(scope)） */
-                        const rd = readToolSchemas(agent?.ctx?.tools, { scope: agent });
-                        const left = rd.ok && Array.isArray(rd.schemas)
-                            ? rd.schemas.map((s) => String(typeof s === 'string' ? s : (s?.name ?? s?.tool?.name ?? '')))
-                            : [];
-                        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
-                        if (danger.length)
-                            throw new Error(`审核轮还留着 ${danger.join('、')}`);
+                        eff = modelStateOf('system:review', 'system')?.effective || null;
                     }
-                    catch (e) {
-                        if (String(e?.message || '').startsWith('审核轮还留着'))
-                            throw e;
-                        /** 清单本身读不出来不算致命：`restrict` 已经把工具收走了 */
+                    catch {
+                        eff = null;
                     }
-                    /**
-                     * **预算从这里起算**（051c）：上面那几步（排队、`agentFor`、工具收口）
-                     * 都不是模型时间，不该吃掉 `timeoutMs`。放在 `turns.run` **紧前**是最
-                     * 干净的位置——再往前挪就把非模型耗时算进去了。
-                     */
-                    onStart?.();
+                    if (eff?.provider && eff?.model)
+                        return eff;
                     try {
-                        modelStarted = true;
-                        return await turns.run(agent, String(prompt ?? ''), {
-                            source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
-                            timeoutMs,
+                        return pickModelFor({
+                            byChat: cfg.model?.byChat,
+                            byKind: cfg.model?.byKind,
+                            defaultSel: cfg.model?.default,
+                            chatId: 'system:review',
+                            kind: 'system',
+                            globalSel,
                         });
                     }
-                    catch (e) {
-                        /** U03：模型真错归因（凭据失效会转成 ModelUnavailable 并记 5 分钟冷却） */
-                        const mapped = modelAvailability.modelFailure(reviewProvider, e);
-                        throw mapped instanceof ModelUnavailable ? mapped : e;
+                    catch {
+                        return null;
                     }
-                    finally {
-                        /** 088-2a：审核轮独立会话 `system:review`，来源 review；模型取实际生效的审核模型 */
-                        if (modelStarted) {
-                            await recordSessionTurn({
-                                meterKey: chat.chatId,
-                                sessionId: reviewSid || sessions.get(chat.sessionKey) || '',
-                                source: 'review',
-                                model: usageModelNameOf(agent, chat.chatId, chat.kind) || String(parsedModel?.model || ''),
-                                personaId: personaByChat.get(chat.chatId) || '',
-                            });
-                        }
+                })();
+                const wantModel = String(cfg.review?.model ?? '').trim();
+                const parsedModel = parseReviewModel(wantModel);
+                let reviewProvider = String(defaultSel?.provider ?? globalSel?.provider ?? '').trim();
+                let model = String(defaultSel?.model ?? globalSel?.model ?? '').trim();
+                if (wantModel && parsedModel) {
+                    model = parsedModel.model;
+                    reviewProvider = String(parsedModel.provider || reviewProvider || '').trim();
+                    if (!reviewProvider) {
+                        /** 裸 model 拿不到任何默认 provider：宁可报 model_error，也不静默用错 provider */
+                        log.warn(`review.model「${wantModel}」没写 provider 且取不到默认 provider，本轮按模型失败处理`);
+                        throw new Error(`review.model「${wantModel}」缺 provider 且取不到默认 provider`);
                     }
                 }
-                finally {
-                    /**
-                     * 工具限制必须在本轮结束时还原（正常与异常路径恰好一次）。
-                     * `system:review` 是长期复用会话，DSH `tools.restrict()` 每次 append
-                     * 一层，不还原会随消息量无限累积。
-                     */
-                    try {
-                        cut?.off?.();
-                    }
-                    catch { }
+                else if (wantModel && !parsedModel) {
+                    log.warn(`review.model「${wantModel}」格式不合法（应为 provider/model 或 model），按当前模型审`);
+                }
+                if (!reviewProvider || !model) {
+                    throw new Error(`审核模型未解析到完整的 provider/model（provider=${reviewProvider || '空'}, model=${model || '空'}）`);
+                }
+                const params = {
+                    provider: reviewProvider,
+                    model,
+                    system: REVIEW_SYSTEM_PROMPT,
+                    messages: [{
+                            role: 'user',
+                            id: globalThis.crypto?.randomUUID?.() || `review-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+                            content: [{ type: 'text', text: String(prompt ?? '') }],
+                            source: { kind: 'plugin', plugin: 'dsh-roost' },
+                        }],
+                    /** 2000 字输入上限下留足 fix 全文 + JSON 包装的输出预算（默认配置 maxInputChars=2000） */
+                    maxTokens: 2400,
+                    temperature: 0.2,
+                    signal: signal || undefined,
+                };
+                try {
+                    return await runNoToolStream(llm, params, {
+                        signal: signal || undefined,
+                        /** 拿到队列锁、参数就绪后，紧挨发起 `llm.stream` 之前恰好回调一次 */
+                        onStart: () => { onStart?.(); },
+                        usageFromChunk: usageFromStreamChunk,
+                        onUsage: (billed) => {
+                            try {
+                                usage.recordOnce({ source: 'review', model, usage: billed });
+                            }
+                            catch (e) {
+                                log.debug?.(`审核用量归集失败：${e?.message ?? e}`);
+                            }
+                        },
+                    });
+                }
+                catch (e) {
+                    /** U03：模型真错归因（凭据失效会转成 ModelUnavailable 并记 5 分钟冷却），归因 provider 即本次实际 provider */
+                    const mapped = modelAvailability.modelFailure(reviewProvider, e);
+                    throw mapped instanceof ModelUnavailable ? mapped : e;
                 }
             }
             finally {
@@ -1924,20 +1894,24 @@ export function apply(ctx) {
         /** 观测数据层：`<dataDir>/review-log.json`（环形 200 条，052 面板直接消费） */
         const reviewLog = createReviewLog({ dirOf: dataDir, log });
         /* ---------------- U55 插件过滤器生成轮（批 3） ---------------- */
-        /** 生成轮串行链：与审核轮同理，同一 `system:plugin-filter` 会话并发会抛 busy */
+        /** 生成轮串行链：限制并发打模型，排队超时按 `{ kind: 'timeout' }` 契约抛错 */
         const pluginFilterQueue = createReviewQueue();
         /**
-         * 插件过滤生成轮：照 `reviewTurn` 建 `system:plugin-filter` 窗口 + denyAll + 15s。
+         * 插件过滤生成轮：无状态直调 `llm.stream`（批30 · 263 与 `reviewTurn` 同步隔离）。
          *
-         * 模型只能输出一条表达式，一个工具都不给（`denyAll`：连 `NO_TOOLS_KEEP`
-         * 三件也不留）；工具限制没落地或残留 `qq_send` 等工具时直接放弃这一轮
-         * （fail-closed），本轮结束（含异常）还原工具层。
+         * `input.system` 作为独立 `system` 参数传入（调用方 `plugin-filter-ux.ts` 恒传
+         * `PLUGIN_FILTER_SYSTEM`；string 入参或空 system 时回落到一句简短默认说明），
+         * `input.user` 单独作为唯一一条 user 消息，不再拼成一个 user 字符串塞进会话；
+         * 不传工具声明、拒绝流内任何工具块；自身 `budget` 定时器到点 abort 并抛
+         * `{ kind: 'timeout' }`（调用方按 `kind`/`name`/`超时` 判 `model_timeout`）。
          */
-        async function pluginFilterTurn(input, { timeoutMs = 15000 } = {}) {
-            const system = typeof input === 'string' ? '' : String(input?.system ?? '');
+        async function pluginFilterTurn(input, { timeoutMs = null, signal = null } = {}) {
+            const systemIn = typeof input === 'string' ? '' : String(input?.system ?? '');
             const user = typeof input === 'string' ? String(input) : String(input?.user ?? '');
-            const text = system ? `${system}\n\n${user}` : user;
-            const budget = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
+            const system = systemIn.trim()
+                || '你是 QQ 机器人插件过滤规则生成器，只输出一条合法过滤表达式，不解释、不加代码块、不调用工具。';
+            const budgetIn = Number(timeoutMs) > 0 ? Number(timeoutMs) : Number(input?.timeoutMs);
+            const budget = budgetIn > 0 ? budgetIn : 15000;
             const waitMs = Math.max(200, Math.floor(budget / 2) || 200);
             let release = null;
             try {
@@ -1946,66 +1920,115 @@ export function apply(ctx) {
             catch {
                 throw Object.assign(new Error('插件过滤生成排队超时，未保存'), { kind: 'timeout' });
             }
-            const chat = {
-                chatId: 'system:plugin-filter', sessionKey: 'system:plugin-filter',
-                kind: 'system', name: '插件过滤生成',
-            };
             try {
-                const { agent, sessionId: filterSid } = await agentFor(chat);
-                const filterProvider = String(modelStateOf(chat.chatId, chat.kind).effective?.provider ?? '');
-                /** 全量收口（`denyAll`）：与审核轮同口径，一个工具都不给 */
-                const cut = restrictTurnTools(agent, {
-                    mode: 'all', bucket: 'owner', chatId: chat.chatId, denyAll: true,
-                });
-                /** 只有真正发起过模型调用才记 usage（必抛/未调模型路径不写空账） */
-                let modelStarted = false;
-                try {
-                    if (!cut?.ok)
-                        throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
+                const llm = (() => { try {
+                    return ctx.get?.('llm');
+                }
+                catch {
+                    return null;
+                } })();
+                if (!llm || typeof llm.stream !== 'function')
+                    throw new Error('宿主没有暴露 llm.stream');
+                const agentDefaultModel = (() => { try {
+                    return ctx.get?.('agentDefaultModel');
+                }
+                catch {
+                    return null;
+                } })();
+                const globalSel = (() => { try {
+                    return agentDefaultModel?.currentSelection?.() || null;
+                }
+                catch {
+                    return null;
+                } })();
+                const defaultSel = (() => {
+                    let eff = null;
                     try {
-                        /** 批28 · 258：二次核验同样走兼容层（新内核只有 getAll(scope)） */
-                        const rd = readToolSchemas(agent?.ctx?.tools, { scope: agent });
-                        const left = rd.ok && Array.isArray(rd.schemas)
-                            ? rd.schemas.map((s) => String(typeof s === 'string' ? s : (s?.name ?? s?.tool?.name ?? '')))
-                            : [];
-                        const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
-                        if (danger.length)
-                            throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
+                        eff = modelStateOf('system:plugin-filter', 'system')?.effective || null;
                     }
-                    catch (e) {
-                        if (String(e?.message || '').startsWith('插件过滤轮还留着'))
-                            throw e;
+                    catch {
+                        eff = null;
                     }
+                    if (eff?.provider && eff?.model)
+                        return eff;
                     try {
-                        modelStarted = true;
-                        return await turns.run(agent, text, {
-                            source: { kind: 'roost-ext-system', speaker: { role: 'none' } },
-                            timeoutMs: budget,
+                        return pickModelFor({
+                            byChat: cfg.model?.byChat,
+                            byKind: cfg.model?.byKind,
+                            defaultSel: cfg.model?.default,
+                            chatId: 'system:plugin-filter',
+                            kind: 'system',
+                            globalSel,
                         });
                     }
-                    catch (e) {
-                        const mapped = modelAvailability.modelFailure(filterProvider, e);
-                        throw mapped instanceof ModelUnavailable ? mapped : e;
+                    catch {
+                        return null;
                     }
-                    finally {
-                        if (modelStarted) {
-                            await recordSessionTurn({
-                                meterKey: chat.chatId,
-                                sessionId: filterSid || sessions.get(chat.sessionKey) || '',
-                                source: 'system',
-                                extId: 'plugin-filter',
-                                model: usageModelNameOf(agent, chat.chatId, chat.kind),
-                                personaId: personaByChat.get(chat.chatId) || '',
-                            });
-                        }
-                    }
+                })();
+                const filterProvider = String(defaultSel?.provider ?? globalSel?.provider ?? '').trim();
+                const filterModel = String(defaultSel?.model ?? globalSel?.model ?? '').trim();
+                if (!filterProvider || !filterModel) {
+                    throw new Error(`插件过滤模型未解析到完整的 provider/model（provider=${filterProvider || '空'}, model=${filterModel || '空'}）`);
                 }
-                finally {
-                    /** 正常与异常路径都恰好还原一次：`system:plugin-filter` 是长期复用会话 */
+                const ctrl = new AbortController();
+                const outerAbort = () => { try {
+                    ctrl.abort(signal?.reason);
+                }
+                catch {
+                    ctrl.abort();
+                } };
+                if (signal) {
+                    if (signal.aborted)
+                        outerAbort();
+                    else
+                        signal.addEventListener?.('abort', outerAbort, { once: true });
+                }
+                /** 走 `timers.after`（登记表统一 teardown 清理），不新增裸 setTimeout 创建点 */
+                timers.after(() => {
                     try {
-                        cut?.off?.();
+                        ctrl.abort(new Error(`插件过滤模型超时（${budget}ms）`));
                     }
                     catch { }
+                }, budget, '插件过滤生成超时');
+                try {
+                    const params = {
+                        provider: filterProvider,
+                        model: filterModel,
+                        system,
+                        messages: [{
+                                role: 'user',
+                                id: globalThis.crypto?.randomUUID?.() || `pf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+                                content: [{ type: 'text', text: user }],
+                                source: { kind: 'plugin', plugin: 'dsh-roost' },
+                            }],
+                        maxTokens: 600,
+                        temperature: 0.2,
+                        signal: ctrl.signal,
+                    };
+                    return await runNoToolStream(llm, params, {
+                        signal: ctrl.signal,
+                        usageFromChunk: usageFromStreamChunk,
+                        onUsage: (billed) => {
+                            try {
+                                usage.recordOnce({ source: 'system', extId: 'plugin-filter', model: filterModel, usage: billed });
+                            }
+                            catch (e) {
+                                log.debug?.(`插件过滤用量归集失败：${e?.message ?? e}`);
+                            }
+                        },
+                    });
+                }
+                catch (e) {
+                    /** 自身预算到点触发的 abort 归 `{ kind: 'timeout' }`；外部 signal 取消不冒充超时 */
+                    if (ctrl.signal.aborted && !signal?.aborted) {
+                        throw Object.assign(new Error(`插件过滤模型超时（${budget}ms）`), { kind: 'timeout', name: 'TimeoutError' });
+                    }
+                    const mapped = modelAvailability.modelFailure(filterProvider, e);
+                    throw mapped instanceof ModelUnavailable ? mapped : e;
+                }
+                finally {
+                    if (signal)
+                        signal.removeEventListener?.('abort', outerAbort);
                 }
             }
             finally {
