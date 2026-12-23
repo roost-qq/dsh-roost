@@ -67,7 +67,7 @@ const ROUTE_NOTES = {
     'POST /v1/embed': '把一批文本换成向量（`{ texts: [...] }`，≤32 条）。走宿主已配的向量能力：本地 e5-small 或用户填的 OpenAI 兼容端点。宿主没配就回 501，扩展应回落纯关键词',
     'GET /v1/ext.data.path': '拿到**你自己**的数据目录绝对路径（`<dataDir>/extension-data/<id>/`，首次调用会建出来）和共享依赖目录 `depsDir`。市场更新扩展不会动这个目录，备份会带上它',
     'POST /v1/ext.data.read': '读自己数据目录里的一个文件（`{ path }`，相对路径）；超过 512KB 截断并标 `truncated`',
-    'POST /v1/ext.data.write': '写自己数据目录里的一个文件（`{ path, text }` 或 `{ path, base64 }`）；后缀限数据类（json/md/txt/sqlite 等）、单文件 ≤512KB（受 `/v1` 的 1MB 请求体上限约束，大文件请用 `ext.data.path` 拿到的路径自己写）、原子替换',
+    'POST /v1/ext.data.write': `写自己数据目录里的一个文件（\`{ path, text }\` 或 \`{ path, base64 }\`）；后缀限数据类（json/md/txt/sqlite 等）、单文件 ≤512KB（\`DATA_MAX_BYTES\` 自身限制；同时受 \`/v1\` 的 ${MAX_BODY_BYTES / 1024 / 1024} MB 请求体上限约束，大文件请用 \`ext.data.path\` 拿到的路径自己写）、原子替换`,
     'POST /v1/session.ensure': '确保会话存在',
     'POST /v1/session.configure': '切人格 / 设模型 / 清覆盖：`{ chatId?, senderId?, persona?, model?, clear? }`。`chatId` 改**这个会话**，`senderId`（**发送者 openid**）改**这个人**（走到哪都用他那一套，优先级高于会话），都不传才是全局。`model` 只能按会话配，和 `senderId` 一起用会 400',
     'POST /v1/prompt.context': '往她的 system prompt 尾部加一段**参考资料**（只追加、改不了人格与规则）：`{ name?, text, chatId?, action? }`。`text` 传空串或 `action:"clear"` 删掉这一段；单段 ≤2000 字、一个扩展最多 8 段、合计 ≤6000 字。不产生消息、不进记忆，宿主重启后要重新注册',
@@ -95,7 +95,7 @@ const errCodeRows = [
     ['401 `unauthorized`', '令牌无效、已吊销，或扩展的 `secrets/<id>.json` 缺失（宿主已记 `ext.auth_failed`）'],
     ['403 `forbidden`', 'scope 不足（每条端点要的 scope 见端点表）。2026-11-14 起已取消「扩展令牌一律不许调某些端点」的硬隔离，改由清单声明 + 安装时分级告知'],
     ['404 `not_found`', '没有这个 `/v1` 端点'],
-    ['413 `request_too_large`', '请求体超过 1 MB'],
+    ['413 `request_too_large`', `请求体超过 ${MAX_BODY_BYTES / 1024 / 1024} MB`],
     ['429 `rate_limited`', '每客户端每分钟 120 次（响应带 `retry-after`）'],
     ['501 `not_implemented`', notImplementedNote()],
 ];
@@ -260,8 +260,13 @@ ${V1_SCOPES.map((s) => `- \`${s}\`${SENSITIVE_SCOPES.includes(s) ? '（**敏感*
 |---|---|---|---|---|
 ${rows.map((r) => `| ${r.method} | \`${r.path}\` | ${r.scope === '（任意有效令牌）' ? r.scope : `\`${r.scope}\``} | ${r.ready ? '✅ 可用' : r.off ? '🚫 设计不开放' : '⛔ 501 未接线'} | ${r.note} |`).join('\n')}
 
-> 未接线的 ${rows.filter((r) => !r.ready && !r.off).length} 条端点已预留路由与鉴权（scope 校验、限频、幂等都在生效），
-> 只差业务实现。第三方可以先按此契约开发，但**不要**把它们当成已可用能力。
+${(() => {
+        const pending = pendingHooks().length;
+        if (!pending)
+            return '> 当前没有未接线的端点。第三方可以按此契约开发。';
+        return `> 未接线的 ${pending} 条端点已预留路由与鉴权（scope 校验、限频、幂等都在生效），
+> 只差业务实现。第三方可以先按此契约开发，但**不要**把它们当成已可用能力。`;
+    })()}
 
 ### 幂等与限频
 

@@ -1,6 +1,6 @@
 # 第三方组件署名与许可（THIRD-PARTY NOTICES）
 
-本仓库主体为 AGPL-3.0（见 `LICENSE`），但 `src/purpose-engine.js` 的纯逻辑核心移植自下列 MIT 项目。按 MIT 许可要求，在此逐文件署名并附许可原文。
+本仓库主体为 AGPL-3.0-only（见 `LICENSE`），但 `src/purpose-engine.js` 的纯逻辑核心移植自下列 MIT 项目。按 MIT 许可要求，在此逐文件署名并附许可原文。
 
 ## Mieksido/surfcore — 目的引擎（MIT）
 
