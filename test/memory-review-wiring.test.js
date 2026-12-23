@@ -811,7 +811,11 @@ test('T31g：memoryDynamic 注入 shortTerm（仅私聊新鲜 → /mind dynamicT
   try {
     let body = null;
     const t0 = Date.now();
-    while (Date.now() - t0 < 5000) {
+    /**
+     * 等待窗口 5000 → 15000：与 T31h 同型，慢机 / 串行全量负载下入站事件到
+     * SSE 场景就绪可能超过 5s；只放宽失败前的等待上限，不改轮询与断言。
+     */
+    while (Date.now() - t0 < 15000) {
       const r = await b.call('/mind?chatId=U1');
       if (r.body?.scene?.chatId === 'U1') { body = r.body; break; }
       await sleep(30);
@@ -836,11 +840,11 @@ test('T31h：shortTerm.inject=false 或 review.enabled=false 时不注入', asyn
       let body = null;
       const t0 = Date.now();
       /**
-       * 等待窗口 5000 → 15000：慢机 / 串行全量负载下，入站事件到 SSE 场景就绪
-       * 可能超过 5s（234 报告 §7.2 曾偶发「场景应就绪」）；放宽上限只影响失败
+       * 等待窗口 5000 → 15000 → 30000：慢机 / 串行全量负载下，入站事件到 SSE 场景就绪
+       * 可能超过 5s，重负载实测最长 17.54s 亦超过 15s（242 报告 §4/§8）；放宽上限只影响失败
        * 前的等待时长，不影响「就绪即返回」的轮询语义与断言。
        */
-      while (Date.now() - t0 < 15000) {
+      while (Date.now() - t0 < 30000) {
         const r = await b.call('/mind?chatId=U1');
         if (r.body?.scene?.chatId === 'U1') { body = r.body; break; }
         await sleep(30);
