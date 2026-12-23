@@ -63,7 +63,7 @@ import { createJournal } from './journal.js';
 import { openReadOnly, sqliteAvailable, listTables, queryRows, countRows, readRow, exportRows, toCsv, normalizeQuery, DB_FILES, DB_KEYS, columnsOf, dbFileOf as dbFileName, } from './db-readonly.js';
 import { createLedgerReader, historyRowOf } from './ledger-read.js';
 import { createGapMark } from './gap-mark.js';
-import { mergeRecentRows, inBody, normText } from './recent-rows.js';
+import { mergeRecentRows, inBody, normText, filterCurrentHits } from './recent-rows.js';
 import { createChannelPost, normalizePostCfg, guide, humanError, pickErrorCode, shareUrlOf } from './channel-post.js';
 import { createGraph } from './graph.js';
 import { createSelf } from './self.js';
@@ -11888,8 +11888,12 @@ export function apply(ctx) {
                  * D5：命中行统一走 memoryLine（时间 + 出处 +「当时：」）。
                  * 按当轮档位裁 sender：群成员那一轮不告诉她是谁说的，
                  * 与「member 的 memory_search 不返回 sender」同一条边界。
+                 *
+                 * 渲染前先按本轮正文剔掉自我回声（兜住合并批 eventIds 不全、无 id 的行）；
+                 * 预览 / 面板不传 bodyText（空串），`inBody` 判 false，行为零变化。
                  */
-                const lines = memoryLines(st.hits, { bucket, chatId });
+                const filteredHits = filterCurrentHits(st.hits, { bodyText });
+                const lines = filteredHits.length ? memoryLines(filteredHits, { bucket, chatId }) : [];
                 if (lines.length)
                     hitSec = `【可能有关的旧事】\n${lines.join('\n')}`;
             }
@@ -16840,6 +16844,18 @@ export function apply(ctx) {
                     catch (e) {
                         log.warn(`日记检索失败（不影响这轮）：${e.message}`);
                     }
+                }
+                /**
+                 * 日记在检索前刚写入本轮原话，极易自我命中。写 memState 前按本轮
+                 * eventIds（短句也生效）+ 正文（兜合并批漏 id）剔除自命中；
+                 * 不动日记记录、`recallFor` 原始返回与 recalledStore（撤回遗忘）。
+                 */
+                try {
+                    const currentEventIds = [payload?.id, ...(Array.isArray(payload?.eventIds) ? payload.eventIds : [])];
+                    hits = filterCurrentHits(hits, { currentEventIds, bodyText: text });
+                }
+                catch (e) {
+                    log.warn(`本轮旧事自回声过滤跳过（不影响这轮）：${e.message}`);
                 }
                 memState.set(chat.chatId, { deep, hits, round: mr.n, at: Date.now() });
                 /**
