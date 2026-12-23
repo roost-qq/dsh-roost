@@ -135,8 +135,10 @@ test('T2 schema 只有 limit（整数 1–5），无 path/url/id/persona 参数'
   assert.deepEqual(Object.keys(tool.parameters), ['limit']);
   const lim = tool.parameters.limit;
   assert.equal(lim.type, 'integer');
-  assert.equal(lim.minimum, 1);
-  assert.equal(lim.maximum, 5);
+  assert.equal(Object.hasOwn(lim, 'minimum'), false, 'DSH value-schema DSL 不支持 minimum');
+  assert.equal(Object.hasOwn(lim, 'maximum'), false, 'DSH value-schema DSL 不支持 maximum');
+  assert.match(lim.description, /1–5/);
+  assert.match(lim.description, /默认 3/);
   assert.equal(Object.hasOwn(lim, 'required'), false);
   for (const forbidden of ['path', 'url', 'id', 'imageId', 'persona', 'personaId', 'seq', 'file']) {
     assert.equal(Object.hasOwn(tool.parameters, forbidden), false, `不得接收 ${forbidden}`);

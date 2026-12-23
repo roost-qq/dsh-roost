@@ -1336,8 +1336,13 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
             parameters: {
                 limit: {
                     type: 'integer',
-                    minimum: 1,
-                    maximum: MAX_VIEW_REFS,
+                    /**
+                     * 不写 `minimum`/`maximum`：DSH 的 value-schema DSL 只认
+                     * type/oneOf/properties/required/additionalProperties/items/enum/const
+                     * + description/title/default/examples，数值约束会让整只工具注册被拒
+                     * （`parameters.limit.minimum is not supported by the value schema DSL`）。
+                     * 1–5 的范围仍由 execute 里的 `clampViewLimit` 钳制。
+                     */
                     description: '要看几张参考图，1–5，默认 3',
                 },
             },
@@ -1537,8 +1542,10 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
                     },
                     limit: {
                         type: 'integer',
-                        minimum: 1,
-                        maximum: 50,
+                        /**
+                         * 同 persona_view_reference_images：DSH value-schema DSL 不支持
+                         * `minimum`/`maximum`，范围写进描述，1–50 由 execute 内 Math.min/max 钳制。
+                         */
                         description: '最多返回几条，1–50，默认 10',
                     },
                 },
