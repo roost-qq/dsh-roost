@@ -110,7 +110,9 @@ async function bootHost({ cfg = {}, ext = false } = {}) {
       },
     };
     await handler(req, res);
-    await Promise.race([finished, new Promise((r) => setTimeout(r, 2000))]);
+    let fallback = null;
+    await Promise.race([finished, new Promise((r) => { fallback = setTimeout(r, 2000); })]);
+    if (fallback) clearTimeout(fallback);
     const rawRes = Buffer.concat(chunks);
     let json = null;
     try { json = rawRes.length ? JSON.parse(rawRes.toString('utf8')) : null; } catch { json = null; }
