@@ -9,30 +9,26 @@
  */
 import { writeJsonAtomic } from './atomic.js';
 import { join } from 'node:path';
-import { OUTPUT_TOOLS, shouldHideOutputPrompt, toolWasDenied } from './permissions.js';
+import { OUTPUT_TOOLS, shouldHideOutputPrompt, toolWasDenied, readToolSchemas } from './permissions.js';
 /** 落盘最多保留多少个会话的挂载结果，避免长期运行无限增长 */
 const MAX_SESSIONS = 50;
 const WAIT_TIMEOUT = Symbol('qq-tool-wait-timeout');
 /**
- * 读 `tools.schemas()` 报的工具名。
+ * 读 DSH 报的工具名（批28 · 258 起走兼容层：旧内核 `schemas()`，新内核 `getAll(scope)`）。
  *
  * 注意它报的是**注册清单**，读不到 `restrict({deny})` 的调用期掩码——
  * 所以只能当跨版本兜底，判「本轮能不能用」必须另看逐轮 deny 清单。
- * 老版本没有 schemas / 调用抛错时返回 null，调用方按旧行为处理。
+ * 两个 API 都没有 / 调用抛错 / 返回非数组时返回 null，调用方按旧行为处理。
  *
  * @param {object} agent
  * @returns {Set<string>|null}
  */
 export function registeredToolNames(agent) {
-    let list = null;
-    try {
-        list = agent?.ctx?.tools?.schemas?.();
-    }
-    catch { }
-    if (!Array.isArray(list))
+    const read = readToolSchemas(agent?.ctx?.tools, { scope: agent });
+    if (!read.ok || !Array.isArray(read.schemas))
         return null;
     /** 各版本形状不一：对象、{tool:{name}}、以及直接给字符串 */
-    const names = list
+    const names = read.schemas
         .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
         .filter(Boolean);
     return new Set(names);

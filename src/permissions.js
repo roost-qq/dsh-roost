@@ -125,6 +125,96 @@ export function guestKeepTools(cfg = {}, bucket = '') {
  */
 export const AWAKE_DENY_TOOLS = ['qq_send', 'qq_close', 'qq_send_file'];
 /**
+ * 工具清单读取兼容层（批28 · 258）。
+ *
+ * 新版 DSH 内核的 `ToolsService` 只有 `get(name, scope?)` / `getAll(scope?)` /
+ * `restrict(filter)`，**没有 `schemas()`**（`packages/core/tools/src/index.ts`）。
+ * 这里统一收口：优先 `schemas()`（保留旧内核与既有单测行为），没有就退
+ * `getAll(scope)`（`ToolDefinition[]`，取 `.name`）。`agent.ctx.tools` 的
+ * `getAll` 必须显式传 agent 作用域（`agent` 本身就是 ScopeKey），否则选中的
+ * 是 unscoped 根而不是这个 agent 的根。
+ *
+ * 两个 API 都没有 / 抛错 / 清单为空一律 `{ok:false, reason}`（fail-closed），
+ * 不把空清单当「没东西可禁」。
+ *
+ * @param {object} tools agent 的 tools 服务
+ * @param {{scope?:object}} [opts] scope 传给 `getAll(scope)`
+ * @returns {{ok:true, schemas:any[], via:'schemas'|'getAll'} | {ok:false, reason:string}}
+ */
+export function readToolSchemas(tools, { scope } = {}) {
+    if (!tools || (typeof tools.schemas !== 'function' && typeof tools.getAll !== 'function')) {
+        return { ok: false, reason: '这个 agent 的 tools 服务既没有 schemas() 也没有 getAll()（版本差异）' };
+    }
+    if (typeof tools.schemas === 'function') {
+        try {
+            return { ok: true, schemas: tools.schemas(), via: 'schemas' };
+        }
+        catch (e) {
+            return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+        }
+    }
+    try {
+        const list = scope !== undefined && scope !== null ? tools.getAll(scope) : tools.getAll();
+        return { ok: true, schemas: list, via: 'getAll' };
+    }
+    catch (e) {
+        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+    }
+}
+/**
+ * 读工具名集合（兼容层），并入 `extraNames`（167 工具折叠的预知 deferred 名）。
+ *
+ * 返回项兼容字符串与 `{name}` / `{tool:{name}}` / `{function:{name}}` 三种形状。
+ *
+ * @param {object} tools agent 的 tools 服务
+ * @param {{extraNames?:string[], scope?:object}} [opts]
+ * @returns {{ok:true, names:string[]} | {ok:false, reason:string}}
+ */
+export function listToolNames(tools, { extraNames = [], scope } = {}) {
+    const read = readToolSchemas(tools, { scope });
+    if (!read.ok)
+        return read;
+    const have = new Set();
+    for (const item of Array.isArray(read.schemas) ? read.schemas : []) {
+        const n = typeof item === 'string'
+            ? item
+            : String(item?.name ?? item?.tool?.name ?? item?.function?.name ?? '');
+        if (n)
+            have.add(n);
+    }
+    if (Array.isArray(extraNames))
+        for (const n of extraNames)
+            if (n)
+                have.add(String(n));
+    if (!have.size)
+        return { ok: false, reason: `DSH 报不出工具清单（${read.via}() 是空的）` };
+    return { ok: true, names: [...have] };
+}
+/**
+ * 给 `tools` 服务绑定作用域：`getAll()` 无参时自动传 `scope`，其余方法转发。
+ *
+ * 为什么需要：`restrictTurnTools` 里 `planDenyTools(t, ...)` / `planNoToolsDeny(t)`
+ * 等既有两参调用形状必须保留（既有切片断言），而 `getAll` 需要 agent 作用域。
+ * 绑定后的 `t` 与原始服务同形（有 schemas 才有 schemas、有 getAll 才有 getAll、
+ * 有 restrict 才有 restrict），转发时保持原服务作 receiver。
+ *
+ * @param {object} tools agent 的 tools 服务
+ * @param {object} [scope] agent（DSH ScopeKey）
+ * @returns {object}
+ */
+export function bindToolScope(tools, scope) {
+    if (!tools || scope === undefined || scope === null)
+        return tools;
+    const view = {};
+    if (typeof tools.schemas === 'function')
+        view.schemas = (...args) => tools.schemas(...args);
+    if (typeof tools.getAll === 'function')
+        view.getAll = (...args) => (args.length ? tools.getAll(...args) : tools.getAll(scope));
+    if (typeof tools.restrict === 'function')
+        view.restrict = (...args) => tools.restrict(...args);
+    return view;
+}
+/**
  * 算出「这些名字里，当前实际挂着的有哪些」。
  *
  * 为什么不能直接把名字丢给 `restrict`：它会**校验名字**，只要有一个不存在
@@ -133,32 +223,16 @@ export const AWAKE_DENY_TOOLS = ['qq_send', 'qq_close', 'qq_send_file'];
  *
  * 做成纯函数是为了能测：给它一个假的 tools，看它算出来什么。
  *
- * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @param {object} tools agent 的 tools 服务（`schemas()` 或 `getAll()`）
  * @param {string[]} names 想收走的名字
  * @param {string[]} [extraNames] 预知名集合（167 工具折叠：未注册但 manifest 里存在的 deferred 名）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
 export function planDenyTools(tools, names = AWAKE_DENY_TOOLS, extraNames = []) {
-    if (!tools || typeof tools.schemas !== 'function') {
-        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-    }
-    let list;
-    try {
-        list = tools.schemas();
-    }
-    catch (e) {
-        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-    }
-    const have = new Set((Array.isArray(list) ? list : [])
-        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-        .filter(Boolean));
-    /** 167 B1：未传/空数组时与旧行为逐字节一致 */
-    if (Array.isArray(extraNames))
-        for (const n of extraNames)
-            if (n)
-                have.add(String(n));
-    if (!have.size)
-        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    const read = listToolNames(tools, { extraNames });
+    if (!read.ok)
+        return { ok: false, reason: read.reason };
+    const have = new Set(read.names);
     const deny = (Array.isArray(names) ? names : []).filter((n) => have.has(n));
     if (!deny.length)
         return { ok: false, reason: '这些工具这一轮本来就没挂' };
@@ -174,32 +248,17 @@ export function planDenyTools(tools, names = AWAKE_DENY_TOOLS, extraNames = []) 
  *
  * 做成纯函数是为了能测：给它一个假的 tools，看它算出来什么。
  *
- * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @param {object} tools agent 的 tools 服务（`schemas()` 或 `getAll()`）
  * @param {string[]} keep 允许保留的工具名
  * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名也纳入收紧）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
 export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS, extraNames = []) {
-    if (!tools || typeof tools.schemas !== 'function') {
-        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-    }
-    let list;
-    try {
-        list = tools.schemas();
-    }
-    catch (e) {
-        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-    }
-    const names = (Array.isArray(list) ? list : [])
-        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-        .filter(Boolean);
-    if (Array.isArray(extraNames))
-        for (const n of extraNames)
-            if (n && !names.includes(String(n)))
-                names.push(String(n));
+    const read = listToolNames(tools, { extraNames });
     // 清单是空的就别硬来：宁可明说「没收成」，也不要假装收住了
-    if (!names.length)
-        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    if (!read.ok)
+        return { ok: false, reason: read.reason };
+    const names = read.names;
     const keepSet = new Set(keep);
     const deny = names.filter((n) => !keepSet.has(n));
     if (!deny.length) {
@@ -235,32 +294,16 @@ export const NO_TOOLS_KEEP = ['qq_send', 'qq_close', 'qq_send_file'];
  *
  * 做成纯函数是为了能测：给它一个假的 tools，看它算出来什么。
  *
- * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @param {object} tools agent 的 tools 服务（`schemas()` 或 `getAll()`）
  * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
 export function planNoToolsDeny(tools, extraNames = []) {
-    if (!tools || typeof tools.schemas !== 'function') {
-        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-    }
-    let list;
-    try {
-        list = tools.schemas();
-    }
-    catch (e) {
-        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-    }
-    const have = new Set((Array.isArray(list) ? list : [])
-        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-        .filter(Boolean));
-    if (Array.isArray(extraNames))
-        for (const n of extraNames)
-            if (n)
-                have.add(String(n));
-    if (!have.size)
-        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    const read = listToolNames(tools, { extraNames });
+    if (!read.ok)
+        return { ok: false, reason: read.reason };
     const keep = new Set(NO_TOOLS_KEEP);
-    const deny = [...have].filter((n) => !keep.has(n));
+    const deny = read.names.filter((n) => !keep.has(n));
     return { ok: true, deny };
 }
 /**
@@ -279,31 +322,15 @@ export function planNoToolsDeny(tools, extraNames = []) {
  *
  * 做成纯函数是为了能测：给它一个假的 tools，看它算出来什么。
  *
- * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @param {object} tools agent 的 tools 服务（`schemas()` 或 `getAll()`）
  * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名）
  * @returns {{ok:true, deny:string[]} | {ok:false, reason:string}}
  */
 export function planDenyAllTools(tools, extraNames = []) {
-    if (!tools || typeof tools.schemas !== 'function') {
-        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-    }
-    let list;
-    try {
-        list = tools.schemas();
-    }
-    catch (e) {
-        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-    }
-    const have = new Set((Array.isArray(list) ? list : [])
-        .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
-        .filter(Boolean));
-    if (Array.isArray(extraNames))
-        for (const n of extraNames)
-            if (n)
-                have.add(String(n));
-    if (!have.size)
-        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
-    return { ok: true, deny: [...have] };
+    const read = listToolNames(tools, { extraNames });
+    if (!read.ok)
+        return { ok: false, reason: read.reason };
+    return { ok: true, deny: [...read.names] };
 }
 /**
  * **输出通道**：这两个不算「能力」，是「怎么说话」。
@@ -394,7 +421,7 @@ export function shouldHideOutputPrompt(denied) {
  * 群友的消息 + 人格 `[edit]` → 仍然只有 `GUEST_KEEP_TOOLS` 里那几个。
  * 「宁可少给，不可多给」这条兜底原则对人格同样成立。
  *
- * @param {object} tools agent 的 tools 服务（只要 `schemas()`）
+ * @param {object} tools agent 的 tools 服务（`schemas()` 或 `getAll()`）
  * @param {string[]} personaTools 人格声明的允许名单（空数组 = 全禁）
  * @param {string[]|null} [keep] 档位还允许保留的白名单；null = 档位不额外限制
  * @param {string[]} [extraNames] 预知名集合（167：未注册但 manifest 里存在的 deferred 名）
@@ -403,25 +430,10 @@ export function shouldHideOutputPrompt(denied) {
 export function planPersonaTools(tools, personaTools, keep = null, extraNames = []) {
     if (!Array.isArray(personaTools))
         return { ok: false, reason: '人格没有声明工具限制' };
-    if (!tools || typeof tools.schemas !== 'function') {
-        return { ok: false, reason: '这个 agent 的 tools 服务没有 schemas()（版本差异）' };
-    }
-    let list;
-    try {
-        list = tools.schemas();
-    }
-    catch (e) {
-        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
-    }
-    const names = (Array.isArray(list) ? list : [])
-        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-        .filter(Boolean);
-    if (Array.isArray(extraNames))
-        for (const n of extraNames)
-            if (n && !names.includes(String(n)))
-                names.push(String(n));
-    if (!names.length)
-        return { ok: false, reason: 'DSH 报不出工具清单（schemas() 是空的）' };
+    const read = listToolNames(tools, { extraNames });
+    if (!read.ok)
+        return { ok: false, reason: read.reason };
+    const names = read.names;
     let allowed = new Set(personaTools);
     if (Array.isArray(keep)) {
         const k = new Set(keep);

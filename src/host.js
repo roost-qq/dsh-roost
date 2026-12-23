@@ -35,7 +35,7 @@ import { createAvatarCache } from './avatar-cache.js';
 import { createMediaCache, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_FILE_BYTES } from './media-cache.js';
 import { createImageRefs } from './image-refs.js';
 import { createLocalFallbackFetcher } from './image-local-fallback.js';
-import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, planDenyAllTools, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten } from './permissions.js';
+import { bucketOf, modeFor, describeSpeaker, rulesFor, planGuestTools, planDenyTools, planPersonaTools, planNoToolsDeny, planDenyAllTools, GUEST_KEEP_TOOLS, guestKeepTools, memberLookAllowed, AWAKE_DENY_TOOLS, protectOutputTools, isOwnerSender, shouldSteerTighten, listToolNames, readToolSchemas, bindToolScope } from './permissions.js';
 import { createQqToolState, buildOutputPrompt, registeredToolNames } from './qq-tool-state.js';
 import { resolvePolicy, dangerOf, BUCKETS, defaultStore, withExtraPool } from './capabilities.js';
 import { FEATURES, FEATURE_HOME, visibleFeatures, visibleGroups, readFeatures, readSettings, rawFeature, forcedDenyTools, patchForFeature, cannotEnable, featureDef, kindOf, normalizeSetting, isOff, isOn } from './features.js';
@@ -919,15 +919,19 @@ export function apply(ctx) {
             try {
                 if (!capStore.enabled())
                     return null;
-                const t = agent?.ctx?.tools;
-                if (!t || typeof t.schemas !== 'function')
+                const rawT = agent?.ctx?.tools;
+                if (!rawT)
                     return null;
+                /** 批28 · 258：兼容新内核（只有 getAll(scope)，没有 schemas()），作用域绑到 agent */
+                const t = bindToolScope(rawT, agent);
                 let pool = [];
                 try {
-                    const list = t.schemas();
-                    pool = (Array.isArray(list) ? list : [])
-                        .map((s) => String(s?.name ?? s?.tool?.name ?? ''))
-                        .filter(Boolean);
+                    const read = listToolNames(t);
+                    if (!read.ok) {
+                        log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${read.reason}）`);
+                        return null;
+                    }
+                    pool = read.names;
                 }
                 catch (e) {
                     log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${e?.message || e}）`);
@@ -1071,10 +1075,16 @@ export function apply(ctx) {
             }
         }
         function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, denyAll = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }) {
-            const t = agent?.ctx?.tools;
-            if (!t || typeof t.restrict !== 'function') {
+            const rawT = agent?.ctx?.tools;
+            if (!rawT || typeof rawT.restrict !== 'function') {
                 return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
             }
+            /**
+             * 批28 · 258：工具清单兼容层。旧内核有 `schemas()`，新内核只有
+             * `getAll(scope)`；把 agent 作用域绑进 `t`，下面的两参/三参 `plan*` 调用
+             * 与既有切片断言原样保留。
+             */
+            const t = bindToolScope(rawT, agent);
             /**
              * `noTools`：这一轮**只准说话**（追问轮用）。
              *
@@ -1143,12 +1153,11 @@ export function apply(ctx) {
              */
             if (reviewOnly) {
                 try {
-                    const list = typeof t.schemas === 'function' ? t.schemas() : [];
-                    const names = (Array.isArray(list) ? list : [])
-                        .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
-                        .filter(Boolean);
-                    if (!names.length)
-                        return { ok: false, reason: 'review 轮读不到工具清单（schema 为空）' };
+                    /** 批28 · 258：兼容层读清单；读不到/为空 fail-closed（不许静默变空清单放行全量工具） */
+                    const read = listToolNames(t);
+                    if (!read.ok)
+                        return { ok: false, reason: `review 轮读不到工具清单（${read.reason}）` };
+                    const names = read.names;
                     const deny = names.filter((n) => n !== TASK_TOOL_NAME);
                     const off = deny.length ? t.restrict({ deny }) : () => { };
                     qqToolRegistry.setDenied(agent, deny);
@@ -1216,16 +1225,23 @@ export function apply(ctx) {
                 if (!forceMain)
                     return [];
                 try {
-                    const list = typeof t.schemas === 'function' ? t.schemas() : [];
-                    const names = (Array.isArray(list) ? list : [])
-                        .map((s) => (typeof s === 'string' ? s : String(s?.name ?? s?.tool?.name ?? '')))
-                        .filter(Boolean);
+                    /** 批28 · 258：兼容层读清单；读不到返回 null，下面按 fail-closed 放弃这一轮 */
+                    const read = listToolNames(t);
+                    if (!read.ok) {
+                        log.warn(`强制委派：读不到工具清单（${read.reason}）`);
+                        return null;
+                    }
+                    const names = read.names;
                     return [...new Set([...planForcedMainDeny(names, { keepReadOnly }), ...RAW_SUBAGENT_DENY.filter((n) => names.includes(n))])];
                 }
-                catch {
-                    return [];
+                catch (e) {
+                    log.warn(`强制委派：读不到工具清单（${e?.message || e}）`);
+                    return null;
                 }
             })();
+            if (mainDeny === null) {
+                return { ok: false, reason: '强制委派读不到工具清单（版本差异）', fatal: true };
+            }
             const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...mainDeny, ...subDefaultDeny], extraNames);
             /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
             const deny = protectOutputTools([...new Set([...base, ...(extra.ok ? extra.deny : [])])], { denyExtra, forceDeny: forced });
@@ -1843,8 +1859,11 @@ export function apply(ctx) {
                      * 任一还挂着就放弃这一轮（fail-closed，按 model_error 走分档）。
                      */
                     try {
-                        const left = (agent?.ctx?.tools?.schemas?.() || [])
-                            .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+                        /** 批28 · 258：二次核验同样走兼容层（新内核只有 getAll(scope)） */
+                        const rd = readToolSchemas(agent?.ctx?.tools, { scope: agent });
+                        const left = rd.ok && Array.isArray(rd.schemas)
+                            ? rd.schemas.map((s) => String(typeof s === 'string' ? s : (s?.name ?? s?.tool?.name ?? '')))
+                            : [];
                         const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
                         if (danger.length)
                             throw new Error(`审核轮还留着 ${danger.join('、')}`);
@@ -1852,7 +1871,7 @@ export function apply(ctx) {
                     catch (e) {
                         if (String(e?.message || '').startsWith('审核轮还留着'))
                             throw e;
-                        /** `schemas()` 本身读不出来不算致命：`restrict` 已经把工具收走了 */
+                        /** 清单本身读不出来不算致命：`restrict` 已经把工具收走了 */
                     }
                     /**
                      * **预算从这里起算**（051c）：上面那几步（排队、`agentFor`、工具收口）
@@ -1944,8 +1963,11 @@ export function apply(ctx) {
                     if (!cut?.ok)
                         throw new Error(`插件过滤轮工具限制没落地：${cut?.reason || 'unknown'}`);
                     try {
-                        const left = (agent?.ctx?.tools?.schemas?.() || [])
-                            .map((s) => String(s?.name ?? s?.tool?.name ?? ''));
+                        /** 批28 · 258：二次核验同样走兼容层（新内核只有 getAll(scope)） */
+                        const rd = readToolSchemas(agent?.ctx?.tools, { scope: agent });
+                        const left = rd.ok && Array.isArray(rd.schemas)
+                            ? rd.schemas.map((s) => String(typeof s === 'string' ? s : (s?.name ?? s?.tool?.name ?? '')))
+                            : [];
                         const danger = left.filter((n) => n === 'qq_send' || n === 'qq_close' || n === 'qq_send_file');
                         if (danger.length)
                             throw new Error(`插件过滤轮还留着 ${danger.join('、')}`);
@@ -2105,10 +2127,12 @@ export function apply(ctx) {
                     try {
                         const live = ctx.agents?.get?.(one.sessionId);
                         const t = live?.ctx?.tools;
-                        if (!t || typeof t.schemas !== 'function')
+                        /** 批28 · 258：兼容层读清单（新内核只有 getAll(scope)）；读不到/为空看下一个会话 */
+                        const rd = readToolSchemas(t, { scope: live });
+                        if (!rd.ok || !Array.isArray(rd.schemas))
                             continue;
-                        names = (t.schemas() || [])
-                            .map((x) => String(x?.name ?? x?.tool?.name ?? ''))
+                        names = rd.schemas
+                            .map((x) => String(typeof x === 'string' ? x : (x?.name ?? x?.tool?.name ?? '')))
                             .filter(Boolean);
                     }
                     catch {
