@@ -24,36 +24,51 @@ cd dsh-roost
 npm test
 ```
 
-没有 dependencies，不用 `npm ci`。本地想挂到 DSH 里验证，用目录联结把 `node_modules/dsh-roost` 指到源码目录，重启 DSH 即生效；改了 `src/` 下的子模块必须重启进程，只点「重载」会是新入口配旧模块。
+没有 dependencies，不用 `npm ci`。`src/*.js` 与 `client/client.js` 是编译产物，**不要直接改**：服务端源码在 `ts-src/**/*.ts`，前端源码在 `client-src/**/*.ts`，改完先跑 `npm run build:ts` 再验证。本地想挂到 DSH 里验证，用目录联结把 `node_modules/dsh-roost` 指到源码目录，重启 DSH 即生效；改了 `ts-src/` 下的子模块（构建后）必须重启进程，只点「重载」会是新入口配旧模块。
 
-## 提 PR 前跑这五步
+## 提 PR 前跑这些检查
 
-CI 会在 `main` 分支的 PR 上跑同样的检查（Node 22 / 24 矩阵），本地先过一遍：
+CI 会在 `main` 分支的 PR 上跑 Node 22 / 24 矩阵，检查项比本地脚本多几步；本地先过一遍：
 
 ```bash
+# 0 改了 ts-src/*.ts 或 client-src/*.ts 后先构建产物（src/*.js、client/client.js）
+npm run build:ts
+# 只校验「产物与源码是否同步」，不写文件（CI 跑这个）
+npm run check:ts-sync
+
 # 1 语法：CI 会对 src/*.js、client/client.js、scripts/*.mjs 逐个跑
 for f in src/*.js client/client.js scripts/*.mjs; do node --check "$f" || exit 1; done
 
-# 2 全套单测
+# 2 类型检查：服务端 / client 两域各过一次 tsc --noEmit
+npx tsc --noEmit -p tsconfig.build.json
+npx tsc --noEmit -p tsconfig.client.json
+npm run typecheck
+
+# 3 生命周期门禁：ts-src 里裸 setInterval / process.on 不会随模块卸载回收
+node scripts/check-lifecycle.mjs
+
+# 4 全套单测
 npm test
 
-# 3 人格索引与文件一致（改了 personas/*.md 必须重算）
+# 5 人格索引与文件一致（改了 personas/*.md 必须重算）
 node scripts/build-persona-index.mjs --check
 # 若上一条红了：
 node scripts/build-persona-index.mjs
 
-# 4 插件能否加载：假 ctx 真跑一遍 apply()，确认路由能注册
+# 6 插件能否加载：假 ctx 真跑一遍 apply()，确认路由能注册
 node scripts/dry-run.mjs
 
-# 5 打包内容：files 字段漏文件，用户装上去就是坏的
+# 7 打包内容：files 字段漏文件，用户装上去就是坏的
 npm pack --dry-run
 ```
 
-第 3 步别跳过：`personas/index.json` 里的 sha256 对不上，用户点「从仓库更新」时会拿一个错哈希去校验下载内容，结果是所有人都装不上。
+第 5 步别跳过：`personas/index.json` 里的 sha256 对不上，用户点「从仓库更新」时会拿一个错哈希去校验下载内容，结果是所有人都装不上。
+
+CI 比本地步骤多做的检查：Node 22 / 24 双版本矩阵；`npm install --no-save --no-package-lock --no-bin-links typescript@5.9.3 @types/node@22` 安装类型检查依赖（不写回 `package.json`、不生成 lock；本地已装好 `node_modules` 可跳过）；`npm pack --dry-run` 后逐项确认 `package.json`、`src/host.js`、`client/client.js`、`personas/index.json` 都在包里。
 
 ## 代码约定
 
-- **保持零依赖**：`src/` 只准用 Node 内置模块，第三方包一律不进 `dependencies`。
+- **保持零依赖**：`ts-src/` 只准用 Node 内置模块，第三方包一律不进 `dependencies`。
 - **纯逻辑抽成纯函数**：策略、权限、打分这类判定放在独立模块里，`apply()` 闭包里的东西测不到。配套单测放 `test/*.test.js`，用 `node:test` + `node:assert`。
 - **注释用中文**，说明「为什么这么写」而不是复述代码；变量、文件名、命令保持原样。
 - **改了行为就补测试**，尤其是降级路径、错误路径和跨轮状态清理。

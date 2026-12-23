@@ -65,9 +65,9 @@ const DENY_EXT = new Set([
  * 所以这里用**白名单**而不是黑名单：数据目录里根本不该出现可执行文件，
  * 而 `.sqlite` / `.bin` 这类黑名单想不全的东西又必须放行。
  *
- * **512KB 不是随手定的**：`/v1` 的 HTTP 层有 `MAX_BODY_BYTES = 1MB` 的硬限制
+ * **512KB 不是随手定的**：`/v1` 的 HTTP 层有 `MAX_BODY_BYTES = 2MB` 的硬限制
  * （`api-v1.js`），base64 还会膨胀 4/3。写成 8MB 是自欺欺人——2026-12-04 对抗
- * 测试实测：text 到 1MB 就 413，base64 1.2MB 直接 ECONNRESET。
+ * 测试（当时上限 1MB）实测：text 到 1MB 就 413，base64 1.2MB 直接 ECONNRESET。
  * 真要传大文件，扩展已经拿到绝对路径（`ext.data.path`），自己 `fs` 写就行，
  * 那条路不受这个限制。
  */
