@@ -23,6 +23,7 @@
 import { MEME_TOOL_LIMITS } from './memes.js';
 import { REVIEW_TOOL_NAME, REVIEW_TOOL_DESCRIPTION } from './memory-review.js';
 import { dayOf, startOfDay } from './journal.js';
+import { readToolSchemas } from './permissions.js';
 /** 记住解析结果，避免每次 mount 都 import 一次 */
 let defineToolCache;
 /**
@@ -1335,8 +1336,13 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
             parameters: {
                 limit: {
                     type: 'integer',
-                    minimum: 1,
-                    maximum: MAX_VIEW_REFS,
+                    /**
+                     * 不写 `minimum`/`maximum`：DSH 的 value-schema DSL 只认
+                     * type/oneOf/properties/required/additionalProperties/items/enum/const
+                     * + description/title/default/examples，数值约束会让整只工具注册被拒
+                     * （`parameters.limit.minimum is not supported by the value schema DSL`）。
+                     * 1–5 的范围仍由 execute 里的 `clampViewLimit` 钳制。
+                     */
                     description: '要看几张参考图，1–5，默认 3',
                 },
             },
@@ -1536,8 +1542,10 @@ export function buildToolDefs({ journal, graphOf, callerOf, cfgOf, contextOf = n
                     },
                     limit: {
                         type: 'integer',
-                        minimum: 1,
-                        maximum: 50,
+                        /**
+                         * 同 persona_view_reference_images：DSH value-schema DSL 不支持
+                         * `minimum`/`maximum`，范围写进描述，1–50 由 execute 内 Math.min/max 钳制。
+                         */
                         description: '最多返回几条，1–50，默认 10',
                     },
                 },
@@ -1619,15 +1627,16 @@ export async function registerMemoryTools({ agent, journal, graphOf, callerOf, c
      * 抢注。等 `register` 抛错的报错往往只有一句「already registered」，
      * 用户看不出是谁占的、该怎么办。这里提前查一遍，把名字点出来。
      *
-     * 拿不到清单（老宿主没有 `schemas()`）就退回「注册时再报错」那条路，
-     * 不能因为查不了就拒绝挂工具。
+     * 拿不到清单（旧宿主没有 `schemas()` / 新宿主只有 `getAll()` 也读不到）就退回
+     * 「注册时再报错」那条路，不能因为查不了就拒绝挂工具（批28 · 258 兼容层）。
      */
     const taken = new Set();
     try {
-        const list = typeof registry.schemas === 'function' ? registry.schemas() : [];
-        for (const item of Array.isArray(list) ? list : []) {
+        const read = readToolSchemas(registry, { scope: agent });
+        const list = read.ok && Array.isArray(read.schemas) ? read.schemas : [];
+        for (const item of list) {
             // 三种形状都认：字符串、`{name}`、OpenAI 风格的 `{function:{name}}`
-            const n = typeof item === 'string' ? item : (item?.name ?? item?.function?.name);
+            const n = typeof item === 'string' ? item : (item?.name ?? item?.function?.name ?? item?.tool?.name);
             if (n)
                 taken.add(String(n));
         }
