@@ -606,6 +606,23 @@ resolveRemote = null,
 /** 上传成功后记下线上副本，下次发同一张就不重传。 */
 markRemote = null, 
 /**
+ * 线上副本失效时清掉图库里的旧映射（宿主注入 `gallery.dropRemote`）。
+ *
+ * 线上素材池可能被面板/官方控制台/别的实例清空，或按有效期回收——本地
+ * 映射还留着的话，下次发图会拿着一个已经不在的 `qqbot-media://` 去发，
+ * 结果是群里没图、日志只有一句「发送失败」。
+ */
+dropRemote = null,
+/**
+ * 发送前在线探活（宿主注入）：返回 `{ ok, alive: Set<string>|string[] }`。
+ *
+ * 宿主内部把 `listImages` 循环翻页拉全，并做 8 秒共享快照——一轮里发
+ * 多张图（#14/#6/#19）只查一次往返。**注入但探测失败**按「不可确认」
+ * 处理（宁可重传，不静默复用旧引用）；**未注入**（老调用方/单测夹具）
+ * 保留旧行为（直接复用），生产宿主装配总会注入。
+ */
+probeRemoteAlive = null,
+/**
  * 上传后**是否留着**这份线上副本。默认 `true`。
  *
  * 框架 `media.markdownImage` 的默认语义本来就是「可复用、默认保留」，我们
@@ -655,7 +672,7 @@ ensureQuota = null, } = {}) {
     /** `chatId|type|value` → at */
     const mediaSeen = new Map();
     /**
-     * 路径 → 线上素材副本（`{url, expireAt}`）。
+     * 路径 → 线上素材副本（`{url, expireAt, imageId}`）。
      *
      * 只服务「按路径发」的图：`#序号` 那条已经有 `resolveRemote` / `markRemote`
      * 走图库自己的持久映射。历史图重发全靠这条——不缓存的话每发一次就多占
@@ -664,6 +681,9 @@ ensureQuota = null, } = {}) {
      *
      * 按路径记是安全的：图库与账本媒体都是**内容哈希命名**，路径即内容。
      * 上限 128 条，超了丢最旧的：素材池总共 100 格，缓存再多也没有意义。
+     *
+     * `imageId` 是核对线上是否还在的唯一凭据：老条目没有它（无法确认）时
+     * 不再复用，直接作废重传。
      */
     const pathMediaCache = new Map();
     const PATH_MEDIA_CACHE_MAX = 128;
@@ -794,6 +814,129 @@ ensureQuota = null, } = {}) {
          *
          * 失败**抛错**，由调用方决定是删占位符还是跳过这条——两处的善后不一样。
          */
+        /**
+         * 本轮探活快照：**每次 `run()` 最多一次**（懒触发，只有真要复用线上副本时
+         * 才查；纯文本轮次不打这次往返）。宿主那侧还有 8 秒共享快照，同一批
+         * #14/#6/#19 也只查一次 `listImages`。
+         */
+        let alivePromise = null;
+        let aliveResult = null;
+        /** 本轮刚上传成功的 imageId：快照里还没有它们，同轮再次用到必须认得出 */
+        const freshIds = new Set();
+        const probeAliveOnce = () => {
+            if (!alivePromise) {
+                alivePromise = (async () => {
+                    let out;
+                    if (typeof probeRemoteAlive !== 'function') {
+                        out = { ok: false, alive: null, skipped: true };
+                    }
+                    else {
+                        try {
+                            const r = await probeRemoteAlive();
+                            const src = r instanceof Set ? r
+                                : (Array.isArray(r) ? r
+                                    : (r?.alive instanceof Set ? r.alive : (Array.isArray(r?.alive) ? r.alive : null)));
+                            if (r && r.ok !== false && src) {
+                                const set = src instanceof Set ? src : new Set(src.map((x) => String(x ?? '').trim()).filter(Boolean));
+                                out = { ok: true, alive: set };
+                            }
+                            else {
+                                out = { ok: false, alive: null, message: r?.message || '探活没有返回在线清单' };
+                            }
+                        }
+                        catch (e) {
+                            out = { ok: false, alive: null, message: e?.message ?? String(e) };
+                        }
+                    }
+                    aliveResult = out;
+                    return out;
+                })();
+            }
+            return alivePromise;
+        };
+        /**
+         * 线上副本还在不在：
+         *   · `alive`     清单里在；
+         *   · `unchecked` 没注入探活（老调用方/单测夹具）→ 保留旧行为；
+         *   · `missing`   清单里明确没有 → 清映射、重传；
+         *   · `unknown`   探活失败或缺 imageId → 不可确认，按不可用处理（重传）。
+         */
+        const remoteAliveVerdict = async (imageId, label) => {
+            const id = String(imageId ?? '').trim();
+            if (typeof probeRemoteAlive !== 'function')
+                return 'unchecked';
+            if (!id) {
+                log(`${label} 的线上副本缺 imageId，无法确认是否还在，按不可用处理`);
+                return 'unknown';
+            }
+            const snap = await probeAliveOnce();
+            if (!snap?.ok) {
+                log(`${label} 的线上副本探活失败（${snap?.message ?? '未知原因'}），按不可用处理，重新上传`);
+                return 'unknown';
+            }
+            if (snap.alive.has(id) || freshIds.has(id))
+                return 'alive';
+            return 'missing';
+        };
+        /** 上传一份新的线上副本并记账（正常上传与失败重传共用） */
+        const uploadMediaFresh = async (a, keep) => {
+            if (typeof ensureQuota === 'function') {
+                const g = await ensureQuota(1).catch(() => ({ ok: true }));
+                if (g && g.ok === false)
+                    throw new Error(g.message || '官方素材池配额不足');
+            }
+            const r = await ch.uploadMarkdownImage({ scene, target, path: a.value, retain: keep });
+            const url = String(r?.url ?? '').trim();
+            if (!/^qqbot-media:\/\//i.test(url))
+                throw new Error('没拿到素材引用');
+            const imageId = String(r?.imageId ?? '').trim();
+            /**
+             * 只有「留着」才记映射：`keep=false` 时这份马上要删，记下来只会让
+             * 下次拿着一个失效的 `imageId` 去复用。
+             */
+            if (keep && a.seq && typeof markRemote === 'function')
+                markRemote(a.seq, r);
+            /** 路径那边也记一份：下次发同一张就不重传，省一格官方配额 */
+            if (keep && !a.seq) {
+                const ttl = Number(r?.ttl) || 0;
+                pathMediaCache.set(a.value, {
+                    url,
+                    expireAt: ttl > 0 ? Date.now() + ttl * 1000 : 0,
+                    imageId,
+                });
+                if (pathMediaCache.size > PATH_MEDIA_CACHE_MAX) {
+                    pathMediaCache.delete(pathMediaCache.keys().next().value);
+                }
+            }
+            /** 只有「用完即删」模式才记进待删列表；留着复用的那份绝不能删 */
+            if (!keep)
+                uploaded.push(imageId);
+            if (imageId) {
+                freshIds.add(imageId);
+                /** 已取过快照就顺手把它加进去：同轮再次用到这张图不该被误判失效 */
+                if (aliveResult?.ok && aliveResult.alive)
+                    aliveResult.alive.add(imageId);
+            }
+            return { url, imageId, source: 'upload', reused: false };
+        };
+        /** 作废一份旧线上副本映射并从本地路径重新上传（发送失败自愈用） */
+        const invalidateAndReupload = async (a, info) => {
+            if (info?.source === 'remote') {
+                const id = String(info.imageId ?? '').trim();
+                if (id && typeof dropRemote === 'function') {
+                    try {
+                        dropRemote(id);
+                    }
+                    catch (e) {
+                        log(`清线上副本映射失败（不影响重传）：${e?.message ?? e}`);
+                    }
+                }
+            }
+            else if (info?.source === 'path') {
+                pathMediaCache.delete(a.value);
+            }
+            return await uploadMediaFresh(a, keepUploadsOf() !== false);
+        };
         const resolveMediaUrl = async (a) => {
             /** 「用完即删」模式下不存在可复用的副本：那份每次都会被删掉 */
             const keep = keepUploadsOf() !== false;
@@ -804,8 +947,26 @@ ensureQuota = null, } = {}) {
                 const exp = Number(hit?.expireAt) || 0;
                 const soon = exp > 0 && Date.now() > exp - 60_000;
                 if (!soon && /^qqbot-media:\/\//i.test(u)) {
-                    log(`#${a.seq} 复用了线上副本（没重传）`);
-                    return u;
+                    const imageId = String(hit?.imageId ?? '').trim();
+                    const verdict = await remoteAliveVerdict(imageId, `#${a.seq}`);
+                    if (verdict === 'alive' || verdict === 'unchecked') {
+                        log(`#${a.seq} 复用了线上副本（没重传）`);
+                        return { url: u, imageId, source: 'remote', reused: true };
+                    }
+                    if (verdict === 'missing') {
+                        if (imageId && typeof dropRemote === 'function') {
+                            try {
+                                dropRemote(imageId);
+                            }
+                            catch (e) {
+                                log(`清 #${a.seq} 的线上副本映射失败（不影响重传）：${e?.message ?? e}`);
+                            }
+                        }
+                        log(`#${a.seq} 的线上副本已不在（可能被清空/过期），重新上传`);
+                    }
+                    else {
+                        log(`#${a.seq} 的线上副本无法确认（探活失败或缺 imageId），按不可用处理，重新上传`);
+                    }
                 }
                 if (soon)
                     log(`#${a.seq} 的线上副本快过期了，这次重新上传`);
@@ -822,45 +983,35 @@ ensureQuota = null, } = {}) {
                 if (hit) {
                     const exp = Number(hit.expireAt) || 0;
                     const soon = exp > 0 && Date.now() > exp - 60_000;
+                    const imageId = String(hit.imageId ?? '').trim();
                     if (!soon && /^qqbot-media:\/\//i.test(hit.url)) {
-                        log('这张图之前传过，复用线上副本（没重传）');
-                        return hit.url;
+                        if (!imageId) {
+                            pathMediaCache.delete(a.value);
+                            log('这张图之前的线上副本缺 imageId，无法确认是否还在，这次重新上传');
+                        }
+                        else {
+                            const verdict = await remoteAliveVerdict(imageId, '这张图');
+                            if (verdict === 'alive' || verdict === 'unchecked') {
+                                log('这张图之前传过，复用线上副本（没重传）');
+                                return { url: hit.url, imageId, source: 'path', reused: true };
+                            }
+                            pathMediaCache.delete(a.value);
+                            if (verdict === 'missing') {
+                                log(`这张图的线上副本已不在（可能被清空/过期），重新上传（imageId=${imageId}）`);
+                            }
+                            else {
+                                log(`这张图的线上副本无法确认（探活失败），按不可用处理，重新上传（imageId=${imageId}）`);
+                            }
+                        }
                     }
-                    if (soon)
+                    else if (soon)
                         pathMediaCache.delete(a.value);
                 }
             }
-            if (typeof ensureQuota === 'function') {
-                const g = await ensureQuota(1).catch(() => ({ ok: true }));
-                if (g && g.ok === false)
-                    throw new Error(g.message || '官方素材池配额不足');
-            }
-            const r = await ch.uploadMarkdownImage({ scene, target, path: a.value, retain: keep });
-            const url = String(r?.url ?? '').trim();
-            if (!/^qqbot-media:\/\//i.test(url))
-                throw new Error('没拿到素材引用');
-            /**
-             * 只有「留着」才记映射：`keep=false` 时这份马上要删，记下来只会让
-             * 下次拿着一个失效的 `imageId` 去复用。
-             */
-            if (keep && a.seq && typeof markRemote === 'function')
-                markRemote(a.seq, r);
-            /** 路径那边也记一份：下次发同一张就不重传，省一格官方配额 */
-            if (keep && !a.seq) {
-                const ttl = Number(r?.ttl) || 0;
-                pathMediaCache.set(a.value, {
-                    url,
-                    expireAt: ttl > 0 ? Date.now() + ttl * 1000 : 0,
-                });
-                if (pathMediaCache.size > PATH_MEDIA_CACHE_MAX) {
-                    pathMediaCache.delete(pathMediaCache.keys().next().value);
-                }
-            }
-            /** 只有「用完即删」模式才记进待删列表；留着复用的那份绝不能删 */
-            if (!keep)
-                uploaded.push(String(r?.imageId ?? ''));
-            return url;
+            return await uploadMediaFresh(a, keep);
         };
+        /** 就地插图 → 实际渲染进正文的那一段（失败自愈时按它重建正文） */
+        const inlineEntries = [];
         for (const a of actions.filter((x) => x.type === 'inlineImage')) {
             if (inlineUsed >= MAX_MEDIA) {
                 /** 超预算的占位符直接删掉，绝不能把本地路径留在正文里 */
@@ -870,14 +1021,19 @@ ensureQuota = null, } = {}) {
             }
             inlineUsed += 1;
             try {
-                const url = await resolveMediaUrl(a);
+                const got = await resolveMediaUrl(a);
                 /**
                  * 尺寸位：模型显式写了就照它写（`sizeBoxOf` 负责只给一边时按原图
                  * 比例补另一边）。没写就留 `![](url)`，由框架按 480 宽兜底——
                  * 那套逻辑在框架侧（`md-image.js`），两处都补会算出两个值。
                  */
                 const box = a.size ? sizeBoxOf(a.size, a.value) : '';
-                body = body.split(a.key).join(box ? `![图片${box}](${url})` : `![](${url})`);
+                const rendered = box ? `![图片${box}](${got.url})` : `![](${got.url})`;
+                body = body.split(a.key).join(rendered);
+                inlineEntries.push({
+                    a, url: got.url, imageId: got.imageId, source: got.source,
+                    reused: got.reused === true, rendered,
+                });
                 if (a.seq)
                     usedAfterSend.push(a);
             }
@@ -964,17 +1120,82 @@ ensureQuota = null, } = {}) {
         const hasMedia = hasMarker || actions.some((a) => ['inlineImage', 'imageAlone', 'voice', 'say', 'file', 'card'].includes(a?.type));
         const exemptAll = dedupeExempt === true || extra?.dedupeExempt === true;
         if (!skipOnly && (body.trim() || silenceMs > 0)) {
-            r = await ch.send({
-                scene, kind, target, text: body, msgId, receivedAt, eventId, isWakeup, requestId,
+            /**
+             * 发送正文。`allowImageStrip` 只在「重传重试仍失败」后的最终降级里传：
+             * 通道平时遇到带图 markdown 被拒**不会**再剥图降级（那会让图静默丢失），
+             * 而是返回 `markdownRejected` 让这里先作废旧线上副本、重传、重试一次。
+             */
+            const sendBodyOnce = (text, allowImageStrip = false) => ch.send({
+                scene, kind, target, text, msgId, receivedAt, eventId, isWakeup, requestId,
                 markdown: true, keyboard, silenceMs, messageReference,
                 /**
                  * 去重元信息：rawText 用已摘标记的正文（不把 `<<image: #3>>` 占位符/本地路径
                  * 带进载荷），标记豁免由 hasMedia 承担；URL/代码/引用仍能在 rawText 里识别。
                  */
-                rawText: String(body ?? ''),
+                rawText: String(text ?? ''),
                 hasMedia,
                 dedupeExempt: exemptAll,
+                ...(allowImageStrip ? { allowImageStrip: true } : {}),
             });
+            r = await sendBodyOnce(body);
+            /**
+             * 发送失败自愈：本次正文用到了复用的线上副本时，平台可能在校验后、发送前
+             * 极短窗口把素材清掉/拒收。**不能直接降级纯文本把图吞掉**——作废相关映射、
+             * 从本地路径重新上传、用新 URL 重建正文重试一次。最多重试一次。
+             */
+            const reusedInline = inlineEntries.filter((e) => e.reused);
+            if (r && r.ok === false && r.network !== true && reusedInline.length) {
+                const remapped = new Map();
+                const ids = [];
+                let reuploaded = 0;
+                for (const e of reusedInline) {
+                    if (e.imageId)
+                        ids.push(e.imageId);
+                    if (remapped.has(e.url)) {
+                        const nu = remapped.get(e.url);
+                        if (nu)
+                            body = body.split(e.url).join(nu);
+                        e.reused = false;
+                        continue;
+                    }
+                    try {
+                        const up = await invalidateAndReupload(e.a, e);
+                        reuploaded += 1;
+                        remapped.set(e.url, up.url);
+                        if (up.url && up.url !== e.url)
+                            body = body.split(e.url).join(up.url);
+                        e.url = up.url;
+                        e.imageId = up.imageId;
+                        e.source = up.source;
+                        e.reused = false;
+                    }
+                    catch (err) {
+                        remapped.set(e.url, '');
+                        log(`发送失败后重传 ${e.a.seq ? `#${e.a.seq}` : '这张图'} 失败（imageId=${e.imageId || '未知'}）：${err?.message ?? err}`);
+                    }
+                }
+                log(`正文发送失败（${r.message ?? '未知原因'}），作废 ${reusedInline.length} 个线上副本映射并重传 ${reuploaded} 张，重试一次（imageId=${ids.join(',') || '未知'}）`);
+                r = await sendBodyOnce(body);
+                if (r && r.ok === false) {
+                    log(`重传后重试仍失败（imageId=${ids.join(',') || '未知'}；已重传 ${reuploaded} 张）：${r.message ?? '未知原因'}`);
+                    /** 重试仍失败才走既有降级路径（纯文字保住；图丢但日志已写明 imageId/重传次数） */
+                    if (r.markdownRejected && body.trim()) {
+                        try {
+                            const rPlain = await sendBodyOnce(body, true);
+                            if (rPlain?.ok) {
+                                r = rPlain;
+                                log('重试仍失败，已按既有降级路径发纯文本（图片未送达）');
+                            }
+                            else {
+                                log(`降级纯文本也失败：${rPlain?.message ?? '未知原因'}`);
+                            }
+                        }
+                        catch (e2) {
+                            log(`降级纯文本也失败：${e2?.message ?? e2}`);
+                        }
+                    }
+                }
+            }
             /**
              * `skipped:'duplicate'` 是**按重复跳过**，不是发出去：
              * 不记 recentSent / sent-context（否则 173 的已发短窗会把没发出去的话当已发），
@@ -1125,15 +1346,34 @@ ensureQuota = null, } = {}) {
                      * 所以模型写了 `|宽x高` 就换成「一条只有 markdown 图片的消息」：
                      * 视觉上仍是单独一张图，尺寸由 `![… #wpx #hpx](url)` 决定。
                      */
-                    const url = await resolveMediaUrl(a);
+                    const got = await resolveMediaUrl(a);
                     const box = sizeBoxOf(a.size, a.value);
-                    sent = await ch.send({
+                    const sendSized = (url) => ch.send({
                         scene, kind, target,
                         text: box ? `![图片${box}](${url})` : `![](${url})`,
                         markdown: true, msgId, receivedAt, eventId, isWakeup,
                         hasMedia: true,
                         dedupeExempt: true,
                     });
+                    sent = await sendSized(got.url);
+                    /**
+                     * 用的是复用的线上副本且发送失败（校验后极短窗口失效/平台拒收）：
+                     * 先在 markdown 通道作废映射、重传、用新 URL 重试一次；不行再走下面
+                     * 的 `sendFile` 原图回退。
+                     */
+                    if (sent && sent.ok === false && sent.network !== true && got.reused) {
+                        try {
+                            const up = await invalidateAndReupload(a, got);
+                            log(`带尺寸的独立图发送失败（${sent.message ?? '未知原因'}），作废线上副本映射（imageId=${got.imageId || '未知'}）并重传，重试一次`);
+                            sent = await sendSized(up.url);
+                            if (sent && sent.ok === false) {
+                                log(`重传后重试仍失败（imageId=${got.imageId || '未知'}；已重传）：${sent.message ?? '未知原因'}`);
+                            }
+                        }
+                        catch (err) {
+                            log(`带尺寸的独立图重传失败（imageId=${got.imageId || '未知'}）：${err?.message ?? err}`);
+                        }
+                    }
                     /**
                      * 这条消息**只有图**：官方拒 markdown 时通道的降级是「`plainOf()`
                      * 之后重发纯文本」，而纯文本里图被剥得一个字不剩（见 `channel.js`），

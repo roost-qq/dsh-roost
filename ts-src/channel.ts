@@ -297,6 +297,14 @@ export function createRoostHostChannel({
       rawText = '',
       /** 系统通知/模板回执/委派回执/同请求重试：放行且重置基准 */
       dedupeExempt = false,
+      /**
+       * 带图正文被拒 markdown 时，是否允许按纯文本降级（会把 `![](…)` 剥掉）。
+       *
+       * 默认 `false`：出站动作层要先作废旧线上副本、重传、重试一次，不能
+       * 直接降级把图静默吞掉。只有「重传重试仍失败」后出站动作层才会带
+       * `true` 再调一次走既有降级路径。
+       */
+      allowImageStrip = false,
     }: any = {}) {
       const raw = String(text ?? '').trim();
       /**
@@ -505,8 +513,15 @@ export function createRoostHostChannel({
          * 用派生幂等键：失败的那条可能已经进了投递账本，复用原键会被吞。
          */
         if (useMd && isMarkdownRejection(e)) {
+          const hasImage = /!\[[^\]]*\]\([^)]*\)/.test(t);
           const plain = plainOf(t);
-          if (plain) {
+          /**
+           * 正文含图时**不在这里剥图降级**：`plainOf` 会把 `![](…)` 整段删掉，
+           * 用户只看到文字、图静默丢失。返回 `markdownRejected` 让出站动作层
+           * 作废旧线上副本、重传、重试一次；只有 `allowImageStrip`（重试仍失败
+           * 后的最终降级）才允许按纯文本重发。纯文字消息行为完全不变。
+           */
+          if (plain && (!hasImage || allowImageStrip === true)) {
             try {
               const r = await host.rpc('msg.send', { ...base, content: plain, requestId: `${rid}:md` });
               log('markdown 被拒，已降级纯文本重发');
@@ -514,6 +529,18 @@ export function createRoostHostChannel({
             } catch (e2) {
               log(`降级纯文本也失败：${e2?.message ?? e2}`);
             }
+          } else if (hasImage) {
+            log('markdown 被拒且正文含图，不直接降级纯文本（会吞图），交回出站动作层重传重试');
+            return {
+              ok: false,
+              markdownRejected: true,
+              hasImage: true,
+              message: e?.message ?? String(e),
+              code: e?.code ?? '',
+              qqCode: e?.qqCode ?? e?.code ?? '',
+              network: false,
+              requestId: rid,
+            };
           }
         }
         const network = e?.code === 'NETWORK';
