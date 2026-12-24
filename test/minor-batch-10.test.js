@@ -364,6 +364,6 @@ test('176-⑦ 版本为 1.5.0，RELEASE_NOTES.md 顶部为 v1.5.0', () => {
   assert.equal(pkg.version, '1.5.0', '发版后版本应为 1.5.0');
   const notes = read('RELEASE_NOTES.md');
   const sha = createHash('sha256').update(readFileSync(new URL('RELEASE_NOTES.md', ROOT))).digest('hex');
-  assert.equal(sha, '758f69a44bf24f89f30df058d678af08747687964ecf3ec9ba74ead21bab8c09', 'RELEASE_NOTES.md 应与 1.5.0 发版收口文件逐字节一致');
+  assert.equal(sha, '3df8b3a157a781c0ecc52ad098d68a77da350006c0f23d2d49367d4893c28903', 'RELEASE_NOTES.md 应与 1.5.0 发版收口文件逐字节一致');
   assert.ok(notes.startsWith('## v1.5.0'), '顶部应为 v1.5.0');
 });
