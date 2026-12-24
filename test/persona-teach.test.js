@@ -742,17 +742,22 @@ test('宿主切片：补全注入在 bodyText 后 demos 前；安全边界 910 �
   const iDemos = personaBlock.indexOf('persona.demos ?');
   assert.ok(iBody > 0 && iSup > iBody && iSpread > iSup && iDemos > iSpread,
     '补全块必须在 bodyText 之后、demos 之前');
-  assert.match(personaBlock, /isTeachEligibleBucket\(curSp\?\.bucket\)/);
-  assert.match(personaBlock, /isSupportedTeachKind\(curSp\?\.payload\?\.chat\?\.kind \|\| chat\.kind\)/);
-  assert.match(personaBlock, /p\.teach\?\.enabled !== false/);
-  assert.match(personaBlock, /TEACH_REMINDER/);
-  assert.match(personaBlock, /!override/);
+  /** 任务 268 · A1：教学短提醒移出 context 人格段，改在当轮动态构建函数里现算 */
+  const vStart = host.indexOf('function volatileTurnText');
+  const vEnd = host.indexOf('function mount(', vStart);
+  assert.ok(vStart > 0 && vEnd > vStart, '找不到 volatileTurnText 动态上下文构建函数');
+  const volatileBlock = host.slice(vStart, vEnd);
+  assert.match(volatileBlock, /isTeachEligibleBucket\(cur\?\.bucket\)/);
+  assert.match(volatileBlock, /isSupportedTeachKind\(cur\?\.payload\?\.chat\?\.kind \|\| chat\.kind\)/);
+  assert.match(volatileBlock, /p\.teach\?\.enabled !== false/);
+  assert.match(volatileBlock, /TEACH_REMINDER/);
+  assert.match(volatileBlock, /!override/);
 
-  const order = ['roost-persona', 'roost-qq-tools', 'roost-near', 'roost-switch-note', 'roost-guard']
+  const order = ['roost-persona', 'roost-qq-tools', 'roost-near', 'roost-guard']
     .map((n) => host.indexOf(`name: '${n}'`));
-  assert.ok(order.every((x) => x > 0), '5 个 context 都应在');
-  assert.deepEqual([...order].sort((a, b) => a - b), order, 'order 顺序：905 人格 → 907 → 908 → 909 → 910 安全边界');
-  assert.match(host.slice(order[4], order[4] + 400), /order: 910/);
+  assert.ok(order.every((x) => x > 0), '4 个稳定 context 都应在');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'order 顺序：905 人格 → 907 发言方式 → 908 近处 → 910 安全边界');
+  assert.match(host.slice(order[3], order[3] + 400), /order: 910/);
 });
 
 test('宿主切片：本轮 batch 来源保存进 speaker；registerMemoryTools 传入 persona_supplement 回调', () => {

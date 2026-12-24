@@ -528,6 +528,28 @@ window.__ModuleLoader__.load({
 .roost-primary:hover:not(:disabled){filter:brightness(1.08);transform:translateY(-1px)}
 .roost-primary:active:not(:disabled){transform:scale(.97)}
 .roost-primary:disabled{opacity:.55;cursor:not-allowed}
+/* 组合类 roost-btn + roost-primary（数据页库切换、筛选等 8 处）：
+   .roost-btn:not(:disabled) 的特异性 (0,2,0) 压过 .roost-primary 的 (0,1,0)，
+   把白字改回深色主文字色 → 近黑底上黑底黑字纯黑块；hover 的 (0,3,0) 也会把
+   主色底刷成 --hover 浅灰。这里用更高特异性把底色与前景字色补回来。 */
+.roost-btn.roost-primary{
+  background:var(--dsw-alias-button-primary-fill, var(--accent));
+  border-color:transparent;
+  color:var(--dsw-alias-label-primary-foreground, #fff);
+  font-weight:600;
+  transition:filter .16s ease,transform .16s ease;
+}
+.roost-btn.roost-primary:hover:not(:disabled){
+  background:var(--dsw-alias-button-primary-fill, var(--accent));
+  color:var(--dsw-alias-label-primary-foreground, #fff);
+  filter:brightness(1.08);
+}
+.roost-btn.roost-primary:active:not(:disabled){transform:scale(.97)}
+.roost-btn.roost-primary:disabled{
+  background:var(--dsw-alias-button-primary-fill, var(--accent));
+  color:var(--dsw-alias-label-primary-foreground, #fff);
+  opacity:.55;cursor:not-allowed;
+}
 /* 强调按钮：class 里带 roost-btn-primary 的按钮在面板里用了十几处，
    但这条样式规则一直是缺的——那些「主要操作」全都跟次要按钮长得一模一样。
    只补配色，尺寸留给 roost-btn（roost-primary 的 padding 更大，混排会参差）。 */
@@ -1159,6 +1181,16 @@ window.__ModuleLoader__.load({
 .ov-filter .roost-input{width:auto}
 .ov-filter .ov-search{flex:1 1 160px;min-width:0;padding:4px 10px;font-size:12px}
 .ov-filter .ov-cover{flex:none;padding:4px 8px;border-radius:6px;font-size:12px}
+/* 数据页（266）：库切换行的表下拉外层与内层按钮同宽同高、一个圆角框里放
+   文字 + ▾；筛选行按控件类型分配宽度，窄面板自然换行且整组不超出面板。
+   只作用于 db-lib-bar / db-filter-bar，不改全局 .ov-filter 的其它页。 */
+.ov-filter.db-lib-bar .roost-dropdown-btn{width:100%;box-sizing:border-box}
+.db-filter-bar .roost-input{width:auto;min-width:0}
+.db-filter-bar .roost-input.ov-search{flex:1 1 160px;min-width:120px}
+.db-filter-bar .db-date{flex:none;width:142px}
+.db-filter-bar .db-chat-id{flex:1 1 180px;min-width:140px}
+.db-filter-bar .db-kind{flex:0 1 110px;min-width:90px}
+.db-filter-bar .roost-btn{flex:none}
 .ov-gran{display:flex;gap:2px;padding:1px;border:1px solid var(--line-soft);
   border-radius:6px;background:var(--field,transparent)}
 .ov-gran button{border:0;background:transparent;font:inherit;font-size:11px;line-height:1;
@@ -10164,6 +10196,51 @@ window.__ModuleLoader__.load({
             }, '去记忆页')));
         }
         /**
+         * 数据库页（266）：列宽 / 单元格样式 / 表格最小宽度抽成纯函数，组件与单测共用。
+         * 短列定宽（table-layout: fixed 下按 col 宽渲染，超长省略 + title 悬停看全文）；
+         * 长文本列不给 col 宽，由 fixed 表格分剩余宽度，并限制最多 3 行防撑爆行高。
+         */
+        const DB_EPOCH_COLS = ['at', 'first_seen', 'last_seen', 'last_hit', 'valid_from',
+            'valid_to', 'keep_until', 'last_access', 'invalid_at'];
+        const DB_LONG_COLS = ['text', 'evidence', 'why', 'aliases_json', 'digest'];
+        const dbIsLongCol = (key) => DB_LONG_COLS.includes(key);
+        function dbColWidth(key) {
+            if (dbIsLongCol(key))
+                return null;
+            if (key === 'id')
+                return 128;
+            if (key === 'chat_id')
+                return 120;
+            if (DB_EPOCH_COLS.includes(key))
+                return 104;
+            if (key === 'day')
+                return 94;
+            if (key === 'role')
+                return 60;
+            if (['kind', 'level', 'status'].includes(key))
+                return 76;
+            if (['sender', 'name', 'key'].includes(key))
+                return 100;
+            return 110;
+        }
+        /** 长文本 clamp 纯文本样式：不带 td 内边距，挂在内层 div 上时不会把第 4 行漏进 padding 区 */
+        function dbLongTextStyle() {
+            return {
+                whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word', lineHeight: 1.5,
+                display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+            };
+        }
+        function dbCellStyle(key) {
+            const base = { padding: '5px 8px', verticalAlign: 'top', fontVariantNumeric: 'tabular-nums' };
+            if (dbIsLongCol(key))
+                return { ...base, ...dbLongTextStyle() };
+            return { ...base, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
+        }
+        /** 长文本列按 260 保底；纯短列表格最小宽度就是各短列宽之和 */
+        function dbTableMinWidth(columns) {
+            return (columns || []).reduce((sum, key) => sum + (dbIsLongCol(key) ? 260 : dbColWidth(key)), 0);
+        }
+        /**
          * 数据页（031 → 041）：只读浏览两个 SQLite 库。
          *
          * 记忆页给的是**加工结果**（事实 / 摘要 / TopK），这页给的是**原始行**：
@@ -10175,7 +10252,7 @@ window.__ModuleLoader__.load({
          *   · 库与表都只能从白名单里选（日记库 1 张、图谱库 4 张），前端不发明表名；
          *   · **列头按后端给的 `columns` 渲染**，不写死日记那套：换库换表就换列，
          *     后端加一列这里不用改；
-         *   · 列表里正文只显示前 200 字，点开一行再取全文；
+         *   · 列表里正文最多显示 3 行，点开一行再取全文；
          *   · 全文一律当**纯文本**渲染（`h('div', null, text)`），不碰 `innerHTML`。
          */
         function DbTab({ toast }) {
@@ -10360,10 +10437,7 @@ window.__ModuleLoader__.load({
                 why: '理由', journal_id: '日记 id',
             };
             /** 毫秒时间戳列：渲染成「月-日 时:分」，其余原样显示 */
-            const EPOCH_COLS = ['at', 'first_seen', 'last_seen', 'last_hit', 'valid_from',
-                'valid_to', 'keep_until', 'last_access', 'invalid_at'];
-            /** 长文本列：限宽换行，不把表格撑成一条线 */
-            const LONG_COLS = ['text', 'evidence', 'why', 'aliases_json', 'digest'];
+            const EPOCH_COLS = DB_EPOCH_COLS;
             const COLS = (data.columns || []).map((key) => ({ key, label: LABELS[key] || key }));
             const textOfCell = (r, key) => {
                 const v = r?.[key];
@@ -10379,12 +10453,14 @@ window.__ModuleLoader__.load({
                 zIndex: 1,
                 textAlign: 'left',
                 fontWeight: 600,
-                background: 'var(--dsw-alias-bg-l1, #fff)',
+                background: 'var(--dsw-alias-bg-l1, var(--surface))',
                 borderBottom: '1px solid var(--line-soft)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
             };
-            const cellOf = (key) => (LONG_COLS.includes(key)
-                ? { ...cell, maxWidth: 360, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }
-                : { ...cell, whiteSpace: 'nowrap' });
+            const cellOf = (key) => dbCellStyle(key);
+            const tableMinWidth = dbTableMinWidth(data.columns);
             const rows = data.rows || [];
             const from = rows.length ? data.offset + 1 : 0;
             const to = data.offset + rows.length;
@@ -10411,11 +10487,11 @@ window.__ModuleLoader__.load({
                 edge: '关系', suppress: '关系 / 理由',
             };
             return h('div', null, h(Sec, { n: '01', title: '数据库（只读）' }, h('div', { className: 'roost-note' }, '只读：能翻、能筛、能导出，没有写入口，也不能输入 SQL。'
-                + '列表里正文只显示前 200 字，点开一行看全文。', tables
+                + '列表里正文最多显示 3 行，点开一行看全文。', tables
                 ? h('span', null, '　共 ' + (tables.list.length || 0) + ' 张表、' + (tables.total || 0) + ' 行')
                 : null), 
             /** 库切换：只有两个值，两段按钮比下拉少一次点击 */
-            h('div', { className: 'ov-filter', style: { marginBottom: 4 } }, DBS.map((d) => h('button', {
+            h('div', { className: 'ov-filter db-lib-bar', style: { marginBottom: 4 } }, DBS.map((d) => h('button', {
                 key: d.key,
                 type: 'button',
                 className: 'roost-btn' + (db === d.key ? ' roost-primary' : ''),
@@ -10427,26 +10503,27 @@ window.__ModuleLoader__.load({
                 ? h(Dropdown, {
                     className: 'roost-input', value: table, disabled: busy,
                     title: '选表', 'aria-label': '表',
+                    wrapperStyle: { width: 220, maxWidth: '100%', flex: '0 1 220' },
                     onChange: (e) => pickTable(e?.target?.value ?? ''),
                 }, inDb.map((t) => h('option', { key: t.table, value: t.table }, (TABLE_LABELS[t.table] || t.table) + '（' + t.rows + ' 行）')))
-                : null), tables && tables.message ? h('div', { className: 'roost-empty' }, tables.message) : null, h('div', { className: 'ov-filter' }, h('input', {
+                : null), tables && tables.message ? h('div', { className: 'roost-empty' }, tables.message) : null, h('div', { className: 'ov-filter db-filter-bar' }, h('input', {
                 className: 'roost-input ov-search', type: 'search',
                 placeholder: Q_HINT[table] || '关键词',
                 value: draft.q, onChange: setF('q'), 'aria-label': '关键词',
             }), h('input', {
-                className: 'roost-input', type: 'date', value: draft.dayFrom,
+                className: 'roost-input db-date', type: 'date', value: draft.dayFrom,
                 onChange: setF('dayFrom'), 'aria-label': '起始日期', title: '起始日期（含）',
             }), h('input', {
-                className: 'roost-input', type: 'date', value: draft.dayTo,
+                className: 'roost-input db-date', type: 'date', value: draft.dayTo,
                 onChange: setF('dayTo'), 'aria-label': '结束日期', title: '结束日期（含）',
             }), h('input', {
-                className: 'roost-input', type: 'text', placeholder: '会话 chat_id',
+                className: 'roost-input db-chat-id', type: 'text', placeholder: '会话 chat_id',
                 value: draft.chatId, onChange: setF('chatId'), 'aria-label': '会话',
             }), 
             /** `kind` 只有日记和实体有：别的表不显示这个框，免得筛出 400 */
             data.columns.includes('kind')
                 ? h('input', {
-                    className: 'roost-input', type: 'text', placeholder: '类型 kind',
+                    className: 'roost-input db-kind', type: 'text', placeholder: '类型 kind',
                     value: draft.kind, onChange: setF('kind'), 'aria-label': '类型',
                 })
                 : null, h('button', {
@@ -10474,7 +10551,15 @@ window.__ModuleLoader__.load({
                         maxHeight: 460, overflow: 'auto',
                         border: '1px solid var(--line-soft)', borderRadius: 8,
                     },
-                }, h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 } }, h('thead', null, h('tr', null, COLS.map((c) => h('th', { key: c.key, style: head }, c.label)))), h('tbody', null, rows.map((r, i) => {
+                }, h('table', {
+                    style: {
+                        width: '100%', minWidth: tableMinWidth, tableLayout: 'fixed',
+                        borderCollapse: 'collapse', fontSize: 12,
+                    },
+                }, h('colgroup', null, COLS.map((c) => {
+                    const w = dbColWidth(c.key);
+                    return h('col', { key: c.key, style: w ? { width: w } : undefined });
+                })), h('thead', null, h('tr', null, COLS.map((c) => h('th', { key: c.key, style: head, title: c.label }, c.label)))), h('tbody', null, rows.map((r, i) => {
                     const isOpen = openId === r.id;
                     return [
                         h('tr', {
@@ -10485,7 +10570,15 @@ window.__ModuleLoader__.load({
                                 /** 斑马纹用行内样式：这一页不加 CSS，免得和主题变量打架 */
                                 background: i % 2 ? 'transparent' : 'color-mix(in srgb, currentColor 4%, transparent)',
                             },
-                        }, COLS.map((c) => h('td', { key: c.key, style: cellOf(c.key) }, textOfCell(r, c.key)))),
+                        }, COLS.map((c) => {
+                            const text = textOfCell(r, c.key);
+                            /** 长文本列的 3 行 clamp 放内层 div 上，td 自身保持 table-cell 语义 */
+                            const long = dbIsLongCol(c.key);
+                            return h('td', {
+                                key: c.key, style: long ? { ...cell, overflow: 'hidden' } : cellOf(c.key),
+                                title: text ? text : undefined,
+                            }, long && text ? h('div', { style: dbLongTextStyle() }, text) : text);
+                        })),
                         isOpen
                             ? h('tr', { key: r.id + ':detail' }, h('td', {
                                 colSpan: COLS.length,
@@ -32766,7 +32859,10 @@ window.__ModuleLoader__.load({
                 : null);
         }
         /* ---------------- 侧栏图标 ---------------- */
-        const RoostIcon = () => h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' }, h('path', { d: 'M2 10.5c1.6 2 3.6 3 6 3s4.4-1 6-3', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }), h('path', { d: 'M3.2 9.2c1.2 1 2.9 1.6 4.8 1.6s3.6-.6 4.8-1.6', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', opacity: 0.55 }), h('circle', { cx: 8, cy: 5.6, r: 1.9, stroke: 'currentColor', strokeWidth: 1.3 }));
+        const RoostIcon = () => h('svg', {
+            width: 16, height: 16, viewBox: '0 0 512 512',
+            fill: 'currentColor', stroke: 'none', 'aria-hidden': 'true',
+        }, h('path', { key: 'p1', d: 'M92 153C170 94 331 86 412 146Q415 166 411 184C344 132 183 130 99 183Q93 170 92 153Z' }), h('path', { key: 'p2', d: 'M20 139C8 127 24 108 37 119L56 137L69 116C78 101 99 114 89 130C48 195 113 232 303 233C246 247 190 260 144 274C81 263 30 238 30 205C30 189 39 176 47 169Q47 163 20 139Z' }), h('path', { key: 'p3', d: 'M429 136C424 119 448 114 453 131L458 152L476 139C491 128 506 151 491 161L468 177Q496 205 463 234C411 283 187 308 112 371Q87 357 70 330C149 266 407 239 432 187Q436 174 429 136Z' }), h('path', { key: 'p4', d: 'M37 253Q56 271 111 286Q79 299 60 314Q44 293 37 253ZM471 254C460 288 443 312 416 333Q353 328 295 308C363 292 440 277 471 254Z' }), h('path', { key: 'p5', d: 'M131 382Q173 356 250 336C287 346 351 361 396 363C328 430 213 441 131 382Z' }));
         /* ---------------- 挂载 ---------------- */
         function apply(ctx) {
             const slots = ctx.get('slots');
@@ -32931,6 +33027,10 @@ window.__ModuleLoader__.load({
         exports.collectTags = collectTags;
         exports.Dropdown = Dropdown;
         exports.dropdownPos = dropdownPos;
+        exports.dbColWidth = dbColWidth;
+        exports.dbCellStyle = dbCellStyle;
+        exports.dbLongTextStyle = dbLongTextStyle;
+        exports.dbTableMinWidth = dbTableMinWidth;
         exports.ConfirmModal = ConfirmModal;
         /** 问题反馈弹窗：渲染测试要盯住「空数据不炸 + 四段齐全」 */
         exports.SupportModal = SupportModal;

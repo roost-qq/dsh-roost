@@ -1178,7 +1178,9 @@ test('T13 回归：node --check、check-lifecycle、check:ts-sync、pack 不含 
   assert.ok(start >= 0 && end > start, `无法解析 npm pack 输出：${text.slice(0, 400)}`);
   const data = JSON.parse(text.slice(start, end + 1));
   const files = data[0].files.map((f) => f.path);
-  assert.equal(files.length, 356, `打包文件数应为 356（含 184/189/190/191/197 新增与 205 新增 src/image-local-fallback.js、206 新增 src/bg-dsh-jobs.js），实际 ${files.length}`);
+  assert.equal(files.length, 358, `打包文件数应为 358（含 184/189/190/191/197 新增与 205 新增 src/image-local-fallback.js、206 新增 src/bg-dsh-jobs.js、266 新增 icon.svg、268 新增 src/turn-context.js），实际 ${files.length}`);
+  assert.ok(files.includes('icon.svg'), '品牌图标 icon.svg 应进包');
+  assert.ok(files.includes('src/turn-context.js'), '当轮动态上下文模块 src/turn-context.js 应进包');
   assert.ok(!files.some((f) => f.startsWith('scripts/sandbox')), 'scripts/sandbox* 不应进包');
   assert.ok(!files.some((f) => f.startsWith('test/sandbox')), 'test/sandbox* 不应进包');
 });
@@ -2107,7 +2109,7 @@ test('T22 P1 生命周期：reset 停进行中 delta 并清资产，close 后无
 /* ------------------------------------------------------------------ */
 /* T23 P1 静态契约与文档                                                */
 /* ------------------------------------------------------------------ */
-test('T23 P1 静态契约与文档：页面 P1 元素/安全渲染、服务端契约、文档 P1 能力与边界、版本不 bump/不进包', async () => {
+test('T23 P1 静态契约与文档：页面 P1 元素/安全渲染、服务端契约、文档 P1 能力与边界、发版版本 1.5.0/不进包', async () => {
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const js = fs.readFileSync(path.join(WEB_DIR, 'sandbox.js'), 'utf8');
   const css = fs.readFileSync(path.join(WEB_DIR, 'sandbox.css'), 'utf8');
@@ -2163,7 +2165,7 @@ test('T23 P1 静态契约与文档：页面 P1 元素/安全渲染、服务端�
   assert.ok(/P2/.test(section), '文档应写明 P2 边界');
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.4.13', '版本不 bump');
+  assert.equal(pkg.version, '1.5.0', '发版后版本应为 1.5.0');
   assert.equal(pkg.scripts.sandbox, 'node scripts/sandbox.mjs');
   assert.ok(!pkg.files.some((f) => f.includes('sandbox')), 'files 白名单不应包含 sandbox');
 });
