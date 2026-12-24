@@ -107,9 +107,10 @@ test('H3 hub send 的 ok 含 pending 判定（待审核不算已投递）', () =
   assert.match(hubCall, /ids:\s*!r\?\.pending\s*&&\s*r\?\.ok/, 'pending 时 ids 也应为空');
 });
 
-test('H4 引用来源提示：roost-permission 段按 replyTo 命中 matchReport 且同 room 时追加系统说明', () => {
+test('H4 引用来源提示：roost-permission 段（A1 后移入当轮动态构建）按 replyTo 命中 matchReport 且同 room 时追加系统说明', () => {
   assert.match(host, /\(payload as any\)\.replyTo = String\(last\?\.replyTo \?\? ''\)/, '入站 replyTo 要透传到 payload');
-  const permBlock = sliceBetween(host, "name: 'roost-permission'", "name: 'roost-ext-rules'");
+  /** 任务 268 · A1：权限段已从 context 移入 volatileTurnText，断言随事实位置迁移 */
+  const permBlock = sliceBetween(host, 'function volatileTurnText', 'function mount(');
   assert.match(permBlock, /subscriptionHub\.matchReport\(rt\)/, '必须用 matchReport 查 replyTo');
   assert.match(permBlock, /row\.room !== room/, '必须校验命中播报属于当前 room');
   assert.match(permBlock, /本轮消息引用了一条订阅播报（来源/, '必须带「订阅播报」来源提示文案');

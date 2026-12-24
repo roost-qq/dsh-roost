@@ -105,7 +105,7 @@ test('B27-6 CONTRIBUTING 覆盖 TS 源/产物分离与现行 CI 门禁', () => {
 test('B27-7 上下文分层登记 roost-persona-refs，901 出现三次，去掉「尚未打 tag」', () => {
   assert.ok(LAYERS.includes('roost-persona-refs'), '分段表应含 roost-persona-refs');
   assert.ok(LAYERS.includes('PERSONA_REFS_HINT'), '应写清 PERSONA_REFS_HINT 上限');
-  assert.ok(LAYERS.includes('host.ts:15182'), '应登记实际位置 host.ts:15182');
+  assert.ok(LAYERS.includes('host.ts:15185'), '应登记实际位置 host.ts:15185（任务 268 后行号）');
   assert.ok(LAYERS.includes('901 出现三次'), '自检口径应改为 901 出现三次');
   assert.ok(LAYERS.includes('`autotelic-self`、`roost-stickers` 与 `roost-persona-refs`'), '应列出三段');
   assert.ok(!LAYERS.includes('尚未打 tag'), '不应再有「尚未打 tag」');
