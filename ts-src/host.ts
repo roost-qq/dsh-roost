@@ -607,6 +607,131 @@ export function roostVoiceHintText() {
   ].join('\n');
 }
 
+/**
+ * 官方素材池在线清单：`listImages` 循环翻页直到 `nextCursor` 为空。
+ *
+ * 只信最新完整清单——分页没拉全时「这一页没有」不等于「已经没了」，误判
+ * 会让发送前探活把还在的线上副本当失效、白白重传。任何一页报错/游标重复
+ * 都视为探测失败（`ok:false`），由调用方按保守策略处理。
+ *
+ * 返回 `{ ok, alive: Set<string>|null, remaining, pages, message }`；
+ * `remaining` 取第一页（配额是机器人级总量，各页一致）。
+ */
+export async function fetchOnlineMediaIds(ch: any, { maxPages = 20 }: any = {}) {
+  if (!ch || typeof ch.listImages !== 'function') {
+    return { ok: false, alive: null, remaining: null, pages: 0, message: '当前通道不支持查官方素材池' };
+  }
+  const alive = new Set<string>();
+  const seenCursors = new Set<string>();
+  let cursor = '';
+  let remaining: number | null = null;
+  let pages = 0;
+  for (;;) {
+    let r: any;
+    try {
+      r = await ch.listImages({ cursor });
+    } catch (e) {
+      return { ok: false, alive: null, remaining: null, pages, message: e?.message ?? String(e) };
+    }
+    if (!r || r.ok === false) {
+      return { ok: false, alive: null, remaining: null, pages, message: r?.message ?? '查不了官方素材池' };
+    }
+    if (pages === 0) {
+      const n = r.remaining;
+      remaining = n != null && Number.isFinite(Number(n)) ? Number(n) : null;
+    }
+    if (Array.isArray(r.images)) {
+      for (const it of r.images) {
+        const id = String(it?.imageId ?? '').trim();
+        if (id) alive.add(id);
+      }
+    }
+    pages += 1;
+    const next = String(r.nextCursor ?? '').trim();
+    if (!next) break;
+    if (seenCursors.has(next) || pages >= maxPages) {
+      return { ok: false, alive: null, remaining: null, pages, message: '素材池分页异常（游标重复或页数过多）' };
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+  return { ok: true, alive, remaining, pages, message: '' };
+}
+
+/**
+ * 用在线清单对账图库映射：线上已经没了的（被清空/过期回收）清掉 `remote`。
+ *
+ * `ensureMediaQuota` 与发送前探活（出站动作层）共用同一套日志口径：
+ * `#N 的线上副本已不在（可能被清空/过期）`。返回清掉的条数。
+ */
+export function reconcileOnlineMedia(galleryApi: any, alive: any, log: any = null) {
+  if (!galleryApi || typeof galleryApi.onlineRows !== 'function' || typeof galleryApi.dropRemote !== 'function') return 0;
+  if (!(alive instanceof Set)) return 0;
+  let dropped = 0;
+  for (const row of galleryApi.onlineRows()) {
+    if (!row?.imageId || alive.has(row.imageId)) continue;
+    galleryApi.dropRemote(row.imageId);
+    dropped += 1;
+    log?.warn?.(`#${row.seq} 的线上副本已不在（可能被清空/过期），已清掉映射`);
+  }
+  return dropped;
+}
+
+/**
+ * 在线素材共享快照（发送前探活 + 配额对账共用）：
+ *   · 默认 8 秒 TTL：一轮里 #14/#6/#19 多张图只查一次 `listImages` 往返；
+ *   · 分页拉全（`fetchOnlineMediaIds`）：不信单页清单，避免误判失效；
+ *   · 并发请求合并到同一个 inflight Promise，不重复打网络；
+ *   · 探测失败不写缓存（下次重试），返回 `{ ok:false }` 由调用方走保守策略。
+ */
+export function createOnlineMediaProbe({ listImagesOf, ttlMs = 8_000 }: any = {}) {
+  let cache: any = { at: 0, alive: null, inflight: null };
+  const fetchSnapshot = async () => {
+    if (cache.alive && Date.now() - cache.at < ttlMs) {
+      return { ok: true, alive: cache.alive, cached: true };
+    }
+    if (cache.inflight) return await cache.inflight;
+    const p = (async () => {
+      let r: any;
+      try {
+        const ch = typeof listImagesOf === 'function' ? listImagesOf() : null;
+        r = await fetchOnlineMediaIds(ch);
+      } catch (e) {
+        r = { ok: false, alive: null, message: e?.message ?? String(e) };
+      }
+      if (r.ok) {
+        cache = { at: Date.now(), alive: r.alive, inflight: null };
+        return { ok: true, alive: r.alive, remaining: r.remaining, cached: false };
+      }
+      cache = { ...cache, inflight: null };
+      return { ok: false, alive: null, message: r.message };
+    })();
+    cache.inflight = p;
+    try {
+      return await p;
+    } finally {
+      if (cache.inflight === p) cache.inflight = null;
+    }
+  };
+  return { fetchSnapshot, reset: () => { cache = { at: 0, alive: null, inflight: null }; } };
+}
+
+/**
+ * 面板删官方素材的结果该不该清本地映射：
+ *   · 成功，或框架明确说「素材列表里没有」（已删/已过期/404）→ 该清；
+ *   · 非本进程上传 / 权限不足（NO_SCOPE）/ 网络失败 → 保留，别误清别人素材的映射。
+ */
+export function mediaDeleteDropsRemote(r: any) {
+  if (!r) return false;
+  const code = String(r.code ?? '').toUpperCase();
+  const msg = String(r.message ?? '');
+  if (/拒绝删除非本进程|非本进程上传|NO_SCOPE|没有\s*manage|缺\s*manage/i.test(msg)) return false;
+  if (code === 'NO_SCOPE') return false;
+  if (r.ok === true) return true;
+  if (code === 'NOT_FOUND') return true;
+  return /素材列表里没有|已删除|已过期|not\s*found|\b404\b/i.test(msg);
+}
+
 export const name = 'roost';
 
 /** agents / sessions 拿会话；systemPrompt 注人格；webServer 给面板接口 */
@@ -8418,6 +8543,15 @@ export function apply(ctx) {
   const MEDIA_QUOTA_HEADROOM = 2;
   /** `remaining` 缓存：每张图都 list 一次是白花的往返；-1 = 还没读过 */
   let mediaQuota = { at: 0, remaining: -1 };
+  /**
+   * 在线素材共享快照（发送前探活 + 配额对账共用）：8 秒 TTL、分页拉全、
+   * 并发合并（见 `createOnlineMediaProbe`）。
+   */
+  const mediaAliveProbe = createOnlineMediaProbe({
+    listImagesOf: () => channels.active(),
+    ttlMs: 8_000,
+  });
+  const fetchMediaAliveSnapshot = () => mediaAliveProbe.fetchSnapshot();
 
   const ensureMediaQuota = async (need = 1) => {
     const ch = channels.active();
@@ -8426,26 +8560,18 @@ export function apply(ctx) {
     }
     let remaining = mediaQuota.remaining;
     if (remaining < 0 || Date.now() - mediaQuota.at > 30_000) {
-      const r = await ch.listImages({}).catch(() => null);
-      if (!r || r.ok === false) return { ok: true, skipped: true };
-      remaining = Number(r.remaining) || 0;
+      const snap: any = await fetchMediaAliveSnapshot();
+      if (!snap.ok) return { ok: true, skipped: true };
+      remaining = snap.remaining != null ? Number(snap.remaining) : Math.max(0, 100 - snap.alive.size);
       mediaQuota = { at: Date.now(), remaining };
       /**
        * 顺带对账：线上已经没了的（被人删了、按 `expires_at` 回收了），把映射
-       * 清掉。不清的话「线上有就直接用」这条会拿着失效引用去发——群里没图，
-       * 日志只有一句「发送失败」。
+       * 清掉。清单由 `fetchOnlineMediaIds` **分页拉全**——以前只在单页且没有
+       * `nextCursor` 时才核对，分页时整段跳过，清空后旧映射会一直留着。
        *
-       * **只在没有下一页时做**：清单分页时「这一页没有」不等于「已经没了」，
-       * 误清会让下次白白重传。
+       * 与发送前探活共用同一套清理函数与日志口径，避免两处逻辑分叉。
        */
-      if (Array.isArray(r.images) && !r.nextCursor) {
-        const alive = new Set(r.images.map((x) => x && x.imageId).filter(Boolean));
-        for (const row of gallery.onlineRows()) {
-          if (!row.imageId || alive.has(row.imageId)) continue;
-          gallery.dropRemote(row.imageId);
-          log.warn(`#${row.seq} 的线上副本已经没了（被删或过期），已清掉映射`);
-        }
-      }
+      reconcileOnlineMedia(gallery, snap.alive, log);
     }
     if (remaining >= need + MEDIA_QUOTA_HEADROOM) return { ok: true, remaining };
 
@@ -8552,6 +8678,18 @@ export function apply(ctx) {
      */
     resolveRemote: (seq) => gallery.remoteOf(seq),
     markRemote: (seq, info) => gallery.markRemote(seq, info),
+    /** 线上副本已不在时清掉图库旧映射（发送前探活/发送失败自愈共用） */
+    dropRemote: (imageId) => gallery.dropRemote(imageId),
+    /**
+     * 发送前在线探活：复用旧 `qqbot-media://` 之前确认 imageId 还在官方素材池里。
+     * 内部走 8 秒共享快照 + 分页拉全；失败返回 `ok:false`，出站动作层按
+     * 「不可确认 → 重新上传」处理（绝不静默复用可能已失效的引用）。
+     */
+    probeRemoteAlive: async () => {
+      const s: any = await fetchMediaAliveSnapshot();
+      if (!s.ok) return { ok: false, message: s.message };
+      return { ok: true, alive: s.alive };
+    },
     keepUploadsOf: () => cfg.gallery?.keepUploads !== false,
     /** 上传前腾配额：满了就按「最久没动过」淘汰，钉住的不碰 */
     ensureQuota: (need) => ensureMediaQuota(need),
@@ -18017,6 +18155,14 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
       }
 
+      /**
+       * 面板「清数据」把 `gallery/` 整目录挪走之后，内存里的图库索引还留着
+       * 旧的 `remote` 映射（进程没重启）。重置内存状态，下次访问从磁盘重读
+       * 空索引——否则旧映射会指向已经被挪走的素材池记录。
+       */
+      if ((side === 'dsh' || side === 'both') && moved.includes(join(dataDir(), 'gallery'))) {
+        try { gallery.reset() } catch { /* 内存索引重置失败不影响清理结果 */ }
+      }
       const message = failed.length
         ? `挪走了 ${moved.length} 项，${failed.length} 项没挪成（多半是 DSH 还开着）——退出 DSH 后可重试。备份目录：${stamp}`
         : `已把 ${moved.length} 项数据挪进备份目录 ${stamp}，没有删除任何文件`
@@ -27733,8 +27879,11 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
          * 删掉的是**线上副本**，本地那张还在图库里（还在清单里、还能重新上传）。
          * 映射必须一起清：不清的话下一次 `<<image: #3>>` 会拿着失效引用去发，
          * 平台报错、群里没图，日志只说「发送失败」。
+         *
+         * 「素材列表里没有 / 404 / 已不存在」也要清——那是映射陈旧了（素材被
+         * 清空或过期回收）；非本进程上传/权限/网络错误保留映射，别误清。
          */
-        if (r.ok) gallery.dropRemote(body?.imageId);
+        if (mediaDeleteDropsRemote(r)) gallery.dropRemote(body?.imageId);
         return send(res, r.ok ? 200 : 400, r);
       }),
 
