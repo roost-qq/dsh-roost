@@ -1178,7 +1178,8 @@ test('T13 回归：node --check、check-lifecycle、check:ts-sync、pack 不含 
   assert.ok(start >= 0 && end > start, `无法解析 npm pack 输出：${text.slice(0, 400)}`);
   const data = JSON.parse(text.slice(start, end + 1));
   const files = data[0].files.map((f) => f.path);
-  assert.equal(files.length, 356, `打包文件数应为 356（含 184/189/190/191/197 新增与 205 新增 src/image-local-fallback.js、206 新增 src/bg-dsh-jobs.js），实际 ${files.length}`);
+  assert.equal(files.length, 357, `打包文件数应为 357（含 184/189/190/191/197 新增与 205 新增 src/image-local-fallback.js、206 新增 src/bg-dsh-jobs.js、266 新增 icon.svg），实际 ${files.length}`);
+  assert.ok(files.includes('icon.svg'), '品牌图标 icon.svg 应进包');
   assert.ok(!files.some((f) => f.startsWith('scripts/sandbox')), 'scripts/sandbox* 不应进包');
   assert.ok(!files.some((f) => f.startsWith('test/sandbox')), 'test/sandbox* 不应进包');
 });
