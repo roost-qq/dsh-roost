@@ -1,3 +1,314 @@
+## v1.5.0：发送前审核、后台任务委派、混合式记忆整理与扩展体系升级
+
+> **需要知悉的默认行为变化**（均从 **1.4.13** 正式版直接对比，配置文件中缺少对应新键时按下列新默认值生效；已显式写死的值保持不变）：
+> ① **发送前审核默认开启**（`review.enabled: true`、`mode: 'tone'`），外发文本会先经一次模型审核，`tone`/`rewrite` 档默认「模型审核失败第 1 次即拦下不发」；不想要可在「系统 → 审核」关闭或改为 `passthrough`。
+> ② **后台任务委派默认开启且默认强制委派**（`chat.subagent.enabled: true`、`forceDelegate: true`）：主人私聊中的多步/本机任务默认交给后台子会话执行，主会话在本机工具被收走时只保留聊天、派活与验收；需要 DSH **0.3.0-rc.3+** 的子智能体能力，不支持时自动降级为本会话直接工具处理并向主人提示一次。
+> ③ **混合式记忆整理默认开启**（`memory.review.enabled: true`）：记忆整理前移到对话过程中与每 15 分钟补漏，凌晨巩固不再重复写入事实、人物档案与群印象；设为 `false` 可回退旧版凌晨巩固。
+> ④ **新消息打断与纠正默认开启**（`chat.interrupt.enabled: true`、`hard: true`），消息合并最大窗口 `roostHost.merge.maxSec` 默认值由 `6` 改为 `10`（秒）。
+> ⑤ **敏感操作授权中继默认开启**（`security.approval.enabled: true`）：扩展调用 `/v1/group/mute`、`/v1/group/kick` 时，原先带 `confirm: true` 直接执行，现在默认返回 HTTP `202` 并改为向主人私聊发一次性授权票据。
+> ⑥ **提示词标记契约改为按会话能力动态裁剪**（`chat.marker.legacyContract` 默认 `false`），不再在所有会话教全部标记；设回 `true` 可恢复 1.4.13 的全量固定文案。
+> ⑦ `cordis.patch.yml` 的私聊/群聊预设新增 `tool-web`（联网搜索/网页读取）与 `tool-jobs`（后台作业工具面），并新增两个子智能体预设，**必须重启 DSH 后才会加载**。
+
+一句话：这一版新增默认开启的发送前审核、后台子会话委派与混合式记忆整理，补齐好感度、人格现场补全与稳定度观测、扩展脚本运行时与信任链、订阅中心、授权中继和一批面板与工具修复；**升级后建议先重启 DSH**，并按「升级注意」核对审核、委派、群管票据与备份范围的变化。
+
+---
+
+### 发送前审核（新增，默认开启）
+
+1.4.13 没有发送前审核能力。本版新增 `review` 配置段、审核内核、「系统 → 审核」页与本地审核日志，覆盖主回复、`qq_send`、脚本与扩展代发、频道发帖、主动发言等外发链路（代码中共 7 处送审调用点）。
+
+- **三种审核档位与四个场景**：`review.mode` 支持 `proofread`（只校对错字与用词，失败时走本地兜底改写后照发）、`tone`（调整语气，默认）与 `rewrite`（允许调整结构）；`review.scopes` 下 `group` / `c2c` / `guild` / `proactive` 四个场景默认全部开启，可分别关闭。`review.timeoutMs` 默认 `4000`（夹在 1000–30000 毫秒），超时预算从模型实际开始输出时起算，**不含排队等待时间**；排队等待上限为 `max(200, timeoutMs/2)`，排队超时记为 `busy` 并直接发送原文、不计入失败次数。
+- **失败处理与降级语义（`review.onRepeatedFailure`）**：仅模型超时、模型报错、返回非合法 JSON 三类计入连续失败 `failStreak`，审核成功即清零；`busy` 排队超时与配额超支不计失败。`proofread` 档失败 → 本地校对错字后照发（`fallback`）；`tone`/`rewrite` 档默认 `onRepeatedFailure: 'block'`，**第 1 次模型失败即拦下不发**；若改为 `'passthrough'`，第 1、2 次仍拦下，**连续第 3 次起**才降级直发原文。发送消费点只拦截 `decision === 'blocked'` 的结果。
+- **防误改护栏 `diffGuard`**：改写稿在采用前会核对数字集合、链接集合、`@` 集合是否守恒，以及非 `rewrite` 档下的否定词总次数、**分句位置向量**（防止把否定词挪到另一句改变意思）与长度下限（原文不少于 8 字时，改写长度掉到原文 60% 以下判为异常）。中文否定词统计先做非否定复合词最长匹配遮罩（如「别人」「特别」「非常规律」「休息」等豁免，明确不豁免「未必」「未免」「无法」等真否定），英文核对 22 个常见否定词并兼容弯引号与词边界。护栏拒绝改写时不算模型失败、也不拦发，而是把结果回退为**发送原文**（日志标记 `LOCAL_DIM_UNSAFE_REWRITE`）。
+- **不送审的情况**：去空白后少于 4 字、纯表情/标点/纯数字、整条纯链接、整条纯 `@` 某人的内容自动跳过；超过 `review.maxInputChars`（默认 2000，夹在 200–20000 字）的内容记为 `skipped`（`too_long`），不截断后硬审。审核配额 `quota.review` 默认 `{ window: 'day', max: -1, per: 'chat' }` 即**不限次数**；用户自行配置额度后，超限记 `quota_exceeded` 并直发原文。
+- **审核模型与提示词隔离**：`review.model` 默认空串表示跟随默认模型；支持 `provider/model` 或裸 `model` 写法（裸模型名用默认 provider 补齐，格式非法时告警并回退默认模型）。审核轮与插件过滤生成轮在 1.5.0 收口阶段改为**无状态直调 `llm.stream`**（独立 system 参数 + 单条 user 消息、不传工具、拒绝工具块，超时自请求开始起算，用量仅实跑时记录一次，`review.model` 用量归 `source: 'review'`），不再借用 DSH 会话，也不会把审核指令写进聊天上下文。其余走会话的系统轮（扩展 `runInProcessAction`）也已收口：运行前仅保留 `roost_task`、其余工具全部拒绝并在 `finally` 还原，读不到工具清单或限制未落地时不调用模型（失败关闭）。
+- **审核页、路由与被拦回执**：「系统 → 审核」页提供状态卡、默认最近 50 条记录（接口 `limit` 默认 50，夹 1–200）、放行被拦原文与清空日志。对应面板路由（外部前缀 `/roost/api`，下同）为 `GET /review/log`、`POST /review/release`、`POST /review/clear`。日志落盘 `<dataDir>/review-log.json` 环形保留 200 条，前后文各截断至 1000 字。放行采用 `releasing` 原子占位（并发重复放行返回 `releasing`，超过 120 秒未完成的陈旧占位可重新领取；发送失败回滚为 `blocked`），放行写盘失败会中止发送不再硬发。`qq_send` 被审核拦下时向模型返回结构化回执 `{ ok: false, code: 'review_blocked', message: '…别原样重发，换个说法。' }`，避免模型原样重试。`humanAuthored: true` 强制按 `proofread` 审核的规则已在内核实现，但当前版本尚无接线的主人手写发送入口。
+
+### 后台任务委派与异步执行（新增，默认开启）
+
+1.4.13 没有子智能体委派。本版新增 `chat.subagent` 配置段（16 个配置键）、工具 `roost_task`、两个子智能体预设、任务台账与面板卡片。
+
+- **默认开启与工具分工**：`chat.subagent.enabled: true`、`forceDelegate: true`（默认仅主人私聊可用：`allowInGroup: false`、`allowAdmin: false`）。开启且模型支持时，多步或需要本机文件/命令的任务通过 `roost_task` 派到独立子会话执行（工具支持 `start` 派活、`status` 查进度、`steer` 补充要求、`cancel` 取消、`resume` 继续、`retry` 重做、`accept` 验收、`rework` 返工共 8 个动作），主会话专注对话与验收；强制委派开启时主会话收走本机文件/命令类工具（若读不到工具清单则失败关闭，不带着本机工具硬跑）。显式把 `enabled` 或 `forceDelegate` 设为 `false` 不会被默认值覆盖。
+- **DSH 版本要求与降级边界**：依赖 DSH **0.3.0-rc.3+** 的 `ctx.subagents`（`startActivation`）与可续聊 `spawn` provider。探测不到子智能体服务或缺少必要方法时标记降级，改为本会话直接工具处理，并向主人发送一次提示「当前宿主版本不支持后台子任务，已改用直接方式处理。」（进程内只提示一次）；`PRESET_UNAVAILABLE` 等能力/部署类启动失败同样走降级分类，容量、深度、权限、重复等业务失败不降级。子 preset 只在加载 `cordis.patch.yml` 时读取，升级后**必须重启 DSH**；若子 preset 未加载成功导致不可用，运行时会按 `PRESET_UNAVAILABLE` 降级并提示，不会静默回退继承父级 QQ 人格预设。
+- **并发、超时与预算**：默认 `maxActive: 6`（全局同时在跑上限）、`maxActivePerUser: 2`（单用户上限）、`taskTimeoutMin: 30`（任务超时分钟数）、`dedupeWindowSec: 60`（重复派活窗口）、`resultMaxChars: 4000`、`maxTaskChars: 8000`、`reviewTimeoutSec: 120`（验收轮超时秒数，夹在 10–600 秒，兼容读入中间构建使用过的旧键 `timeoutSec` 并优先采用新键；中间构建的 `maxPerTurn` 读入忽略）。子会话模型用量单独归集到用量来源 `other`（按子会话 `meterKey` 记账）。
+- **子智能体预设隔离**：新增 `roost-subagent`（带时间上下文、`tool-fs`、按平台启停的 bash/pwsh 与压缩/裁剪，无 QQ 人格、无 QQ 出站工具、无子级再派工具，且**未挂载** `tool-fs-search` 以避免本机缺该包时整个预设加载失败）与 `roost-subagent-workspace`（仅时间上下文与压缩/裁剪，供纯文本工作区任务使用），压缩参数与主预设一致（`thresholdRatio: 0.3`、`retainRatio: 0.16`）。
+- **结果文件安全落盘（不自动发送）**：派活时可传可选参数 `filename`（纯文件名不超过 64 字符，字符集限中英文/数字/点/下划线/连字符，扩展名仅允许 `txt`、`md`、`csv`，拒绝 `..`、首尾点与 Windows 保留名）。子任务成功后把最终文本以独占新建（`wx`）方式写到 `<dataDir>/delegation/files/<taskId>/<filename>`（目录权限 `0700`、文件 `0600`、UTF-8 不超过 2MB，拒绝符号链接并核验 `realpath` 不越界，同名文件不覆盖）。文件只落盘、不自动发送；任务摘要和验收提示会给出相对落盘位置或中文失败原因（落盘失败不影响任务本身为成功终态）。
+- **面板与只读接口**：聊天设置中的「后台任务」卡挂载即拉取任务摘要（卡内展示最近 5 条，无需先切到全部页签）并可查看只读列表；新增只读面板路由 `GET /tasks`（返回脱敏白名单字段 `id` / `state` / 时间 / 耗时 / 通知状态，不含目标、结果、指令与完整会话或用户标识，活跃优先、最多 20 条，非 `GET` 返回 405）。任务持久化在 `<dataDir>/delegation/tasks.json`，重启恢复时按中断语义收尾，不自动重跑。
+
+### 对话打断、连发补充与提示词契约
+
+- **新消息打断与补充默认开启**（`chat.interrupt: { enabled: true, hard: true }`）：1.4.13 在模型生成过程中收到新消息主要依赖原有排队/合并逻辑。本版对忙时新消息按 `1.5` 秒合并（同一条补充链最长 `10` 秒）；命中「不对 / 说错了 / 改成 / 算了 / 别发 / 停止 / 等一下」等纠正意图且本轮尚未调用工具时丢弃旧稿重新思考（硬纠正可中止当前模型轮，同一条链只硬重想一次，并保留 2 秒重打窗口）；平台撤回事件会把被撤回内容从待处理与引用候选中移除。判定允许本轮保持沉默（`<<skip>>` 或空正文）；最近 180 秒已发出的消息会作为背景注入下一轮（默认最多 5 条、每条 800 字，受 `chat.subagent.sentContextWindowSec` 控制，设为 `0` 可关闭）。出站统一兼容剥离模型偶发输出的历史 `<interruptible>` 标签（该标签从未在 1.4.13 正式版中启用，1.4.13 用户不存在标签失效问题）。另修复入站判定 `must` 模式此前未随批次透传到打断权限门的问题（现通过只读 `batch.mode` 传递，旧字段兜底）。
+- **消息合并最大窗口默认值调整**：`roostHost.merge.maxSec` 由 `6` 秒改为 `10` 秒（连发碎片去抖等待 `incompleteWaitSec` 未变），显式配置过的值不变。
+- **标记契约按会话能力裁剪（`chat.marker.legacyContract` 默认 `false`）**：1.4.13 的 900 段标记教学是一整条固定常量，不区分当前会话类型、工具与说话人档位，模型会被教一些当前用不了的标记。本版按会话能力生成教学行：群成员等非主人档不再教授只有 `canWriteFacts` 才能写、写了也会被静默摘除的 `remember`、`remember-here`、`replace`、`forget`、`mood` 标记；私聊专属的「告一段落」不进群聊教学；频道会话不教引用回复与按钮标记；未挂载撤回工具或框架交互未连接时不教对应标记。设为 `chat.marker.legacyContract: true` 可逐字节恢复 1.4.13 的全量固定文案（同时不拼接动态好感度文案）。另修复人物详情/记忆列表在快速切换时迟到响应覆盖最新选择的问题（加单调序号保护），以及会话标题本身已带「QQ · 」前缀时重复叠加成「QQ · QQ · …」的问题。
+
+### 记忆整理、群印象与记忆工具（混合式整理默认开启）
+
+- **混合式记忆整理（`memory.review` 默认开启）**：1.4.13 主要依靠凌晨集中巩固提炼事实、人物档案与群印象。本版把记忆提炼前移为「对话中按需整理 + 后台定时补漏 + 凌晨轻量收尾」：
+  - **工具与手动入口**：注册仅主人可用的 `memory_review` 工具（同轮最多调用 1 次、同会话冷却 10 分钟）；面板「记忆 → 混合式整理」卡与 `POST /memory/review` 可手动触发整理并查看状态（手动不占每日批数预算）。群聊策略/记忆相关开关中新增 `memory.review` 功能开关项（`memoryReview`）。
+  - **后台补漏与共享日预算**：每 15 分钟检查一次补漏窗口，默认候选行数达到 `catchUpMinLines: 50` 且距上次整理/尝试超过 `catchUpCooldownHours: 6` 小时才执行。`memory_review` 工具与后台补漏共享每日 `dailyBatches: 12` 批预算（按日预算状态先落盘再调模型，模型失败也计入已消耗批次，防止失败重试超额消耗每日额度）。窗口默认私聊回看 `privateWindowHours: 2` 小时、群聊 `groupWindowHours: 24` 小时，单批上限 `maxLines: 80` / `maxChars: 6000`。
+  - **短期印象**：`memory.review.shortTerm` 默认开启（`enabled: true, inject: true, hours: 2, chars: 150`），仅私聊抽取 2 小时窗口短期印象并注入易变段 `memoryDynamic`（上限 150 字，不落长期 facts）。
+  - **凌晨巩固瘦身与单写者**：开启混合式整理时，凌晨 `consolidate` 只做摘要、重要性打分/升降级、到期压缩、自述、相关链接、向量与保留策略，不再重复写入 facts、人物档案与群印象（避免双写者互相覆盖）；错过的日期由 `dueDay` 跨日最多回溯补跑 14 天。设为 `memory.review.enabled: false` 可退回旧版凌晨巩固写入路径，但关闭期间跳过的整理窗口不会事后自动补写。
+- **群印象自动生成与按群控制**：`memory.chatImpression` 默认 `true`（自动生成开启，私聊/频道不建行，整理提示词顺带产出、不增加独立模型请求），`memory.chatImpressionChars` 默认 `120`（夹在 20–1000 字，落盘另按各栏上限截断）。`memory.chatImpressionInject` **默认 `false`**：群印象默认只积累、不注入提示词，显式开启后才加入当前群的稳定段 `memoryStatic`，与生成开关互不影响。
+  - 群印象字段（气氛/常聊内容/印象）支持人工编辑锁定：手改过的字段记入 `ownerFields`（面板显示锁徽章），后续自动整理不覆盖锁定字段；quick-action `chatprofile.unlock`（或面板「交还自动」）可只解锁并保留文本，交还后恢复自动更新。
+  - 每群支持 `autoUpdate` 控制（`true` / `false` / `null` 跟随全局，对应面板「自动整理：跟随全局 / 开启 / 关闭」）；自动写入在 `autoUpdate === false` 时跳过。
+  - 防过期回写：每群维护 `editRevision` 版本号，自动整理前记录版本、写回时比对，若生成期间主人手改或清空过群印象，旧模型结果判为 `stale` 作废（不覆盖人工修改，并在 `chatSkipped` 统计中体现）。`chatprofile.clear` 现在保留该群的空行记录（三栏清空、清 `ownerFields`、递增版本号，面板显示「（已清空）」，可附 `disableAuto` / `noRegen` 同时关闭该群自动整理），注入提示词时跳过全空行。
+- **「可能有关的旧事」不再自我回声**：1.4.13 在每轮检索日记前先写入本轮原话，导致刚入库的当前消息被搜回来、以「当时：……」的口吻重复注入提示词。本版在写入召回状态与渲染提示词前，按本轮入站事件 id 交集（短句如「好」也生效）与正文包含关系双重过滤自命中项；面板召回预览不传当前正文、行为不变，日记本体与撤回遗忘记录不受影响。
+- **facts 向量候选扩充翻一翻**：只读浏览接口 `GET /memory/browse`（「翻一翻」）在关键词候选之外，可选叠加向量余弦相似度候选（默认阈值取嵌入配置的 `minScore`、缺省 `0.4`，固定取 topK `50` 条使翻页候选集合稳定），总超时 `1500` 毫秒或向量服务异常时回落纯关键词检索。向量只缓存在进程内 LRU（上限 `512` 条），零落盘，彻底遗忘后无向量残留；不改变 facts 存储结构与原有排序分页语义。
+- **重排失败按模式退避**：记忆召回开启重排（`recall.rerank.enabled` 仍默认 `false`）后，1.4.13 在本地 cross-encoder 或向量重排失败时静默回落规则排序且每轮重试。本版在失败后按模式独立退避（配置 `recall.rerank.backoffMin`，默认 `5` 分钟，`0` 表示不退避；本地与向量各自计时、绑定失败时的模型实例引用），退避期内直接跳到下一优先级，成功一次即清除退避；重启进程即清零。
+- **记忆导入与粘贴人格的隐私打码**：新增 5 类敏感信息识别（顺序固定为邮箱 → 身份证 → 手机号 → 银行卡 → QQ 号），邮箱保留首字符与域名，身份证需通过校验位、银行卡需通过 Luhn 校验，QQ 号必须带「QQ / 扣扣 / 企鹅号」标签才打码（避免误伤群号与时间戳），其余命中部分替换为等长 `*`，重复打码幂等。仅在记忆导入 `POST /memory/import`（配置 `memory.importMask` 默认 `true`，返回值附 `masked` 条数）与人格保存来源为粘贴导入（`origin: 'paste'`）时执行，普通手动编辑与新建不打码。
+
+### 人物档案、好感度、心情与人格表达
+
+- **好感度系统（新增，默认开启）**：新增 `affinity` 配置段与独立存储 `<dataDir>/affinity.json`（不并入上限 50 人的 `profiles.json`，好感度独立上限 200 人，超出按最近互动时间淘汰最旧并写日志；每人保留最近 100 条变动历史）。
+  - 模型在回复中写 `<<affinity: +2 被夸了>>` 或点名 `<<affinity: 小李 +3 帮了大忙>>`（点名对象仅限本轮说话人或被 @ 的人，认不准忽略整条），宿主剥离标记并记分。功能开启（`affinity.enabled !== false`）时，标记契约动态教学段会写入对应标记写法、建议幅度、正反例与判定口径（`galgame` 偏包容默认 / `realistic` 有边界 / `custom` 自定义单段不超过 800 字）；若 `affinity.enabled` 关闭则不再教授，但**模型输出的标签仍会被剥离**，只是不计分。
+  - 初始分：普通人首次记分 `initial: 60`，主人首次记分 `ownerInitial: 85`；分数范围 `-100` 至 `100`，内置九档等级名（极度排斥、厌恶、讨厌、反感、冷淡、熟识、友善、亲近、挚爱）。单条标记硬上限 `maxStep: 15`（解析层同样写死 ±15）；向外推分带渐近阻尼（70 分以上逐步阻尼，越接近满分越难涨）。提示词只对当前说话人注入一行「好感 N（等级名）」（`affinity.inject: true`）。
+  - 建议幅度 `upMin/upMax`（默认 1–3）与 `downMin/downMax`（默认 1–5）写给模型参考，不作硬限制；`levels` 支持自定义九档表（默认空数组 `[]` 表示使用内置九档，空数组归一不再误报「档位非法」告警；非法非空表整份回退内置并写日志）。
+  - 默认关闭的两项可选规则：`affinity.decay`（闲置掉分，默认 `enabled: false`，开启后支持 `linear` 或分档 `tiers` 模式、`idleDays` / `step` / `floor` 等参数）与 `affinity.budget`（全库总分预算，默认 `enabled: false`，默认 `maxTotal: 12000`）。
+  - 面板入口：人物页新增好感列与「好感度」专节（分数、等级、趋势、最近原因，点开看因果链详情、手改分数、清零），支持 tiers 逐档编辑器、下次衰减倒计时、好感度导出（`GET /affinity/export` 直接下载 JSON）与设置项分组；共 7 条好感度路由 `/affinity`、`/affinity/one`、`/affinity/set`、`/affinity/clear`、`/affinity/decay`、`/affinity/diag`、`/affinity/export`。好感度数据只供主人面板查看，不向扩展开放读取路由。
+
+- **人物备注、标签与详情闭环**：
+  - 人物档案新增主人手写备注 `notes`（覆盖式写入、最多 `200` 字，`profiles.ts` `NOTES_MAX = 200`）与标签筛选。`notes` 只供面板查看，**不注入提示词**（不占 token、不打破提示词缓存），与其它手填字段一样记入 `ownerFields` 防模型自动覆盖，清空即交还自动提炼；「不再记住某人」会连同备注、标签等一并清除。
+  - 人物详情路由 `/person` 补齐 `notes`、`style`、`persona` 等字段与「关于此人的记忆」分页块 `memories`（`offset` / `limit` / `hasMore` / `total` / `truncated`），`/memory` 的人物列表补齐同名备注等字段供编辑表单与备注搜索使用；跨会话按人检索日记改为 SQL 下推 sender 过滤（保留 5000 行扫描窗口与 `truncated` 语义，避免每次把全库拉进内存过滤）。编辑表单只提交改动字段（diff），人物记忆列表支持「加载更多」。已修复 `chat_look` 在异常分支中因 `refund` 声明在 `try` 块内导致 `catch` 抛 `ReferenceError`、真错误被覆盖且调用额度不退回的问题（现将 `refund` 提升到 `try` 外，查库失败或账本未开启时退回次数额度）。
+  - **按记忆重写档案**：新增 `POST /person/rebuild`（仅面板路由，不开放 `/quick` 给扩展调用）。从跨会话日记（按 sender 身份匹配）与 facts（按 `about` 精确归属）取材，素材少于 `3` 条直接拒绝、不调用模型（最多取最近 60 条、每条截 200 字）。只让模型重写 `impression` / `tips` / `dislikes` / `style` / `persona` 五个字段，跳过 `ownerFields` 锁定字段，空值不覆盖旧值，备注/标签/称呼映射等一律不动；采用覆盖写而非追加。带同人冷却与全局单飞限制（冷却中返回 429，已有重建进行中返回 409），模型调用走后台用量来源 `source: 'background'`；模型返回后再次复核 `forgetVersion` 与「不再记住」状态，若期间被遗忘则丢弃结果并返回 409。已设为「不再记住」的人需先撤回该设置才能重建。
+
+- **人格现场教学与补全（`persona.teach` 默认开启）**：
+  - 新增 `persona_supplement` 工具与 `persona-supplement` 存储：补全内容写在侧车文件 `<dataDir>/personas/.supplements/<人格id>.md`（全局补全）与 `<人格id>/groups/<会话哈希>.md`（本群补全），**不改动人格主文件** `personas/<id>.md`。支持 `append` / `edit` / `remove` / `replace` / `clear` / `skip` 动作与按精确历史记录撤销（`undo`）。
+  - 每个范围上限 `40` 行 / `4000` 字 / 单行 `200` 字，写满直接拒绝而不截断；每个范围保留最近 `50` 条变更历史；内容清空时删除空文件并原子写入。开关 `persona.teach.enabled: true`、`confirmDestructive: true` 默认开启：破坏性动作 `replace` / `clear` 需要同一人 120 秒内回复「确认」二次确认（可通过配置关闭二次确认）。工具调用走既有的主人教学权限门控。
+  - 面板入口在人格编辑区（支持「当前人格 / 本群补全」视角切换与补全预览），新增 3 条路由：`GET/POST /personas/supplement`（POST 支持替换与清空，面板对整份替换/清空提供内联二次确认）、`POST /personas/supplement/remove`、`POST /personas/supplement/undo`。人格补全注入提示词时会随注入头登记管理。
+
+- **人格参考图（新增）**：新增侧车素材库 `<dataDir>/personas/.refs/<人格id>/`（内容寻址存储，删除人格时级联清理）。只接收魔数校验通过的 PNG / JPEG / WebP（拒绝 GIF、SVG），单张不超过 `5MB`、每个人格最多 `8` 张，单张备注不超过 60 字。新增 5 条面板路由：`/personas/refs/list`、`/personas/refs/upload`、`/personas/refs/save`、`/personas/refs/delete`、`/personas/refs/file`（按图片 id 查表并带 `nosniff` 回传）。
+  - 模型工具 `persona_view_reference_images`：仅当当前人格存在参考图且当前模型支持看图时挂载，每次最多读取 `5` 张（默认 3 张，`limit` 夹在 1–5，只返回 `reference !== false` 的图，工具内统一压缩到不超过 1MB 再送入模型）。工具 `limit` 参数声明中的 `minimum`/`maximum` 已按 DSH DSL 要求移除（否则 DSH 会因不支持数值约束关键字而拒绝注册整只工具）。
+
+- **人格稳定度观测与写入护栏**：
+  - 新增 `persona-stability` 模块与 `<dataDir>/persona-stability.json`：为当前人格正文、人格补全、人物档案记录锚点并保存事件环形日志（上限 `maxEvents: 500` 条）。稳定度分数 0–100（权重正文 `0.5`、补全 `0.3`、人物档案 `0.2`），分档为 ≥90 稳定、70–89 轻度漂移、50–69 明显漂移、0–49 大幅漂移、无锚点时 `unknown`。面板人格页新增稳定度卡片与锚点刷新入口，对应 `GET /persona/stability` 与 `POST /persona/stability/anchor` 路由。
+  - 自动写入护栏默认 `stability.guard.mode: 'warn'`（**只记告警，不改写内容**）；可选设为 `'clamp'`（按日上限截断自动写入的新句与锚点漂移限幅，日新增人物档案句数默认 `maxNewProfileSentencesPerDay: 1`，自动锚点相似度下限 `0.35` / 人格自身 `0.6`，告警变更行阈值 `warnChangedLinesPerDay: 8`）或 `'off'`（连同 `stability.enabled: false` 完全关闭）。事实记忆信念限幅 `stability.guard.facts` 默认 `false`（开启后单日正向置信净增上限 `maxConfidenceUpPerDay: 0.5`）。手动改称呼映射、删除/撤销补全、手存群印象等操作也会补记对应层级的锚点与稳定度事件（旁路失败只记日志不影响保存结果）。
+
+- **心情历史与自定义情绪项**：
+  - `mood.json` 新增心情历史 `history`（三维 `valence` / `energy` / `sociability` 加 `reason` 与时间戳，最多 `200` 条按时间升序只留最新）。仅在反馈、冷却期外被触动、或 `set` 真正改变数值时记录，自动衰减不记录；从没产生过历史时不写 `history` 键，老部署的 `mood.json` 升级后逐字节不变。`mood.get()` 返回值不附带历史以免撑大提示词，面板心情页「变化记录」改读该历史（最多 200 行），「清空心情历史」只清历史不动当前心情数值，同时停写旧的独立心情环文件（旧文件保留不删，清数据白名单仍兼容清理）。
+  - 新增自定义情绪项 `mood.emotions`（默认 `[]`，最多 `7` 项）：每项 `{ key, label, default }`，值域统一 `0`–`1`（默认落点 `0.5`），键名不能与内置 `valence`/`energy`/`sociability`/`reason` 等保留键冲突。模型可在 `<<mood: …>>` 标记中写自定义键（如 `烦躁=0.8`），或在面板拖动滑块设置，状态落盘到 `mood.json` 并随 `/mood` 接口下发；**当前版本只落盘与展示，不注入提示词**。
+  - 来源统计新增「按场景」维度（`stats.sources` 返回 `scenes`，按群聊 / 私聊 / 频道（含频道私信 `dm:`）/ 未知拆分，与原有来源统计共用同一计数判据，扩展记忆等无会话来源归入未知），面板来源统计卡新增「按场景」四行小表。
+
+- **梗库拼音首字母匹配与试查**：梗库匹配在字面匹配之外新增声母首字母检索（基于 `Intl.Collator('zh-CN')` 边界字表与多音字表计算首字母，不做全拼，环境不支持时退回纯字面匹配）与有限 ASCII 模糊匹配（如输入 `pf` 可命中「破防」）。自动注入每次最多 2 条；模型工具 `lookup_meme` 每轮最多查询 3 次。新增只读试查路由 `GET /memes/lookup`：面板「梗库」区可直接试查命中效果，不改动词条、不占用模型调用次数。
+
+- **图库识图缩略图与并发上限修复**：图库整理时，前端生成缩略图的最小原图阈值调整为 `300,000` 字节（与后端视觉输入上限对齐，消除「原图超限但前端不生成缩略图」的区间死区）；超限时错误文案区分「图片尺寸问题（建议打开一次图库页生成缩略图）」与模型能力问题。同时修复连续 streak 类操作的并发封顶，避免并发堆积。
+
+### 扩展系统、脚本运行时与扩展市场
+
+本版扩展与脚本相关改动较多，面板集中在「扩展」一级分组下的「已装扩展」「扩展市场」「接口与令牌」等既有页签中，入口与旧版保持一致。
+
+- **脚本形态接入与默认开启（`scripts.enabled: true`）**：市场索引中的脚本条目可安装、卸载与更新，扩展页新增脚本分区与权限确认文案。脚本权限为封闭集合 `SCRIPT_PERMS`（`fs:data`、`http`、`llm`、`panel:action`、`context:inject`、`memory:read`、`history:read` 共 7 项），安装与加载按声明拼出受限 `api`，未声明的权限不挂载；入口文件上限 256KB。关掉 `scripts.enabled` 后市场不展示脚本段、已装脚本不加载（不执行 `import`）；该开关不影响存量 `inprocess` 扩展。
+  - 脚本窄接口 `api.llm` / `api.action` / `api.memory` 已接线：模型回退顺序与宿主主模型一致（含宿主全局默认模型）；`journal.inRange` 在作用域清单 `PLAN.journal` 登记并支持 `offset` 分页（`byDay` 等明确不登记）。相较开发中间版曾设过的硬限制，正式版放宽为：LLM prompt 只拒空字符串、不再设 8000 字上限，`maxTokens`（缺省 800）与 `temperature`（缺省 0.7）不再硬夹、非法值回默认，`system` 不截断，模型报超上下文时翻译为 `context_overflow`；`memory.search` 去掉 50 条上限并支持 `offset` 分页，返回值带 `offset`/`limit`；脚本 `send` 上限仍为 1200 字，但超长不再静默截断，而是返回 `{ ok: false, reason: 'too_long' }` 且不调用发送、**不扣发送额度**。异常统一转为 `{ ok: false, error }` 如实报错。
+  - **执行形态（worker 与 inprocess）**：支持在独立 `worker_threads` 线程中运行脚本（`ext-worker-runtime` / `ext-worker-host` 双通道通信：上下文结果只走专用 `ctxPort`，`api.fs`/`api.http` 在 worker 内执行，`llm`/`action`/`memory`/`history` 通过 RPC 代理回宿主；动作超时默认 30000ms 终止 worker、上下文单次默认 2000ms 超时只放弃本轮不杀 worker、默认内存上限 96MB）。面板扩展行显示形态徽章并支持切换单脚本形态（写入 `scripts.perScript[id].runtime`）。
+  - **形态兜底顺序（存量脚本不受影响）**：运行时形态判定顺序为 `scripts.perScript[id].runtime` > 脚本安装来源文件 `.source.json` 中记录的 `runtime` > **回落 `'inprocess'`**。`scripts.runtime` 默认 `'worker'` 只在安装那一刻写入新装脚本的 `.source.json`，不参与存量兜底——因此在 1.4.13 已存在或没有 `runtime` 字段的老脚本升级后仍按原进程内方式运行，不会被整体搬进 worker。
+  - **worker 监督层**：带心跳监测（默认静默阈值 `scripts.limits.heartbeatMs: 6000` 毫秒、单脚本排队上限 `maxQueue: 4`）；崩溃后按 `1、2、4、8、16、30` 秒阶梯退避重启（假死不立即重开进程）；连续崩溃达到 3 次或连续假死达到 3 次时触发一次**持久化停用**（写入 `scripts.perScript` 配置，避免重启后反复拉起），任意一次运行成功即清零计数。面板可看到「退避中 / 已停用」状态与停用时间，`POST /scripts/retry` 或面板「重试」会清除持久化停用、清零计数并立即预热脚本。worker 内 `killing` 后不再复用旧实例，卸载时清理内部 id 集合。
+
+- **扩展加载失败可见、可重试与五态健康标识**：
+  - 预热或加载失败的扩展会被记入扩展健康表（原因截断至 300 字并记录失败阶段），不再只是日志里一闪而过。`extensions.get` 返回每行 `serviceState` 与顶层 `health` 汇总、`loadErrors` 列表，`extensions.status` 也附带 `loadErrors`；脚本市场列表同样补齐 `serviceState`。面板「已装扩展」顶部红字列出「N 个扩展加载/预热失败」及逐条原因与「重试」按钮。
+  - 新增 quick-action `extensions.retry`：清除该扩展的退避与旧错误记录并异步重新触发预热（立即返回 `{ ok: true, waiting: true }`，未知扩展返回 404）；`POST /scripts/retry` 则面向脚本监督层恢复。
+  - 静态服务健康归纳将扩展状态分为 5 态（优先级从高到低）：`disabled`（已停用，含工具被禁用/权限撤销/令牌停用等细分原因）> `broken`（加载/预热失败或配置/依赖/令牌缺失等异常）> `unconfigured`（必填配置未填）> `ok`（正常），输入信息不足时为 `unknown`。面板徽章固定使用中文说明文案（原因字段限长，不直接拼接原始异常堆栈或内部绝对路径），`broken` 状态徽章提供重试入口与原因悬浮提示。
+
+- **严格模式 `extensions.strictRequired`（默认关闭）**：1.4.13 对缺少必填配置的扩展只在面板标红点提示。本版新增 `strictRequired: false`：开启后，必填配置缺失的扩展**禁止新启用或安装**，拒绝响应中通过 `reason: 'strict_required'` 与 `missing` 数组点名缺哪几项。
+  - 判定只挂在启用/安装链上：**不拦截保存配置**（避免永远补不上必填项的死锁），**启动时也不自动停用存量已启用扩展**。
+  - 覆盖链路包括面板启用闸（`enableGate`）、扩展市场安装内层闸 `install` / `installInner`（下载、备份、落位前拒闸，返回 `skipped: 'strict-required'`）、源码直装 `installFromSource`（先解包到暂存再过闸，拒闸不落位、不备份、不写令牌）以及「全部更新」`updateAll`（前置逐条过闸且每个 `install` 调用再传同一道闸兜底；闸抛错或返回异常时保守拒绝该项并记 `reason: 'gate_failed'`、`skipped: 'strict-required'`，不中断整批其余扩展）。市场 `installInner` 拒闸结果也统一补齐 `skipped: 'strict-required'` 字段，便于调用方区分跳过与硬失败。
+  - 面板安装路由前置闸只对符合扩展 id 规则的条目过闸（被拒返回 HTTP 400），脚本 id（如 `9cron`）跳过扩展闸走脚本安装路径，避免误拦脚本。首次安装（无已装配置）天然放行。
+
+- **扩展市场索引信任链与安装状态机**：
+  - 新增 Ed25519 索引签名验证（`ts-src/ext-trust.ts`）。`extensions.marketVerify` 默认开启（不等于 `false` 即开启），`extensions.marketPubkey` 留空时使用内置官方公钥，支持三种公钥格式：PEM（含 `BEGIN PUBLIC KEY`）、裸 32 字节 Ed25519 公钥 base64、标准 DER SPKI 公钥 base64（带换行/空白也可），仅接受 Ed25519 算法。面板修改公钥/验签开关后热生效，无需重启进程。
+  - **降级与硬拒边界**：官方索引对应的 `.sig` 签名文件暂时取不到时，降级放行并记录 `signatureState()`（原因 `missing`）；但一旦拿到签名却验签不通过或公钥格式非法，则硬拒绝返回 `VERIFY_FAILED`，**不再自动切换后备镜像源重试**（防止换源绕过坏签名）。
+  - 安装与更新采用「先禁用（写入 `ext:<id>` 禁用标记）→ 校验清单指纹 `manifestStateOf` 与可读性 → 通过后才写入 `enabled: true`」的状态机；任一步失败保持禁用并返回 `verify_failed`，更新过程异常时在 `finally` 中恢复原有启用状态。
+  - 卸载非手写目录的扩展时，先将目录改名归档到 `<extensions>/.trash/<id>-<时间戳>/` 而非立即物理删除（最多保留最近 `20` 份、超出删最旧；`rename` 失败时退回直接删除）。卸载扩展同时清理它的孤儿版本固定记录（见下文 pin）。
+
+- **扩展间依赖声明 `requires`**：`plugin.json` 新增可选字段 `requires`（支持对象映射 `{ "other": "^1.0.0" }` 或数组 `["other"]`，数组等价于版本范围 `"*"`；版本范围支持 `^`、`~`、`1.x`、空格 AND 与 `||` OR）。预热前检查依赖是否缺失、未启用、版本不符或形成循环依赖（DFS 检测）：不满足时记录 `phase: 'requires'` 的失败原因并跳过本次预热，不再停留在 `warming` 状态。卸载一个正被其他已装扩展依赖的扩展时，路由返回 **HTTP 409 `reason: 'required_by'`** 并附带依赖方列表 `dependents`，`force` 参数也不能绕过此保护。扩展文档与清单类型同步补齐了 `form`、`overrides`、`ui`（含完整 `ExtensionUiSpec`）字段说明，消除「照文档写清单装不上」的假契约问题。
+
+- **版本选择安装、版本固定（pin）与批量更新确认**：
+  - 索引 `versions[]` 支持版本列表选择安装：在扩展市场与已安装列表可打开版本选择弹窗指定版本安装（默认仍装最新版）。索引项可声明 `minHost`（对比 `dsh-roost` 自身版本号，不满足返回 `host_too_old`，默认装最新也会检查）、版本级或整条 `revoked` 撤回（命中撤回返回 `revoked`；撤回优先于版本固定）。安装低于当前已装版本时标记 `downgrade: true` 并在弹窗中要求确认；指定版本不存在返回 `version_not_found` 并附可用版本列表。安装后在 `.source.json` 记录实际安装的 `version`。
+  - 版本固定 pin：新增 `<dataDir>/ext-pins.json` 记录固定的版本与包哈希。安装时可 `pin: true` 或通过面板固定按钮（quick-action `extensions.market.pin`）固定当前版本。固定后「全部更新」跳过该项并在 `results` 中显式返回 `skipped: 'pin'`（区分 `pinned-hold` 与本地版本漂移 `pinned-drift`），不再静默消失；但**索引撤回（revoked）不受 pin 阻挡**。固定记录写盘失败不影响本次安装本身（返回已装成功并说明未固定原因），卸载扩展成功时自动清理对应 pin 记录。
+  - 批量更新 `updateAll`：支持 `confirmScopes` / `confirmTier` 严格确认参数（仅严格 `=== true` 才算确认），L2 敏感权限变更项返回 `needs_scope_confirm` 与详细权限/风险清单供面板聚合弹窗一次确认；L3（需输入名称确认的核心接管类扩展）**不并入批量授权**，即使传了 `confirmTier` 也单条返回 `skipped: 'tier-confirm'` 供逐条走 `type-name` 确认。更新检测新增 `unknownScopesOf` 等不兼容权限预检，面板提前标注不兼容更新并引导逐条确认。严格模式 `enableGate` 同时覆盖前置批量闸与单条安装内层闸。面板「已更新 N 个扩展」提示改为只统计真正更新成功的条目（不再把 pin 跳过等 `ok: true` 的跳过行算进成功数）。
+
+- **开发者模式、源码直装、热重载与工具调试**：
+  - `extensions.devMode` 默认 `false`。开启后可使用「从 GitHub 源码直装」（quick-action `extensions.dev.installSource`，对应 `extMarket.installFromSource`）：仅允许拉取公开 GitHub 仓库 tarball（域名白名单限 `codeload.github.com` 与 `github.com`），下载解包到暂存后过严格模式闸再落位；与已有扩展目录冲突时返回 **409 `source_conflict`**，显式传 `takeOverSource: true` 才覆盖。来源记录在 `.source.json`（`kind: 'git'` 与自算目录 sha256，`verified: ''`）：不走市场索引、不做签名校验、**不参与市场更新检测 `detectUpdates`**，更新需重新手动直装。`devMode !== true` 时调用返回 403 `dev_disabled`。
+  - 显式热重载：quick-action `extensions.dev.reload`（需 `devMode: true`）支持按入口内容 sha256 指纹变化重载 worker 形态脚本（重载先建新实例/新资源代再停旧实例）；`inprocess` 进程内扩展与脚本本地子模块修改后不会自动热重载，需重启 DSH 生效。
+  - 工具调试 ToolDebug：需同时 `devMode: true` 且 `toolDebug: true`（默认均 `false`）。支持被动观测工具调用轨迹（`extensions.toolDebug.trace` / `extensions.toolDebug.clear`）与只读白名单试跑（`extensions.toolDebug.run`）：试跑除开关外还要求 `toolDebugAllowRun: true` 且请求带 `confirm: true`，白名单限 4 个只读工具（`roost_tools`、`roost_tool`、`roost_status`、`roost_delivery`）。轨迹记录在进程内环形缓冲（最多 `200` 条），参数与结果预览做脱敏并截断至 2048 字。
+
+- **扩展资源作用域 `extensions.resourceScope`（默认开启）**：为每个扩展/脚本实例维护独立资源代（`extId + 递增 gen`），在停用、卸载、重载或宿主 teardown 时统一释放已登记资源。默认参数 `enabled: true, killGraceMs: 2000, disposeTimeoutMs: 1500, httpDefaultTimeoutMs: 30000, keepTempOnUninstall: false`。
+  - 脚本侧新增受控 `api.timer`（`timer`/`interval`）与带 `http` 权限的 `scope.fetch`（自动合并作用域 AbortSignal 与默认超时）：只有显式使用这些接口登记的资源才会被自动回收；重载先建新代再停旧代，旧代释放不影响新代。配置 `enabled: false` 可一键退回旧行为——不创建作用域，同时也不再挂载 `api.timer`。
+  - 边界说明：这只是「受邀登记的资源回收 + 显式 API」，**不是安全沙箱**——`inprocess` 脚本仍能直接访问 `process`、`fs` 或全局 `setTimeout`；需要进程隔离请选 worker 形态。临时目录回收、子进程宽限强杀与资源诊断路由属于后续规划，本版未实现。
+
+- **历史消息只读出口与脚本 `api.history`**：新增 `POST /v1/history` 与脚本 `api.history`（两者共用 `extensions.history` 配置段，默认 `enabled: true`）：
+  - 权限：默认 `scopeRequired: true`，扩展令牌须单独授予敏感 scope `history:read`（安装时需单独确认；脚本须在清单 `permissions` 声明 `history:read` 且 `allowScript` 为 `true` 才挂载 `api.history`）。设为 `scopeRequired: false` 后，持有 `memory:read` 的令牌也可调用。`/v1/history` 在路由表上静态 scope 为 `null`（由内部判定），鉴权失败返回 `403` 且 `reason: 'scope_denied'`。
+  - 范围与上限：`crossChat: false` 默认只能查当前（或最近说话的）会话；`crossChat: true` 时可跨会话查询与调用 `op: 'chats'` 列会话清单，但**私聊会话一律拒绝跨会话访问且不出现在会话清单中**（`cross_chat_denied`）。`maxLimit` 默认 `500`（夹 1–2000，超限在返回中附 `clampedTo`）。`retentionDays` 默认 `0`（不限额外天数，按账本自身保留期），设置后 `from` 早于保留期返回 `retention_expired`。
+  - 面板在「扩展」页提供「历史消息出口」一组配置控件（与上述 `extensions.history` 键对应）。
+  - **四种操作与返回边界**：`op` 支持 `recent`（默认）、`chats`、`search`、`around`。附件只返回类型与描述（文件名/卡片标题），不返回 `payload` base64 与本地媒体路径；`search` 默认不搜附件名（可由 `searchAttachments` 开启）。`around` 的 `before`/`after` 默认各 20、先各自夹 0–200，再按窗口总行数（中心 + 前 + 后）不超过 `maxLimit` 做保中心比例夹取，只有窗口真的被夹时才返回 `clampedTo: maxLimit`（不再因无关的 `limit` 参数误报 `clampedTo`）。
+
+### 扩展开放接口（/v1）与订阅中心
+
+- **扩展权限 scope 由 20 个增至 24 个**（删除 0 个）：新增 `history:read`（只读但安装需单独确认）、`subscriptions:read`、`subscriptions:write`（敏感，安装需确认）、`mood:write`（敏感 L2，用于写全局心情状态，与只写扩展自身目录的 `state:write` 分开）。请求体上限 `2MB` 在 1.4.13 已经如此，本版未改变（仅同步了旧代码注释与文档中残留的「1MB」字样）。
+
+- **订阅中心（新增）**：
+  - 存储与调度：每个机器人独立目录下新增 `subscriptions.json`（订阅台账）、`subscription-dispatch.json`（投递调度状态）、`subscription-reports.json`（投递报告）三个文件；坏 JSON 不删原文件，落盘失败向调用方返回错误而不吞。Hub 台账只记来源、目标与状态，不存通知正文（上限 30 天或 5000 条）；支持按来源 `features` 特性声明过滤（每来源最多 50 个 feature、每 feature 最多 200 个目标来源）。
+  - 投递语义：同一目标多来源去重支持 `mode: 'one'` 确定性抽签（按摘要比对选最小者，TTL 1 天），避免群订阅场景同一事件多家插件重复播报；投递串行执行（并发不超过 1），失败最多重试 6 次，退避从 5 秒起指数增长、封顶 120 秒。
+  - 目标别名与授权：目标别名支持私聊别名（`owner` / `me` / `@owner` / `private` → 主人私聊）与群别名（`recent` / `recent-group` / `group:recent` → 最近一个有 `group_push` 授权的群），以及 `group:<chatId>` 去前缀写法；解析失败时注册阶段跳过该目标（允许结果为空数组），发布阶段返回 400（`notice.source` 不合法）。由订阅中心代发群消息时会自动补齐/核验 `group_push` 群授权；来源会话身份可由宿主按上下文补齐（`origins` / `notice.source` 允许只写 `type` 与 `id`）。
+  - **重启限制（重要）**：来源注册表只保存在内存中，**DSH 重启后来源需由扩展重新注册**（已落盘的订阅记录保留，但重启瞬间未重新注册的内存来源无法立即投递）；不支持回调模式（`callbacks`）的来源返回 `unsupported`。
+  - 扩展 HTTP 接口：`POST /v1/subscriptions/register`、`POST /v1/subscriptions/publish`、`POST /v1/subscriptions/unregister`（均需 `subscriptions:write` scope）与 `GET /v1/subscriptions/list`（需 `subscriptions:read` scope）。令牌归属按扩展 `extId` 隔离，查询或操作他人扩展名下的同名订阅返回 403。
+  - 框架原生插件接入：框架原生插件可通过 `ctx.ext.call('dsh' | 'roost' | 'host', action, payload)` 调用白名单内的 4 个宿主动作（订阅相关注册/发布/注销/查询），插件归属标记为 `fw:<pluginId>`（插件 id 需匹配字母数字开头、含字母数字/下划线/连字符、1–64 字符）。
+  - 面板只读接口：订阅页数据来自 `GET /subscriptions/board` 与 `GET /subscriptions/targets` 两个只读路由（外部前缀 `/roost/api`）。
+  - 对话内查看与取消工具：新增 3 个工具 `subscription_records`（查投递记录）、`subscription_cancel`（取消订阅）、`subscription_deduplicate`（梳理重复来源）。**默认从每轮工具表收走**，仅当引用内容命中当前房间播报或用户文本提及订阅并带有查看/取消/梳理意图时才在本轮放行；群聊中仅主人或管理员可用、私聊仅主人可用，执行层再次核对当前房间与文本守卫，防止群友一句话越权退订。
+
+- **`/v1` 其它新增与增强接口**：
+  - **`/v1/send` 支持主动发送语音条**：请求体新增 `voice` 字段（单个文件路径字符串，不收数组），路径必须位于该扩展自己的**数据目录**内（非安装目录，且令牌必须绑定扩展 `extId`，否则返回 403），`text` / `files` / `card` / `voice` 至少给一个。向群发送语音前同样要求该群已具备 `group_push` 授权。扩展代发文本成功时也会记入「已发短窗上下文」（供后续打断/补充背景使用）。
+  - **`POST /v1/llm.text`（纯文本单轮生成）**：复用现有 `agent:write` scope（不新增敏感授权确认）。不挂任何工具、不走附件服务、单轮 `llm.stream` 直调：入参 `prompt` 去空白非空、最长 `2000` 字，`system` 最长 `1000` 字（缺省使用简短单句输出提示），`maxTokens` 夹在 `16`–`400`（缺省 `120`），`temperature` 夹在 `0`–`1`（缺省 `0.7`）。`sessionId` 由宿主按令牌 `extId` 生成（扩展不可自报，防止串会话），用量按 `ext-llm` 来源仅实跑时记录一次；宿主未暴露 `llm` 服务时明确报错。
+  - **`POST /v1/mood/nudge`（微调心情）**：需新 scope `mood:write`。只修改心情的 `valence`（愉悦度）分量：`delta` 必须是非零有限数字，单次夹在 `±0.5`，累加当前值后再夹在 `-1`–`1`，作为绝对值交给宿主 `mood.set` 落盘并记心情历史；`energy`、`sociability` 或自定义情绪键一律不透传。`delta` 为 0 或非数字直接返回 400 且不调用 `mood.set`（不留下无变化的历史记录），宿主未注入心情写入时返回 501 `not_configured`。可选 `reason` 截断至 60 字。
+  - **`GET /v1/state` 增加可选目标列表 `targets`**：只返回脱敏标签与宿主已识别的别名（当前仅在已配置主人时返回 `[{ label: '主人私聊', target: 'owner' }]`，未配置主人时返回空数组），**绝不返回 QQ 号、openid 或 uin**；同时附带 `lastBucket` 字段并注明这是宿主最近一次真实说话的档位而非当前请求档位。
+
+- **扩展界面垫片（ext-ui）跟随主题与子路径修复**：
+  - 主题跟随解析 + 15 个主题令牌快照与重发：扩展自定义页面在主题变化时收到更新后的 15 项设计令牌（含 `--dsw-alias-*` 垫片映射），无需手动刷新即可对齐宿主深浅色主题。
+  - **子路径部署 404 修复**：1.4.13 的扩展页接口基址写死根路径，部署在反向代理子路径下时扩展请求会 404。现改为跟随 `document.baseURI` 推导 API 基址，并兼容扩展页垫片前缀。
+
+- **市场包缓存与权限确认体验**：市场安装改用内容寻址包缓存，安装过程中弹窗确认权限后不再重新下载整个安装包；包缓存清理 `sweepPkg` 挪到安装 `finally` 中执行并保护本次正在使用或刚创建的包（避免刚下载的缓存被并发清理误删）。同时修复 Windows 下原子写热路径的多余 `chmodSync` 调用，减少单次同步写开销。
+
+### 安全、敏感操作授权与备份恢复
+
+- **通用敏感操作授权中继（`security.approval` 默认开启）**：针对扩展群管与面板群管的高风险操作，引入「主人私聊一次性授权票据」机制（`ts-src/approval` 相关模块与宿主路由）。
+  - **票据规则**：票据号形如 `apr_…`，只保存在内存（重启即失效），默认有效期 `ttlMs: 300000`（5 分钟，夹 30 秒–1 小时），只能单次兑换，只发送给**主人私聊（c2c）**、绝不发群。主人可通过票据按钮（按钮数据只带 nonce 与票据号前 8 位）或回复文本「确认」「取消」结算，只认主人私聊来源；票据绑定参数摘要（`argsDigest` 前 16 位十六进制），参数被改动后兑换无效。默认每会话最多挂起 `1` 条待批准请求（超出报 `E_BUSY`）、全局最多 `8` 条（超出报 `E_TOO_MANY`）。
+  - **扩展 `/v1/group/mute` 与 `/v1/group/kick` 的兼容变化**：默认 `enabled: true` + `legacyConfirmFlags: true` 下，扩展带 `confirm: true` 调用不再直接执行，而是返回 **HTTP 202** `{ ok: false, pending: true, error: 'need_confirm', reason: 'need_confirm', approvalId, ... }`；主人私聊批准后，扩展携带同一 `approvalId` 重试（不带票据重试返回 400）才兑换执行，拒绝/过期/参数不符/重放返回 400 `approval_invalid`。`legacyConfirmFlags: false` 时不再接受裸 `confirm: true`（返回 400 且带 `approvalRequired: true`）；设 `security.approval.enabled: false` 则整体退回 1.4.13 旧行为。
+  - **面板群管高危路由**：在默认 `legacyConfirmFlags: true` 下，面板原有的 `confirm: true` 仍保留直接放行（涉及禁言、踢人、撤回、全员禁言 `always` 模式、非 `list` 的入群审批处理等），不带 `confirm: true` 时返回 HTTP 200 的 `need_confirm` 提示；当 `legacyConfirmFlags: false` 时，面板带 `confirm: true` 也会改建授权票据。
+  - **面板接口**：`GET /approvals`（返回脱敏只读摘要）与 `POST /approvals/resolve`（并发结算先到先赢）默认开启，设 `viaPanel: false` 后这两个接口返回 403。当前版本面板尚无独立的「待批准列表卡片」界面，批准入口主要在主人私聊消息；审计日志只记票据与操作摘要，不记参数原文。
+
+- **危险命令深检与主人确认复核**：
+  - **危险命令静态深检增强**：在 1.4.13 扁平正则规则之上新增分词深检层（先折叠引号拆词、跟踪 `cd` 目录上下文、跳过 `sudo`/`env` 等命令前缀及其参数）并扩充规则。新增覆盖：管道下载执行（`download-exec`）与解码执行（`decode-exec`）、`cd / && rm -rf *`、`find -exec`、`xargs`（含 `-I` 占位替换，以及 `xargs-delete` 无法静态确认删除目标时的保守拦截）、`ssh` 远端命令执行、命令替换递归、**同路径下载-执行配对**（如先 `curl -o p.js` 再 `node ./p.js` 才命中，而 `curl -o data.json && node build.js` 不误报）、变量整体根目录删除（`rm-var-root`：`$DIR` / `${DIR}` / `$DIR/*` 命中，`$DIR/cache` 这类子目录不误伤）、Python `-c` 内联 `shutil.rmtree`（`py-rmtree`，先剥离字符串字面量防误报）与 `os.system` / `subprocess(shell=True)` 递归深检（`py-exec`）。同时修复了 `grep` 字面搜索串被误判为命令执行的问题。
+  - **确认闸门仅限主人私聊且失败关闭**：危险命令确认与改人物资料确认（`profileConfirm`）只在**主人私聊（c2c）**建立待确认单，群聊中不再生成待确认票据。放行或结算前实时重读磁盘上的 `config.json` 并核对主人身份、机器人实例、功能开关与参数指纹——配置读不出来时返回 `E_CONFIG_UNREADABLE` 失败关闭（宁可不放行），主人或实例不符同样拒绝。相关配置为按机器人隔离的 `security.*` 与 `selfExpression.*.confirm`。
+  - **权限或配置变更后在跑任务撤权中止**：配置保存、功能开关变更（与 `/config` 同一口径）、主人别名变更或机器人实例变化后，宿主会复核在跑的后台委派子任务与本地后台任务队列：委派任务创建时固化权限/主人/实例快照，不再符合资格（关闭委派、收回工具范围、群聊委派开关关闭、主人或实例变更等）的任务立即中止为 `interrupted`（不自动重跑，结果标记未知）；本地后台任务在 `background.enabled` 关闭或对应类型移出 `kinds` 时，排队的取消为 `cancelled`、在跑的请求中止（带取消宽限）。同时按 `job.owner === childId` 定向清理该子会话派生的 DSH 后台作业（只停本任务的作业，不影响别的会话）。
+
+- **备份内容边界、快照回滚与恢复安全**：
+  - **备份 zip 排除项增加**：除 1.4.13 已排除的 `backups`、日志、`secrets`、ONNX 模型与运行时等之外，本版备份 zip 新增排除：`extensions/`、`deps/`、`roost/`（框架/插件/可重装扩展资产）、`bots/`（其它机器人实例的独立目录）、`tts-models`、`tts-runtime`、`tts-edge`（语音模型与运行时）、`media-cache/`（入站媒体缓存）、`background/`（后台任务运行台账与镜像）以及恢复/回滚暂存与通知标记文件。**注意**：`image-refs/index.json` 主索引会打进备份包（其中的图片 `fileid` 为明文，随备份边界走），运行态 `image-refs/wal.jsonl` 与 `*.tmp` 不进包。
+  - **按机器人隔离（per-bot）支持**：新增环境变量 `DSH_ROOST_BOT`：设置后该机器人实例的数据目录切到 `<数据根>/bots/<id>/`（各自独立的配置、记忆、令牌与状态），共享资产（`extensions/`、`deps/`、`roost/`、`tts-*`、`onnx-*` 等）仍留在根目录。面板「系统 → 账号/迁移」提供迁移向导与卡片（对应 `GET /per-bot/status`、`POST /per-bot/migrate`、`POST /per-bot/rollback`）：接口只登记迁移/回滚请求，**重启 DSH 后才真正执行**；迁移前自动生成 `backups/pre-per-bot-*.zip` 备份。数据目录函数支持 `dataDir(botId)` 与共享目录 `sharedDir()` 分离。
+  - **跨机器人恢复保护**：备份包清单写入 `botId`（含无 `botId` 老备份的兼容识别）。恢复到与包内不一致的机器人实例时会按四态检查拒绝跨实例混写（命令行工具提供显式 `--force-bot` 例外参数）；在 per-bot 模式下恢复老的无 `botId` 备份包会给出明确的 `legacy` 兼容警告。
+  - **快照与恢复前自动快照**：新增本地状态快照机制（`backup.snapshots` 默认 `{ keep: 10, maxBytes: 0 }`，`keep` 保留最近 10 份）。面板备份页新增历史回滚卡（第 06 节）：`POST /backup/snapshot` 立即创建快照、`GET /backup/snapshots` 列出快照、`POST /backup/rollback` 预约回滚（快照不存在或已有冲突挂起任务时拒绝；接口幂等防重复），回滚在重启 DSH 时执行。更重要的是，**通过 zip 暂存恢复（`stageRestore`）之前现在会先自动创建一份 `before-restore` 快照**——快照创建失败会直接中止恢复（返回 500 `BEFORE_RESTORE_SNAPSHOT_FAILED`），不会产生挂起标记或改动现有数据。快照列表接口还附带 `legacyZips`（旧版整包 zip 数量与清单），面板第 06 节会提示用户去「导入备份（zip）」或对应整包的「用它恢复」入口恢复老 zip。
+  - **恢复/回滚后的授权面清理与可见告警**：恢复或回滚完成后会重置敏感授权状态并生成 `authReset` 通知标记，面板备份页显示重新确认授权提示条，确认后调用 `POST /backup/ack-auth-reset` 清除标记。若授权清理环节抛错（1.4.13 及开发中期曾被空 `catch` 静默吞掉），现在会把脱敏后的警告写入返回结果 `warnings` 数组并打日志（单条不超过 200 字，脱敏覆盖 UNC 路径、Windows 盘符路径、POSIX 引号路径、`~` 家目录路径、键值形式的密钥、URL 内嵌凭据、Bearer 令牌与 JSON 敏感键），回滚本身仍视为完成；清理失败不会撤销已完成的回滚。恢复过程改用应用日志与原子标记（`restore-journal` 等），失败回滚路径与路径安全校验同步收口（拒绝反斜杠逃逸、盘符、ADS 备用数据流等不安全相对路径）。
+
+- **清数据范围扩大（`DSH_CLEAR_NAMES` 由 37 项增至 79 项，净增 42 项/族，删除 0 项）**：清数据仍然采用**改名移动到 `backups/<时间戳>/` 而非物理删除**的安全机制（`DSH_KEEP_NAMES` 12 项保留名单不变：`config.json`、`secrets`、`personas`、`extensions`、`deps`、`onnx-models`、`onnx-runtime`、`backups`、`_backup`、`config`、`plugins`、`logs`）。新增的 42 项/族覆盖了 1.4.13 之后新增或此前遗漏的状态文件与目录，包括好感度（`affinity.json`）、按天用量目录（`usage/`）与旧账本（`usage.json`）、群印象（`chat-profiles.json`）、自驱观察/决策/状态/账本/等待名单/排期/日志等、人物档案与身份表（`profiles.json`、`persons.json`）、短期印象与梗概、笔记/提案/提醒/唤醒/接管/待处理状态、委派目录（`delegation/`）与后台任务目录（`background/`）、图片引用索引（`image-refs/`）与媒体缓存（`media-cache/`）、记忆整理状态与遗忘归档、审核日志（`review-log.json`）、投递/事件/菜单槽位/做梦/日记兜底文件、诊断日志（`activate-error.log`）与端口状态等。使用清数据后这些内容都可以在对应 `backups/<时间戳>/` 目录找回；像扩展 pin 记录（`ext-pins.json`）、脚本目录等仍未纳入清数据名单（上述 42 项净增数中已包含收尾阶段补入的 `autotelic-env.json`、`ports.json` 等缓存/诊断/端口状态文件）。
+
+- **SQLite 数据库结构只读自检**：恢复/回滚/迁移之后、各存储打开之前会执行一次只读检查（只发 `PRAGMA table_info`、`PRAGMA quick_check(1)` 与只读 `sqlite_master` 查询，绝不 `CREATE`/`ALTER`/写库，库文件不存在直接跳过且不创建，也不触碰框架 `events.db`）。检查结果 `schemaHealth` 缓存在内存并随 `GET /backup/status` 下发：日记库缺可由打开流程自动补加的列时标 `autoFixable: true`，其余缺表/缺列/类型异常或损坏标 `needsManual: true`（不自动重建空库掩盖数据丢失）；自检异常标 `ok: false` 时面板备份页显示告警提示，不阻断宿主启动。
+
+- **只读数据库浏览页（新增「系统 → 数据」页签）**：面板新增只读 SQLite 数据浏览入口（`GET /db/tables`、`GET /db/query`、`GET /db/export` 三条路由，外部前缀 `/roost/api`）。支持切换两个数据库：日记库（`journal.sqlite`，表 `journal`）与图谱库（`graph.sqlite`，表 `entity`、`episode`、`edge`、`suppress`）。采用只读连接（每次请求新开并在结束后关闭，不拖住 WAL checkpoint），只接受结构化筛选参数（表白名单 + 列白名单 + 参数绑定，**不提供任意 SQL 输入框**，`__proto__` / `constructor` 等原型键查表经自有属性判断，命中原型键时返回 400 拒绝而非 500 内部错误），库名与表名不匹配时明确报错。向量 `vec` BLOB 列与内部计数列不出现在列清单中，列表正文截断至 200 字（点开看全文），默认每页 50 行、单页上限 200 行，支持按日期范围与关键词筛选并导出 CSV（单次导出上限 `5000` 行）。
+
+### 模型可用性、用量统计与工具加载
+
+- **无可用模型时暂停调用与凭据冷却**：1.4.13 在模型缺凭据或服务不可用时仍会先创建/获取会话并发出请求，反复报错。本版新增 `model-availability` 探测层：
+  - 模型目录缓存 30 秒，`listModels` 探测超时 8 秒；遇到凭据缺失/无效类错误（`MISSING_CREDENTIAL`、`INVALID_CREDENTIAL` 或无 provider 路由 API key）进入 **5 分钟**冷却；宿主不支持 `listProviders`/`listModels` 能力时只保留凭据冷却，不强做目录探测。
+  - `agentFor` 在调用 `sessions.get` / `sessions.create` **之前**先执行 `requireModel` 预检：无可用模型时直接抛出 `ModelUnavailable`（错误码 `MODEL_UNAVAILABLE`），**不创建新会话、不发出模型请求**。四类标准提示文案为「暂无可用模型」「当前模型缺少有效凭据」「当前模型服务暂不可用」「暂时无法读取模型列表」。
+  - 入站轮模型调用若抛出凭据类错误也会归因为 `ModelUnavailable` 并用 `warnOnce` 去重记日志（避免每轮重复输出日志），回给用户的错误消息使用该中文原因而非内部 JSON。`GET /status` 新增 `modelIssue` 字段供面板查看当前模型阻断原因，带 `?refresh=1` 请求状态接口可重置模型探测冷却。混合式整理执行前也会预检模型可用性，预检不通过时不扣减每日整理预算。
+
+- **用量账本按天增量落盘与按来源/模型统计**：
+  - **存储结构变化**：1.4.13 只有一本 `usage.json`，每记一轮同步重写整本文件。本版拆分为 `<dataDir>/usage/days/<YYYY-MM-DD>.json`（一天一份日桶）与 `<dataDir>/usage/last.json`（记录每个会话上次读数，防止重启后把累计值重复计账），每轮只写当天文件与 `last.json`（先写 `last.json` 保证中断幂等）。启动时自动一次性迁移旧 `usage.json`（先写暂存目录再原子改名目录，迁移完成后把旧文件改名为 `usage.json.migrated-<时间戳>` 保留备份，改名失败不阻断记账且下次启动只补改名不重复拆数据）。
+  - **按来源归集**：`USAGE_SOURCES` 固定为 7 类——`chat`（主对话）、`review`（发送前审核）、`system`（系统轮）、`proactive`（主动发言/定时）、`background`（后台整理等）、`ext-llm`（扩展直调模型）与 `other`（含子智能体用量等），历史数据未归类的残差归入 `unknown` 桶。`summary` 新增 `bySource`（各来源 token、命中率与费用估算）与 `byModel`（按模型拆分 token 四桶）统计，旁路会话轮与直调流（如扩展 LLM 调用）在回报用量时经 `recordOnce` 归集、避免同一条消息重复计费。
+  - **概览页图表**：「概览」页新增 **7 / 30 / 90 天用量趋势**（一次拉取 90 天、前端本地切换范围）、来源构成与模型构成图、缓存命中率条与耗时拆分，图表配有可读屏/可直接复制的 `<details>` 数据表回退；若旧账本只包含已定价模型的金额，会明确提示「旧账本只含已定价模型」。用量统计口径仍只统计 dsh-roost 自己创建的会话。
+
+- **DSH 后台作业桥接（`background.dshJobs` 默认 `false`）**：`cordis.patch.yml` 为私聊与群聊预设挂上了 `@deepseek-ai/dsh-tool-jobs`（`completionDelivery: 'quiet'`），因此**重启 DSH 后模型工具面会出现 `job_output`、`job_list`、`job_kill` 三个工具与对应提示段，终端工具参数中也会出现 `run_in_background`**；`quiet` 只关闭空闲时的自动开轮通知，仍会把作业完成消息注入会话收件箱。`background.dshJobs` 控制的是本插件的镜像桥接而非工具本身：默认 `false` 时不订阅/不镜像 DSH 作业终态、不发回执；显式开启后把 `ctx.jobs` 的终态（`settled`）脱敏摘要（只存有限长度元数据）镜像到 `<dataDir>/background/dsh-jobs.json`（不进备份包），在面板「后台任务」卡底部只读展示（不提供取消按钮），并向主人私聊发送一次完成回执。要去掉 `job_*` 工具面本身需从 `cordis.patch.yml` 移除两段 `tool-jobs` 并重启 DSH。
+
+- **本地后台任务台账与运行器（`background.enabled` 默认 `false`）**：区别于上面的子智能体委派，这是本地后台任务队列（状态五态 `queued` / `running` / `done` / `failed` / `cancelled`，落盘 `<dataDir>/background/tasks.json` 并带 `.bak` 备份与损坏归档）。默认关闭时行为与 1.4.13 一致（定时巩固与定时备份同步执行）。开启后：
+  - 默认入队类型 `kinds` 为 `['profile-rebuild', 'gist-impression', 'mind-refresh']`（按记忆重写档案、群印象生成、心智刷新三类）；`consolidate`（定时巩固）与 `backup`（定时备份）虽在支持的全集内，但**不在默认 `kinds` 中**，需显式加入 `background.kinds` 才会走定时入队。入队失败（如队列已满，默认并发 `maxConcurrent: 1`、队列上限 `queueMax: 8`）会自动回退同步执行，不丢失当天定时任务；内部巩固任务不支持硬中断，取消或超时在模型请求返回后生效。
+  - 默认超时 `timeoutSec: 600` 秒，取消宽限 `cancelGraceSec: 15` 秒；终态记录保留 `keepTerminalDays: 7` 天、最多 `keepTerminalMax: 200` 条。重启恢复时正在 `running` 的标为 `failed`（原因 `interrupted-restart`）、`queued` 的标为 `cancelled`，在途通知标为 `unknown`（**永不自动重发**），不自动重跑任务；完成回执复用投递防重机制避免重启重发。
+  - 回执通知规则：`notifyOnDone: true` 下，`notifyTimer` 默认 `'failures'`（**仅 `timer` 定时来源默认只在失败时发通知**，成功不打扰；`'all'` 表示全部通知、`'none'` 全部静默），单条通知截断 `notifyMaxChars: 180` 字，每小时最多 `notifyMaxPerHour: 6` 条。
+  - 工具与接口：`bg_list`（按状态过滤、条数 1–50）与 `bg_cancel`（按任务 id 取消）两个工具只在 `background.enabled === true` 且当前为主人时可用（不提供任意创建/执行后台命令的工具）。面板提供后台任务卡与只读 `GET /background/tasks`（默认返回 50 条、上限 200，同时附带 `dshJobs` 镜像只读列表）和取消接口 `POST /background/tasks/cancel`。
+
+- **工具定义折叠（`chat.toolLoader.enabled` 默认 `false`）**：开启后减少每轮注入提示词的工具 schema 体积。常驻工具为 `TOOL_LOADER_ALWAYS` 的 8 个（`qq_send`、`qq_close`、`qq_send_file`、`qq_retract`、`chat_look`、`memory_search`、`memory_note`、`roost_task`）加上按需加载工具 `load_tools`；其中 `roost_task` 仅在后台任务委派开启（默认开）时由宿主挂载到会话上，委派关闭时常驻实际为 7 个核心工具 + `load_tools`。其余 **40 个**宿主工具归入 **8 个分组**按需延迟加载（折叠清单合计 48 个工具定义；DSH 预设自带的 `read`/`read_image`/`write`/`edit`/`apply_patch`/`pwsh` 与 MCP `mcp__*` 工具不在折叠表内）。模型调用 `load_tools({ groups })` 后由宿主重新按当前档位、人格与能力策略复核权限再注册，参数限制为最多同时展开 `maxGroups: 3` 组、有效 `ttlTurns: 3` 轮或 `ttlMinutes: 5` 分钟。能力页新增「工具定义折叠」卡片（可开关并查看 `savedTokens` 估算观测，卡片说明中 `roost_task` 的挂载描述以委派开关为准）。注意：需要模型接口支持工具增量更新（`toolUpdate`）；不支持该特性的模型通道下 DSH 会回退为发送全量工具表，省不到 token。
+
+- **群管 8 工具聚合（`chat.groupTools.aggregate` 默认 `false`）**：默认仍注册原有 8 个独立群管工具（`qq_group_info`、`qq_mute`、`qq_join_request`、`qq_group_brief`、`qq_group_members`、`qq_mute_status`、`qq_retract_other`、`qq_ban_all`），行为与 1.4.13 一致。设为 `aggregate: true` 后只注册两个聚合工具，内部复用同一批处理函数、返回结构不变：
+  - `qq_group`（只读，4 个 `action`：`info`、`members`、`mute_status`、`brief`）：非主人调 `qq_group` 时只允许 `action: 'info'`（`members` 与 `mute_status` 仅主人可查），`brief` 仍要求主人 + 私聊双条件。
+  - `qq_group_admin`（主人写，4 个 `action`：`mute`、`retract_other`、`ban_all`、`join_request`）：写动作先判主人身份（要求 `bucket === 'owner'` 且有真实发送者 id，防止主动轮伪身份）；`join_request` 的 `joinAction: 'list'` 保持非主人可看。
+  - 能力页默认档位与危险名单会自动把旧 8 名映射到新名；设 `legacyAlias: true`（默认 `false`）可额外挂载旧 8 名薄壳别名。配置读写两侧都做严格布尔归一（字符串 `'true'`/`'false'` 可识别，脏值回落默认关闭）。
+
+- **`chat_look` 新增关键词检索与上下文摊开**：`chat_look` 的 `what` 在原有 `recent` / `chats` 之外新增 `search` 与 `around`（工具描述明确分工：`memory_search` 查长期日记摘要，`chat_look` 查消息账本原话）：
+  - `what: 'search'`：按关键词查原话，关键词去空白后 1–60 字（LIKE 特殊字符做字面转义防通配符注入），可传 `today: true` 只看本地当天 00:00 之后的记录，支持游标 `next` 翻页（单次 `limit` 上限 50）。
+  - `what: 'around'`：传中心消息 `messageId`（可用 `search` 返回的 `anchor` 或消息 id），`before` / `after` 各默认取 5 条、夹在 0–20 条摊开上下文。
+  - 边界：只覆盖账本保留期（默认 7 天）内的记录；`source: 'journal'` 日记源不支持 `search`/`around`（传入明确拒绝）；已撤回消息按既有的三口径屏蔽；权限与额度口径同 `recent`（`chat_look` 的 `chatLookForMembers` 默认 `false` 仍不变）。同时修复群管摘要工具中本号自己发言显示为「（未知）」的问题：现在本号消息显示为「你」，且不再计入按人聚合的发言人列表。
+
+- **火山引擎复刻音色支持**：豆包/火山 TTS（`tts.volcano`）新增 `customVoiceType`（默认空串 `''`，去空白截断至 120 字）与 `customResourceId`（默认 `'seed-icl-2.0'`，只认白名单 `seed-icl-2.0`、`seed-icl-1.0`、`seed-icl-1.0-concurr`，非法值回落默认）。`customVoiceType` 非空时优先走复刻音色分支（speaker 使用该值、资源 ID 取 `customResourceId`），留空则完全走原有预置音色路径；语音面板表单可填写复刻音色 ID，并对音色未授权/资源不匹配类错误码给出更明确提示（`/v1/tts` 同样生效）。
+
+- **入站图片统一预处理**：新增 `prepareInboundImage` 作为入站图片统一处理入口（主链路与媒体组装均已接入）：GIF 按魔数识别后优先抽帧（默认最多 `4` 帧，范围 1–9），长图自动分段（默认最多 `4` 段、单段目标高度 `2048` 像素、最多切 16 段保护，触发条件为高大于 2048 且（高 > 4096 或宽高比 ≥ 3）），普通静态图超过 `5MB` 才调用压缩（未超限不找 ffmpeg、零额外开销）；单次 ffmpeg 超时 `30` 秒，所有异常都收敛为 `{ ok: false, reason }` 不影响本轮聊天。`collectImages` 支持多段结果展开并对单张失败做隔离（一张坏图不影响同批其它图）。把 `roostHost.compressImages` 设为 `false` 时整条预处理链关闭：不压缩、不抽 GIF 帧、不长图分段，未超限图片按原字节直通（含 GIF 原样 `image/gif` 送出），超限直接报 `too-large` 由上层给占位提示。
+
+- **入站媒体缓存（`roostHost.mediaCache` 默认开启）**：`<dataDir>/media-cache/` 缓存入站媒体二进制，索引只存哈希键，**不落明文 URL 或 `fileid`**。默认上限 `maxMB: 200`（路由夹 1–4096MB）、有效期 `ttlHours: 24` 小时（按首次写入时间算，命中不续命，可配 1–720 小时）、单文件最大 `10MB`、最多 `2000` 项，超出按最近访问时间 LRU 淘汰；无后台定时器，惰性清理过期项，文件损坏时按未命中回源。设为 `enabled: false` 后完全不读不写、不建目录、不清理，立即退回原行为。缓存目录**不进备份 zip**。面板「表达 → 图库」底部新增缓存开关与状态展示，对应 `GET /media-cache/status`（只返回计数、容量、命中/未命中/淘汰数，不返回路径或文件名）与 `POST /media-cache/clear`（需请求体 `confirm: true`，关闭状态下为安全空操作并记审计）。以上面板路由仅主人可访问。
+
+- **聊天图片引用索引与本地回填（`roostHost.imageRefs` 默认开启）**：为入站图片建立本地引用索引 `<dataDir>/image-refs/index.json`（默认 `ttlDays: 30` 天、`maxEntries: 2000` 条，分别夹 1–365 天与 100–10000 条），旁路采集不改动发给模型的消息 payload。索引只记 `appid` / `fileid` / `sha1` 前 16 位等元信息，`chatId` 与 `msgId` 只存加盐哈希（不存明文），文件权限 `0600`，索引过程零网络请求，保留窗口长于普通图片目录默认 7 天清理。运行态先写 `wal.jsonl` 再合并（`wal.jsonl` 与临时文件不进备份；主 `index.json` 进备份）。新增 `POST /image-refs/rehydrate`（主人面板接口，限频每分钟 10 次、突发 2 次）：根据索引把本地账本媒体目录中已存在的图片按 `sha1` 前 16 位与魔数校验后回填到图片缓存目录（零网络请求，依赖框架 `ledger.saveImages` 已开启留档，默认关；**当前不是从远端按 `fileid` 重新下载**，远端按 `fileid` 取回需框架后续提供接口）。
+
+- **视频附件只补充元信息说明（不解析视频内容）**：收到视频附件时，若事件带有可用的大小或时长字段，提示文本从固定「（发了一段视频）」变为「（发了一段视频，约 X MB/KB，约 N 秒）」（大小夹到 4GB 内、时长大于 0 且夹到 86400 秒以内取整）；两字段都缺失或非法时保持原文案逐字不变。仅描述元信息，**不下载视频、不抽帧、不调用视觉模型识别视频**。
+
+- **思考强度 7 档归一**：思考强度档位统一为 7 档 `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，支持中文别名（关、最低、低、中、高、很高、最高）与大小写归一，选档前先探测当前模型是否支持该档，不支持则不向模型传参。主人指令 `/effort`（别名 `/思考`）在 1.4.13 已存在，但旧版用法提示只有「低 | 中 | 高」三档；现更新为完整 7 档提示，并支持填「默认」恢复模型默认档位（模型与人格白名单同步放开 7 档）。
+
+- **工具 schema 与 DSH 内核版本兼容修复**：
+  - 移除了 `persona_view_reference_images` 的 `limit`（1–5）与 `bg_list` 的 `limit`（1–50）参数 schema 中的 `minimum`/`maximum` 字段：DSH 的 value-schema DSL 不支持数值约束关键字，带上时会导致这两只工具**注册即被宿主拒绝**（报 `minimum is not supported by the value schema DSL`）。移除后范围写进参数描述，实际数值仍由工具内部 `execute` 钳制。
+  - 新增工具服务接口兼容层（`permissions.ts` 的 `bindToolScope` / `listToolNames` / `readToolSchemas`）：1.4.13 只调用 `tools.schemas()` 读取工具清单，新版 DSH 内核部分接口改为 `getAll(scope)`。兼容层自动适配旧 `schemas()` 与新 `getAll(scope)`（并把 agent 作用域绑入），统一服务于能力页工具池读取、按轮权限收工具（`restrictTurnTools`）、强制委派主会话工具清单与二次核验。读取清单失败或为空时按**失败关闭**处理（尤其强制委派返回 `fatal: true` 放弃本轮，审核轮/收权轮不静默放行全量工具）。
+
+### 面板导航与个性化
+
+- **新增四个页签入口**：七个一级分组名称与顺序与 1.4.13 保持一致（概览、人设、表达、群与频道、能力、扩展、系统），组内新增以下二级页签：「扩展」组新增「指令管理」（`commands`）与「插件过滤」（`plugin-filters`）；「系统」组新增「审核」（`review`，位于权限/安全相关页之后）、「订阅」（`subscriptions`，只读订阅台账/投递视图）与「数据」（`db`）。「权限」页延续 1.4.13 按 `FEATURE_HOME` 分发开关到各功能页的做法：本版功能开关注册表由 **36 项增至 43 项**（新增发送前审核、混合式整理、新消息打断、出站近似去重阈值/窗口/最短长度、后台任务委派共 7 项；原「出站近似去重」开关改绑新键 `chat.outboundDedup.enabled`），权限页只保留汇总与跳转链接。
+
+- **页签右键菜单、改名、固定与链接动作**（纯面板层，只写入当前浏览器 `localStorage`，不写服务端配置）：
+  - 二级页签右键菜单提供 9 项：刷新此页、上移、下移、复制链接、在新标签页打开、重命名…（自定义显示名最长 12 字、同组内不可重名，存于 `roost.ui.labels.v1`，弹窗可清除恢复默认名）、固定到组顶 / 取消固定（存于 `roost.ui.pins.v1`）、隐藏页签（可在恢复菜单中找回）、去个性化管理。
+  - 一级分组同样支持右键菜单（去个性化管理本组、重置本组顺序、隐藏本组页签等 3 项）。原有外观与顺序存储键 `roost.ui.v1` 的 6 字段结构不变，兼容已发布扩展在 `plugin.json` 里写的旧组 id（如 `group` 经别名映射到 `channel`）。
+
+- **外观实时预览**：「概览 → 个性化」中的强调色、卡片背景（颜色/透明度）与动效改为**草稿态实时预览**：调整即应用到当前界面并显示未应用提示条与样例预览卡，可点「应用」写盘或「取消」恢复原外观；切页时未应用的草稿自动丢弃。扩展页主题跟随开关在应用后生效。
+
+- **插件过滤生成助手（新增「扩展 → 插件过滤」页签）**：1.4.13 没有图形化的插件过滤规则生成入口（过滤内核在框架侧）。本版新增 5 条主人面板路由（`GET /panel/plugin-filters/plugins`、`POST /panel/plugin-filters/generate`、`POST /panel/plugin-filters/check`、`PUT /panel/plugin-filters/save`、`DELETE /panel/plugin-filters`）：
+  - 要求框架版本 **≥ 1.2.6-beta.2**（通过框架接口 `/api/plugins` 是否具备 `filter` 字段做能力探测）；框架过旧时接口返回 HTTP **426** `framework_too_old`，面板提示升级框架或到框架面板手动配置并禁用生成操作；连不上框架返回 502。
+  - 用法：描述想要的过滤规则（不超过 2000 字），由模型生成候选过滤表达式（模型调用超时 15 秒，含上下文预算整体流程界面提示约 30 秒，样例条数不超过 50 条）；生成结果**绝不自动保存生效**。需先经 `check` 做表达式诊断与样例 dry-run 预览，确认无误后由用户主动点「确认启用」才通过 `PUT .../save` 写入框架，或调 `DELETE` 清空过滤表达式。
+
+- **指令管理与自定义覆写（新增「扩展 → 指令管理」页签）**：1.4.13 只能简单禁用指令或做基础配置。本版新增 `commands` 配置段（默认 `enabled: true, disabled: [], overrides: {}`）与 `POST /commands/save`（保存时清理 `__revision` 并同步配置，写盘后经 `recheck` 复核在跑任务）：
+  - 触发名与别名：可为指令配置别名（含指令声明自带别名合并后**最多 `4` 个**）或禁用特定触发名；覆写总数上限 `maxOverrides: 256`、指令名长度不超过 16 字符。只禁用主名且仍有其它别名可用时标记 `hidden: true` 保留隐藏入口，全部触发名被禁用则不上报给框架；兼容旧 `commands.disabled` 名单。内置 17 个框架保留命令名不能被占用为别名。
+  - 权限与冷却：权限刻度 `authorities` 只接受 `1`–`5` 整数（5 主人、4 管理员、3 群主/群管、2 助手、1 普通成员），且**只能比指令声明的权限更严格、不能放宽**；权限查询失败时按无权限拒绝。支持按「指令 + 会话 + 用户」维度的内存冷却时间（上限 `maxCooldownSec: 86400` 秒，默认 0 不限制；**重启进程即清零**，被权限或禁用拒绝的请求不占冷却额度，只有执行成功后才写入冷却时间）。`overrides` 键结构在 `DEFAULTS` 中预置空对象以防配置裁剪丢键。
+  - 框架插件命令只读展示：当框架能力表声明支持 `commands.list` 时，指令管理页展示「框架插件命令（只读）」区，经 `commands.list` RPC 拉取（超时 3 秒）并做白名单字段映射、最多展示 500 条（超出标 `truncated` 并保留总数 `total`），展示来源、名称、说明、用法与权限标记；该区**只读不可编辑、不可禁用**（`POST /commands/save` 对 `framework:` 开头的键返回 404）。框架不支持该能力或读取失败时静默降级为只显示说明文字，不影响其它区。能否使用取决于框架是否提供 `commands.list` 能力，不硬绑具体版本号。
+
+### 其它工具、媒体与运行修复
+
+- **主动任务投递回执与重启防重（`purpose` 目标跟进、`speakup` 主动搭话、`awake` 追问、`wakeup` 互动召回）**：1.4.13 的主动任务链重启后难以区分「平台已受理但本地状态尚未落盘」与「确实没发出去」，存在重启后把同一条主动消息再发一遍的窗口。本版新增统一的 `delivery-receipt.ts` 投递回执口径：
+  - 发送返回值统一分为五类：`sent`（平台已受理且非审核中）、`review`（已提交平台审核/待审，不算送达也不算失败）、`dry`（试运行拦下）、`definite`（明确未发：去重跳过或白名单错误码 `disabled`/`quota`/`rate`/`no-authz`/`bad-request`）与 `unknown`（其余网络异常、无错误码或超时一律保守归为 `unknown`）。只有 `definite` 被明确判为未发，其余拿不准的一律按「可能已发」处理。
+  - 每次投递生成幂等键 `attemptId` 并作为 `requestId` 传给发送通道（多段消息首段用 `attemptId`、后续段用 `${attemptId}:${i}`）；`speakup`/`awake` 在发送前先落盘 `inflight` 标记、`wakeup` 先落盘 `pending` 标记，发送完成后再清除或结算。
+  - 启动时若读到上次崩溃残留的在途标记，按「可能已发」结案且**本轮不重发**：主动搭话把下次触发时间至少顺延到 `inflight.at + minIntervalMinutes`；群追问计入当天已用次数并进入退避间隔；互动召回把该窗口等价补记为已用周期。`purpose` 目标跟进在生成前即占用当日次数，发送结局映射为 `sent` / `silent`（含空回复、试运行、去重跳过）/ `unknown`（含平台审核中与结果不明，**不自动重试**）/ `delivery-failed`（明确未发），只有真正发出（`sent`）才回写跟进的 `tries` 尝试次数，避免未发出的事实到期反复生成、反复消耗额度。整体遵循 at-most-once 原则（宁可极少崩溃窗口下漏一条，也不重复发一条）。
+
+- **自驱引擎观察按会话隔离、证据守卫与旧式工单收口（仅影响开启自驱的用户；`autotelic.enabled` 默认 `false`）**：1.4.13 的自驱观察全局混用，跨群观察可能混入同一决策窗口，执行中窗口内容变化也缺少统一的签名复核。本版对开启自驱的部署做如下收口：
+  - **观察按房间归属与切窗**：自驱观察行新增 `chatId` 字段（本地来源如情绪/活动/手动备注留空）；`source === 'chat'` 的行必须带 `chatId` 才进入对应房间窗口，没有 `chatId` 的旧聊天观察行既不进入任何房间窗口、也不混入本地窗口；非聊天来源单独合成一个本地窗口。只同步允许的房间（主人私聊；群聊按响应模式非关闭才采集；房间口径未知时保守跳过并只告警一次）。每窗取最近最多 40 条，窗口不足 2 条或不足 2 个不同时间戳时本轮不成窗；候选窗口计算内容签名（`windowSignature`）并维护最近 64 个已见签名去重，被拦或延后的窗口签名写入落盘等待名单 `waiting-observations.json`（上限 `256` 条，同签名不重复加入）。
+  - **意图证据与房间绑定**：房间绑定的意图生成不再注入全局技能索引与人格摘要前缀。候选行动的证据引用（`evidence`）必须为 **2–8 条**且全部来自当前窗口内的观察 id，并覆盖**至少 2 个不同时间戳**（证明「不同时刻多次注意到」而非同一条消息反复出现），不满足直接作废该候选。带快照/房间/证据的行动单在执行前以及每个异步步骤返回后都会复核窗口签名、房间是否仍允许与等待名单状态；不满足时不再继续执行后续步骤，而是以 `blocked` 终态记入自驱账本（`autotelic-exec` 将 `blocked` 与主动放弃/拒绝的 `abandoned` 区分开），避免跨窗误执行。带证据快照字段但签名或房间伪造/不匹配的行动单同样直接拒绝执行。
+  - **手动旧式行动单须显式 `legacy: true`**：调用 `POST /autotelic/execute` 提交只含 `steps`、不含 `evidenceSnapshot`/`chatId`/`windowSignature`/`windowKind`/非空 `evidence` 的旧式草稿时，1.4.13 默认按旧路径放行；现在**默认拒绝**（返回 HTTP 409 且 `status: 'rejected'`），只有显式写 `"legacy": true`（严格布尔 `true`）才允许走旧式兼容路径。该兼容路径不受上述房间/窗口签名/等待名单守卫保护（仅受自驱总开关、面板路由权限与执行器三级分级/硬禁区/确认队列保护）；若工单本身带有证据快照等触发字段，即使写了 `legacy: true` 也不能绕过快照/窗口/房间校验。
+
+- **HTTP 请求体读取修复中文跨包乱码**：`readBody` 原先按字符串分块拼接请求体，一个 UTF-8 中文字符被拆在两个 TCP chunk 边界时会产生替换字符乱码。现改为先用 `Buffer` 收集全部字节块最后一次性解码，解决含中文的配置保存/接口提交偶发乱码。
+- **入站端口监听关闭竞态修复**：`createInboundServer` 在首选端口被占用、排定的重试定时器尚未触发时若调用了 `close()`，旧代码会继续在下一个候选端口启动监听且再无句柄可关（留下孤儿监听进程句柄）。现增加 `closed` 标记并在 `close()` 中清除 `retryTimer`，重试回调开头检查 `closed`，`close()` 幂等可重复调用。
+- **Windows 文件写入原子性与占用重试**：统一 `atomic.ts` 原子写路径，临时文件名改为唯一名并独占创建（`wx`），避免并发进程/同进程多个写入者共用一个 `.tmp` 互相覆盖或误删别人的临时文件。针对 Windows 上杀毒软件、索引或同步盘瞬时占用导致的 `rename`/`unlink` 抛 `EBUSY` / `EPERM` / `EACCES`（5 次以内短重试升级为最长 80ms 退避窗口的 `retryFileBusy` / `retryFileBusyAsync`），对配置、人格、记忆、头像缓存、`ext-patch` 等原先直接写盘的文件统一收口为原子写（头像缓存旧格式同名残留也在成功写入后清理）。同时把单文件 `mtimeMs` 落在未来时导致的负年龄值钳为 `0`（`avatar-cache`），避免未来时间戳头像缓存被误判为刚过期而反复重下。
+- **日志与数据库辅助修复**：只读库浏览对 `__proto__`、`constructor` 等原型键改为自有属性判定并返回 400 `DB_REFUSED`（不再因 TypeError 返回 500）；`db-readonly` 与历史 `around` 窗口边界见上文扩展接口与数据库小节。
+
+### 工程与安全
+
+- **本地联调沙盒脚本（不进 npm 发布包）**：新增 `npm run sandbox`（`scripts/sandbox.mjs` + 独立沙盒页面与假身份/SSE 回显，支持模拟三轮消息、假用户、引用与图片资产、事件流 `since` 重放与详情面板，带三轮安全控制，不接真实 QQ、不调用真实模型）与 `npm run sandbox:dsh`（`scripts/sandbox-dsh.mjs` 及最小 mock-DSH / 假框架 harness，用于在脱离真实宿主的条件下验证装载与路由）。两者均只在源码仓库内可用，`package.json` 的 `files` 白名单不包含它们，npm 安装包不会多出这些文件。沙盒文档明确标注为 P0/P1 级本地工具（非完整真机沙箱）。
+- **静态门禁与生命周期安全**：延续 1.4.13 的 TS 源码/产物同步检查（`check:ts-sync`）、三域类型检查与生命周期检查（`check-lifecycle.mjs`），本版所有新增定时器（脚本监督心跳、重排退避、模型可用性缓存等）均纳入生命周期登记约束；扩展资源作用域不新增裸 `setInterval`（句柄统一登记进作用域）。
+- **文案与文档口径校正**：面板说明、使用手册与 API 生成文档中对审核失败语义与连续失败阈值、备份与清数据覆盖范围、严格模式拦截规则、历史消息 `2MB` 请求体上限及 `pending` 状态展示的措辞已按实际代码行为统一校正（源码中的注释同步修正，无接口行为改动）。
+- **包体与零运行依赖保持**：`package.json` 保持零运行依赖（`dependencies` 为空，`devDependencies` 仅 `@types/node`、`esbuild`、`typescript`），`engines` 保持 Node `>=22`、DSH `>=0.2.0`（委派等特定能力所需的更高 DSH 版本在运行时单独探测并降级提示，未强制抬升整包安装门槛）。
+
+---
+
+### 升级注意
+
+1. **升级后请重启 DSH（加载 preset 与补丁变更）**：`cordis.patch.yml` 中私聊预设 `roost-private` 与群聊预设 `roost-social` 各新增了 `tool-web`（`web_search` 联网搜索与 `web_fetch` 网页抓取，`fetch: true`、搜索超时 60 秒；`web_search` 另需 DSH 侧已具备 DeepSeek 登录态或 `DEEPSEEK_API_KEY` 等搜索凭据条件，`web_fetch` 走匿名 HTTP；群友能否使用联网工具仍由能力页权限档位决定）和 `tool-jobs`（新增 `job_output` / `job_list` / `job_kill` 工具与终端 `run_in_background` 参数，见上文说明）；同时新增了 `roost-subagent` 与 `roost-subagent-workspace` 两个子智能体预设。这些只在 DSH 启动加载 bundle patch 时读取，**改完必须重启 DSH 才生效**。本地修改 `inprocess` 扩展代码、脚本子模块文件后同样需重启 DSH（只有 `devMode` 下显式触发热重载的 worker 脚本支持运行中重载）。
+2. **发送前审核默认开启会带来额外模型调用与拦发风险**：老配置 `config.json` 顶层没有 `review` 键时同样按 `enabled: true, mode: 'tone'` 生效——每条达到送审条件的外发文本会多一次模型请求（计入用量 `source: 'review'`），且默认 `onRepeatedFailure: 'block'` 在审核模型第 1 次超时/报错/返回格式错误时就把消息拦下不发。升级后审核页顶部会出现升级告知横幅（`/review/log` 返回 `reviewLegacy: true`），点「知道了」只在本次页面会话内隐藏（`localStorage` 不记、刷新仍在），**保存一次审核配置**后落盘有了 `review` 键才会永久消失。若希望默认放行失败稿，可把 `review.onRepeatedFailure` 改为 `'passthrough'`（注意前 2 次仍拦、第 3 次起才直发），或直接用 `review.enabled: false` 关闭。
+3. **后台任务委派默认开启，主会话本机工具面会变化**：缺省配置下 `chat.subagent.enabled` 与 `forceDelegate` 均为 `true`，默认只对主人私聊生效；在支持 `ctx.subagents` 的 DSH（建议 0.3.0-rc.3+）上，主会话不再直接持有本机文件/命令类工具，改由子会话执行。若需维持 1.4.13 主会话直接调用本机工具的模式，在聊天设置或 `config.json` 中显式把 `chat.subagent.enabled` 或 `chat.subagent.forceDelegate` 设为 `false`（显式 `false` 会保留，不会被升级重置）。委派产生的子会话模型用量归入 `other` 来源。另注：中间开发构建使用过的 `chat.subagent.timeoutSec` 会自动按 `reviewTimeoutSec` 读取（新键优先），`maxPerTurn` 已废弃忽略；1.4.13 正式版本身没有 `chat.subagent` 段，直接从 1.4.13 升级不涉及这两个旧键。
+4. **混合式记忆整理开启后夜间不再写 facts/档案/群印象**：`memory.review` 缺键默认开启，记忆提炼主要发生在对话中工具调用、手动整理与每 15 分钟补漏（共享每日 12 批预算）。凌晨巩固只做摘要/打分/压缩/自述/链接/向量/保留。改回 `memory.review.enabled: false` 可恢复旧版凌晨巩固写入 facts/人物档案/群印象，但关闭期间错过的补漏窗口不会自动补写。
+5. **新消息打断默认开启、合并窗口上限变为 10 秒**：`chat.interrupt.enabled` 默认开启（含硬打断 `hard: true`），若不希望新消息中止正在生成的回复可设为 `false`。`roostHost.merge.maxSec` 默认值从 6 秒变为 10 秒；非主人档会话提示词中不再教授 `remember-here` 等写入类标记（`chat.marker.legacyContract: true` 可恢复 1.4.13 固定契约）。
+6. **好感度、群印象自动生成、人格教学、稳定度观测默认开启但各有边界**：
+   - 好感度 `affinity.enabled: true`：只有模型实际写出 `<<affinity: …>>` 标记才记分，不会自动给所有联系人打初始分；默认只向当前说话人注入一行好感提示。关闭后标签仍会被剥离但不记分。
+   - 群印象 `memory.chatImpression: true` 会自动为群生成三栏印象，但 `memory.chatImpressionInject: false` 默认**不注入**提示词，不改变说话口吻；手改/清空后的版本号保护会丢弃迟到的自动覆盖结果。
+   - 人格现场教学 `persona.teach.enabled: true` 新增工具 `persona_supplement`（只改侧车补全文件、不动人格正文），默认要求 `replace`/`clear` 在 120 秒内回复「确认」。
+   - 人格稳定度 `stability.enabled: true`、`guard.mode: 'warn'` 只记录事件与告警，不会自动裁剪或改写你的人格文本。
+   - 自定义心情项 `mood.emotions` 只落盘与在面板展示，暂不注入提示词。
+7. **出站近似去重默认仍关，旧 `chat.dupSimilarity` 自动迁移**：新配置段 `chat.outboundDedup` 默认 `enabled: false`、`threshold: 0.45`、`windowSec: 600`、`minLen: 8`、`maxCompare: 3`、`maxChars: 2000`、`segmentDedupe: false`。相比 1.4.13 旧去重只跟最近上一条比较（bigram 集合相似度、只去空白不去标点、10 分钟窗、8 字下限、默认建议阈值 0.9），新引擎按去标点/符号/空白并转小写后的 bigram Jaccard 计算、对同一目标保留最近 3 条基准（A-B-A 也能拦到 A，基准窗口仍为 10 分钟），开启后默认阈值 0.45（夹在 0.2–0.9），比较长度超 2000 字时头尾各半截断。若旧配置显式设过 `chat.dupSimilarity > 0` 且没有显式写 `chat.outboundDedup.enabled`，升级读盘时会自动迁移为 `outboundDedup.enabled: true` 并把阈值夹在 0.2–0.9 区间（旧键在归一保存后移除，不再落盘）；未显式配置过的默认 0 不触发迁移，保持关闭。新引擎豁免 URL、代码块、模型标记、引用块、媒体/图文卡片、显式传 `dedupeExempt: true` 的消息以及短于 8 字文本；否定词数量或数字序列发生变化的「改口」也不拦截，被拦截或豁免的消息不覆盖去重基准。
+8. **敏感操作授权票据影响扩展群管调用方**：若你有外部扩展调用 `/v1/group/mute` 或 `/v1/group/kick`，升级后带 `confirm: true` 会收到 HTTP **202** 与 `approvalId` 而非立即执行。扩展作者需改为「发起请求拿到 202 → 等待主人在 QQ 私聊确认 → 带 `approvalId` 重发同一参数的请求」。不想启用该机制可设 `security.approval.enabled: false` 临时退回旧行为（后续版本计划移除 `legacyConfirmFlags` 兼容标志，请尽量按票据流程适配）。
+9. **新功能默认开启产生的新文件与备份包边界变化**：
+   - `roostHost.imageRefs`（图片引用索引，默认开）会新建 `image-refs/index.json`（含图片 `fileid` 明文，**会随备份 zip 打包**，上传云盘或分享备份包前请知悉；索引键本身只含哈希、不含明文会话 id）。不需要可在 `roostHost.imageRefs.enabled` 关闭。
+   - `roostHost.mediaCache`（入站媒体缓存，默认开）会新建 `media-cache/` 目录（默认上限 200MB、保留 24 小时），**不进备份包**。不需要可关闭，关闭后不读不写已有目录。
+   - 用量账本会在首次启动时把 `usage.json` 自动拆分为 `usage/days/*.json` 与 `usage/last.json`，原文件改名为 `usage.json.migrated-<时间戳>` 保留在数据目录；若你在脚本中直接读取旧的 `usage.json` 获取每日用量，请改为读取面板 `/usage` 接口或新的按天文件。
+   - 本地后台任务运行台账 `background/` 与媒体缓存 `media-cache/` 不进备份；**扩展目录 `extensions/`、依赖 `deps/`、框架/桥接目录 `roost/`、其它机器人目录 `bots/`、语音模型 `tts-*` 也不再打进备份 zip**。跨机恢复备份后请重新安装扩展与语音模型依赖；不要把 A 机器人的备份直接回滚覆盖到 B 机器人（默认有实例校验拦截）。
+10. **清数据覆盖范围扩大到 79 项**：面板「清数据」现在还会把好感度、用量、群印象、人物档案与身份备注、短期印象、委派任务与落盘文件、后台任务台账、自驱观察/账本、审核日志、图片引用索引与媒体缓存等 42 项/族新增内容一并清走——但都只是**改名移到 `backups/<时间戳>/` 文件夹**，需要找回时到该目录手动恢复；`config.json`、密钥 `secrets/`、`personas/`、`extensions/` 等核心配置与安装物仍保留。
+11. **严格模式、信任链与订阅运行时的注意点**：`extensions.strictRequired` 默认关，只有你手动开启后缺必填的扩展才会在启用/安装/全部更新时被拦截；开启后若批量更新提示 `skipped: 'strict-required'`，补齐该扩展必填配置即可。市场索引验签默认开启但官方 `.sig` 未发布/拉不到时会降级放行，若自定义配置了 `marketPubkey` 请确认是有效的 Ed25519 公钥（格式非法或签名不匹配会硬拒安装）。订阅中心的**来源注册表在内存中**，DSH 重启后需要对应扩展重新注册来源才能继续正常收发订阅；历史订阅与投递报告文件仍保留在磁盘上。
+12. **主动链重启不重发与自驱手动草稿兼容要求**：主动搭话、群追问与互动召回在重启时若发现未结算的发送标记，会按「已用/顺延」处理而不再补发（极端崩溃窗口下可能漏一条，但不再重复打扰）；`purpose` 跟进遇到平台审核中或发送结果不明时不会自动重试。开启了自驱引擎（默认关）的用户若通过 `POST /autotelic/execute` 提交不带证据快照字段的手工 `steps` 草稿，需显式在请求体中加入 `"legacy": true` 才会执行，否则返回 409 拒绝。
+
 ## v1.4.13：修好一批「从未生效」的功能，扩展配置缺项现在看得见
 
 > **需要知悉的三处行为变化**：①面板「今天」的计数、每日复盘、某天复盘改用**本地日期**；②备份恢复失败时改为**回滚到恢复前状态**；③工具返回值多了一道净化，只处理宿主不接受的值，**正常输出不受影响**。另有 **4 个新配置项**（连聊开关、连聊上限、是否必回、唤醒词）与 4 个新覆写项，默认值与旧行为等价。
