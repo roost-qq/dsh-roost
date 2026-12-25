@@ -105,7 +105,13 @@ test('失败分支（definite：quota）：清 inflight 并推到明天', async 
   assert.equal(r.ok, false);
   const disk = diskOf(dir);
   assert.equal(disk.inflight, undefined);
-  assert.ok(disk.nextAt > before + 60 * MINUTE, 'quota 推到下一天');
+  // scheduleNextDay：次日 awakeFrom（CFG.awakeFrom=0）+ 0–30 分钟随机抖动。
+  // 不能断言 `> before + 60min`：23 点后本地时间离次日 0 点不足 1 小时，会误报。
+  const expectedStart = new Date(Date.now());
+  expectedStart.setDate(expectedStart.getDate() + 1);
+  expectedStart.setHours(0, 0, 0, 0);
+  assert.ok(disk.nextAt >= expectedStart.getTime(), `quota 应推到下一天（≥ 次日 0 点），实际 ${disk.nextAt - before}ms 后`);
+  assert.ok(disk.nextAt < expectedStart.getTime() + 30 * MINUTE + 1000, `quota 次日抖动不应超过 30 分钟，实际 ${disk.nextAt - before}ms 后`);
   assert.equal(Number(disk.todayCount || 0), 0);
 });
 

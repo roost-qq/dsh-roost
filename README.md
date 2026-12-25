@@ -358,6 +358,8 @@ QQ 侧依托自家的 [栖 Roost](https://github.com/roost-qq/qq-bot-roost)，�
 
 见 [使用手册 · 开发与测试](docs/USER-MANUAL.md#开发与测试) 与 [CONTRIBUTING.md](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md)。
 
+日常改动用 `npm run test:affected` 按 `git diff origin/main` 选测受影响测试 + 固定 smoke（可加 `--base <ref>` / `--list` / `--full`）；提 PR / 合并前用 `npm run test:parallel`（4 路并行、单测 120s 超时）或 `npm test`，串行复现用 `npm run test:serial`。选测是保守子集，合并前与 CI 仍跑全量。
+
 </details>
 
 ---
