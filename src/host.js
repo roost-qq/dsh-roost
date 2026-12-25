@@ -747,6 +747,48 @@ function makeLogger(ctx) {
     };
     return { info: wrap(L.info), warn: wrap(L.warn), error: wrap(L.error), debug: wrap(L.debug) };
 }
+/**
+ * 006 fail-closed：本轮工具限制未落地时的去留判定（纯函数）。
+ *
+ * 返回空串 = 可以跑；非空串 = 必须放弃本轮的原因。
+ *   - `nothing:true`（确实没有要收的工具）一律放行，不误标失败；
+ *   - `strict:true`（强制委派主轮、所有宿主内部轮）：任何 `!ok && !nothing` 都跳过；
+ *   - `strict:false`（非强制普通轮）：`fatal:true` 跳过，非 fatal 非 nothing 保留既有 warn 续跑。
+ */
+export function restrictTurnSkipReason(cut, { strict = false } = {}) {
+    if (!cut || typeof cut !== 'object')
+        return '收工具结果为空';
+    if (cut.ok === true)
+        return '';
+    if (cut.nothing === true)
+        return '';
+    if (strict || cut.fatal === true)
+        return String(cut.reason || '收工具未落地');
+    return '';
+}
+/**
+ * 包住 `restrictTurnTools` 调用：同步抛错归一成 `ok:false, fatal:true`，
+ * 让「抛异常」与「返回失败」走同一个失败关闭分支，绝不落到继续 `turns.run`。
+ * 正常返回原对象引用（成功路径行为逐字节不变）。
+ */
+export function runRestrictTurnTools(fn) {
+    try {
+        const cut = fn();
+        if (cut && typeof cut === 'object')
+            return cut;
+        return { ok: false, reason: '收工具结果为空', fatal: true };
+    }
+    catch (e) {
+        return { ok: false, reason: `收工具抛异常：${e?.message || e}`, fatal: true };
+    }
+}
+/** 安全释放 `restrictTurnTools` 句柄：有 `off` 就调一次，异常吞掉不盖过本轮收场。 */
+export function disposeRestrictTurnTools(cut) {
+    try {
+        cut?.off?.();
+    }
+    catch { /* 还原失败不向外抛 */ }
+}
 export function apply(ctx) {
     /**
      * **激活期异常要落盘。**
@@ -1056,8 +1098,11 @@ export function apply(ctx) {
                 if (!capStore.enabled())
                     return null;
                 const rawT = agent?.ctx?.tools;
-                if (!rawT)
+                if (!rawT) {
+                    if (forceMain)
+                        return { ok: false, fatal: true, reason: '强制委派读不到工具清单：agent 无 tools 服务' };
                     return null;
+                }
                 /** 批28 · 258：兼容新内核（只有 getAll(scope)，没有 schemas()），作用域绑到 agent */
                 const t = bindToolScope(rawT, agent);
                 let pool = [];
@@ -1065,12 +1110,16 @@ export function apply(ctx) {
                     const read = listToolNames(t);
                     if (!read.ok) {
                         log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${read.reason}）`);
+                        if (forceMain)
+                            return { ok: false, fatal: true, reason: `强制委派读不到工具清单：${read.reason}` };
                         return null;
                     }
                     pool = read.names;
                 }
                 catch (e) {
                     log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${e?.message || e}）`);
+                    if (forceMain)
+                        return { ok: false, fatal: true, reason: `强制委派工具清单读取异常：${e?.message || e}` };
                     return null;
                 }
                 /**
@@ -1142,6 +1191,8 @@ export function apply(ctx) {
                 });
                 if (!r.ok) {
                     log.warn(`能力页：${r.reason}，这一轮按旧规则收`);
+                    if (forceMain)
+                        return { ok: false, fatal: true, reason: `强制委派策略计算失败：${r.reason}` };
                     return null;
                 }
                 if (r.warnings?.length)
@@ -1202,18 +1253,20 @@ export function apply(ctx) {
                     };
                 }
                 catch (e) {
-                    return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）` };
+                    return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）`, fatal: true };
                 }
             }
             catch (e) {
                 log.warn(`能力页：策略算炸了，这一轮按旧规则收（${e?.message || e}）`);
+                if (forceMain)
+                    return { ok: false, fatal: true, reason: `强制委派工具限制异常：${e?.message || e}` };
                 return null;
             }
         }
         function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, denyAll = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }) {
             const rawT = agent?.ctx?.tools;
             if (!rawT || typeof rawT.restrict !== 'function') {
-                return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）' };
+                return { ok: false, reason: '这个 agent 的 tools 服务没有 restrict（版本差异）', fatal: true };
             }
             /**
              * 批28 · 258：工具清单兼容层。旧内核有 `schemas()`，新内核只有
@@ -1292,7 +1345,7 @@ export function apply(ctx) {
                     /** 批28 · 258：兼容层读清单；读不到/为空 fail-closed（不许静默变空清单放行全量工具） */
                     const read = listToolNames(t);
                     if (!read.ok)
-                        return { ok: false, reason: `review 轮读不到工具清单（${read.reason}）` };
+                        return { ok: false, reason: `review 轮读不到工具清单（${read.reason}）`, fatal: true };
                     const names = read.names;
                     const deny = names.filter((n) => n !== TASK_TOOL_NAME);
                     const off = deny.length ? t.restrict({ deny }) : () => { };
@@ -1300,7 +1353,7 @@ export function apply(ctx) {
                     return { ok: true, off: qqToolRegistry.wrapRestore(agent, off), names: deny };
                 }
                 catch (e) {
-                    return { ok: false, reason: `${e?.message || e}（review 工具限制失败）` };
+                    return { ok: false, reason: `${e?.message || e}（review 工具限制失败）`, fatal: true };
                 }
             }
             /**
@@ -1393,7 +1446,7 @@ export function apply(ctx) {
                 };
             }
             catch (e) {
-                return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）` };
+                return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）`, fatal: true };
             }
         }
         /**
@@ -2838,15 +2891,19 @@ export function apply(ctx) {
                      * **必须同时带人格限制**：宿主发起的轮次（主动搭话 / 觉醒）以前只收 qq 工具，
                      * 于是装来的人格写了 `tools: []` 也照样能用 edit/write——安全默认在这条路上漏了。
                      */
-                    const cut = restrictTurnTools(agent, {
+                    const cut = runRestrictTurnTools(() => restrictTurnTools(agent, {
                         mode: 'all',
                         bucket: 'owner',
                         chatId: chat.chatId,
                         personaTools: personaToolsFor(chat),
                         denyExtra: AWAKE_DENY_TOOLS,
-                    });
-                    if (!cut.ok && !cut.nothing)
-                        log.warn(`主动搭话收工具失败：${cut.reason}`);
+                    }));
+                    const cutSkip = restrictTurnSkipReason(cut, { strict: true });
+                    if (cutSkip) {
+                        log.warn(`主动搭话收工具失败，本轮跳过：${cutSkip}`);
+                        disposeRestrictTurnTools(cut);
+                        return '<<skip>>';
+                    }
                     try {
                         return await withOwnerSpeaker(agent, () => turns.run(agent, withVolatileContext(agent, chat, prompt), { source: { kind: 'roost-speakup' } }));
                     }
@@ -3055,20 +3112,22 @@ export function apply(ctx) {
                 const { agent, sessionId: nudgeSid } = await agentFor(chat);
                 mount(agent, chat);
                 await qqToolRegistry.waitFor(agent);
-                const cut = restrictTurnTools(agent, {
+                const cut = runRestrictTurnTools(() => restrictTurnTools(agent, {
                     mode: 'all', bucket: 'owner', chatId: chat.chatId,
                     personaTools: personaToolsFor(chat), noTools: true,
-                });
+                }));
                 /**
                  * 限制没落地就**放弃这一轮**：不带全量工具硬跑（那等于限制从未存在）。
+                 * 006 起非 fatal 非 nothing 失败同样跳过（`!cut.ok && !cut.nothing`）。
                  *
                  * 返回 `'skipped'` 而不是 `'sent'`——外层 `.then` 只在 `'sent'` 时推进标记，
                  * 所以下一分钟会重新判断，不是「追过了」。
                  * 也**不加** `markCool`：那是给异常用的 15 分钟退避，用在「清单读不到」上
                  * 会让一次故障冷却太久。
                  */
-                if (!cut.ok && cut.fatal) {
-                    log.warn(`追问这一轮放弃：类型限制没落地（${cut.reason}）`);
+                if (!cut.ok && !cut.nothing) {
+                    log.warn(`追问这一轮放弃：类型限制没落地（${cut.reason || 'unknown'}）`);
+                    disposeRestrictTurnTools(cut);
                     return 'skipped';
                 }
                 try {
@@ -3326,10 +3385,10 @@ export function apply(ctx) {
                              * 权限按「目标是不是主人」分档：非主人的私聊只给聊天档，绝不给 owner 全套工具。
                              */
                             const bucket = isOwner ? 'owner' : 'member';
-                            const cut = restrictTurnTools(agent, {
+                            const cut = runRestrictTurnTools(() => restrictTurnTools(agent, {
                                 mode: isOwner ? 'all' : 'chat', bucket, chatId: chat.chatId,
                                 personaTools: personaToolsFor(chat), denyExtra: AWAKE_DENY_TOOLS,
-                            });
+                            }));
                             /**
                              * 开轮**之前**落盘「在途」（对齐 aurabot `098a083` 的 deliveryReceipt）：
                              * 进程若在「已开始回话、sendOut 还没确认」时崩掉，重启读到 `sending`
@@ -3340,6 +3399,15 @@ export function apply(ctx) {
                              * 时工具收窄也必须还原，否则权限残留到下一轮。
                              */
                             try {
+                                /**
+                                 * 006：收工具失败 fail-closed——必须在 `markSending` 之前跳过。
+                                 * 未开轮、未落 `sending`，返回普通失败由外层走既有 `fail`（5 分钟重试）或
+                                 * `defer`（关了重试时顺延）链，不改 `deliveryStatus`、不写 `unknown`，保持可重试。
+                                 */
+                                if (!cut.ok && !cut.nothing) {
+                                    log.warn(`小闹钟收工具失败，本轮跳过（保持可重试）：${cut.reason || 'unknown'}`);
+                                    return { ok: false, why: `收工具未落地：${cut.reason || 'unknown'}` };
+                                }
                                 /** 已超时收场：孤儿 IIFE 不许再落盘在途，更不许投递 */
                                 if (settled)
                                     return { ok: false, why: '已超时收场', aborted: true };
@@ -6905,7 +6973,7 @@ export function apply(ctx) {
              * 巩固是无人值守的后台活：既没有"正在回的消息"，也不能绕过人格限制。
              * 以前这里什么都不收，带 `tools: []` 的人格在凌晨那一轮工具全开。
              */
-            const cut = restrictTurnTools(agent, {
+            const cut = runRestrictTurnTools(() => restrictTurnTools(agent, {
                 mode: 'all',
                 bucket: 'owner',
                 /** 巩固是后台会话，没有"哪个群"的概念，显式留空以免吃到群覆盖 */
@@ -6913,9 +6981,13 @@ export function apply(ctx) {
                 /** 后台维护不算「用过」：不然每晚巩固会把次数刷上去 */
                 personaTools: personaToolsFor(chat, { count: false }),
                 denyExtra: AWAKE_DENY_TOOLS,
-            });
-            if (!cut.ok && !cut.nothing)
-                log.warn(`巩固收工具失败：${cut.reason}`);
+            }));
+            const cutSkip = restrictTurnSkipReason(cut, { strict: true });
+            if (cutSkip) {
+                log.warn(`巩固收工具失败，本轮跳过：${cutSkip}`);
+                disposeRestrictTurnTools(cut);
+                return '';
+            }
             try {
                 try {
                     return await withOwnerSpeaker(agent, () => turns.run(agent, withVolatileContext(agent, chat, prompt), {
@@ -11194,14 +11266,18 @@ export function apply(ctx) {
                  * 那个人的档位。不传的话 `planByCapabilities()` 会退回 `member`——
                  * 主人被自己的机器人按群成员待遇收工具，表现为「私聊里她突然不能发文件了」。
                  */
-                const cut = restrictTurnTools(agent, {
+                const cut = runRestrictTurnTools(() => restrictTurnTools(agent, {
                     mode: 'all',
                     bucket: 'owner',
                     personaTools: personaToolsFor(chat),
                     denyExtra: AWAKE_DENY_TOOLS,
-                });
-                if (!cut.ok && !cut.nothing)
-                    log.warn(`主动搭话收工具失败：${cut.reason}`);
+                }));
+                const cutSkip = restrictTurnSkipReason(cut, { strict: true });
+                if (cutSkip) {
+                    log.warn(`主动搭话收工具失败，本轮跳过：${cutSkip}`);
+                    disposeRestrictTurnTools(cut);
+                    return '<<skip>>';
+                }
                 try {
                     try {
                         return await withOwnerSpeaker(agent, () => turns.run(agent, withVolatileContext(agent, chat, prompt), { source: { kind: 'roost-awake' } }));
@@ -16716,35 +16792,50 @@ export function apply(ctx) {
                         return false;
                     }
                 })();
+                /**
+                 * 006 fail-closed：收工具限制未落地时不进入 `turns.run`（在模型调用与写日记/记忆计数之前早退，
+                 * 由本函数 `finally` 统一还原 speaker / steerTightens / turnControl / roostMerger 与 `restore`）。
+                 */
+                let restrictAbort = '';
                 if (delegationTurn.forced) {
                     /**
                      * 170：强制委派生效——主会话收走本机/网络/MCP/本机执行/原始子代理工具，
                      * 只留 QQ 沟通/记忆/图库/只读框架查询 + roost_task（keepReadOnly 才留只读探索）。
                      */
-                    try {
-                        const r = restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow, forceMain: true, keepReadOnly: delegationTurn.keepReadOnly });
-                        if (r.ok)
-                            restore = r.off;
+                    const r = runRestrictTurnTools(() => restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow, forceMain: true, keepReadOnly: delegationTurn.keepReadOnly }));
+                    if (r.ok)
+                        restore = r.off;
+                    else {
+                        const why = restrictTurnSkipReason(r, { strict: true });
+                        if (why) {
+                            disposeRestrictTurnTools(r);
+                            restrictAbort = `强制委派收工具未落地：${why}`;
+                        }
                         else if (!r.nothing) {
                             log.warn(`强制委派收工具失败：${r.reason}。这一轮会拿到比预期更多的工具`);
                         }
                     }
-                    catch (e) {
-                        log.warn(`强制委派收工具失败：${e?.message || e}。这一轮会拿到比预期更多的工具`);
-                    }
                 }
                 else if (capStore.enabled() || mode === 'chat' || personaTools || subExtraAllow.length > 0 || subToolsRegistered || taskToolsRegistered) {
-                    try {
-                        const r = restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow });
-                        if (r.ok)
-                            restore = r.off;
+                    const r = runRestrictTurnTools(() => restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow }));
+                    if (r.ok)
+                        restore = r.off;
+                    else {
+                        const why = restrictTurnSkipReason(r);
+                        if (why) {
+                            disposeRestrictTurnTools(r);
+                            restrictAbort = `收走本地工具未落地：${why}`;
+                        }
                         else if (!r.nothing) {
                             log.warn(`收走本地工具失败：${r.reason}。这一轮会拿到比预期更多的工具`);
                         }
                     }
-                    catch (e) {
-                        log.warn(`收走本地工具失败：${e?.message || e}。这一轮会拿到比预期更多的工具`);
-                    }
+                }
+                if (restrictAbort) {
+                    log.warn(`${restrictAbort}，本轮 fail-closed 放弃模型调用`);
+                    await postReply(payload, '工具权限检查暂时没通过，这条先不回，稍后再试。', true, { requestId: `${payload.id}:tool-restrict` })
+                        .catch((err) => notePathError('回话', err));
+                    return;
                 }
                 /**
                  * 有人说话 → 觉醒那边记一笔。
@@ -30958,13 +31049,19 @@ export function apply(ctx) {
                         /** 工具是异步挂的：等挂完再开这一轮，否则第一轮拿到的工具清单是空的 */
                         await qqToolRegistry.waitFor(agent);
                         /** 自测也没有"正在回的消息"，同样要收走 qq 工具、并叠上人格限制；也不计入使用次数 */
-                        const cut = restrictTurnTools(agent, {
+                        const cut = runRestrictTurnTools(() => restrictTurnTools(agent, {
                             mode: 'all',
                             /** 自测是主人点的按钮，按主人档算（不传会退回 member） */
                             bucket: 'owner',
                             personaTools: personaToolsFor(chat, { count: false }),
                             denyExtra: AWAKE_DENY_TOOLS,
-                        });
+                        }));
+                        const cutSkip = restrictTurnSkipReason(cut, { strict: true });
+                        if (cutSkip) {
+                            log.warn(`自测收工具失败，本轮跳过：${cutSkip}`);
+                            disposeRestrictTurnTools(cut);
+                            return send(res, 500, { ok: false, message: `自测跳过：收工具限制未落地（${cutSkip}）`, ms: Date.now() - started });
+                        }
                         let reply;
                         try {
                             reply = await turns.run(agent, withVolatileContext(agent, chat, '这是一条自测消息。请用一句话回答：你收到我了吗？'), { source: { kind: 'roost-selftest' } });
