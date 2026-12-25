@@ -1474,6 +1474,18 @@ docs/            使用手册、API、接入说明、功能说明；设计/调�
 npm test
 ```
 
+日常开发不必每次串行全量，可按改动选测：
+
+```bash
+npm run test:affected                                # 按 git diff origin/main 选受影响测试 + 固定 smoke
+npm run test:affected -- --base HEAD~1               # 指定比较基准
+npm run test:affected -- --list                      # 只列出选中的测试文件，不执行
+npm run test:affected -- --files docs/USER-MANUAL.md # 调试：直接指定变更集
+npm run test:affected -- --full                      # 全量（仍走脚本，等价 test:parallel）
+```
+
+提 PR / 合并前用 `npm run test:parallel`（4 路并行、单测 120s 超时）或 `npm test` 跑全量；需要串行复现时用 `npm run test:serial`。选测按静态 import/路径引用 + 固定 smoke 做保守子集，不是全覆盖，合并前与 CI 仍跑全量。
+
 全量单测，覆盖整形、会话映射、HTTP 契约（立刻 200 / 鉴权 / 健康检查 / SSRF 防护）、一轮的状态机、权限分档与兜底（五档栈式继承、只往低档切片、坏配置不让主人丢全权）、**能力策略（人格空名单=全禁、群覆盖通配、只能聊天不管主人）**、**次数配额（固定窗口、幂等去重、计数失败一律放行、默认不限）**、**功能开关与工具收窄（关掉功能谁都没有）**、记忆三层、觉醒打分、压缩、通道/接入抽象、工具定义与权限（含 `at` 参数的四条降级路径）、**工具 schema 是否落在 DSH 支持的子集里**（缺 `additionalProperties` 会注册即被拒）、发文件（路径白名单、通道协商、大小上限、一轮一个）、**人格注入预算裁剪与中文 id / 角色卡自报名字**、上游错误分类与补重试、会话类型标签（群 / 私聊）、配置保存与端口候选顺序、**启动前置检查（实例表里还有活进程就不 spawn、端口漂移时按候选列表探活）、停止的两级终止**、前端各页空数据渲染、**人格页合并清单（已装在前 / 未装可直接装）**、**自更新的返回契约（applied / restart-required / refused、错误码与 pnpm 失败分类）**、表情包（标签解析、侧车、分类、挑图去重、扫描上限、**多目录合并与「未分类」归并**、**缓存同步的尺寸筛选 / 标签改名 / 路径 sanitize**）、**记忆失效（作废不删行）与 L1/L2/L3 三级撤销、会话查询工具 `chat_look`、排队**、**语音 provider（MiMo 的请求体形状与 base64 解码、错误码归一、限长）**。
 
 CI（GitHub Actions，Node 22 / 24 矩阵）跑同样这些，外加三件单测覆盖不到的：
