@@ -1599,7 +1599,7 @@ export const DEFAULTS = {
    *
    * ── 2026-12-03 起：日常压缩交给 DSH，本模块退为手动 + 兜底 ──
    * 原来这里是「占用到 85/75 就开新会话」。改成 `cordis.patch.yml` 里
-   * `compaction-basic` 配 `thresholdRatio: 0.3`（**同会话摘要续聊**：
+   * `compaction-basic` 配 `thresholdRatio: 0.2`（**同会话摘要续聊**：
    * 最旧那段换成摘要、会话继续，缓存只从替换点起失效），本模块的自动换会话
    * **默认关**（`autoSwap: false`），只留面板「现在就压一次」手动入口。
    *

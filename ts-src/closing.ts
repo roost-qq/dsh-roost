@@ -123,6 +123,53 @@ export function acceptClose({ point = '', kind = 'group', said = '' }: any = {})
   return { ok: true, why: '' };
 }
 
+/**
+ * 003：「上次这段聊到」每段会话只注入一次的进程内门闩。
+ *
+ * 不落盘、不改 `closing.json` schema：
+ *   - 键为 `(chatId, sessionId)`，值为上次注入时的收尾记录 `at`；
+ *   - 新会话 / 进程重启（新实例）首轮自然放行；
+ *   - 同会话收尾 `at` 变化（记录更新）再放行一次；
+ *   - 只存内存且容量有界（默认 500 条，超出按最久未写淘汰），不撑内存。
+ */
+export function createClosingOnce(maxEntries = 500) {
+  const seen = new Map();
+  const cap = Math.max(1, Number(maxEntries) || 500);
+  return {
+    /** 本轮是否应注入；返回 true 的同时把 `(chatId, sessionId) -> at` 记为已注入 */
+    shouldInject(chatId, sessionId, at) {
+      const stamp = Number(at) || 0;
+      if (!stamp) return false;
+      const key = `${String(chatId || '')}\u0000${String(sessionId || '')}`;
+      if (seen.get(key) === stamp) return false;
+      seen.delete(key);
+      seen.set(key, stamp);
+      while (seen.size > cap) {
+        const oldest = seen.keys().next().value;
+        if (oldest === undefined) break;
+        seen.delete(oldest);
+      }
+      return true;
+    },
+    /** 当前记住的会话格数（测试/排查用） */
+    size() {
+      return seen.size;
+    },
+  };
+}
+
+/**
+ * 主轮拼正文用的收尾文本：过了幂等门闩才取 `closing.text()`。
+ *
+ * 无记录 / 已过期（`get` 返回 null）直接空串，**不写门闩**——这样后面新产生
+ * 收尾记录时下一轮仍能注入。抽成纯函数是为了不跑完整主轮也能行为断言生命周期。
+ */
+export function closingTurnText(once, closingApi, chatId, sessionId) {
+  const rec = closingApi.get(chatId);
+  if (!rec || !once.shouldInject(chatId, sessionId, rec.at)) return '';
+  return closingApi.text(chatId);
+}
+
 /** 毫秒 → 人话 */
 function ago(ms) {  const m = Math.round(ms / MINUTE);
   if (m < 60) return `${m} 分钟前`;
