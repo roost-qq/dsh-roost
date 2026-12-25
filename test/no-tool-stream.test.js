@@ -7,7 +7,7 @@
 //   · `brokerReviewTurn`：代发决断模型回合同样零工具、独立 system、120s 默认预算、modelFailure 归因；
 //   · `planDenyAllTools` 纯函数与 `restrictTurnTools` denyAll 分支顺序保持型（denyAll 仍被 systemTurn 使用）。
 
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -65,6 +65,17 @@ async function loadTurnDeps() {
   return { pickModelFor, usageFromStreamChunk, createModelAvailability, ModelUnavailable, BROKER_SYSTEM_PROMPT };
 }
 
+/**
+ * 文件级保活/清理：Node 22 测试运行器下 fake `timers.after` 不能 `unref`（否则挂起等超时的
+ * Promise 会被记 `cancelledByParent`，NS-10 起整段取消）；但不 `unref` 后成功路径遗留的
+ * 长定时器（5s / 默认 120s）会拖住进程退出，所以全部登记、文件结束时统一清掉。
+ */
+const liveFakeTimers = new Set();
+after(() => {
+  for (const t of liveFakeTimers) clearTimeout(t);
+  liveFakeTimers.clear();
+});
+
 async function loadTurns(opts = {}) {
   const { pickModelFor, usageFromStreamChunk, createModelAvailability, ModelUnavailable, BROKER_SYSTEM_PROMPT } = await loadTurnDeps();
   const calls = [];
@@ -83,8 +94,22 @@ async function loadTurns(opts = {}) {
   const sandbox = {
     pluginFilterQueue: createNoToolQueue(),
     timers: {
-      after: (fn, ms) => { timersAfter.push(ms); const t = setTimeout(fn, ms); t.unref?.(); return t; },
-      every: () => null, clearAll() {}, size: () => 0,
+      /**
+       * 不 `unref`：生产 `timers.after` 会 unref（不阻进程退出），但 Node 22 测试运行器在
+       * 「唯一活跃句柄是 unref 定时器」时会把事件循环判空，挂起的超时 Promise 记
+       * `cancelledByParent`（NS-10 起整段被取消；本地 Node 22.23.4 与 CI Node 22 可复现）。
+       * 夹具这里只为保活到超时触发，`timersAfter` 与超时语义断言不受影响；遗留定时器由
+       * 文件级 `after` 钩子清掉。
+       */
+      after: (fn, ms) => {
+        timersAfter.push(ms);
+        const t = setTimeout(() => { liveFakeTimers.delete(t); fn(); }, ms);
+        liveFakeTimers.add(t);
+        return t;
+      },
+      every: () => null,
+      clearAll() { for (const t of liveFakeTimers) clearTimeout(t); liveFakeTimers.clear(); },
+      size: () => liveFakeTimers.size,
     },
     ctx, cfg,
     log: { warn: (m) => warns.push(String(m)), info() {}, debug() {} },
