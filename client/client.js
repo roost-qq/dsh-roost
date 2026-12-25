@@ -22717,6 +22717,159 @@ window.__ModuleLoader__.load({
                 return { text: '未检测', color: 'var(--muted, #888)', title, cfgLink: false };
             return null;
         }
+        /**
+         * 008（002 §2.3 ⑦-1）：市场列表前端分页纯函数。
+         *
+         * 只切前端收到的 `market.rows` 切片，不改后端 `list()` 契约、不新增请求；
+         * 页码用 1 基（默认第 1 页），越界 / 非法值一律 clamp 到 [1, totalPages]。
+         */
+        const MARKET_PAGE_SIZE = 30;
+        function marketPageCount(total, size = MARKET_PAGE_SIZE) {
+            const n = Math.max(0, Math.floor(Number(total) || 0));
+            const s = Math.max(1, Math.floor(Number(size) || MARKET_PAGE_SIZE));
+            return Math.max(1, Math.ceil(n / s));
+        }
+        function marketPageClamp(page, totalPages) {
+            const tp = Math.max(1, Math.floor(Number(totalPages) || 1));
+            const p = Math.floor(Number(page) || 1);
+            return Math.max(1, Math.min(tp, p));
+        }
+        function marketPageSlice(rows, page = 1, size = MARKET_PAGE_SIZE) {
+            const list = Array.isArray(rows) ? rows : [];
+            const s = Math.max(1, Math.floor(Number(size) || MARKET_PAGE_SIZE));
+            const tp = marketPageCount(list.length, s);
+            const p = marketPageClamp(page, tp);
+            const start = (p - 1) * s;
+            return list.slice(start, start + s);
+        }
+        /** 省略号页码：总页 ≤6 全列；>6 且当前页靠前 / 靠后 / 居中三种窗口 */
+        function marketPageNumbers(page, totalPages) {
+            const tp = Math.max(1, Math.floor(Number(totalPages) || 1));
+            const p = marketPageClamp(page, tp);
+            const out = [];
+            if (tp <= 6) {
+                for (let i = 1; i <= tp; i++)
+                    out.push(i);
+                return out;
+            }
+            const push = (v) => { if (out[out.length - 1] !== v)
+                out.push(v); };
+            if (p <= 3) {
+                for (let i = 1; i <= 4; i++)
+                    push(i);
+                push('…');
+                push(tp);
+            }
+            else if (p >= tp - 2) {
+                push(1);
+                push('…');
+                for (let i = tp - 3; i <= tp; i++)
+                    push(i);
+            }
+            else {
+                push(1);
+                push('…');
+                push(p - 1);
+                push(p);
+                push(p + 1);
+                push('…');
+                push(tp);
+            }
+            return out;
+        }
+        /** 显示文案：「第 x/y 页 · 显示 a–b / 共 M 条」；M 为当前筛选后的 rows 总数 */
+        function marketPageSummary(totalRows, page = 1, size = MARKET_PAGE_SIZE) {
+            const total = Math.max(0, Math.floor(Number(totalRows) || 0));
+            const s = Math.max(1, Math.floor(Number(size) || MARKET_PAGE_SIZE));
+            const tp = marketPageCount(total, s);
+            const p = marketPageClamp(page, tp);
+            const start = total ? (p - 1) * s + 1 : 0;
+            const end = total ? Math.min(total, p * s) : 0;
+            return `第 ${p}/${tp} 页 · 显示 ${start}–${end} / 共 ${total} 条`;
+        }
+        /**
+         * 008（002 §2.3 ⑦-2）：批量更新结果分类与文案（纯函数，可单测）。
+         *
+         * 只基于后端既有字段：`ok / reason / skipped / confirm / message / warnings`，
+         * 以及更新后那一次 `extensions.get` 的 `loadErrors / rows[].serviceState`。
+         * 不等待、不轮询、不伪造 MCP 启动失败（DSH 管子进程，宿主无同步启动回调）。
+         */
+        function describeUpdateReason(row) {
+            if (!row || typeof row !== 'object')
+                return '未更新';
+            const reason = String(row.reason || '');
+            const skipped = String(row.skipped || '');
+            if (reason === 'needs_tier_confirm' || reason === 'tier-confirm'
+                || skipped === 'tier-confirm' || row.confirm === 'type-name')
+                return '需逐条确认';
+            if (reason === 'needs_scope_confirm')
+                return '需权限确认';
+            if (reason === 'gate_failed' || reason === 'strict_required')
+                return '严格模式缺必填';
+            if (reason === 'verify_failed')
+                return '清单校验未通过';
+            return String(row.message || reason || '未更新');
+        }
+        /** 把 `extensions.get` 响应裁成健康快照（只保留结果区判断所需的两项） */
+        function extHealthSnap(fresh) {
+            if (!fresh || fresh.ok === false)
+                return null;
+            return {
+                rows: Array.isArray(fresh.rows) ? fresh.rows : [],
+                loadErrors: Array.isArray(fresh.loadErrors) ? fresh.loadErrors : [],
+            };
+        }
+        /** 本次更新成功的 id 在健康快照里的加载/预热失败原因；没命中返回空串 */
+        function updateLoadFailureOf(health, id) {
+            const key = String(id || '');
+            if (!key || !health || typeof health !== 'object')
+                return '';
+            const errs = Array.isArray(health.loadErrors) ? health.loadErrors : [];
+            const hit = errs.find((e) => e && String(e.id) === key);
+            if (hit)
+                return String(hit.reason || '加载/预热失败');
+            const rows = Array.isArray(health.rows) ? health.rows : [];
+            const row = rows.find((r) => r && String(r.id) === key);
+            const svc = row?.serviceState;
+            if (svc && typeof svc === 'object' && svc.state === 'broken') {
+                return String(svc.reason || '加载/预热失败');
+            }
+            return '';
+        }
+        function classifyUpdateResults(results, health) {
+            const list = Array.isArray(results) ? results : [];
+            const out = [];
+            for (const x of list) {
+                if (!x || typeof x !== 'object')
+                    continue;
+                const id = String(x.id || '');
+                const name = String(x.name || x.id || '');
+                if (x.ok !== true) {
+                    const tier = x.skipped === 'tier-confirm' || x.confirm === 'type-name';
+                    out.push({ kind: tier ? 'confirm' : 'unupdated', id, name, text: describeUpdateReason(x), row: x });
+                    continue;
+                }
+                /** pin 等 `skipped` 行只是跳过，不算本次更新，也不进结果区 */
+                if (x.skipped !== undefined)
+                    continue;
+                const broken = updateLoadFailureOf(health, id);
+                if (broken) {
+                    out.push({ kind: 'load_failed', id, name, text: `已更新，但加载/预热失败：${broken}`, row: x });
+                    continue;
+                }
+                const warnings = Array.isArray(x.warnings)
+                    ? x.warnings.filter((w) => (typeof w === 'string' ? w.trim() !== '' : Boolean(w)))
+                    : [];
+                if (warnings.length) {
+                    out.push({
+                        kind: 'warning', id, name,
+                        text: `已更新，但有 ${warnings.length} 项警告：${String(warnings[0])}`,
+                        row: x,
+                    });
+                }
+            }
+            return out;
+        }
         /** 设置页：扩展清单 + usage 预览编辑 + 两个凭据状态。 */
         function ExtSettingsBlock({ toast, part = 'all', reloadExtPages }) {
             /**
@@ -22767,6 +22920,8 @@ window.__ModuleLoader__.load({
             /** U50 批 2：市场 / 已装行的「选择版本」弹窗目标（null = 关闭） */
             const [versionFor, setVersionFor] = useState(null);
             const [market, setMarket] = useState(null);
+            /** 008：市场列表当前页（1 基；默认第 1 页，每页 MARKET_PAGE_SIZE 条） */
+            const [marketPage, setMarketPage] = useState(1);
             const [marketBusy, setMarketBusy] = useState('');
             /** 053b：`/status` 的 scriptContext 观测（拿不到就不画） */
             const [scriptCtx, setScriptCtx] = useState(null);
@@ -22956,6 +23111,8 @@ window.__ModuleLoader__.load({
                         refresh, ...(filters || marketFilters()),
                     });
                     setMarket(r);
+                    /** 008：列表变少（筛选 / 刷新）时页码自动回落，不把用户留在空页上 */
+                    setMarketPage((p) => marketPageClamp(p, marketPageCount(Array.isArray(r?.rows) ? r.rows.length : 0)));
                     if (!r.ok)
                         toast(r.message || '市场索引拉取失败');
                 }
@@ -23342,7 +23499,11 @@ window.__ModuleLoader__.load({
                             ? `更新了 ${updated.length} 个；${need.length} 个要单独确认权限：${need.map((x) => x.id).join('、')}`
                             : `更新了 ${updated.length} 个；${bad.length} 个失败：${bad.map((x) => x.name || x.id).join('、')}`);
                     }
-                    await load();
+                    const fresh = await load();
+                    /** 008：复用更新后这一次 `load()`（extensions.get）的清单，给结果区判「已更新但加载/预热失败」 */
+                    if (results.length) {
+                        setBatchResult({ rows: results, message: r?.message || '', health: extHealthSnap(fresh) });
+                    }
                     if (reloadExtPages)
                         await reloadExtPages();
                     if (market)
@@ -23371,7 +23532,11 @@ window.__ModuleLoader__.load({
                     setBatchResult(rows.length ? { rows, message: r?.message || '' } : null);
                     toast(r?.message || (rows.length ? `已更新 ${rows.filter((x) => x.ok).length} 个扩展` : '更新完成'));
                     setBatchScopeAsk(null);
-                    await load();
+                    const fresh = await load();
+                    /** 008：同上，复用这一次 extensions.get 结果做加载/预热失败分类 */
+                    if (rows.length) {
+                        setBatchResult({ rows, message: r?.message || '', health: extHealthSnap(fresh) });
+                    }
                     if (reloadExtPages)
                         await reloadExtPages();
                     if (market)
@@ -23570,6 +23735,8 @@ window.__ModuleLoader__.load({
             useEffect(() => { load(); loadSource(); loadHist(); }, []);
             /** 5.6：筛选条件变了重查（250ms 防抖），别每敲一个字都打一次索引 */
             useEffect(() => {
+                /** 008：任何筛选变更 / 重置都回第 1 页（清掉旧页码，避免筛完落到空页） */
+                setMarketPage(1);
                 const t = setTimeout(() => loadMarket(false, {
                     q: marketQuery, category: marketCategory, tag: marketTag,
                 }), 250);
@@ -23756,11 +23923,47 @@ window.__ModuleLoader__.load({
                 }
                 return h('div', { key: k, style: fieldBox }, h('span', { style: labelStyle }, `${f.label}${f.required ? ' *' : ''}`), control, f.hint ? h('span', { style: { ...labelStyle, marginTop: 2 } }, f.hint) : null);
             };
+            /**
+             * 008（002 §2.3 ⑦-1 / ⑦-2）：市场分页派生状态、上下分页条与批量更新分类结果。
+             *
+             * 分页只换当前页切片（纯前端，不重新请求）；≤30 条（含空列表）不渲染分页条。
+             * 批量结果只展示「有问题的行」：未更新 / 已更新但有警告 / 已更新但加载预热失败 /
+             * 需单独确认；成功且无警告不刷屏。
+             */
+            const marketRowsAll = Array.isArray(market?.rows) ? market.rows : [];
+            const marketTotalPages = marketPageCount(marketRowsAll.length, MARKET_PAGE_SIZE);
+            const marketCurPage = marketPageClamp(marketPage, marketTotalPages);
+            const marketShown = marketPageSlice(marketRowsAll, marketCurPage, MARKET_PAGE_SIZE);
+            const marketPager = (where) => h('nav', {
+                className: 'ov-pager',
+                'aria-label': where === 'top' ? '扩展市场列表上方分页' : '扩展市场列表下方分页',
+                style: { marginTop: 6, marginBottom: 6, flexWrap: 'wrap' },
+            }, h('button', {
+                type: 'button', 'aria-label': '上一页',
+                disabled: marketCurPage <= 1,
+                onClick: () => setMarketPage(Math.max(1, marketCurPage - 1)),
+            }, '‹'), marketPageNumbers(marketCurPage, marketTotalPages).map((n, i) => (n === '…'
+                ? h('span', { key: `pg-gap-${i}`, className: 'roost-note', style: { margin: 0 } }, '…')
+                : h('button', {
+                    key: `pg-${n}`, type: 'button',
+                    'aria-label': `第 ${n} 页`,
+                    'aria-current': n === marketCurPage ? 'page' : undefined,
+                    disabled: n === marketCurPage,
+                    onClick: () => setMarketPage(n),
+                    style: n === marketCurPage
+                        ? { fontWeight: 650, borderColor: 'var(--accent, #3b82f6)' }
+                        : undefined,
+                }, String(n)))), h('button', {
+                type: 'button', 'aria-label': '下一页',
+                disabled: marketCurPage >= marketTotalPages,
+                onClick: () => setMarketPage(Math.min(marketTotalPages, marketCurPage + 1)),
+            }, '›'));
+            const batchIssues = batchResult ? classifyUpdateResults(batchResult.rows, batchResult.health) : [];
             return h(Sec, {
                 title: part === 'market' ? '扩展市场' : part === 'installed' ? '已装扩展' : '扩展市场 / 已装扩展',
                 right: h('button', {
                     type: 'button', className: 'roost-btn',
-                    onClick: () => { load(); loadMarket(true, marketFilters()); },
+                    onClick: () => { setMarketPage(1); load(); loadMarket(true, marketFilters()); },
                 }, '刷新'),
             }, ...(showMarket ? [
                 h('div', { className: 'roost-note' }, data?.enabled
@@ -23816,7 +24019,7 @@ window.__ModuleLoader__.load({
                     ? h('span', { className: 'roost-faint', style: { wordBreak: 'break-all' } }, `当前：${marketSrcInfo.indexUrl}`)
                     : null), h('div', { className: 'roost-faint', style: { marginTop: 4 } }, 'GitHub 拉不动（提示「连接被重置」）时换成 Gitee：同一份仓库的镜像，索引内容一样。'), h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 } }, h('button', {
                     type: 'button', className: 'roost-btn', disabled: marketBusy === 'list',
-                    onClick: () => loadMarket(true, marketFilters()),
+                    onClick: () => { setMarketPage(1); loadMarket(true, marketFilters()); },
                 }, marketBusy === 'list' ? '拉取中…' : '刷新市场'), h('button', {
                     type: 'button', className: 'roost-btn', disabled: !!marketBusy,
                     onClick: checkUpdates,
@@ -23847,7 +24050,11 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn',
                         onClick: () => setMarketTag(''),
                     }, `标签：${marketTag} ×`)
-                    : null, h('span', { className: 'roost-note', style: { margin: 0 } }, market ? `显示 ${(market.rows || []).length} / ${market.total ?? 0} 条` : '')), 
+                    : null, h('span', { className: 'roost-note', style: { margin: 0 } }, market ? marketPageSummary(marketRowsAll.length, marketCurPage, MARKET_PAGE_SIZE) : '')),
+                /** 008：上方分页条（仅 >30 条时渲染；空列表 / 少条目保持旧观感） */
+                marketRowsAll.length > MARKET_PAGE_SIZE
+                    ? marketPager('top')
+                    : null,
                 /** 5.6：下载 / 校验 / 落位分阶段显示，不再只是一个转圈 */
                 marketProgress && marketProgress.phase !== 'idle'
                     ? h('div', { style: { marginTop: 8 } }, h('div', { className: 'roost-note' }, `${marketProgress.label || marketProgress.phase} · ${marketProgress.message || marketProgress.id}`), h('div', {
@@ -23865,28 +24072,49 @@ window.__ModuleLoader__.load({
                     ? h('div', { style: { color: 'var(--bad)', marginTop: 4 } }, market.message || '索引拉取失败')
                     : null, 
                 /**
-                 * 151：最近一次批量更新的结果区（尤其 L3 行）——
-                 * L3 不并入批量授权，这里给逐条「单独确认」入口（复用单条 type-name 流程）；
-                 * 取消聚合确认后这里也保留原结果，不会让人以为「点了没反应」。
+                 * 008（002 §2.3 ⑦-2）：最近一次批量更新结果区——分类展示「未更新 / 已更新但有警告 /
+                 * 已更新但加载预热失败 / 需单独确认」；成功且无警告的行不摆出来，保留 toast 计数。
+                 * 失败态只基于既有 reason/warnings 与更新后那一次 extensions.get 的
+                 * loadErrors/serviceState，不等待、不轮询、不伪造 MCP 启动失败。
                  */
-                batchResult && (batchResult.rows || []).some((x) => x && (x.skipped === 'tier-confirm' || x.confirm === 'type-name' || x.ok !== true))
-                    ? h('div', { style: { marginTop: 8 } }, h('div', { className: 'roost-note' }, batchResult.message || '上次批量更新结果'), h('div', { className: 'roost-list', style: { marginTop: 4 } }, (batchResult.rows || [])
-                        .filter((x) => x && (x.skipped === 'tier-confirm' || x.confirm === 'type-name' || x.ok !== true))
-                        .map((x) => {
-                        const isTier = x.skipped === 'tier-confirm' || x.confirm === 'type-name';
-                        const why = isTier
-                            ? 'L3 核心接管需逐条确认（输入扩展 id）'
-                            : (x.reason === 'needs_scope_confirm' ? '需要权限确认' : (x.reason === 'needs_tier_confirm' ? '需要确认等级' : (x.message || x.reason || '未更新')));
-                        return h('div', { key: `batch-${x.id}`, className: 'ext-row' }, h('span', { className: 't' }, `${x.name || x.id} · ${x.id}`, h('span', { className: 'd' }, ` · ${why}`)), isTier
-                            ? h('button', {
-                                type: 'button', className: 'roost-btn', style: { marginTop: 6 },
-                                disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk || !!batchScopeAsk || batchBusy,
-                                onClick: () => marketAct('extensions.market.install', x.id),
-                            }, '单独确认')
-                            : null);
-                    })))
-                    : null, (market?.rows || []).length
-                    ? h('div', { className: 'roost-list', style: { marginTop: 6 } }, market.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.category || '其它'} · ${x.transport}${x.author ? ` · ${x.author}` : ''}`), x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null, x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null, 
+                batchIssues.length
+                    ? h('div', { style: { marginTop: 8 } }, h('div', { className: 'roost-note' }, batchResult.message || '上次批量更新结果'), h('div', { className: 'roost-list', style: { marginTop: 4 } }, batchIssues.map((c) => h('div', { key: `batch-${c.id}`, className: 'ext-row' }, h('span', { className: 't' }, `${c.name || c.id} · ${c.id}`, h('span', { className: 'd' }, ` · ${c.text}`)), c.kind === 'confirm'
+                        ? h('button', {
+                            type: 'button', className: 'roost-btn', style: { marginTop: 6 },
+                            disabled: marketBusy === c.id || !!scopeAsk || !!revokeAsk || !!batchScopeAsk || batchBusy,
+                            onClick: () => marketAct('extensions.market.install', c.id),
+                        }, '单独确认')
+                        : null, c.kind === 'load_failed'
+                        ? h('div', { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' } }, h('button', {
+                            type: 'button', className: 'roost-btn',
+                            title: '打开这个扩展的设置补齐必填 / 依赖',
+                            onClick: () => openCfg(c.id),
+                        }, '去配置'), h('button', {
+                            type: 'button', className: 'roost-btn',
+                            title: '重新触发一次加载/预热；结果稍后刷新查看',
+                            disabled: extRetrying[c.id] === true,
+                            onClick: () => retryExtWarm(c.id),
+                        }, extRetrying[c.id] ? '重试中…' : '重试'))
+                        : null,
+                    /** 市场页也能就地「去配置」：复用已装行的设置表单（openCfg 读同一份） */
+                    c.kind === 'load_failed' && cfgFor === c.id && cfgData
+                        ? h('div', {
+                            style: {
+                                marginTop: 8, paddingTop: 8,
+                                borderTop: '1px dashed color-mix(in srgb, currentColor 20%, transparent)',
+                            },
+                        }, h('div', { className: 'roost-diag-h' }, `设置 · ${c.id}`), cfgErr ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, cfgErr) : null, !cfgData.spec || !cfgData.spec.length
+                            ? h('div', { className: 'roost-empty' }, cfgData.message || '这个扩展没有声明设置项')
+                            : h('div', null, cfgData.spec.map((f) => renderCfgField(f)), h('div', { style: { marginTop: 10, display: 'flex', gap: 8, alignItems: 'center' } }, h('button', {
+                                type: 'button', className: 'roost-btn',
+                                disabled: cfgBusy || !cfgData.canEdit,
+                                onClick: () => saveCfg(c.id),
+                            }, cfgBusy ? '保存中…' : '保存设置'), h('span', { className: 'roost-note' }, cfgData.canEdit
+                                ? '保存后需要重连（或重启 DSH）才生效'
+                                : '用户手写的扩展只读'))))
+                        : null))))
+                    : null, marketShown.length
+                    ? h('div', { className: 'roost-list', style: { marginTop: 6 } }, marketShown.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.category || '其它'} · ${x.transport}${x.author ? ` · ${x.author}` : ''}`), x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null, x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null,
                     /** 151：运行时预检发现当前宿主装不上（未知 scope / minHost 不满足）时给出原因 */
                     x.incompatible
                         ? h('span', {
@@ -24032,6 +24260,10 @@ window.__ModuleLoader__.load({
                         : market ? h('div', { className: 'roost-empty' }, (marketQuery || marketCategory || marketTag)
                             ? '当前筛选下没有条目，换个词或清掉筛选。'
                             : '市场里还没有扩展条目。') : null)),
+                /** 008：下方分页条（与上方同条件；脚本列表暂不分页） */
+                marketRowsAll.length > MARKET_PAGE_SIZE
+                    ? marketPager('bottom')
+                    : null,
                 /**
                  * 脚本段（任务 032）：单文件 `index.mjs`，宿主 `import()` 进来直接调。
                  *
@@ -33080,6 +33312,16 @@ window.__ModuleLoader__.load({
         exports.supplementScopeTitle = supplementScopeTitle;
         exports.supplementWriteBody = supplementWriteBody;
         exports.supplementConfirmText = supplementConfirmText;
+        /** 008（002 §2.3 ⑦-1 / ⑦-2）：市场分页与更新失败态分类纯函数，导出给单测 */
+        exports.MARKET_PAGE_SIZE = MARKET_PAGE_SIZE;
+        exports.marketPageCount = marketPageCount;
+        exports.marketPageClamp = marketPageClamp;
+        exports.marketPageSlice = marketPageSlice;
+        exports.marketPageNumbers = marketPageNumbers;
+        exports.marketPageSummary = marketPageSummary;
+        exports.describeUpdateReason = describeUpdateReason;
+        exports.classifyUpdateResults = classifyUpdateResults;
+        exports.extHealthSnap = extHealthSnap;
         return module.exports;
     },
 });

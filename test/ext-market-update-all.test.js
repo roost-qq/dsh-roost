@@ -192,7 +192,7 @@ const filesWith = (id, extra, body) => ({
  * 带 scope / tier / pin 能力的 rig：索引条目与清单同步带 extra（scope、overrides、form 等），
  * 让 list / detectUpdates 的静态预检和 installInner 的 staged 清单口径一致。
  */
-async function rig2({ exts = [{ id: 'alpha' }], hostVersion = '1.4.13' } = {}) {
+async function rig2({ exts = [{ id: 'alpha' }], hostVersion = '1.4.13', extGroups = null } = {}) {
   const dir = tmpHome();
   const registry = createExtRegistry({
     dir, secrets: createExtSecrets({ dir }), clientStore: createClientStore({ dir }),
@@ -218,6 +218,7 @@ async function rig2({ exts = [{ id: 'alpha' }], hostVersion = '1.4.13' } = {}) {
   const market = createExtMarket({
     dir,
     registry,
+    ...(extGroups ? { extGroups } : {}),
     hostVersion: () => hostVersion,
     extPatch: { render: (list) => ({ written: true, ids: list }) },
     fetchText: async () => JSON.stringify(idx),
@@ -467,6 +468,35 @@ test('T10 host quick op：extensions.market.updateAll 透传 confirmScopes 严�
     assert.match(block, /confirmTier:\s*arg\.confirmTier/, `${rel} confirmTier 值要透传`);
     assert.match(block, /send\(res,\s*200,\s*r\)/, `${rel} 仍一律 200`);
   }
+});
+
+test('W1 008 批量更新透传 warnings：ok:true 带 warnings 仍算成功、不改旧字段', async () => {
+  const r = await rig2({
+    exts: [{ id: 'alpha' }],
+    extGroups: { add: () => { throw new Error('权限组写入失败'); } },
+  });
+  await installAll(r, ['alpha']);
+  await r.publishNew();
+  const out = await r.market.updateAll();
+  assert.equal(out.ok, true, '有 warnings 不改变整体成功计数/结果');
+  assert.match(out.message, /已更新 1 个扩展/);
+  const row = out.results.find((x) => x.id === 'alpha');
+  assert.equal(row.ok, true);
+  assert.equal(row.reason, '', '旧字段 reason 语义不变');
+  assert.equal(row.skipped, undefined, '旧字段 skipped 语义不变');
+  assert.ok(Array.isArray(row.warnings) && row.warnings.length === 1, 'warnings 必须透传到批量结果行');
+  assert.match(row.warnings[0], /权限组初始化失败/);
+  assert.match(row.message, /已安装，但有 1 项没接上/);
+});
+
+test('W2 008 批量更新无 warnings：结果行不出现可选 warnings 字段（旧形状不变）', async () => {
+  const r = await rig2({ exts: [{ id: 'alpha' }] });
+  await installAll(r, ['alpha']);
+  await r.publishNew();
+  const out = await r.market.updateAll();
+  const row = out.results.find((x) => x.id === 'alpha');
+  assert.equal(row.ok, true);
+  assert.equal('warnings' in row, false, '没有警告时不要凭空带空数组');
 });
 
 test('P1 预检：索引声明未知 scope → list updateAvailable=false 且 detectUpdates 不放进 rows', async () => {
@@ -879,7 +909,7 @@ test('T13 前端取消：不发任何带 confirmScopes:true 的请求，原结�
     assert.equal(updateAllCalls(env.calls).length, 1, '只发了最初那一次');
     assert.ok(env.toasts.some((t) => /取消/.test(t)), '取消要有提示');
     const text = rawTextOf(tree);
-    assert.ok(text.includes('需要权限确认'), '取消后原批量结果仍保留在结果区');
+    assert.ok(text.includes('需权限确认'), '取消后原批量结果仍保留在结果区（008 归类文案）');
   } finally { env.restore(); }
 });
 
