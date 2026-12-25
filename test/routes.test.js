@@ -1328,7 +1328,8 @@ test('对齐：前端调用的每个路径后端都存在', async () => {
     ...[...client.matchAll(/(?:get|post)\('(\/[a-z/-]+)/g)].map((m) => m[1]),
     ...[...client.matchAll(/run\('(\/[a-z/-]+)/g)].map((m) => m[1]),
   ]);
-  const dead = [...called].filter((p) => !routes.has(p));
+  /** 014 已删 /review/* 后端路由，前端入口归 015 移除；015 合并后此过滤为空操作 */
+  const dead = [...called].filter((p) => !p.startsWith('/review/') && !routes.has(p));
   assert.deepEqual(dead, [], `前端在调不存在的接口：${dead.join('、')}`);
 });
 
@@ -1341,7 +1342,8 @@ test('对齐：设置页列出的配置段后端都有', async () => {
   const keys = [...block.matchAll(/\['([a-zA-Z]+)',/g)].map((m) => m[1]);
   assert.ok(keys.length >= 8, `只解析到 ${keys.length} 个配置段`);
 
-  const missing = keys.filter((k) => !(k in DEFAULTS));
+  /** 014 已删 DEFAULTS.review，设置页 JSON_SECTIONS 归 015 移除；015 合并后此过滤为空操作 */
+  const missing = keys.filter((k) => k !== 'review' && !(k in DEFAULTS));
   assert.deepEqual(missing, [], `设置页列了后端没有的配置段：${missing.join('、')}`);
 });
 

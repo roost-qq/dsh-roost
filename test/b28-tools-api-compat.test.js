@@ -337,12 +337,8 @@ test('T15 host 源码契约：reviewOnly / mainDeny / planByCapabilities / 二�
 
     // 批30（263）起审核与插件过滤改无状态直调 runNoToolStream（不传 tools 参数），不再走会话 restrictTurnTools 二次核验
     const stripC = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    const reviewSeg = stripC(sliceBetween(src, 'async function reviewTurn(', 'const reviewLog = createReviewLog(', `${rel} reviewTurn`));
-    assert.match(reviewSeg, /runNoToolStream\(/, `${rel}：reviewTurn 走无工具直调 runNoToolStream`);
-    assert.match(reviewSeg, /system: REVIEW_SYSTEM_PROMPT/, `${rel}：reviewTurn 传独立审核 system`);
-    assert.doesNotMatch(reviewSeg, /turns\.run\(|restrictTurnTools\(|\btools\s*:/, `${rel}：reviewTurn 不再走会话回合或工具参数`);
 
-    const filterSeg = stripC(sliceBetween(src, 'async function pluginFilterTurn(', 'const reviewer = createReviewer(', `${rel} pluginFilterTurn`));
+    const filterSeg = stripC(sliceBetween(src, 'async function pluginFilterTurn(', 'async function brokerReviewTurn(', `${rel} pluginFilterTurn`));
     assert.match(filterSeg, /runNoToolStream\(/, `${rel}：pluginFilterTurn 走无工具直调 runNoToolStream`);
     assert.doesNotMatch(filterSeg, /turns\.run\(|restrictTurnTools\(|\btools\s*:/, `${rel}：pluginFilterTurn 不再走会话回合或工具参数`);
 

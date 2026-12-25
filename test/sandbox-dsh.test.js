@@ -68,13 +68,13 @@ function canConnect(port, timeoutMs = 400) {
 /* ① 最小链路端到端                                                      */
 /* ------------------------------------------------------------------ */
 
-test('① 最小链路端到端：SSE 私聊入站 → 假 agent 脚本回复 → 假框架 outbox 收到 msg.send；295 路由；带醒目标注', async () => {
+test('① 最小链路端到端：SSE 私聊入站 → 假 agent 脚本回复 → 假框架 outbox 收到 msg.send；292 路由；带醒目标注', async () => {
   const reply = '沙盒端到端回复：好的，收到。';
   const r = await runSandboxDsh({ text: '你好，这是端到端测试。', reply });
   assert.equal(r.error, null);
   assert.ok(r.banner.includes('假模型') && r.banner.includes('假框架'), 'banner 必须醒目标注假模型/假框架');
   assert.ok(r.banner.includes('不验真模型与真机面板'));
-  assert.equal(r.routes.length, 295, '真实 apply 注册 295 条路由（基线 291 + 批16 新增 4）');
+  assert.equal(r.routes.length, 292, '真实 apply 注册 292 条路由（295 删 3 条 /review/* 路由）');
   assert.ok(r.routes.some((p) => p === '/roost/api/status'));
   assert.equal(r.outbox.length, 1, '恰好一条真实出站 msg.send');
   const sent = r.outbox[0];
@@ -281,7 +281,7 @@ test('⑥ 清理：cleanup 逆序、临时根删除、端口释放、客户端�
 /* ⑦ 不进包                                                             */
 /* ------------------------------------------------------------------ */
 
-test('⑦ npm pack --dry-run 仍 359 files 且不含 scripts/sandbox-dsh*；package.json 有 sandbox:dsh 且 files 不带脚本', () => {
+test('⑦ npm pack --dry-run 仍 360 files 且不含 scripts/sandbox-dsh*；package.json 有 sandbox:dsh 且 files 不带脚本', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts['sandbox:dsh'], 'node scripts/sandbox-dsh.mjs');
   assert.ok(Array.isArray(pkg.files));
@@ -296,7 +296,7 @@ test('⑦ npm pack --dry-run 仍 359 files 且不含 scripts/sandbox-dsh*；pack
   assert.ok(start >= 0 && end > start, `无法解析 npm pack 输出：${text.slice(0, 300)}`);
   const data = JSON.parse(text.slice(start, end + 1));
   const files = data[0].files.map((f) => f.path);
-  assert.equal(files.length, 359, `pack 应为 359 files（含批16 新增 2 个 src 模块、266 新增 icon.svg、268 新增 src/turn-context.js、010 新增 docs/面板样式约定.md），实际 ${files.length}`);
+  assert.equal(files.length, 360, `pack 应为 360 files（014 删 src/review.js、增 2 个 src 模块），实际 ${files.length}`);
   assert.equal(files.includes('icon.svg'), true, '品牌图标 icon.svg 必须进包（package.json files 白名单）');
   assert.equal(files.includes('src/turn-context.js'), true, '当轮动态上下文模块 src/turn-context.js 必须进包');
   assert.equal(files.some((f) => f.startsWith('scripts/sandbox-dsh')), false, 'scripts/sandbox-dsh* 不得进包');

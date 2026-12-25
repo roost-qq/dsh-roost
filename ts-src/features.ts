@@ -133,25 +133,6 @@ export const FEATURES = [
   },
   {
     /**
-     * 批19 P1-3：发送前审核（默认开 + tone，主人 2026-12-13 拍板）；关掉等于这层不存在。
-     *
-     * 批23 · 238（U-04，方案 2）：审核页为**自绘总开关**（ReviewTab 直接 `patch({enabled})`
-     * 走 `/config`，不经 `FeatureGroup` 渲染）；`FEATURE_HOME.review = 'review'` 只表示
-     * 「归审核页」，不表示页面用 FeatureGroup 承接。面板 Alt+K 查找会遍历本表，
-     * 因此可搜到并切换这一项。
-     */
-    id: 'review',
-    label: '发送前审核',
-    desc: '外发前把正文过一遍模型（改错字 / 调语气；失败会按设置拦下）',
-    source: 'config',
-    path: ['review', 'enabled'],
-    requires: NONE,
-    affects: NONE,
-    offHint: '关掉后外发不再送审（错字/跑偏语气直接发出）；审核页仍可单独再打开',
-    default: true,
-  },
-  {
-    /**
      * 169 B2（158 §9.2）：记忆整理混合式重做开关，默认开。
      * 关掉 = 回到旧版凌晨 consolidate 写 facts/档案/群印象（单写者二选一，不双写）。
      */
@@ -968,7 +949,7 @@ export const FEATURE_GROUPS = [
   {
     /** 高级项：默认折叠（前端 Sec 02 按 `advanced` 收进 details），避免一上来 20+ 个开关淹没用户 */
     id: 'advanced', label: '高级 · 新功能（逐步开放）', advanced: true,
-    ids: ['retentionFactsMode', 'retentionJournalMode', 'retentionThresholdPct', 'retentionMinProtectDays', 'moodEffects', 'profiles', 'events', 'leakGuard', 'bridge', 'extensions', 'chatSubagent', 'review'],
+    ids: ['retentionFactsMode', 'retentionJournalMode', 'retentionThresholdPct', 'retentionMinProtectDays', 'moodEffects', 'profiles', 'events', 'leakGuard', 'bridge', 'extensions', 'chatSubagent'],
   },
 ];
 
@@ -1072,12 +1053,6 @@ export const FEATURE_HOME = {
   leakGuard: 'security',
   bridge: 'ext',
   extensions: 'ext',
-  /**
-   * 批19 P1-3：审核页自身承接总开关（另有档位/场景/模型控件）。
-   * 批23 · 238（U-04，方案 2）：审核页为自绘总开关（走 `/config`），不经 `FeatureGroup`；
-   * 这里保留映射只为计数/查找表自洽，页面渲染不按本项走 FeatureGroup。
-   */
-  review: 'review',
 };
 
 /** 某个页面该承接哪些开关 id（顺序跟随 `FEATURES` 声明顺序） */
