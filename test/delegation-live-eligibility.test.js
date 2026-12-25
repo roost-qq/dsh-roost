@@ -258,14 +258,21 @@ test('V4 超时保护：roles.resolve 永久挂起时按 timeoutMs 快速返回 
     timeoutMs: 40,
     resolveRoles: () => { calls += 1; return new Promise(() => {}); },
   });
-  const t0 = Date.now();
-  const r = await v.check({ bucket: 'admin', chatKind: 'group', room: 'g-to', user: 'u-to' });
-  const cost = Date.now() - t0;
-  assert.equal(r.ok, true, '超时按未知放行');
-  assert.equal(r.unknown, true);
-  assert.ok(cost < 1000, `超时保护应在 1s 内返回，实际 ${cost}ms`);
-  assert.equal(calls, 1);
-  assert.equal(v.cacheSize(), 0, '超时不写缓存');
+  // 生产实现的超时定时器是 unref 的（不阻止进程退出）；测试里挂一个 ref 的保活定时器，
+  // 否则 Node 22 的测试子进程会在 40ms 定时器触发前因事件循环清空把用例判成 cancelledByParent。
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    const t0 = Date.now();
+    const r = await v.check({ bucket: 'admin', chatKind: 'group', room: 'g-to', user: 'u-to' });
+    const cost = Date.now() - t0;
+    assert.equal(r.ok, true, '超时按未知放行');
+    assert.equal(r.unknown, true);
+    assert.ok(cost < 1000, `超时保护应在 1s 内返回，实际 ${cost}ms`);
+    assert.equal(calls, 1);
+    assert.equal(v.cacheSize(), 0, '超时不写缓存');
+  } finally {
+    clearTimeout(keepAlive);
+  }
 });
 
 test('V5 TTL 缓存：明确结果在 TTL 内复用只查一次，过期后重查；force 可跳过缓存', async () => {
