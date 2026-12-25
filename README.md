@@ -346,6 +346,8 @@ QQ 侧依托自家的 [栖 Roost](https://github.com/roost-qq/qq-bot-roost)，�
 
 见 [使用手册 · 表情包与图库](docs/USER-MANUAL.md#表情包与图库)。
 
+聊天图片也可以单独指定一个「看图模型」转述成带标注的文字再交给当前聊天模型；**留空 = 跟随聊天模型**。见 [使用手册 · 表情包与图库](docs/USER-MANUAL.md#表情包与图库)。
+
 ### 目录结构
 
 见 [使用手册 · 目录结构](docs/USER-MANUAL.md#目录结构)。

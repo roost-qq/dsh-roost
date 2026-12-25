@@ -1697,6 +1697,18 @@ export const DEFAULTS = {
      */
     vision: true,
     /**
+     * 007（issue #228）：单独指定一个「看图模型」。空 = 未设置，行为与旧版完全一致。
+     *
+     * 聊天模型常常是纯文本 / 便宜模型，而用户想用另一个更擅长看图的模型来
+     * 「看聊天图片」。配了它之后：收到的图先由这个模型转述成带标注的文字，
+     * 再把文字交给当前聊天模型（聊天模型只收文本，不再收图块）；失败会回退
+     * 原路径并附一句说明。两项都填才算设置，只填一项 / 空串都按未设置处理。
+     */
+    visionModel: {
+      provider: '',
+      model: '',
+    },
+    /**
      * 一次最多看几张图。旧 ai-chat 面板的 `maxImages`，直连后一度写死成 4，
      * 这里恢复成可配（0 = 不看图；上限 8，防止一张图几百 token 撑爆上下文）。
      */
@@ -3394,6 +3406,22 @@ export function normalizeImageRefs(ir) {
   return box;
 }
 
+/**
+ * 007：`roostHost.visionModel` 读盘/写盘/公开配置归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `provider` / `model` 只认字符串：去首尾空白、截断到 200 字（防异常输入）；
+ * - 缺键 / 空串 / 只填了其中一项 → 视为未设置，归一成 `{ provider: '', model: '' }`；
+ * - 返回新对象，不改入参（调用方直接赋值回 `cfg.roostHost.visionModel`）。
+ */
+export const VISION_MODEL_MAX_LEN = 200;
+export function normalizeVisionModel(vm) {
+  const box = vm && typeof vm === 'object' && !Array.isArray(vm) ? vm : {};
+  const clip = (v) => (typeof v === 'string' ? v.trim().slice(0, VISION_MODEL_MAX_LEN) : '');
+  const provider = clip(box.provider);
+  const model = clip(box.model);
+  return provider && model ? { provider, model } : { provider: '', model: '' };
+}
+
 /** U80：火山声音复刻资源白名单（1.0/2.0/1.0 并发版；复刻 ID 不含版本命名规律，不自动猜） */
 export const VOLCANO_CUSTOM_RESOURCE_IDS = ['seed-icl-2.0', 'seed-icl-1.0', 'seed-icl-1.0-concurr'];
 
@@ -3654,6 +3682,8 @@ export function loadConfig() {
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
   /** U67a：图片引用索引配置读盘兜底（字符串布尔、夹逼范围、非法回默认） */
   if (cfg.roostHost) cfg.roostHost.imageRefs = normalizeImageRefs(cfg.roostHost.imageRefs);
+  /** 007：看图模型（trim / 截断；缺键、半配置归成未设置，老行为不变） */
+  if (cfg.roostHost) cfg.roostHost.visionModel = normalizeVisionModel(cfg.roostHost.visionModel);
   /** F2 B0：后台任务配置读盘兜底（缺键归一出默认、不写盘；手改脏值归一） */
   cfg.background = backgroundSettings(cfg.background);
   return cfg;
@@ -3955,6 +3985,8 @@ export function saveConfig(next) {
   if (cfg.roostHost) cfg.roostHost.mediaCache = normalizeMediaCache(cfg.roostHost.mediaCache);
   /** U67a：图片引用索引配置存盘归一化（与 loadConfig 同一口径） */
   if (cfg.roostHost) cfg.roostHost.imageRefs = normalizeImageRefs(cfg.roostHost.imageRefs);
+  /** 007：看图模型存盘归一化（与 loadConfig 同一口径） */
+  if (cfg.roostHost) cfg.roostHost.visionModel = normalizeVisionModel(cfg.roostHost.visionModel);
   /** F2 B0：后台任务配置存盘归一化（与 loadConfig 同一口径） */
   cfg.background = backgroundSettings(cfg.background);
   writeFileAtomic(FILE(), JSON.stringify(cfg, null, 2), { mode: 0o600 });
@@ -4007,5 +4039,7 @@ export function publicConfig(cfg) {
   const out = pruneTo(DEFAULTS, cfg);
   /** U64：群管工具聚合配置也走一遍归一（pruneTo 只裁键不裁值） */
   if (out?.chat) out.chat.groupTools = normalizeChatGroupTools(out.chat.groupTools);
+  /** 007：看图模型公开配置同样归一（trim / 截断 / 半配置归成未设置） */
+  if (out?.roostHost) out.roostHost.visionModel = normalizeVisionModel(out.roostHost.visionModel);
   return maskSecrets(out);
 }

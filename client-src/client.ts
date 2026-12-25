@@ -25631,6 +25631,27 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * 007：看图模型。单独挑一个能看图的模型来转述聊天图片，转述文字再交给
+       * 当前聊天模型（聊天模型可以是纯文本）。空 = 跟随聊天模型（沿用上面的
+       * 「视觉能力」判定，行为与旧版一致）。存到 `roostHost.visionModel`。
+       */
+      const vmCfg = config?.roostHost?.visionModel || {}
+      const vmKey = vmCfg.provider && vmCfg.model ? `${vmCfg.provider}::${vmCfg.model}` : ''
+      const vmHit = vmKey && list.length ? list.find((m) => keyOf(m) === vmKey) || null : null
+      const setVisionModel = async (v) => {
+        if (typeof saveCfg !== 'function') return
+        const s = split(v)
+        const r = await saveCfg({
+          roostHost: {
+            visionModel: s ? { provider: s.provider, model: s.model } : { provider: '', model: '' },
+          },
+        })
+        toast(r?.ok === false
+          ? (r.message || '没存上')
+          : (s ? '看图模型已改（下一轮生效）' : '看图模型已改回跟随聊天模型（下一轮生效）'))
+      }
+
+      /**
        * 超大图压缩：超过模型图片上限时先压一轮（靠功能包里的 ffmpeg）。
        * 关掉就是旧行为——直接跳过、只给模型一行「图太大」。
        */
@@ -25690,6 +25711,29 @@ window.__ModuleLoader__.load({
                   { value: 'on', label: '总是发' },
                   { value: 'off', label: '不发' },
                 ], (v) => setVision(v))
+              : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')),
+
+          row('看图模型', '单独挑一个能看图的模型来转述聊天图片，转述文字再交给当前聊天模型（聊天模型可以是纯文本）。留空 = 跟随聊天模型',
+            config
+              ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                  h(Dropdown, {
+                    className: 'roost-input', style: { width: 260 },
+                    value: vmKey,
+                    onChange: (e) => setVisionModel(e.target.value),
+                  },
+                    h('option', { value: '' }, '跟随聊天模型'),
+                    vmKey && cat && !vmHit
+                      ? h('option', { value: vmKey }, `${vmCfg.model || vmKey}（已不在模型清单里）`)
+                      : null,
+                    list.map((m) => h('option', {
+                      key: keyOf(m),
+                      value: keyOf(m),
+                    }, `${m.name || m.model}`
+                      + (m.vision === true ? '（能看图）' : m.vision === false ? '（看不了图）' : '')))),
+                  !cat ? h('span', { className: 'roost-note', style: { margin: 0 } }, '正在查模型…') : null,
+                  vmHit && vmHit.vision === false
+                    ? h('span', { style: { color: '#c8752a' } }, '这个模型看不了图，转述不了，会退回原路径')
+                    : null)
               : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')),
 
           row('读图上限', '单张图超过这个大小就先压缩（压不下来才跳过）。默认 5MB，1–50 之间；改小是给「模型只肯收小图」留的口子',
