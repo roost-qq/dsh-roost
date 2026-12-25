@@ -258,8 +258,7 @@ test('V4 超时保护：roles.resolve 永久挂起时按 timeoutMs 快速返回 
     timeoutMs: 40,
     resolveRoles: () => { calls += 1; return new Promise(() => {}); },
   });
-  // 生产实现的超时定时器是 unref 的（不阻止进程退出）；测试里挂一个 ref 的保活定时器，
-  // 否则 Node 22 的测试子进程会在 40ms 定时器触发前因事件循环清空把用例判成 cancelledByParent。
+  // 保活：确保等待 40ms 超时期间事件循环保持活跃（Node 22 测试运行器对 pending promise 的判定更严格）。
   const keepAlive = setTimeout(() => {}, 1000);
   try {
     const t0 = Date.now();

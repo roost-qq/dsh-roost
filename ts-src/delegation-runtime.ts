@@ -344,7 +344,8 @@ export function createDelegationLiveVerifier(options: any = {}) {
       try {
         const timeoutP = new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), ms);
-          try { timer?.unref?.(); } catch {}
+          // 不 unref：这里最多只挂 ms（默认 2.5s）；unref 时若调用方只等这个 Promise，
+          // Node 22 测试运行器会因事件循环提前清空把用例判成 cancelledByParent。
         });
         const raw: any = await Promise.race([
           Promise.resolve().then(() => resolveRoles(params, ms)),
