@@ -12,6 +12,9 @@
  * 零依赖说明：本仓没有 YAML 解析器，`assertManagedShape()` 只校验**本模板
  * 生成的固定形状**（缩进、必需键、白名单 env 键、无标签 / 无模板插值），
  * 不是通用 YAML 解析。扩展仓的内容永远不进这个模板，所以这个子集够用。
+ *
+ * 受管块重绘只替换本仓生成的 `- insert:` mcp 段与空块占位注释；受管块内由
+ * DSH 设置页或用户写入的其它条目/注释在重绘时逐行原样保留（#229）。
  */
 import fs from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -146,7 +149,58 @@ export function assertManagedShape(block) {
     }
     return { ok: problems.length === 0, problems, ids: ids.map((e) => e.id) };
 }
-/** 把受管块换掉，用户手写的条目一律保留。只有一个标记时拒绝猜。 */
+/**
+ * 从旧受管块内部（两标记之间）挑出「非本仓生成」的行。
+ *
+ * 只剔除 `renderBlock()` 固定产出的两类片段：
+ *  - `- insert:` 行，以及其下连续的 `    - id: mcp-<id>` 条目块（含 ≥6 空格缩进的子行；
+ *    相邻 mcp 条目之间的纯空行一并略过，扩展卸载后不残留 mcp 子条目）；
+ *  - 空块占位注释 `# (暂无已装扩展)`。
+ *
+ * 其它行（DSH 设置页追加到文件末尾、因而落在标记之间的 `- id: llm-pi-ai`、
+ * `- id: agent-default-model`，用户自写的 `- id:`、独立注释等）一律原行保留，
+ * 不重新序列化、不改缩进/引号，保留彼此相对顺序；仅收掉整体首尾空行，
+ * 保证放在新受管段之后、`BLOCK_END` 之前时重复合并不累积空行。
+ */
+function extractForeignContent(inner) {
+    const lines = inner.split('\n');
+    const kept = [];
+    const isInsertLine = (l) => /^- insert:[ \t]*\r?$/.test(l);
+    const isMcpHeader = (l) => /^ {4}- id: mcp-[a-z][a-z0-9-]{1,31}[ \t]*\r?$/.test(l);
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        if (isInsertLine(line)) {
+            i += 1;
+            for (;;) {
+                while (i < lines.length && lines[i].trim() === '')
+                    i += 1;
+                if (i >= lines.length || !isMcpHeader(lines[i]))
+                    break;
+                i += 1;
+                while (i < lines.length && lines[i].trim() !== '' && /^ {6,}/.test(lines[i]))
+                    i += 1;
+            }
+            continue;
+        }
+        if (line.trim() === '# (暂无已装扩展)') {
+            i += 1;
+            continue;
+        }
+        kept.push(line);
+        i += 1;
+    }
+    while (kept.length && kept[0].trim() === '')
+        kept.shift();
+    while (kept.length && kept[kept.length - 1].trim() === '')
+        kept.pop();
+    return kept.join('\n');
+}
+/**
+ * 把受管块换掉，用户手写的条目一律保留。只有一个标记时拒绝猜。
+ * 块内 DSH 设置页追加的条目（如 `- id: llm-pi-ai`）放在新受管段之后、`BLOCK_END` 之前；
+ * 无外来内容时输出与旧版整块替换逐字节一致。
+ */
 export function mergeManaged(original, block) {
     const hasBegin = original.includes(BLOCK_BEGIN);
     const hasEnd = original.includes(BLOCK_END);
@@ -168,7 +222,12 @@ export function mergeManaged(original, block) {
     const head = original.slice(0, i);
     // 用户手改把 BEGIN 前面的换行删掉时，直接拼接会把注释粘在 YAML 值后面。
     const sep = head && !head.endsWith('\n') ? '\n' : '';
-    return `${head}${sep}${block}${original.slice(j + BLOCK_END.length)}`;
+    const foreign = extractForeignContent(original.slice(i + BLOCK_BEGIN.length, j));
+    // block 形如 `${BLOCK_BEGIN}\n<body>\n${BLOCK_END}`：切掉末尾的 BLOCK_END 前缀后接外来内容。
+    const nextBlock = foreign
+        ? `${block.slice(0, block.length - BLOCK_END.length)}${foreign}\n${BLOCK_END}`
+        : block;
+    return `${head}${sep}${nextBlock}${original.slice(j + BLOCK_END.length)}`;
 }
 export function createExtPatch({ dir = dataDir(), profileDir = findProfileDir(SRC_DIR), apiUrl, port, 
 /** 返回**当前实际监听端口**。运行期求值，不能在创建时算死。 */
