@@ -132,7 +132,7 @@ jobs:
               --test-coverage-exclude='test/**' \
               --test-reporter=dot --test-reporter-destination=stdout \
               --test-reporter=lcov --test-reporter-destination="coverage/lcov-$i.info" \
-              --test-concurrency=4 --test-timeout=120000 \
+              --test-concurrency=1 --test-timeout=120000 \
               "${chunk[@]}"
             echo "::endgroup::"
           done
