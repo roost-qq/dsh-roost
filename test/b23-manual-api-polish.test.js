@@ -71,26 +71,6 @@ test('U-02 源码/手册/生成物里不再出现不存在的控件名', () => {
 
 /* ------------------------------------------------------------------ U-04 */
 
-test('U-04 features.ts 注释写明审核页自绘总开关（不经 FeatureGroup）', () => {
-  const i = FEATURES_TS.indexOf("id: 'review'");
-  assert.ok(i >= 0);
-  const featBlock = FEATURES_TS.slice(Math.max(0, i - 900), FEATURES_TS.indexOf("id: 'memoryReview'", i));
-  assert.match(featBlock, /自绘总开关/);
-  assert.match(featBlock, /FeatureGroup/);
-  const h = FEATURES_TS.indexOf("review: 'review'");
-  assert.ok(h >= 0);
-  const homeBlock = FEATURES_TS.slice(Math.max(0, h - 300), h + 40);
-  assert.match(homeBlock, /自绘|FeatureGroup/);
-});
-
-test('U-04 手册 750 改为 Alt+K 查找可搜到并切换「发送前审核」', () => {
-  const line = lineOf(MANUAL, '审核页总开关，路径 `review.enabled`');
-  assert.match(line, /Alt\+K/);
-  assert.match(line, /发送前审核/);
-  assert.match(line, /审核页总开关/);
-  assert.doesNotMatch(line, /功能开关清单里也有/);
-});
-
 /* ------------------------------------------------------------------ U-05 */
 
 test('U-05 /v1/history 文档（源与生成物）补齐 maxLimit / clampedTo / around 语义', () => {
@@ -211,7 +191,7 @@ test('U-14 群印象清空 toast 区分 ok:false', () => {
 
 /* ------------------------------------------------------------ README */
 
-test('README 功能表补「发送前审核（默认开）」「按群自动整理」', () => {
-  assert.match(README, /\|\s*[^|]*发送前审核（默认开）/);
+test('README 功能表含「轻量代发决断」「按群自动整理」', () => {
+  assert.match(README, /\|\s*🧪\s*轻量代发决断/);
   assert.match(README, /\|\s*[^|]*按群自动整理/);
 });

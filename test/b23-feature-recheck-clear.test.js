@@ -345,11 +345,7 @@ test('B3 间接落盘名归类：STATE_FILE/WAITING_FILE/LEDGER_FILE 声明值 +
     'review-log.json',
   ]);
   assert.deepEqual([...indirect].sort(), [...NEW_CLEAR_NAMES].sort(), '间接名清单应与 4 个漏项一致');
-  assert.match(
-    texts.get('review.ts') || '',
-    /join\(\s*String\(dirOf\?\.\(\)[^,]*,\s*'review-log\.json'\s*\)/,
-    'review-log.json 应仍是 dirOf() 拼接的间接落盘名',
-  );
+  assert.equal(texts.has('review.ts'), false, '014 已删除 review.ts；review-log.json 仅作历史残留名归入 CLEAR');
   const unclassified = [];
   for (const name of indirect) {
     const top = name.split('/')[0];

@@ -32,7 +32,7 @@ const MUST_ADD_B25 = ['media-cache', 'activate-error.log', 'autotelic-env.json',
 
 /**
  * 间接落盘名显式清单（来源 file:line）：
- *   review-log.json           ts-src/review.ts:374 join(String(dirOf?.() ?? ''), 'review-log.json')
+ *   review-log.json           历史残留文件（原 ts-src/review.ts 写入；014 删 review.ts 后不再新写，仍归 CLEAR 供用户手动清数据时备份挪走）
  *   autotelic-state.json      ts-src/autotelic.ts:46 STATE_FILE → :600 join(dir, STATE_FILE)
  *   waiting-observations.json ts-src/autotelic.ts:51 WAITING_FILE → :602 waitingPath()
  *   autotelic-ledger.jsonl    ts-src/autotelic-ledger.ts:28 LEDGER_FILE → :255 ledgerPath(dir)
@@ -164,7 +164,9 @@ test('源码护栏：ts-src 里所有 join(dataDir(), \'<字面量>\') 与间接
    */
   for (const name of INDIRECT_NAMES) names.add(name);
   const joinedSrc = allText.join('\n');
-  for (const name of INDIRECT_NAMES) {
+  /** 014：review.ts 已删，review-log.json 仅为历史残留文件，不再要求 ts-src 有新写入点 */
+  const requiredIndirect = INDIRECT_NAMES.filter((n) => n !== 'review-log.json');
+  for (const name of requiredIndirect) {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const declared = new RegExp(`const\\s+[A-Z][A-Z0-9_]*_FILE\\s*=\\s*'${escaped}'`).test(joinedSrc)
       || new RegExp(`join\\([^\\n]*,\\s*'${escaped}'\\)`).test(joinedSrc);

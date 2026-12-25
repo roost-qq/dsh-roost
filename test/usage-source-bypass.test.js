@@ -1,7 +1,7 @@
 // 088-2a / U54 批 1b：旁路用量来源归集（会话轮投影 + 直调流探针）。
 //
 // 锁住：
-//   1. 源码接线切片（去注释后）—— reviewTurn/systemTurn/backgroundGenerate/
+//   1. 源码接线切片（去注释后）—— brokerReviewTurn/systemTurn/backgroundGenerate/
 //      speakUp/nudge/fireReminder/awake/autotelic/promptFn/selftest 各自的
 //      source/meterKey/extId，以及直调流（ext-llm/scriptLlm/polish/model.ping）
 //      只在有 usage 回报时 recordOnce(source:'ext-llm')；每条带反向对照。
@@ -62,7 +62,7 @@ function removeThenCheck(seg, token, tokens) {
 }
 
 const helperSeg = () => between(HOST, 'async function recordSessionTurn(', 'const compact = createCompact(', 'recordSessionTurn：');
-const reviewSeg = () => between(HOST, 'async function reviewTurn(', 'const reviewLog = createReviewLog(', 'reviewTurn：');
+const brokerReviewSeg = () => between(HOST, 'async function brokerReviewTurn(', 'const brokerReviewRunner = createBrokerReview(', 'brokerReviewTurn：');
 const systemSeg = () => between(HOST, 'async function systemTurn(', 'const toolState = {', 'systemTurn：');
 const backgroundSeg = () => between(HOST, 'const backgroundGenerate = async', 'const consolidate = createConsolidate(', 'backgroundGenerate：');
 const speakupSeg = () => between(HOST, 'generate: async (prompt, opts = {}) => {', 'const v = await awake.compose({', 'speakUp：');
@@ -124,22 +124,23 @@ test('0) recordSessionTurn：读 projections + readUsage，5s AbortController，
   assert.equal(catchBody.includes('throw '), false, '助手失败不得抛出、不得断轮');
 });
 
-test('1) reviewTurn 接线（批30 无状态直调）：source review、recordOnce 记实际 model、不重复走会话记账', () => {
-  const seg = reviewSeg();
+test('1) brokerReviewTurn 接线（014 代发决断无工具直调）：source system + extId broker-review、recordOnce 记实际 model', () => {
+  const seg = brokerReviewSeg();
   const tokens = [
     'usage.recordOnce({',
-    "source: 'review'",
+    "source: 'system'",
+    "extId: 'broker-review'",
     'usage: billed',
     'onUsage:',
   ];
   assert.equal(hasAll(seg, tokens), true, `缺少：${tokens.filter((t) => !seg.includes(t)).join(', ')}`);
-  removeThenCheck(seg, "source: 'review'", tokens);
+  removeThenCheck(seg, "extId: 'broker-review'", tokens);
   assert.ok(!seg.includes('recordSessionTurn('), '直调无会话 turn，不得再调 recordSessionTurn');
   assert.ok(seg.includes('model, usage: billed'), 'recordOnce 用本次解析的 model');
 });
 
 test('1b) pluginFilterTurn 接线（批30 无状态直调）：source system + extId plugin-filter', () => {
-  const seg = between(HOST, 'async function pluginFilterTurn(', 'const reviewer = createReviewer(', 'pluginFilterTurn：');
+  const seg = between(HOST, 'async function pluginFilterTurn(', 'async function brokerReviewTurn(', 'pluginFilterTurn：');
   const tokens = [
     'usage.recordOnce({',
     "source: 'system'",

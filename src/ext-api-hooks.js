@@ -30,9 +30,53 @@ import { historyRowOf } from './ledger-read.js';
 import { EXT_ID_RE } from './ext-registry.js';
 import { tuwenProblem } from './tuwen.js';
 import { writeFileAtomic } from './atomic.js';
+import { shouldBrokerReview } from './broker-review.js';
 import { classifyRoostCall, resolveExtTarget, narrowMsgSend, EXT_ROOST_READONLY, EXT_ROOST_CALLABLE, EXT_ROOST_SEND, } from './ext-roost.js';
 /** 规则本体搬到 `tuwen.js`（模型侧的 `<<card:>>` 也用同一份），这里继续对外导出。 */
 export { tuwenProblem };
+/* 014：扩展代发决断门控（仅 `scene==='c2c' && target===ownerId` 的代发路径） */
+function brokerOwnerKeyOf(ownerOf) {
+    try {
+        return ownerOf ? String(ownerOf()) : '';
+    }
+    catch {
+        return '';
+    }
+}
+function brokerHookRunnerOf(brokerReviewOf) {
+    if (typeof brokerReviewOf !== 'function')
+        return null;
+    const b = brokerReviewOf();
+    if (!b)
+        return null;
+    return typeof b.brokerReview === 'function' ? b : null;
+}
+function brokerHookModuleId(client) {
+    const id = client ? client.extId : '';
+    return id ? String(id) : '';
+}
+async function guardBrokerReviewSend(opts = {}) {
+    const box = opts || {};
+    const { scene, target } = box;
+    const ownerKey = brokerOwnerKeyOf(box.ownerOf);
+    if (!shouldBrokerReview({ scene, target, ownerId: ownerKey }))
+        return null;
+    const broker = brokerHookRunnerOf(box.brokerReviewOf);
+    if (!broker)
+        return null;
+    const verdict = await broker.brokerReview({
+        text: String(box.replyText == null ? '' : box.replyText),
+        scene,
+        target,
+        ownerId: ownerKey,
+        moduleId: brokerHookModuleId(box.client),
+    });
+    if (verdict == null)
+        return null;
+    if (verdict.send !== false)
+        return null;
+    return { ok: false, reason: 'broker_review_declined', message: '代发决断（brokerReview）未放行，这条没有发出' };
+}
 const MAX_TEXT = 4000;
 const MAX_FACT = 500;
 const MAX_ROWS = 20;
@@ -97,7 +141,7 @@ export const MOOD_NUDGE_MAX = 0.5;
  *   `host.js` 里这些实例（mood / memory / channels / speakUp）都声明在本模块
  *   之后，直接传值会撞 TDZ。
  */
-export function createExtApiHooks({ cfgOf = () => ({}), 
+export function createExtApiHooks({ cfgOf = () => ({}),
 /**
  * 扩展注册的上下文段（`ext-prompt.js` 的实例）。
  *
@@ -105,13 +149,13 @@ export function createExtApiHooks({ cfgOf = () => ({}),
  * `/v1/prompt.context` 回 501 而不是假装成功——静默成功会让扩展以为
  * 自己注入生效了，排查时无从下手。
  */
-promptContextsOf = null, 
+promptContextsOf = null,
 /**
  * 宿主的向量能力（`embed.js` 的实例）。为 null 或 `enabled()` 为 false 时
  * `/v1/embed` 回 501 —— 让扩展明确知道"宿主没配向量"，自己回落纯关键词，
  * 而不是以为算出了空向量。
  */
-embedderOf = null, 
+embedderOf = null,
 /**
  * 扩展加长期规则的存储（`ext-rules.js` 的实例）。
  *
@@ -119,13 +163,13 @@ embedderOf = null,
  * 规则是「怎么做」。合成一个 store 会让「这段到底算资料还是约束」变得含糊，
  * 而模型对这两种东西的反应完全相反（资料照抄，约束照做）。
  */
-rulesOf = null, moodOf = () => ({}), moodTextOf = () => '', 
+rulesOf = null, moodOf = () => ({}), moodTextOf = () => '',
 /**
  * 心情写入口（`POST /v1/mood/nudge`，D5）：宿主的 `mood.set(patch)`（绝对值接口，
  * 自带落盘 / 历史 / updatedAt）。为 null（老宿主 / 单测未注入）时端点回 501
  * `not_configured`，不静默成功——否则扩展会以为心情改了。
  */
-moodSetOf = null, memoryOf = null, journalOf = null, aliasesOf = () => [], channelOf = null, speakUpOf = null, 
+moodSetOf = null, memoryOf = null, journalOf = null, aliasesOf = () => [], channelOf = null, speakUpOf = null,
 /**
  * 出站动作层（`createActionRunner` 的产物）。
  *
@@ -133,28 +177,28 @@ moodSetOf = null, memoryOf = null, journalOf = null, aliasesOf = () => [], chann
  * 不重复发」的去重、`onSent` 的冷却记录、以及 `requestId` 透传给账本。
  * 绕过它自己调 sendFile，这些都会静默缺失。
  */
-outActionsOf = null, 
+outActionsOf = null,
 /** 扩展数据根目录（`<dataDir>/extensions/<id>/` 的上一层）。发文件要校验越界 */
-dataDirOf = () => '', 
+dataDirOf = () => '',
 /**
- * 发送前审核（B2a）。传**函数**：审核器在 `host.js` 里比本模块晚创建。
- * 为 null（老宿主 / 单测）时跳过审核——但那时也不会有外发通道。
+ * 代发决断（brokerReview，014）。传**函数**：实例在 `host.js` 里比本模块晚创建。
+ * 仅 `/v1/message` 回复目标为 `scene==='c2c' && target===ownerId` 时调用；为 null 时直发。
  */
-reviewerOf = null, agentFor = null, mount = null, onInbound = null, lastBucketOf = () => '', setupOf = () => ({}), 
+brokerReviewOf = null, agentFor = null, mount = null, onInbound = null, lastBucketOf = () => '', setupOf = () => ({}),
 /** 扩展主动消息通道（0.4）。由 host.js 注入，延迟取值避开 TDZ。 */
-proactiveQueueOf = null, proactiveDispatcherOf = null, 
+proactiveQueueOf = null, proactiveDispatcherOf = null,
 /** 扩展页面按钮的动作队列。宿主只排队，扩展自己来取，宿主不替它执行业务。 */
-uiActionsOf = null, 
+uiActionsOf = null,
 /**
  * 直连协议（`roost-host/1`）转发。**必须是函数**：`roost` / `caps` 在
  * `host.js` 里比 `createExtApiHooks()` 晚一千多行才创建，直接传值会撞 TDZ。
  * 返回 `{ rpc, caps }`；没连上时 `caps` 可能为 null，hook 会如实回 503。
  */
-roostOf = null, 
+roostOf = null,
 /** 主人 openid：扩展用 `target:"owner"` 时由宿主补，扩展自己拿不到 */
-ownerOf = () => '', 
+ownerOf = () => '',
 /** 「最近说话的群」解析（可选，仅 `target:"recent"` 时用） */
-resolveRecentGroupOf = null, 
+resolveRecentGroupOf = null,
 /**
  * 账本只读视图（`ledger-read.js` 的实例）。
  *
@@ -162,9 +206,9 @@ resolveRecentGroupOf = null,
  * 账本滚动 / 迁移时会漂，而且「同一个群在两条路里查出来不一样」这种问题
  * 最难查。
  */
-ledgerOf = null, 
+ledgerOf = null,
 /** 会话映射（`sessions.entry`），历史出口用它判「目标是不是群」 */
-sessionOf = null, 
+sessionOf = null,
 /**
  * 最近一个真实说话的会话（`chat_look` 的「当前会话」同口径）。
  *
@@ -1123,27 +1167,13 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                         if (!ch?.send)
                             return { ok: false, message: '发送通道不可用' };
                         /**
-                         * **发送前审核（B2a）**：脚本 / 扩展自己写的回复也要过。
-                         *
-                         * `__fromApi`（`/v1/message` 注入的会话）走的是同一条 `send`，
-                         * 所以**不给它开绿灯**——扩展不是可信来源，它的正文同样可能
-                         * 带错别字、说串事实、或把不该说的说出去。
-                         *
-                         * 拦下时一个字节都不发，只回 `ok:false` 给调用方（扩展自己看得到
-                         * 原因，群友看不到任何东西）。
+                         * 代发决断（014 对齐 aurabot brokerReview）：仅「私聊主人」目标过 `brokerReview`；
+                         * 群聊、私聊非主人都直发，不调模型。模型判 `/` 时不发（只回 `{ ok:false }`），
+                         * 判 `原样` 或异常 fail-open 时按**原文**发（绝不拿模型输出替换正文）。
                          */
-                        const reviewer = reviewerOf?.();
-                        if (reviewer?.review) {
-                            const reviewed = await reviewer.review({
-                                text: String(replyText ?? ''),
-                                scene: scene === 'group' ? 'group' : 'c2c',
-                                chatId: target,
-                            });
-                            if (reviewed.decision === 'blocked') {
-                                return { ok: false, reason: 'review_blocked', message: `这条被发送前审核拦下了（${reviewed.reason}）` };
-                            }
-                            replyText = reviewed.after;
-                        }
+                        const brokerBlock = await guardBrokerReviewSend({ scene, target, replyText, client, ownerOf, brokerReviewOf });
+                        if (brokerBlock)
+                            return brokerBlock;
                         let authz = true;
                         if (scene === 'group') {
                             try {
