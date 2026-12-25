@@ -113,9 +113,14 @@ jobs:
       - name: 生成 lcov 覆盖率
         # --test-reporter 与 --test-reporter-destination 必须成对，
         # 只写 lcov 会丢掉 spec 输出；并发与超时避免 CI 上无限挂起。
+        # 全量 577 文件开启 V8 覆盖率时父进程聚合覆盖率数据会超过 Node 默认 4GB 堆
+        # （2026-12-25 首跑 OOM，exit 134），故显式给 8GB 堆并排除测试文件自身。
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: |
           mkdir -p coverage
           node --test --experimental-test-coverage \
+            --test-coverage-exclude='test/**' \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \
             --test-concurrency=4 --test-timeout=120000 \
