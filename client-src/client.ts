@@ -1654,6 +1654,33 @@ window.__ModuleLoader__.load({
 .roost-dropdown-opt:hover,.roost-dropdown-opt.active{background:var(--tone-foam)}
 .roost-dropdown-opt.on{color:var(--tone-deep);font-weight:600}
 .roost-dropdown-opt.disabled,.roost-dropdown-opt.disabled:hover{opacity:.42;cursor:not-allowed;background:transparent}
+/* 目标选择器（011）：复用 .roost-input / 弹层视觉，只补搜索框 + 候选项排版；
+   颜色全走主题变量与 --accent 派生，不写死色值。 */
+.roost-tp{position:relative;display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 180px}
+.roost-tp-input{width:100%}
+.roost-tp-pop{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:75;
+  max-height:240px;overflow:auto;box-sizing:border-box;overscroll-behavior:contain;
+  padding:4px;border:1px solid var(--line-soft);border-radius:10px;
+  color:inherit;
+  background:color-mix(in srgb,var(--accent) 4%,
+    color-mix(in srgb,currentColor 4%,var(--dsw-alias-bg-l1,var(--dsw-alias-bg-base,var(--surface,var(--field))))));
+  box-shadow:var(--shadow-card)}
+.roost-tp-opt{display:flex;align-items:baseline;gap:6px;width:100%;box-sizing:border-box;text-align:left;
+  padding:6px 9px;border:0;border-radius:7px;background:transparent;color:inherit;
+  font:inherit;font-size:11.5px;line-height:1.45;cursor:pointer}
+.roost-tp-opt:hover,.roost-tp-opt.active{background:var(--tone-foam)}
+.roost-tp-opt.on{color:var(--tone-deep);font-weight:600}
+.roost-tp-opt:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.roost-tp-opt-l{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.roost-tp-opt-id{flex:0 1 auto;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  opacity:.62;font-size:10.5px}
+.roost-tp-msg{padding:7px 9px;font-size:11.5px;line-height:1.5;
+  color:var(--dsw-alias-label-secondary,inherit);opacity:.85}
+.roost-tp-warn{font-size:11.5px;line-height:1.5;
+  color:var(--dsw-alias-state-warn-primary,var(--warn))}
+@media (hover:none),(pointer:coarse){
+  .roost-tp-opt{min-height:44px}
+}
 /* 触屏下拉=底部弹窗：复用 cap-modal 的全屏遮罩（已在 dsh-go 验证），
    内层贴底，选项每行 44px；不用 JS 算 fixed 坐标，避开 WebView 视口错位。 */
 .cap-modal.roost-sheet{display:flex;justify-content:center;align-items:flex-end;padding:0}
@@ -2059,6 +2086,335 @@ window.__ModuleLoader__.load({
               onClick: () => pick(o),
             }, o.label)))
           : null,
+      )
+    }
+
+    /* ── 按群人格 / 按会话模型 · 目标选择器（011）────────────────────
+     *
+     * 现状：`persona.byChat` 与 `model.byChat` 的键都是裸 `chatId`（群 openid /
+     * 私聊 openid / 频道键）。面板以前在模型例外里直接让人手填 chatId，人格页
+     * 的「正在看」也只是一个看不出平台/机器人/是否失效的裸下拉。
+     *
+     * 这里只做纯前端选择器：候选项来自已加载的 `/chats`，显示「群名（类型）
+     * · 平台 · 机器人」，支持搜索过滤；**未选定前只在组件内改草稿**，点选/
+     * 回车确认后才回调写入原 `chatId`，再用原来的保存路径落盘。不引入新配置
+     * 键、不改 `byChat` 形状、不碰后端解析。
+     */
+
+    /** 目标类型 → 面板标签（和 `chatNameOf` 的「群 / 私聊」口径一致） */
+    const TARGET_KIND_LABELS: Record<string, string> = {
+      group: '群',
+      c2c: '私聊',
+      guild: '频道',
+      dm: '频道私信',
+      channel: '频道',
+    }
+
+    /** 平台只在数据能推断时给：频道键/类型 → QQ频道，QQ 群/私聊 → QQ，其余留空不编造 */
+    function targetPlatformOf(chatId: any, kind?: any) {
+      const id = String(chatId || '').trim()
+      const k = String(kind || '').trim().toLowerCase()
+      if (/^(guild|dm):/i.test(id) || k === 'guild' || k === 'dm' || k === 'channel') return 'QQ频道'
+      if (k === 'group' || k === 'c2c' || /^group:|^c2c:/i.test(id)) return 'QQ'
+      return ''
+    }
+
+    /** 机器人标签：有名字优先显示名字，和 id 不同时并存；只有 id 就显示 id */
+    function targetBotLabelOf(botName: any, botId: any) {
+      const name = String(botName || '').trim()
+      const id = String(botId || '').trim()
+      if (name && id && name !== id) return `${name}（${id}）`
+      return name || id
+    }
+
+    function targetOptionLabelOf(o: any) {
+      const name = String(o?.groupName || o?.chatId || '').trim()
+      const kindLabel = TARGET_KIND_LABELS[String(o?.kind || '').trim().toLowerCase()] || ''
+      const parts = [name + (kindLabel ? `（${kindLabel}）` : '')]
+      if (o?.platform) parts.push(String(o.platform))
+      const bot = targetBotLabelOf(o?.botName, o?.botId)
+      if (bot) parts.push('机器人 ' + bot)
+      return parts.join(' · ')
+    }
+
+    /**
+     * 从 `/chats` 这类会话行生成去重目标选项。
+     *
+     * 只用已有只读数据：`title/kind/chatId` 是 `/chats` 现有字段；`platform` /
+     * `botName` / `botId` / `online` 若未来行里带了就用，没带就留空不猜。
+     * 第二参 `bot` 可传当前机器人身份（来自 `/status.roost.bot` 或 `/setup.bots`），
+     * 仅作没有行级机器人字段时的兜底；不传也能单独调用。
+     */
+    function buildTargetOptions(chats: any, bot?: any) {
+      const rows = Array.isArray(chats) ? chats : []
+      const map = new Map<string, any>()
+      for (const c of rows) {
+        if (!c || typeof c !== 'object') continue
+        const chatId = String(c.chatId ?? c.id ?? c.chat_id ?? '').trim()
+        if (!chatId) continue
+        const rawName = String(c.title ?? c.groupName ?? c.group_name ?? c.name ?? '').trim()
+        const kind = String(c.kind ?? c.type ?? '').trim().toLowerCase()
+        const platform = String(c.platform ?? c.platformName ?? '').trim() || targetPlatformOf(chatId, kind)
+        const rowBot = c.bot && typeof c.bot === 'object' ? c.bot : null
+        const botName = String(
+          c.botName ?? c.bot_name ?? rowBot?.name ?? bot?.botName ?? bot?.name ?? '',
+        ).trim()
+        const botId = String(
+          c.botId ?? c.bot_id ?? rowBot?.id ?? rowBot?.appId ?? bot?.botId ?? bot?.id ?? bot?.appId ?? '',
+        ).trim()
+        let online: boolean | undefined
+        if (typeof c.online === 'boolean') online = c.online
+        else if (typeof c.botOnline === 'boolean') online = c.botOnline
+        else if (typeof rowBot?.online === 'boolean') online = rowBot.online
+        else if (typeof bot?.online === 'boolean') online = bot.online
+        const prev = map.get(chatId)
+        if (prev) {
+          /** 重复行：补齐缺失字段，保留先出现的那份，避免同名群出现两行 */
+          if (prev.groupName === prev.chatId && rawName) prev.groupName = rawName
+          if (!prev.platform && platform) prev.platform = platform
+          if (!prev.botName && botName) prev.botName = botName
+          if (!prev.botId && botId) prev.botId = botId
+          if (!prev.kind && kind) prev.kind = kind
+          if (prev.online === undefined && online !== undefined) prev.online = online
+          prev.label = targetOptionLabelOf(prev)
+          continue
+        }
+        const opt: any = {
+          chatId,
+          /** 无名称时降级成 chatId（显示与搜索都按它来） */
+          groupName: rawName || chatId,
+          kind,
+          platform,
+          botName,
+          botId,
+          label: '',
+        }
+        if (online !== undefined) opt.online = online
+        opt.label = targetOptionLabelOf(opt)
+        map.set(chatId, opt)
+      }
+      return [...map.values()]
+    }
+
+    /** 大小写不敏感按名称 / chatId / 平台 / 机器人过滤；空查询返回全部（浅拷贝） */
+    function filterTargetOptions(options: any, query: any) {
+      const list = (Array.isArray(options) ? options : []).filter((o) => o && typeof o === 'object')
+      const q = String(query ?? '').trim().toLowerCase()
+      if (!q) return list.slice()
+      const tokens = q.split(/\s+/).filter(Boolean)
+      return list.filter((o) => {
+        const hay = [o.chatId, o.groupName, o.label, o.platform, o.botName, o.botId, o.kind, TARGET_KIND_LABELS[o.kind]]
+          .filter((x) => x !== undefined && x !== null && x !== '')
+          .join(' ')
+          .toLowerCase()
+        return tokens.every((t) => hay.includes(t))
+      })
+    }
+
+    /** 当前值显示：命中带平台/机器人的显示串；未命中保留原 chatId 并标未在列表 */
+    function resolveTargetLabel(options: any, chatId: any) {
+      const id = String(chatId ?? '').trim()
+      if (!id) return ''
+      const list = Array.isArray(options) ? options : []
+      const hit = list.find((o) => o && String(o.chatId ?? '').trim() === id)
+      if (hit) return String(hit.label || targetOptionLabelOf(hit))
+      return `${id}（未在列表中）`
+    }
+
+    /**
+     * 确认提交：把「输入框草稿 + 当前高亮的候选」落成一个要写入的 `{ chatId }`。
+     *
+     * 返回值只包含原 `chatId`，不造对象、不改键格式；没有可提交内容时返回 `null`
+     * （no-op，调用方不该改任何已保存值）。`allowManual` 只给「空候选/列表失败」
+     * 时的手填兜底用，且必须显式确认（回车）才会返回。
+     */
+    function commitTargetDraft(query: any, options: any, opts: any = {}) {
+      const activeIndex = typeof opts === 'number' ? opts : Number(opts?.activeIndex ?? 0)
+      const allowManual = typeof opts === 'object' && opts ? Boolean(opts.allowManual) : false
+      const list = (Array.isArray(options) ? options : []).filter((o) => o && o.chatId)
+      const q = String(query ?? '').trim()
+      if (q) {
+        const exact = list.find((o) => String(o.chatId).trim() === q)
+        if (exact) return { chatId: String(exact.chatId) }
+      }
+      const ai = Number.isFinite(activeIndex) ? Math.trunc(activeIndex) : 0
+      if (list.length && ai >= 0 && ai < list.length) {
+        return { chatId: String(list[ai].chatId) }
+      }
+      if (q && allowManual) return { chatId: q }
+      return null
+    }
+
+    /**
+     * 当前机器人身份/在线态（只从已加载的 `/status` 与 `/setup` 推）。
+     * 数据不可得时 online 保持 undefined —— 不制造假离线提示。
+     */
+    function targetBotContextOf(status: any, setupSt: any) {
+      const rb = status?.roost?.bot
+      const bots = Array.isArray(setupSt?.bots) ? setupSt.bots : []
+      let cur: any = null
+      if (rb && typeof rb === 'object') {
+        const appId = String(rb.appId ?? rb.app_id ?? '').trim()
+        const id = String(rb.id ?? rb.botId ?? rb.bot_id ?? '').trim()
+        cur = bots.find((b) => b && (
+          (appId && String(b.appId ?? '').trim() === appId)
+          || (id && String(b.id ?? '').trim() === id)
+        )) || rb
+      } else if (bots.length === 1) cur = bots[0]
+      const botName = String(cur?.name ?? cur?.botName ?? cur?.nickname ?? '').trim()
+      const botId = String(cur?.id ?? cur?.botId ?? cur?.appId ?? cur?.app_id ?? '').trim()
+      const state = String(status?.roost?.state ?? '').trim()
+      let online: boolean | undefined
+      if (typeof rb?.online === 'boolean') online = rb.online
+      else if (typeof cur?.online === 'boolean') online = cur.online
+      else if (state === 'online') online = true
+      else if (['waiting', 'connecting', 'reconnecting', 'error', 'stopped'].includes(state)) online = false
+      return { botName, botId, state, online }
+    }
+
+    /** 只有明确知道机器人离线/断连时才给提示；状态未知就返回空串 */
+    function targetOfflineHintOf(bot: any) {
+      if (!bot || bot.online !== false) return ''
+      const why: Record<string, string> = {
+        waiting: '机器人进程没在运行',
+        connecting: '正在连接机器人',
+        reconnecting: '连接已断开，正在重连',
+        error: '机器人连接出错',
+        stopped: '机器人连接已停止',
+      }
+      const detail = why[String(bot.state || '')] || '机器人当前不在线'
+      return `目标机器人当前不在线（${detail}）；仍可保存，恢复连接后生效`
+    }
+
+    /**
+     * 共用目标选择器：搜索输入 + 候选列表，聚焦展开、输入过滤、点选/回车确认、
+     * Esc/失焦丢弃草稿。它自己**不保存任何值**：已保存值只由外部 `value` 决定，
+     * 只有确认选择才会调 `onSelect(chatId, option)`；输入期间只动组件内草稿。
+     */
+    function TargetPicker({
+      options, value, onSelect, placeholder = '搜索群名或 chatId…', ariaLabel = '目标会话',
+      disabled = false, loading = false, error = '', allowManual = true, statusHint = '',
+      style = null, className = '',
+    }: any) {
+      const [open, setOpen] = useState(false)
+      const [query, setQuery] = useState('')
+      const [active, setActive] = useState(0)
+      const list = Array.isArray(options) ? options : []
+      const val = String(value ?? '').trim()
+      const shown = filterTargetOptions(list, query)
+      const selected = val ? (list.find((o) => String(o.chatId) === val) || null) : null
+      const display = open ? query : (val ? resolveTargetLabel(list, val) : '')
+      const openIt = () => {
+        if (disabled) return
+        setOpen(true)
+        setQuery('')
+        const cur = list.findIndex((o) => String(o.chatId) === val)
+        setActive(cur >= 0 ? cur : 0)
+      }
+      const closeIt = () => {
+        setOpen(false)
+        setQuery('')
+        setActive(0)
+      }
+      const pick = (chatId: any, opt?: any) => {
+        const id = String(chatId ?? '').trim()
+        if (!id) return
+        closeIt()
+        if (id !== val && typeof onSelect === 'function') onSelect(id, opt || null)
+      }
+      const submitNow = () => {
+        const hit = commitTargetDraft(query, shown, { activeIndex: active, allowManual })
+        if (!hit) return
+        const opt = list.find((o) => String(o.chatId) === hit.chatId) || null
+        pick(hit.chatId, opt)
+      }
+      const onKeyDown = (e: any) => {
+        if (disabled) return
+        const k = e?.key
+        if (k === 'Escape') {
+          if (typeof e.preventDefault === 'function') e.preventDefault()
+          closeIt()
+          return
+        }
+        if (k === 'Tab') { closeIt(); return }
+        if (k === 'ArrowDown' || k === 'ArrowUp') {
+          if (typeof e.preventDefault === 'function') e.preventDefault()
+          if (!open) { openIt(); return }
+          if (!shown.length) return
+          setActive((i) => {
+            const dir = k === 'ArrowDown' ? 1 : -1
+            const cur = Math.max(0, Math.min(i, shown.length - 1))
+            return ((cur + dir) % shown.length + shown.length) % shown.length
+          })
+          return
+        }
+        if (k === 'Enter') {
+          if (typeof e.preventDefault === 'function') e.preventDefault()
+          if (!open) { openIt(); return }
+          submitNow()
+        }
+      }
+      const listBody = loading
+        ? h('div', { className: 'roost-tp-msg' }, '正在读取会话列表…（也可直接输入 chatId 后回车）')
+        : error
+          ? h('div', { className: 'roost-tp-msg' },
+              `会话列表读取失败：${error}` + (allowManual ? '；可直接输入 chatId 后回车' : ''))
+          : (!list.length && !String(query).trim())
+            ? h('div', { className: 'roost-tp-msg' },
+                '还没有可选的会话' + (allowManual ? '；可直接输入 chatId 后回车' : ''))
+            : !shown.length
+              ? h('div', { className: 'roost-tp-msg' },
+                  `没有匹配「${String(query).trim()}」的会话` + (allowManual ? '；回车可直接用这个 chatId' : ''))
+              : shown.map((o, i) => h('button', {
+                  key: String(o.chatId),
+                  type: 'button',
+                  role: 'option',
+                  'aria-selected': String(o.chatId) === val ? 'true' : 'false',
+                  className: 'roost-tp-opt'
+                    + (i === active ? ' active' : '')
+                    + (String(o.chatId) === val ? ' on' : ''),
+                  title: String(o.chatId),
+                  onMouseDown: (e) => { if (typeof e.preventDefault === 'function') e.preventDefault() },
+                  onMouseEnter: () => setActive(i),
+                  onClick: () => pick(o.chatId, o),
+                },
+                  h('span', { className: 'roost-tp-opt-l' }, String(o.label || targetOptionLabelOf(o))),
+                  o.groupName && String(o.groupName) !== String(o.chatId)
+                    ? h('span', { className: 'roost-tp-opt-id' }, String(o.chatId))
+                    : null))
+      const offlineHint = (selected && selected.online === false && !statusHint)
+        ? '该目标标记为不在线，消息可能收不到；仍可保存'
+        : ''
+      return h('div', { className: 'roost-tp' + (className ? ' ' + className : ''), style },
+        h('input', {
+          type: 'text',
+          className: 'roost-input roost-tp-input',
+          value: display,
+          placeholder: disabled ? '' : placeholder,
+          disabled: Boolean(disabled),
+          title: val || '',
+          'aria-label': ariaLabel,
+          role: 'combobox',
+          'aria-expanded': open ? 'true' : 'false',
+          'aria-autocomplete': 'list',
+          autoComplete: 'off',
+          onFocus: () => { if (!open) openIt() },
+          onChange: (e) => {
+            if (!open) setOpen(true)
+            setQuery(String(e?.target?.value ?? ''))
+            setActive(0)
+          },
+          onKeyDown,
+          onBlur: () => closeIt(),
+        }),
+        open
+          ? h('div', { className: 'roost-tp-pop', role: 'listbox', 'aria-label': `${ariaLabel}候选项` }, listBody)
+          : null,
+        !open && val && !selected
+          ? h('div', { className: 'roost-tp-warn' }, '当前目标不在会话列表中，可能已失效；可重新选择或仍保留原值')
+          : null,
+        statusHint ? h('div', { className: 'roost-tp-warn' }, statusHint) : null,
+        offlineHint ? h('div', { className: 'roost-tp-warn' }, offlineHint) : null,
       )
     }
 
@@ -5339,7 +5695,7 @@ window.__ModuleLoader__.load({
       return `将用输入内容整份覆盖${where}的补全${n}；只影响${where}，另一视角不动。`
     }
 
-    function HerTab({ config, personas, mem, chats, onPickChat, toast, save, reload, quick, repoSeed, feat, reloadCaps, busy }) {
+    function HerTab({ config, personas, mem, chats, onPickChat, toast, save, reload, quick, repoSeed, feat, reloadCaps, busy, setupSt = null, status = null, chatsErr = '' }) {
       /** 编辑区正在打开的人格 id */
       const [editId, setEditId] = useState('')
       const [raw, setRaw] = useState('')
@@ -5508,10 +5864,51 @@ window.__ModuleLoader__.load({
       }
       const curChat = (chats || []).find((c) => c.chatId === chatId)
       const curChatName = chatNameOf(curChat) || (chatId ? chatId.slice(0, 10) : '')
+      /** 011：按群人格的目标选择器（只读 `/chats` + 当前机器人身份/在线态） */
+      const targetBot = targetBotContextOf(status, setupSt)
+      const targetOptions = buildTargetOptions(chats, targetBot)
+      const targetOfflineHint = targetOfflineHintOf(targetBot)
+      /** 011：已保存的按群人格目标也走同一份会话选项；不在列表里就标出原 chatId 可能失效 */
+      const savedTargetRows = byChatCount
+        ? h('div', {
+            className: 'roost-tp-saved',
+            style: { marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--line-soft)' },
+          },
+            h('div', { className: 'roost-note', style: { margin: '0 0 4px' } },
+              `已按会话单独指定人格（${byChatCount}）：`),
+            Object.entries(byChat).map(([cid, pid]) => h('div', {
+              key: cid, className: 'roost-item',
+              style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', padding: '4px 8px' },
+            },
+              h('span', { className: 't', title: cid }, resolveTargetLabel(targetOptions, cid)),
+              h('span', { className: 'd' }, labelOf(pid)),
+              h('button', {
+                type: 'button', className: 'roost-btn', disabled: Boolean(busy),
+                title: '移除该会话的人格指定，回到跟随全局',
+                onClick: async () => {
+                  const r = await post('/personas/unuse', { chatId: cid })
+                  if (r.ok === false) return toast(r.message || '没移除成')
+                  toast('已恢复跟随全局')
+                  await reload()
+                },
+              }, '移除'),
+            )),
+          )
+        : null
       /** 私聊里说「别的群」不通；按会话类型切换叫法 */
       const isC2C = curChat?.kind === 'c2c'
       const scopeName = isC2C ? '这个会话' : '这个群'
       const otherScope = isC2C ? '别的会话' : '别的群'
+      /**
+       * 按群覆盖：模型用 `<<persona:>>` 写进来的那一段。
+       *
+       * 它是**记忆文件里**的内容，不是配置——所以只在有会话时才有，
+       * 而且必须能一键清掉。之前这一行被删了，覆盖一旦写进去就再也
+       * 看不见、也删不掉，只能去翻记忆页。
+       *
+       * 2026-11-28 上移到结论旁边：上面「本群现在用 X」在有覆盖时是假象，
+       * 纠正信息如果还压在人格清单两百行之后，用户根本不会看到。
+       */
       const override = mem?.personaOverride || ''
 
       /**
@@ -6034,18 +6431,25 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pv-now' },
             h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
               h('span', { className: 'pv-k' }, '正在看'),
-              chats && chats.length > 1
-                ? h(Dropdown, {
-                    className: 'roost-input', value: chatId, 'aria-label': '人格页看哪个会话',
-                    style: { flex: 1, minWidth: 170 },
-                    onChange: (e) => onPickChat?.(e.target.value),
-                  },
-                    h('option', { value: '' }, '（最近说话的会话）'),
-                    chats.map((c) =>
-                      h('option', { key: c.chatId, value: c.chatId },
-                        `${chatNameOf(c)}${c.chatId === chatId ? '（正在看）' : ''}`)),
-                  )
-                : h('b', { style: { fontSize: 12 } }, curChatName || '（最近说话的会话）'),
+              h(TargetPicker, {
+                options: targetOptions,
+                value: chatId,
+                onSelect: (id) => onPickChat?.(id),
+                placeholder: '搜群名或 chatId，选中后回车确认…',
+                ariaLabel: '人格页看哪个会话',
+                loading: chats === null && !chatsErr,
+                error: chatsErr || '',
+                allowManual: true,
+                statusHint: targetOfflineHint,
+                style: { flex: 1, minWidth: 190 },
+              }),
+              chatId
+                ? h('button', {
+                    type: 'button', className: 'roost-btn',
+                    title: '回到最近说话的会话',
+                    onClick: () => onPickChat?.(''),
+                  }, '最近')
+                : null,
             ),
             h('div', { className: 'pv-now-head' },
               h('span', { className: 'pv-k' }, chatId ? `${curChatName} 现在用` : '现在用'),
@@ -6121,18 +6525,9 @@ window.__ModuleLoader__.load({
                     ),
                   ),
             ),
+            savedTargetRows,
           ),
 
-          /**
-           * 按群覆盖：模型用 `<<persona:>>` 写进来的那一段。
-           *
-           * 它是**记忆文件里**的内容，不是配置——所以只在有会话时才有，
-           * 而且必须能一键清掉。之前这一行被删了，覆盖一旦写进去就再也
-           * 看不见、也删不掉，只能去翻记忆页。
-           *
-           * 2026-11-28 上移到结论旁边：上面「本群现在用 X」在有覆盖时是假象，
-           * 纠正信息如果还压在人格清单两百行之后，用户根本不会看到。
-           */
           override
             ? h('div', { style: { marginTop: 10, display: 'flex', gap: 8, alignItems: 'flex-start', flexWrap: 'wrap', border: '1px solid var(--warn, #d68910)', borderRadius: 8, padding: 9 } },
                 h('div', { style: { flex: 1, minWidth: 0 } },
@@ -6150,6 +6545,30 @@ window.__ModuleLoader__.load({
                 }),
               )
             : null,
+
+          /** 009（002 ⑤-2）：换人格新开会话开关，默认关（旧行为：沿用当前 DSH 会话） */
+          h('div', { className: 'roost-item', style: { marginTop: 10 } },
+            h('span', { className: 't' }, '换人格时新开 DSH 会话',
+              h('span', { className: 'd' }, ' · ' + (config?.persona?.switchNewSession === true ? '已开启' : '已关闭'))),
+            h('div', {
+              style: {
+                marginLeft: 'auto', display: 'flex', alignItems: 'center',
+                gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end',
+              },
+            },
+              h('span', { className: 'd', style: { textAlign: 'right' } },
+                '默认关；开启后换人格会清掉该会话的旧对话映射，记忆 / 日记 / 人格文件不受影响。'),
+              h(Switch, {
+                on: config?.persona?.switchNewSession === true,
+                disabled: !config,
+                label: '换人格时新开 DSH 会话',
+                onToggle: async (next) => {
+                  const r = await save({ persona: { switchNewSession: next } })
+                  if (r?.ok === false) return toast(r.message || '没存上')
+                  toast(next ? '已开启：换人格后新开会话' : '已关闭：换人格沿用当前会话')
+                },
+              })),
+          )
         ),
         sec('人格', null,
           /**
@@ -25454,7 +25873,7 @@ window.__ModuleLoader__.load({
      * **清单拿不到时退回手填**（宿主没暴露 `ctx.llm`、或者 provider 全没登录），
      * 功能不因为清单没拉到就整页不能改。
      */
-    function ModelBlock({ toast, currentChatId, config, saveCfg }) {
+    function ModelBlock({ toast, currentChatId, config, saveCfg, chats = null, chatsErr = '', setupSt = null, status = null }) {
       const [info, setInfo] = useState(null)
       const [cat, setCat] = useState(null)
       const [catErr, setCatErr] = useState('')
@@ -25631,6 +26050,27 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * 007：看图模型。单独挑一个能看图的模型来转述聊天图片，转述文字再交给
+       * 当前聊天模型（聊天模型可以是纯文本）。空 = 跟随聊天模型（沿用上面的
+       * 「视觉能力」判定，行为与旧版一致）。存到 `roostHost.visionModel`。
+       */
+      const vmCfg = config?.roostHost?.visionModel || {}
+      const vmKey = vmCfg.provider && vmCfg.model ? `${vmCfg.provider}::${vmCfg.model}` : ''
+      const vmHit = vmKey && list.length ? list.find((m) => keyOf(m) === vmKey) || null : null
+      const setVisionModel = async (v) => {
+        if (typeof saveCfg !== 'function') return
+        const s = split(v)
+        const r = await saveCfg({
+          roostHost: {
+            visionModel: s ? { provider: s.provider, model: s.model } : { provider: '', model: '' },
+          },
+        })
+        toast(r?.ok === false
+          ? (r.message || '没存上')
+          : (s ? '看图模型已改（下一轮生效）' : '看图模型已改回跟随聊天模型（下一轮生效）'))
+      }
+
+      /**
        * 超大图压缩：超过模型图片上限时先压一轮（靠功能包里的 ffmpeg）。
        * 关掉就是旧行为——直接跳过、只给模型一行「图太大」。
        */
@@ -25666,6 +26106,10 @@ window.__ModuleLoader__.load({
       const exceptions = Object.entries(info?.byChat || {})
         .map(([id, sel]: [string, any]) => ({ id, sel }))
         .filter((x) => x.sel && x.sel.provider && x.sel.model)
+      /** 011：按会话选模型的共用目标选择器选项（只读已加载的 /chats 与当前机器人身份） */
+      const targetBot = targetBotContextOf(status, setupSt)
+      const targetOptions = buildTargetOptions(chats, targetBot)
+      const targetOfflineHint = targetOfflineHintOf(targetBot)
 
       return h('div', null,
         h(Sec, {
@@ -25690,6 +26134,29 @@ window.__ModuleLoader__.load({
                   { value: 'on', label: '总是发' },
                   { value: 'off', label: '不发' },
                 ], (v) => setVision(v))
+              : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')),
+
+          row('看图模型', '单独挑一个能看图的模型来转述聊天图片，转述文字再交给当前聊天模型（聊天模型可以是纯文本）。留空 = 跟随聊天模型',
+            config
+              ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                  h(Dropdown, {
+                    className: 'roost-input', style: { width: 260 },
+                    value: vmKey,
+                    onChange: (e) => setVisionModel(e.target.value),
+                  },
+                    h('option', { value: '' }, '跟随聊天模型'),
+                    vmKey && cat && !vmHit
+                      ? h('option', { value: vmKey }, `${vmCfg.model || vmKey}（已不在模型清单里）`)
+                      : null,
+                    list.map((m) => h('option', {
+                      key: keyOf(m),
+                      value: keyOf(m),
+                    }, `${m.name || m.model}`
+                      + (m.vision === true ? '（能看图）' : m.vision === false ? '（看不了图）' : '')))),
+                  !cat ? h('span', { className: 'roost-note', style: { margin: 0 } }, '正在查模型…') : null,
+                  vmHit && vmHit.vision === false
+                    ? h('span', { style: { color: '#c8752a' } }, '这个模型看不了图，转述不了，会退回原路径')
+                    : null)
               : h('span', { className: 'roost-note', style: { margin: 0 } }, '读取配置…')),
 
           row('读图上限', '单张图超过这个大小就先压缩（压不下来才跳过）。默认 5MB，1–50 之间；改小是给「模型只肯收小图」留的口子',
@@ -25777,6 +26244,7 @@ window.__ModuleLoader__.load({
             '顺序：这个聊天 > 私聊 / 群聊默认 > 上面那个默认模型 > DSH 全局。'
             + '没配的那一级自动往下用；选的模型在 DSH 里找不到时也自动退回。'
             + '只有你能在这里改，聊天里的人换不了。'),
+          targetOfflineHint ? h('div', { className: 'roost-tp-warn', style: { marginTop: 4 } }, targetOfflineHint) : null,
           h('label', {
             style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, marginTop: 6 },
             title: '按用途分别指定推理强度；默认开。关掉就都用同一个档位',
@@ -25818,7 +26286,7 @@ window.__ModuleLoader__.load({
                   : h('div', { className: 'roost-list' },
                       exceptions.map((x) => h('div', { key: x.id, className: 'roost-item' },
                         h('span', { className: 'd' }, x.sel.kind === 'group' ? '群' : x.sel.kind === 'c2c' ? '私聊' : '聊天'),
-                        h('span', { className: 't' }, String(x.id)),
+                        h('span', { className: 't', title: String(x.id) }, resolveTargetLabel(targetOptions, x.id)),
                         h('span', { className: 'd' }, labelOf(valOf(x.sel))),
                         h('button', {
                           type: 'button', className: 'roost-btn', disabled: busy,
@@ -25829,10 +26297,20 @@ window.__ModuleLoader__.load({
                 h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 10 } },
                   seg(add.kind, [{ value: 'c2c', label: '私聊' }, { value: 'group', label: '群' }],
                     (v) => setAdd({ ...add, kind: v })),
-                  h('input', {
-                    className: 'roost-input', style: { width: 200 },
-                    placeholder: add.kind === 'c2c' ? '会话 id（私聊是 openid）' : '群 id',
-                    value: add.id, onChange: (e) => setAdd({ ...add, id: e.target.value.trim() }),
+                  h(TargetPicker, {
+                    options: targetOptions,
+                    value: add.id,
+                    onSelect: (id, opt) => setAdd((cur) => ({
+                      ...cur,
+                      id,
+                      kind: opt && (opt.kind === 'group' || opt.kind === 'c2c') ? opt.kind : cur.kind,
+                    })),
+                    placeholder: add.kind === 'c2c' ? '搜群名或 chatId（私聊是 openid）' : '搜群名或 chatId',
+                    ariaLabel: add.kind === 'c2c' ? '按会话选模型的私聊目标' : '按会话选模型的群目标',
+                    loading: chats === null && !chatsErr,
+                    error: chatsErr || '',
+                    allowManual: true,
+                    style: { flex: '1 1 210px', minWidth: 190 },
                   }),
                   h('button', {
                     type: 'button', className: 'roost-btn', disabled: !currentChatId,
@@ -27170,6 +27648,145 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    /**
+     * 008（002 §2.3 ⑦-1）：市场列表前端分页纯函数。
+     *
+     * 只切前端收到的 `market.rows` 切片，不改后端 `list()` 契约、不新增请求；
+     * 页码用 1 基（默认第 1 页），越界 / 非法值一律 clamp 到 [1, totalPages]。
+     */
+    const MARKET_PAGE_SIZE = 30
+    function marketPageCount(total, size = MARKET_PAGE_SIZE) {
+      const n = Math.max(0, Math.floor(Number(total) || 0))
+      const s = Math.max(1, Math.floor(Number(size) || MARKET_PAGE_SIZE))
+      return Math.max(1, Math.ceil(n / s))
+    }
+    function marketPageClamp(page, totalPages) {
+      const tp = Math.max(1, Math.floor(Number(totalPages) || 1))
+      const p = Math.floor(Number(page) || 1)
+      return Math.max(1, Math.min(tp, p))
+    }
+    function marketPageSlice(rows, page = 1, size = MARKET_PAGE_SIZE) {
+      const list = Array.isArray(rows) ? rows : []
+      const s = Math.max(1, Math.floor(Number(size) || MARKET_PAGE_SIZE))
+      const tp = marketPageCount(list.length, s)
+      const p = marketPageClamp(page, tp)
+      const start = (p - 1) * s
+      return list.slice(start, start + s)
+    }
+    /** 省略号页码：总页 ≤6 全列；>6 且当前页靠前 / 靠后 / 居中三种窗口 */
+    function marketPageNumbers(page, totalPages) {
+      const tp = Math.max(1, Math.floor(Number(totalPages) || 1))
+      const p = marketPageClamp(page, tp)
+      const out: any[] = []
+      if (tp <= 6) {
+        for (let i = 1; i <= tp; i++) out.push(i)
+        return out
+      }
+      const push = (v: any) => { if (out[out.length - 1] !== v) out.push(v) }
+      if (p <= 3) {
+        for (let i = 1; i <= 4; i++) push(i)
+        push('…')
+        push(tp)
+      } else if (p >= tp - 2) {
+        push(1)
+        push('…')
+        for (let i = tp - 3; i <= tp; i++) push(i)
+      } else {
+        push(1)
+        push('…')
+        push(p - 1)
+        push(p)
+        push(p + 1)
+        push('…')
+        push(tp)
+      }
+      return out
+    }
+    /** 显示文案：「第 x/y 页 · 显示 a–b / 共 M 条」；M 为当前筛选后的 rows 总数 */
+    function marketPageSummary(totalRows, page = 1, size = MARKET_PAGE_SIZE) {
+      const total = Math.max(0, Math.floor(Number(totalRows) || 0))
+      const s = Math.max(1, Math.floor(Number(size) || MARKET_PAGE_SIZE))
+      const tp = marketPageCount(total, s)
+      const p = marketPageClamp(page, tp)
+      const start = total ? (p - 1) * s + 1 : 0
+      const end = total ? Math.min(total, p * s) : 0
+      return `第 ${p}/${tp} 页 · 显示 ${start}–${end} / 共 ${total} 条`
+    }
+
+    /**
+     * 008（002 §2.3 ⑦-2）：批量更新结果分类与文案（纯函数，可单测）。
+     *
+     * 只基于后端既有字段：`ok / reason / skipped / confirm / message / warnings`，
+     * 以及更新后那一次 `extensions.get` 的 `loadErrors / rows[].serviceState`。
+     * 不等待、不轮询、不伪造 MCP 启动失败（DSH 管子进程，宿主无同步启动回调）。
+     */
+    function describeUpdateReason(row) {
+      if (!row || typeof row !== 'object') return '未更新'
+      const reason = String(row.reason || '')
+      const skipped = String(row.skipped || '')
+      if (reason === 'needs_tier_confirm' || reason === 'tier-confirm'
+        || skipped === 'tier-confirm' || row.confirm === 'type-name') return '需逐条确认'
+      if (reason === 'needs_scope_confirm') return '需权限确认'
+      if (reason === 'gate_failed' || reason === 'strict_required') return '严格模式缺必填'
+      if (reason === 'verify_failed') return '清单校验未通过'
+      return String(row.message || reason || '未更新')
+    }
+    /** 把 `extensions.get` 响应裁成健康快照（只保留结果区判断所需的两项） */
+    function extHealthSnap(fresh) {
+      if (!fresh || fresh.ok === false) return null
+      return {
+        rows: Array.isArray(fresh.rows) ? fresh.rows : [],
+        loadErrors: Array.isArray(fresh.loadErrors) ? fresh.loadErrors : [],
+      }
+    }
+    /** 本次更新成功的 id 在健康快照里的加载/预热失败原因；没命中返回空串 */
+    function updateLoadFailureOf(health, id) {
+      const key = String(id || '')
+      if (!key || !health || typeof health !== 'object') return ''
+      const errs = Array.isArray(health.loadErrors) ? health.loadErrors : []
+      const hit = errs.find((e) => e && String(e.id) === key)
+      if (hit) return String(hit.reason || '加载/预热失败')
+      const rows = Array.isArray(health.rows) ? health.rows : []
+      const row = rows.find((r) => r && String(r.id) === key)
+      const svc = row?.serviceState
+      if (svc && typeof svc === 'object' && svc.state === 'broken') {
+        return String(svc.reason || '加载/预热失败')
+      }
+      return ''
+    }
+    function classifyUpdateResults(results, health) {
+      const list = Array.isArray(results) ? results : []
+      const out: any[] = []
+      for (const x of list) {
+        if (!x || typeof x !== 'object') continue
+        const id = String(x.id || '')
+        const name = String(x.name || x.id || '')
+        if (x.ok !== true) {
+          const tier = x.skipped === 'tier-confirm' || x.confirm === 'type-name'
+          out.push({ kind: tier ? 'confirm' : 'unupdated', id, name, text: describeUpdateReason(x), row: x })
+          continue
+        }
+        /** pin 等 `skipped` 行只是跳过，不算本次更新，也不进结果区 */
+        if (x.skipped !== undefined) continue
+        const broken = updateLoadFailureOf(health, id)
+        if (broken) {
+          out.push({ kind: 'load_failed', id, name, text: `已更新，但加载/预热失败：${broken}`, row: x })
+          continue
+        }
+        const warnings = Array.isArray(x.warnings)
+          ? x.warnings.filter((w) => (typeof w === 'string' ? w.trim() !== '' : Boolean(w)))
+          : []
+        if (warnings.length) {
+          out.push({
+            kind: 'warning', id, name,
+            text: `已更新，但有 ${warnings.length} 项警告：${String(warnings[0])}`,
+            row: x,
+          })
+        }
+      }
+      return out
+    }
+
     /** 设置页：扩展清单 + usage 预览编辑 + 两个凭据状态。 */
     function ExtSettingsBlock({ toast, part = 'all', reloadExtPages }) {
       /**
@@ -27220,6 +27837,8 @@ window.__ModuleLoader__.load({
       /** U50 批 2：市场 / 已装行的「选择版本」弹窗目标（null = 关闭） */
       const [versionFor, setVersionFor] = useState(null)
       const [market, setMarket] = useState(null)
+      /** 008：市场列表当前页（1 基；默认第 1 页，每页 MARKET_PAGE_SIZE 条） */
+      const [marketPage, setMarketPage] = useState(1)
       const [marketBusy, setMarketBusy] = useState('')
       /** 053b：`/status` 的 scriptContext 观测（拿不到就不画） */
       const [scriptCtx, setScriptCtx] = useState(null)
@@ -27387,6 +28006,10 @@ window.__ModuleLoader__.load({
             refresh, ...(filters || marketFilters()),
           })
           setMarket(r)
+          /** 008：列表变少（筛选 / 刷新）时页码自动回落，不把用户留在空页上 */
+          setMarketPage((p) => marketPageClamp(
+            p, marketPageCount(Array.isArray(r?.rows) ? r.rows.length : 0),
+          ))
           if (!r.ok) toast(r.message || '市场索引拉取失败')
         } finally { setMarketBusy('') }
       }
@@ -27711,7 +28334,11 @@ window.__ModuleLoader__.load({
               ? `更新了 ${updated.length} 个；${need.length} 个要单独确认权限：${need.map((x) => x.id).join('、')}`
               : `更新了 ${updated.length} 个；${bad.length} 个失败：${bad.map((x) => x.name || x.id).join('、')}`)
           }
-          await load()
+          const fresh = await load()
+          /** 008：复用更新后这一次 `load()`（extensions.get）的清单，给结果区判「已更新但加载/预热失败」 */
+          if (results.length) {
+            setBatchResult({ rows: results, message: r?.message || '', health: extHealthSnap(fresh) })
+          }
           if (reloadExtPages) await reloadExtPages()
           if (market) await loadMarket(true, marketFilters())
         } finally {
@@ -27736,7 +28363,11 @@ window.__ModuleLoader__.load({
           setBatchResult(rows.length ? { rows, message: r?.message || '' } : null)
           toast(r?.message || (rows.length ? `已更新 ${rows.filter((x) => x.ok).length} 个扩展` : '更新完成'))
           setBatchScopeAsk(null)
-          await load()
+          const fresh = await load()
+          /** 008：同上，复用这一次 extensions.get 结果做加载/预热失败分类 */
+          if (rows.length) {
+            setBatchResult({ rows, message: r?.message || '', health: extHealthSnap(fresh) })
+          }
           if (reloadExtPages) await reloadExtPages()
           if (market) await loadMarket(true, marketFilters())
         } finally {
@@ -27893,6 +28524,8 @@ window.__ModuleLoader__.load({
       useEffect(() => { load(); loadSource(); loadHist() }, [])
       /** 5.6：筛选条件变了重查（250ms 防抖），别每敲一个字都打一次索引 */
       useEffect(() => {
+        /** 008：任何筛选变更 / 重置都回第 1 页（清掉旧页码，避免筛完落到空页） */
+        setMarketPage(1)
         const t = setTimeout(() => loadMarket(false, {
           q: marketQuery, category: marketCategory, tag: marketTag,
         }), 250)
@@ -28070,11 +28703,51 @@ window.__ModuleLoader__.load({
           control,
           f.hint ? h('span', { style: { ...labelStyle, marginTop: 2 } }, f.hint) : null)
       }
+      /**
+       * 008（002 §2.3 ⑦-1 / ⑦-2）：市场分页派生状态、上下分页条与批量更新分类结果。
+       *
+       * 分页只换当前页切片（纯前端，不重新请求）；≤30 条（含空列表）不渲染分页条。
+       * 批量结果只展示「有问题的行」：未更新 / 已更新但有警告 / 已更新但加载预热失败 /
+       * 需单独确认；成功且无警告不刷屏。
+       */
+      const marketRowsAll = Array.isArray(market?.rows) ? market.rows : []
+      const marketTotalPages = marketPageCount(marketRowsAll.length, MARKET_PAGE_SIZE)
+      const marketCurPage = marketPageClamp(marketPage, marketTotalPages)
+      const marketShown = marketPageSlice(marketRowsAll, marketCurPage, MARKET_PAGE_SIZE)
+      const marketPager = (where) => h('nav', {
+        className: 'ov-pager',
+        'aria-label': where === 'top' ? '扩展市场列表上方分页' : '扩展市场列表下方分页',
+        style: { marginTop: 6, marginBottom: 6, flexWrap: 'wrap' },
+      },
+        h('button', {
+          type: 'button', 'aria-label': '上一页',
+          disabled: marketCurPage <= 1,
+          onClick: () => setMarketPage(Math.max(1, marketCurPage - 1)),
+        }, '‹'),
+        marketPageNumbers(marketCurPage, marketTotalPages).map((n, i) => (n === '…'
+          ? h('span', { key: `pg-gap-${i}`, className: 'roost-note', style: { margin: 0 } }, '…')
+          : h('button', {
+              key: `pg-${n}`, type: 'button',
+              'aria-label': `第 ${n} 页`,
+              'aria-current': n === marketCurPage ? 'page' : undefined,
+              disabled: n === marketCurPage,
+              onClick: () => setMarketPage(n),
+              style: n === marketCurPage
+                ? { fontWeight: 650, borderColor: 'var(--accent, #3b82f6)' }
+                : undefined,
+            }, String(n)))),
+        h('button', {
+          type: 'button', 'aria-label': '下一页',
+          disabled: marketCurPage >= marketTotalPages,
+          onClick: () => setMarketPage(Math.min(marketTotalPages, marketCurPage + 1)),
+        }, '›'),
+      )
+      const batchIssues = batchResult ? classifyUpdateResults(batchResult.rows, batchResult.health) : []
       return h(Sec, {
         title: part === 'market' ? '扩展市场' : part === 'installed' ? '已装扩展' : '扩展市场 / 已装扩展',
         right: h('button', {
           type: 'button', className: 'roost-btn',
-          onClick: () => { load(); loadMarket(true, marketFilters()) },
+          onClick: () => { setMarketPage(1); load(); loadMarket(true, marketFilters()) },
         }, '刷新'),
       },
         ...(showMarket ? [
@@ -28149,7 +28822,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 } },
             h('button', {
               type: 'button', className: 'roost-btn', disabled: marketBusy === 'list',
-              onClick: () => loadMarket(true, marketFilters()),
+              onClick: () => { setMarketPage(1); loadMarket(true, marketFilters()) },
             }, marketBusy === 'list' ? '拉取中…' : '刷新市场'),
             h('button', {
               type: 'button', className: 'roost-btn', disabled: !!marketBusy,
@@ -28191,8 +28864,12 @@ window.__ModuleLoader__.load({
                 }, `标签：${marketTag} ×`)
               : null,
             h('span', { className: 'roost-note', style: { margin: 0 } },
-              market ? `显示 ${(market.rows || []).length} / ${market.total ?? 0} 条` : ''),
+              market ? marketPageSummary(marketRowsAll.length, marketCurPage, MARKET_PAGE_SIZE) : ''),
           ),
+          /** 008：上方分页条（仅 >30 条时渲染；空列表 / 少条目保持旧观感） */
+          marketRowsAll.length > MARKET_PAGE_SIZE
+            ? marketPager('top')
+            : null,
           /** 5.6：下载 / 校验 / 落位分阶段显示，不再只是一个转圈 */
           marketProgress && marketProgress.phase !== 'idle'
             ? h('div', { style: { marginTop: 8 } },
@@ -28215,36 +28892,72 @@ window.__ModuleLoader__.load({
             ? h('div', { style: { color: 'var(--bad)', marginTop: 4 } }, market.message || '索引拉取失败')
             : null,
           /**
-           * 151：最近一次批量更新的结果区（尤其 L3 行）——
-           * L3 不并入批量授权，这里给逐条「单独确认」入口（复用单条 type-name 流程）；
-           * 取消聚合确认后这里也保留原结果，不会让人以为「点了没反应」。
+           * 008（002 §2.3 ⑦-2）：最近一次批量更新结果区——分类展示「未更新 / 已更新但有警告 /
+           * 已更新但加载预热失败 / 需单独确认」；成功且无警告的行不摆出来，保留 toast 计数。
+           * 失败态只基于既有 reason/warnings 与更新后那一次 extensions.get 的
+           * loadErrors/serviceState，不等待、不轮询、不伪造 MCP 启动失败。
            */
-          batchResult && (batchResult.rows || []).some((x) => x && (x.skipped === 'tier-confirm' || x.confirm === 'type-name' || x.ok !== true))
+          batchIssues.length
             ? h('div', { style: { marginTop: 8 } },
                 h('div', { className: 'roost-note' }, batchResult.message || '上次批量更新结果'),
                 h('div', { className: 'roost-list', style: { marginTop: 4 } },
-                  (batchResult.rows || [])
-                    .filter((x) => x && (x.skipped === 'tier-confirm' || x.confirm === 'type-name' || x.ok !== true))
-                    .map((x) => {
-                      const isTier = x.skipped === 'tier-confirm' || x.confirm === 'type-name'
-                      const why = isTier
-                        ? 'L3 核心接管需逐条确认（输入扩展 id）'
-                        : (x.reason === 'needs_scope_confirm' ? '需要权限确认' : (x.reason === 'needs_tier_confirm' ? '需要确认等级' : (x.message || x.reason || '未更新')))
-                      return h('div', { key: `batch-${x.id}`, className: 'ext-row' },
-                        h('span', { className: 't' }, `${x.name || x.id} · ${x.id}`,
-                          h('span', { className: 'd' }, ` · ${why}`)),
-                        isTier
-                          ? h('button', {
-                              type: 'button', className: 'roost-btn', style: { marginTop: 6 },
-                              disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk || !!batchScopeAsk || batchBusy,
-                              onClick: () => marketAct('extensions.market.install', x.id),
-                            }, '单独确认')
-                          : null)
-                    })))
+                  batchIssues.map((c) => h('div', { key: `batch-${c.id}`, className: 'ext-row' },
+                    h('span', { className: 't' }, `${c.name || c.id} · ${c.id}`,
+                      h('span', { className: 'd' }, ` · ${c.text}`)),
+                    c.kind === 'confirm'
+                      ? h('button', {
+                          type: 'button', className: 'roost-btn', style: { marginTop: 6 },
+                          disabled: marketBusy === c.id || !!scopeAsk || !!revokeAsk || !!batchScopeAsk || batchBusy,
+                          onClick: () => marketAct('extensions.market.install', c.id),
+                        }, '单独确认')
+                      : null,
+                    c.kind === 'load_failed'
+                      ? h('div', { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' } },
+                          h('button', {
+                            type: 'button', className: 'roost-btn',
+                            title: '打开这个扩展的设置补齐必填 / 依赖',
+                            onClick: () => openCfg(c.id),
+                          }, '去配置'),
+                          h('button', {
+                            type: 'button', className: 'roost-btn',
+                            title: '重新触发一次加载/预热；结果稍后刷新查看',
+                            disabled: extRetrying[c.id] === true,
+                            onClick: () => retryExtWarm(c.id),
+                          }, extRetrying[c.id] ? '重试中…' : '重试'))
+                      : null,
+                    /** 市场页也能就地「去配置」：复用已装行的设置表单（openCfg 读同一份） */
+                    c.kind === 'load_failed' && cfgFor === c.id && cfgData
+                      ? h('div', {
+                          style: {
+                            marginTop: 8, paddingTop: 8,
+                            borderTop: '1px dashed color-mix(in srgb, currentColor 20%, transparent)',
+                          },
+                        },
+                          h('div', { className: 'roost-diag-h' }, `设置 · ${c.id}`),
+                          cfgErr ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, cfgErr) : null,
+                          !cfgData.spec || !cfgData.spec.length
+                            ? h('div', { className: 'roost-empty' }, cfgData.message || '这个扩展没有声明设置项')
+                            : h('div', null,
+                                cfgData.spec.map((f) => renderCfgField(f)),
+                                h('div', { style: { marginTop: 10, display: 'flex', gap: 8, alignItems: 'center' } },
+                                  h('button', {
+                                    type: 'button', className: 'roost-btn',
+                                    disabled: cfgBusy || !cfgData.canEdit,
+                                    onClick: () => saveCfg(c.id),
+                                  }, cfgBusy ? '保存中…' : '保存设置'),
+                                  h('span', { className: 'roost-note' },
+                                    cfgData.canEdit
+                                      ? '保存后需要重连（或重启 DSH）才生效'
+                                      : '用户手写的扩展只读'),
+                                ),
+                              ),
+                        )
+                      : null,
+                  ))))
             : null,
-          (market?.rows || []).length
+          marketShown.length
             ? h('div', { className: 'roost-list', style: { marginTop: 6 } },
-                market.rows.map((x) => h('div', { key: x.id, className: 'ext-row' },
+                marketShown.map((x) => h('div', { key: x.id, className: 'ext-row' },
                   h('span', { className: 't' },
                     `${x.name} · ${x.id}`,
                     h('span', { className: 'd' }, ` · ${x.category || '其它'} · ${x.transport}${x.author ? ` · ${x.author}` : ''}`),
@@ -28407,6 +29120,10 @@ window.__ModuleLoader__.load({
                   ? '当前筛选下没有条目，换个词或清掉筛选。'
                   : '市场里还没有扩展条目。') : null),
         ),
+        /** 008：下方分页条（与上方同条件；脚本列表暂不分页） */
+        marketRowsAll.length > MARKET_PAGE_SIZE
+          ? marketPager('bottom')
+          : null,
         /**
          * 脚本段（任务 032）：单文件 `index.mjs`，宿主 `import()` 进来直接调。
          *
@@ -31832,6 +32549,12 @@ window.__ModuleLoader__.load({
           h('div', { className: 'roost-note' },
             '对应 config.security.dangerousConfirm。这是工具层的硬闸，不靠模型自觉；关掉等于把这些动作直接放行，'
             + '所以关闭要先在面板上确认一次。'),
+          row('管理员请求修改文件时也逐次确认', s.adminFileConfirm?.enabled === true,
+            '仅当管理员档被授予文件工具时才会触发；默认关。',
+            (next) => patch({ adminFileConfirm: { enabled: next } }, next ? '已开启管理员文件确认' : '已关闭管理员文件确认')),
+          h('div', { className: 'roost-note' },
+            '对应 config.security.adminFileConfirm。默认关；开启后管理员档（不是主人）调用 write / edit / apply_patch 等'
+            + '文件写工具时，每次都要在主人私聊里回复「确认」才执行一次。管理员档默认没有文件工具，只有你额外授予后才会触发。'),
         ),
         h(Sec, { n: '02', title: '出站 URL 防护（SSRF）' },
           row('默认拒绝内网地址', !ssrf.allowPrivate,
@@ -32517,8 +33240,8 @@ window.__ModuleLoader__.load({
     }
 
     /** 模型：聊天用哪个、按聊天单独选、清单里有什么。原来是「设置」里最上面那块。 */
-    function ModelTab({ toast, currentChatId, config, saveCfg }) {
-      return h(ModelBlock, { toast, currentChatId, config, saveCfg })
+    function ModelTab({ toast, currentChatId, config, saveCfg, chats = null, chatsErr = '', setupSt = null, status = null }) {
+      return h(ModelBlock, { toast, currentChatId, config, saveCfg, chats, chatsErr, setupSt, status })
     }
 
     /**
@@ -36201,6 +36924,8 @@ window.__ModuleLoader__.load({
       const [usageInfo, setUsageInfo] = useState(null)
       const [mind, setMind] = useState(null)
       const [chats, setChats] = useState(null)
+      /** 会话列表读取失败的原话（011：目标选择器空态要区分「加载中/读失败/真没有」） */
+      const [chatsErr, setChatsErr] = useState('')
       /**
        * 群聊页「最近判定」的数据。
        *
@@ -36368,7 +37093,13 @@ window.__ModuleLoader__.load({
 
       const loadChats = useCallback(async () => {
         const r = await get('/chats')
-        setChats(r.ok === false ? null : r.chats || [])
+        if (r.ok === false) {
+          setChats(null)
+          setChatsErr(String(r.message || '读取失败'))
+        } else {
+          setChats(r.chats || [])
+          setChatsErr('')
+        }
       }, [])
 
       const loadDecisions = useCallback(async () => {
@@ -36490,7 +37221,11 @@ window.__ModuleLoader__.load({
           /** 「最近判定」页签整页数据来自这里，进页就拉，别等用户点刷新 */
           once('decisions', loadDecisions)
         }
-        if (tab === 'model' && !config) once('config', loadConfig)
+        if (tab === 'model') {
+          if (!config) once('config', loadConfig)
+          /** 011：按会话选模型的目标选择器需要 /chats（复用已有只读接口，不新增路由） */
+          once('chats', loadChats)
+        }
         /**
          * 安全防护页整页读写 `config.security`。漏了这一步的后果不是「显示读不到」，
          * 而是**开关和输入框全被 disabled**（`!config` 那道闸），页面看起来像坏了：
@@ -37631,6 +38366,8 @@ window.__ModuleLoader__.load({
                 config,
                 personas: her?.personas ?? null,
                 mem, chats, onPickChat: pickChat, toast, save: saveCfg, reload: loadHer, quick,
+                /** 011：目标选择器的失败态 / 当前机器人身份与在线态（复用 /status 与 /setup） */
+                chatsErr, setupSt, status: st,
                 /** 2026-11-26：`personaCommand` 开关从权限页搬来 */
                 feat: capFeat, reloadCaps: loadCaps, busy,
               })
@@ -37718,8 +38455,8 @@ window.__ModuleLoader__.load({
           tab === 'memes' ? h(MemesTab, { toast }) : null,
           tab === 'about' ? h(AboutTab, { toast }) : null,
           tab === 'model'
-            /** 视觉能力那一行要读写 config，所以把 config / saveCfg 一起给过去 */
-            ? h(ModelTab, { toast, currentChatId: mem?.chatId || '', config, saveCfg })
+            /** 视觉能力那一行要读写 config，所以把 config / saveCfg 一起给过去；011 加会话选项 */
+            ? h(ModelTab, { toast, currentChatId: mem?.chatId || '', config, saveCfg, chats, chatsErr, setupSt, status: st })
             : null,
           /** 功能包：宿主自己的可选依赖（图片处理/转码），装哪、装没装、能不能卸都在这儿 */
           tab === 'deps' ? h(DepsTab, { toast, quick, setTab }) : null,
@@ -38275,6 +39012,24 @@ window.__ModuleLoader__.load({
     exports.supplementScopeTitle = supplementScopeTitle
     exports.supplementWriteBody = supplementWriteBody
     exports.supplementConfirmText = supplementConfirmText
+    /** 008（002 §2.3 ⑦-1 / ⑦-2）：市场分页与更新失败态分类纯函数，导出给单测 */
+    exports.MARKET_PAGE_SIZE = MARKET_PAGE_SIZE
+    exports.marketPageCount = marketPageCount
+    exports.marketPageClamp = marketPageClamp
+    exports.marketPageSlice = marketPageSlice
+    exports.marketPageNumbers = marketPageNumbers
+    exports.marketPageSummary = marketPageSummary
+    exports.describeUpdateReason = describeUpdateReason
+    exports.classifyUpdateResults = classifyUpdateResults
+    exports.extHealthSnap = extHealthSnap
+    /** 011：按群人格 / 按会话模型的目标选择器纯函数与组件，供单测直接断言 */
+    exports.buildTargetOptions = buildTargetOptions
+    exports.filterTargetOptions = filterTargetOptions
+    exports.resolveTargetLabel = resolveTargetLabel
+    exports.commitTargetDraft = commitTargetDraft
+    exports.targetBotContextOf = targetBotContextOf
+    exports.targetOfflineHintOf = targetOfflineHintOf
+    exports.TargetPicker = TargetPicker
     return module.exports
   },
 })

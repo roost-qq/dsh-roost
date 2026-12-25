@@ -139,5 +139,5 @@ test('接线：quick op 传筛选条件 + 进度轮询，面板四项控件都�
   assert.ok(client.includes('全部分类'), '要有分类下拉');
   assert.ok(client.includes("只看「${t}」标签"), '标签要可点筛选');
   assert.ok(client.includes('marketProgress.percent'), '要有进度条');
-  assert.ok(client.includes('显示 ${(market.rows || []).length} / ${market.total ?? 0} 条'), '要有筛选计数');
+  assert.ok(client.includes('marketPageSummary(marketRowsAll.length, marketCurPage, MARKET_PAGE_SIZE)'), '要有筛选计数（008：第 x/y 页 · 显示 a–b / 共 M 条）');
 });

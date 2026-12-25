@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 const CLIENT = readFileSync(new URL('../client-src/client.ts', import.meta.url), 'utf8');
 const BUILT = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
 
-const MARKET_START = CLIENT.indexOf('market.rows.map((x)');
+const MARKET_START = CLIENT.indexOf('marketShown.map((x)');
 const INSTALLED_START = CLIENT.indexOf('data.rows.map((x) => h(\'div\', { key: x.id, className: \'ext-row\' }', MARKET_START);
 const MODAL_ANCHOR = CLIENT.indexOf('`选择版本 · ${versionFor.name}`');
 const MODAL_START = MODAL_ANCHOR >= 0 ? CLIENT.lastIndexOf('versionFor\n          ? h(', MODAL_ANCHOR) : -1;

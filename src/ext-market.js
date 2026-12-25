@@ -2961,6 +2961,12 @@ wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => { 
                 reason: one?.ok === true ? '' : String(one?.reason || ''),
                 message: one?.ok === true ? String(one?.message || '已更新') : String(one?.message || '更新失败'),
                 ...details,
+                /**
+                 * 008（002 §2.3 ⑦-2）：单条 install 的收尾 `warnings`（权限组 / 受管块等
+                 * 没接上）原样透传，可选字段；只增不改 `ok / reason / message / skipped`
+                 * 等旧字段，成功计数与整体 `ok` 仍按 `ok` 判断（有警告照样算成功）。
+                 */
+                ...(Array.isArray(one?.warnings) && one.warnings.length ? { warnings: one.warnings } : {}),
                 /** 清单实际是 L3 但索引没标出来时，同样标成逐条确认，不放进批量授权 */
                 ...(one?.skipped !== undefined ? { skipped: one.skipped } : {}),
                 ...(!one?.ok && one?.confirm === 'type-name' && one?.skipped === undefined ? { skipped: 'tier-confirm' } : {}),

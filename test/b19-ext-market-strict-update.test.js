@@ -51,7 +51,7 @@ const manifest = (id) => JSON.stringify({
 }, null, 2) + '\n';
 const filesOf = (id, body) => ({ 'plugin.json': manifest(id), 'server.mjs': `// ${body}\n` });
 
-async function rig({ ids = ['alpha', 'beta'] } = {}) {
+async function rig({ ids = ['alpha', 'beta'], extGroups = null } = {}) {
   const dir = tmpHome();
   const clientStore = createClientStore({ dir });
   const registry = createExtRegistry({
@@ -70,6 +70,7 @@ async function rig({ ids = ['alpha', 'beta'] } = {}) {
   const market = createExtMarket({
     dir,
     registry,
+    ...(extGroups ? { extGroups } : {}),
     extPatch: { render: (list) => ({ written: true, ids: list }) },
     fetchText: async () => JSON.stringify(idx),
     download: async (entry, dest) => {
@@ -203,6 +204,24 @@ test('不传 enableGate：行为与旧版一致（缺必填也照常更新）', 
   assert.equal(out.ok, true, out.message);
   assert.equal(out.results[0].ok, true);
   assert.deepEqual(r.ctl.downloads, ['alpha']);
+});
+
+test('W3 008 warnings 透传与严格模式互不影响：ok:true + warnings 仍计入更新成功', async () => {
+  const r = await rig({
+    ids: ['alpha'],
+    extGroups: { add: () => { throw new Error('组写失败'); } },
+  });
+  await r.installAll();
+  await r.publishNew();
+  r.ctl.downloads = [];
+  const out = await r.market.updateAll([], { enableGate: () => ({ ok: true, id: 'alpha', missing: [] }) });
+  assert.equal(out.ok, true, out.message);
+  const row = out.results.find((x) => x.id === 'alpha');
+  assert.equal(row.ok, true);
+  assert.equal(row.reason, '');
+  assert.equal(row.skipped, undefined);
+  assert.ok(Array.isArray(row.warnings) && row.warnings.length >= 1, 'warnings 要随结果行透传');
+  assert.match(row.warnings[0], /权限组初始化失败/);
 });
 
 test('源码契约：host 的 extensions.market.updateAll 路由传 extPanel.enableGate', () => {

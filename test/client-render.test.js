@@ -317,7 +317,8 @@ test('前端渲染：安全防护页要有能点的开关，不是两行只读�
    * 「这些功能的开关怎么没有」。全仓又找不到第三个写 `security` 的地方，
    * 等于这两道闸只能手改 config.json。这条测试钉住「开关真的在」。
    */
-  assert.equal(switches.length, 2, '危险命令确认 + 内网放行各一个开关')
+  /** 009：新增「管理员请求修改文件时也逐次确认」开关（默认关，可点） */
+  assert.equal(switches.length, 3, '危险命令确认 + 管理员文件确认 + 内网放行各一个开关')
   assert.ok(switches.every((s) => typeof s.props.onClick === 'function'), '开关要能点')
   assert.ok(textOf(tree).includes('白名单'), '白名单要能从面板改')
   assert.ok(!textOf(tree).includes('这一页只读'), '不能再是只读页')

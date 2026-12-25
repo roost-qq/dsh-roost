@@ -160,6 +160,7 @@ dsh plugin --profile web add dsh-roost
 | **语音会发文本给谁**    | 本地 `sherpa` 完全离线；微软 `edge` 会把要念的文本发到微软服务器；OpenAI 兼容 / 小米 MiMo 发给你自己填的上游。不配 TTS 就完全静默。                                                                        |
 | **密钥**          | `server.token` 是固定服务（`/v1` 控制面、TTS）的共享密钥；`roostHost.token` 是外接协议的 bearer 凭证，两者都别贴进 issue 或截图。                                              |
 | **敏感操作授权中继（U61 · P1）** | 扩展群管与面板群管高危操作走「主人私聊一次性票据」：默认 5 分钟、只在内存、只发主人 c2c（按钮 + 文本「确认/取消」）、只认主人私聊、参数摘要绑定、单次兑换，结算前现读配置与主人复核；面板 `GET /approvals` 只读脱敏摘要 + `POST /approvals/resolve` 先到先赢。配置在 `security.approval`（`enabled` / `ttlMs` / `maxPendingPerChat` / `maxPendingGlobal` / `viaPanel` / `legacyConfirmFlags`，默认开）；旧 `confirm:true` 过渡兼容见 [使用手册 · 敏感操作授权中继](docs/USER-MANUAL.md#敏感操作授权中继u61--p1)。 |
+| **管理员文件确认 / 换人格新开会话（009，默认关）** | `security.adminFileConfirm.enabled`（默认 `false`）：管理员档被授予文件写工具时逐次在主人私聊确认，`tools` 可追加工具名；`persona.switchNewSession`（默认 `false`）：换人格确实变化时清该会话 DSH 映射并重新套用模型，全局切换不重置。说明见 [使用手册 · 权限](docs/USER-MANUAL.md#权限ai-知道是谁在说话)。 |
 
 ---
 
@@ -171,6 +172,7 @@ dsh plugin --profile web add dsh-roost
 | [接入说明](docs/接入说明.md)                                                    | 接入链路与排障（旧版 `/inbound` 契约已废弃，见文首说明）                    |
 | [自驱引擎](docs/自驱引擎.md)                                                   | v1.4.5 起成链：目的引擎默认开、自驱子项默认关；面板入口、配置段、账本     |
 | [聊天内切人格指令](docs/聊天内切人格指令.md)                                         | `persona.command`，默认关                       |
+| [面板样式约定](docs/面板样式约定.md)                                            | 面板样式与主题交接契约：令牌体系、外观设置边界、无障碍与验收                |
 | [参与贡献](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md) | 本地跑起来、PR 前检查、代码约定                                   |
 
 设计方案、调研、与其它项目的对照、阶段进度与交接记录**不入库**，归档在开发机 `D:\WorkBuddy\_archive\` 下，需要时查 git 历史。
@@ -345,6 +347,8 @@ QQ 侧依托自家的 [栖 Roost](https://github.com/roost-qq/qq-bot-roost)，�
 ### 表情包
 
 见 [使用手册 · 表情包与图库](docs/USER-MANUAL.md#表情包与图库)。
+
+聊天图片也可以单独指定一个「看图模型」转述成带标注的文字再交给当前聊天模型；**留空 = 跟随聊天模型**。见 [使用手册 · 表情包与图库](docs/USER-MANUAL.md#表情包与图库)。
 
 ### 目录结构
 
