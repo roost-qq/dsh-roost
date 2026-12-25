@@ -265,6 +265,22 @@ function fileTasks(file) {
   return JSON.parse(readFileSync(file, 'utf8')).tasks || [];
 }
 
+/**
+ * R5：只取任务记录里承载结果/错误/提示的字段，排除 cwd/workdir/id/child/dedupeKey
+ * 等随机值或路径字段（mkdtemp 随机目录名可能碰巧含 s1，整对象扫描会误报）。
+ */
+function resultFieldsOf(task) {
+  return JSON.stringify({
+    result: task.result,
+    error: task.error,
+    progress: task.progress,
+    notice: task.notice,
+    cleanup: task.cleanup,
+    artifact: task.artifact,
+    artifactError: task.artifactError,
+  });
+}
+
 /* ------------------------------------------------------------------ */
 /* R1 默认关 / 校验                                                      */
 /* ------------------------------------------------------------------ */
@@ -446,8 +462,9 @@ test('R5 异步结果加严：只收 text、拒 tool-call/非 completed/error/�
       const task = rt.runtime.getTask(c.id);
       assert.equal(task.state, 'failed', `${label} 必须 failed`);
       assert.equal(task.error.code, code, `${label} 错误码`);
-      assert.equal(JSON.stringify(task).includes('不能外泄'), false);
-      assert.equal(JSON.stringify(task).includes('s1'), false, `${label} 不保存工具入参`);
+      const persisted = resultFieldsOf(task);
+      assert.equal(persisted.includes('不能外泄'), false, `${label} 不保存 reasoning 文本`);
+      assert.equal(persisted.includes('s1'), false, `${label} 不保存工具入参`);
     }
   } finally { rt.cleanup(); }
 
@@ -469,6 +486,34 @@ test('R5 异步结果加严：只收 text、拒 tool-call/非 completed/error/�
 /* ------------------------------------------------------------------ */
 /* R6-R8 超时 / 清理 / 取消                                              */
 /* ------------------------------------------------------------------ */
+
+test('R5 回归：固定 cwd 含 s1 时结果承载字段仍不保存工具入参（旧整对象扫描会误报）', async () => {
+  const base = freshDir();
+  const dir = join(base, 'cwd-s1');
+  mkdirSync(dir, { recursive: true });
+  const rt = makeRuntime({ dir });
+  try {
+    rt.runtime.load();
+    const { id } = await completeTask(rt, { goal: '固定目录回归' }, {
+      stopReason: 'completed',
+      output: [
+        { type: 'text', text: 'x' },
+        { type: 'reasoning', text: '不能外泄的思考' },
+        { type: 'tool-call', name: 'bash', input: { secret: 's1' } },
+      ],
+    });
+    const task = rt.runtime.getTask(id);
+    assert.equal(task.state, 'failed');
+    assert.equal(task.error.code, INCOMPLETE);
+    assert.ok(task.cwd.includes('s1'), '前提：任务 cwd 落在含 s1 的固定目录');
+    const persisted = resultFieldsOf(task);
+    assert.equal(persisted.includes('不能外泄'), false, '不保存 reasoning 文本');
+    assert.equal(persisted.includes('s1'), false, '不保存工具入参');
+  } finally {
+    rt.cleanup();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
 
 test('R6 超时：deadline 到 → timeout + abort + interrupt + dispose + 通知待发 + 用量尝试', async () => {
   const clock = makeClock(NOW);
