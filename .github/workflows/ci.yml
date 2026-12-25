@@ -110,25 +110,37 @@ jobs:
       - name: 装类型检查所需（仅 CI，不写回 package.json）
         run: npm install --no-save --no-package-lock --no-bin-links typescript@5.9.3 @types/node@22
 
-      - name: 生成 lcov 覆盖率
-        # --test-reporter 与 --test-reporter-destination 必须成对，
-        # 只写 lcov 会丢掉 spec 输出；并发与超时避免 CI 上无限挂起。
-        # 全量 577 文件开启 V8 覆盖率时父进程聚合覆盖率数据会超过 Node 默认 4GB 堆
-        # （2026-12-25 首跑 OOM，exit 134），故显式给 8GB 堆并排除测试文件自身。
+      - name: 生成 lcov 覆盖率（分 8 片）
+        # --test-reporter 与 --test-reporter-destination 必须成对；
+        # 全量 577 文件一次跑 --experimental-test-coverage 时父进程聚合覆盖率数据会吃满
+        # 4GB/8GB 堆（2026-12-25 两次 OOM，exit 134），故按测试文件轮转分 8 片分别生成
+        # lcov，再一并交给 Codecov 合并。分片内仍用并发 4 + 超时 120s 防挂死。
         env:
-          NODE_OPTIONS: --max-old-space-size=8192
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           mkdir -p coverage
-          node --test --experimental-test-coverage \
-            --test-coverage-exclude='test/**' \
-            --test-reporter=spec --test-reporter-destination=stdout \
-            --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \
-            --test-concurrency=4 --test-timeout=120000 \
-            "test/**/*.test.js"
+          mapfile -t FILES < <(find test -type f -name '*.test.js' | sort)
+          shards=8
+          for i in $(seq 0 $((shards - 1))); do
+            chunk=()
+            for ((j = i; j < ${#FILES[@]}; j += shards)); do
+              chunk+=("${FILES[$j]}")
+            done
+            [ "${#chunk[@]}" -eq 0 ] && continue
+            echo "::group::覆盖率分片 $i（${#chunk[@]} 个文件）"
+            node --test --experimental-test-coverage \
+              --test-coverage-exclude='test/**' \
+              --test-reporter=dot --test-reporter-destination=stdout \
+              --test-reporter=lcov --test-reporter-destination="coverage/lcov-$i.info" \
+              --test-concurrency=4 --test-timeout=120000 \
+              "${chunk[@]}"
+            echo "::endgroup::"
+          done
+          ls -lh coverage
 
       - name: 上传 Codecov（OIDC 免 token）
         uses: codecov/codecov-action@v5
         with:
           use_oidc: true
-          files: coverage/lcov.info
+          files: coverage/lcov-0.info,coverage/lcov-1.info,coverage/lcov-2.info,coverage/lcov-3.info,coverage/lcov-4.info,coverage/lcov-5.info,coverage/lcov-6.info,coverage/lcov-7.info
           fail_ci_if_error: false
