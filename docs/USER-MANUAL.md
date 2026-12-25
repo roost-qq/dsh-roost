@@ -173,6 +173,14 @@
 - **放行/结算前复核**：危险命令放行前会**重新读取磁盘上的 `config.json`**（读失败/损坏按失败关闭 `E_CONFIG_UNREADABLE` 拒绝，不回落默认值、不改名也不写回配置），并核对当前主人与机器人实例。确认后如果关掉了安全开关/改资料确认开关、主人被清空或更换、票据跨机器人（`E_BOT_MISMATCH`）、命令指纹不一致或票据已结算，旧确认一律失效（审计记 `approval.deny`，提示重新发起；失败一次即作废，防重放）。等待期间配置与主人未变则正常放行一次。
 - **作用域**：`security`（含 `dangerousConfirm` / `ssrf`）与 `selfExpression.*.confirm` 是 **per-bot** 配置——`<数据根>/bots/<DSH_ROOST_BOT>/config.json`（未设 `DSH_ROOST_BOT` 时为根目录那份）。层级为进程默认值 `DEFAULTS` < per-bot 磁盘配置；v1 不支持按群/按会话/按扩展覆盖安全开关，扩展 `POST /v1/config` 仍禁止改 `security`。
 
+### 管理员文件写操作逐次确认（009 · 默认关）
+
+`security.adminFileConfirm.enabled` 默认 `false`（管理员档默认没有文件工具）。开启后，当管理员档（`admin`）被主人显式授予 `write` / `edit` / `apply_patch` 等文件写工具时，每次调用都会先拦下并在主人私聊里问「确认」，主人回「确认」后只放行这一次同一工具 + 路径 + 参数摘要的操作；内容或路径变了会因指纹不符被拒并审计 `approval.deny`。`tools` 可选追加额外工具名（默认空）。主人（owner）档不走这道门；非 Roost 会话交回 DSH。面板「安全防护」页有同一个开关。
+
+### 换人格时新开会话（`persona.switchNewSession`，默认关）
+
+默认关时换人格沿用当前 DSH 会话（上下文继续）；开启后，面板选人格（`/personas/use`）、取消会话指定（`/personas/unuse`）、扩展切换人格（`onSwitched`，带会话 id 时）和聊天内 `/persona` 指令在**人格确实变化**时清掉该会话到 DSH 的映射（同时清模型套用标记，下一轮按新会话重新套用模型）；切换到同一个人格不重置；全局切换没有单个会话 id，保持原行为不清任何会话。记忆 / 日记 / 人格文件不受影响。面板「人格」页有同一个开关。
+
 ---
 
 ## 敏感操作授权中继（U61 · P1）

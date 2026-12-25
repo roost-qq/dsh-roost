@@ -10,6 +10,7 @@
  *
  * 这里全是纯逻辑（不发消息、不读配置），host 只负责把 `send` 接进来。
  */
+import { createHash } from 'node:crypto';
 import { recheckConfirm } from './security-recheck.js';
 /**
  * 命令规则只适用于「能跑系统命令的工具」。
@@ -1136,4 +1137,273 @@ export function createConfirmGate({ send = () => { }, now = () => Date.now(), tt
         hasPending: (chatId) => Boolean(fresh(pending.get(String(chatId)))),
         get size() { return pending.size; },
     };
+}
+/**
+ * 009（002 ⑥-1）：管理员档请求「文件写操作」时逐次找主人确认。
+ *
+ * 工具名依据：DSH 预设 6 个工具是 `read` / `read_image` / `write` / `edit` /
+ * `apply_patch` / `pwsh`（见 `tool-loader.ts` 与 `docs/USER-MANUAL.md`）。
+ * 真正会改盘的只有 `write` / `edit` / `apply_patch`；`read` / `read_image` 只读，
+ * `bash` / `pwsh` 已走危险命令确认，均不在此集合。`multi_edit` 当前不在 DSH
+ * 预设里（全仓 `tools.schemas()` 夹具也没有），保留为常见兼容名以免上游换名
+ * 时漏拦。配置 `security.adminFileConfirm.tools` 可追加额外工具名（如某个
+ * MCP 写文件工具），按 trim + 小写 + 去重 + 合法字符归一。
+ */
+const FILE_WRITE_TOOLS = new Set(['write', 'edit', 'apply_patch', 'multi_edit']);
+export function isFileWriteTool(name, extraTools = []) {
+    const n = String(name ?? '').trim().toLowerCase();
+    if (!n)
+        return false;
+    if (FILE_WRITE_TOOLS.has(n))
+        return true;
+    for (const x of Array.isArray(extraTools) ? extraTools : []) {
+        if (typeof x !== 'string')
+            continue;
+        if (x.trim().toLowerCase() === n)
+            return true;
+    }
+    return false;
+}
+/** 路径字段依次候选：DSH 的 write/edit 常见 `{path}` / `{file_path}` / `{filePath}` */
+const FILE_PATH_KEYS = ['path', 'file_path', 'filePath', 'file', 'filename', 'file_name', 'target'];
+/**
+ * 规范化路径：只用于指纹稳定性（不用于 I/O）。
+ * 统一斜杠、去空段与 `.`、抵消 `..`、去首尾空白，截断 512 字。
+ * 非字符串 / 缺失一律当空串（不把对象 `String()` 成 `[object Object]` 这种不稳定值）。
+ */
+function normalizeAdminFilePath(raw) {
+    if (typeof raw !== 'string' && typeof raw !== 'number')
+        return '';
+    let s = String(raw).trim();
+    if (!s)
+        return '';
+    s = s.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    const abs = s.startsWith('/');
+    const parts = [];
+    for (const seg of s.split('/')) {
+        if (!seg || seg === '.')
+            continue;
+        if (seg === '..') {
+            if (parts.length && parts[parts.length - 1] !== '..')
+                parts.pop();
+            else if (!abs)
+                parts.push('..');
+            continue;
+        }
+        parts.push(seg);
+    }
+    const out = (abs ? '/' : '') + parts.join('/');
+    return out.length > 512 ? out.slice(0, 512) : out;
+}
+function adminFilePathOf(args) {
+    if (!args || typeof args !== 'object' || Array.isArray(args))
+        return '';
+    for (const k of FILE_PATH_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(args, k)) {
+            const p = normalizeAdminFilePath(args[k]);
+            if (p)
+                return p;
+        }
+    }
+    return '';
+}
+/**
+ * 稳定序列化（只给指纹用）：键排序、数组保序、深度/环保护。
+ * 缺失 / 非字符串 / 函数 / symbol / 循环引用都归一成固定字面量，不落原文。
+ */
+function canonicalAdminFileArgs(v, depth = 0, seen = new Set()) {
+    if (v === undefined || v === null)
+        return 'null';
+    const t = typeof v;
+    if (t === 'string' || t === 'number' || t === 'boolean') {
+        try {
+            return JSON.stringify(v);
+        }
+        catch {
+            return 'null';
+        }
+    }
+    if (t === 'bigint')
+        return JSON.stringify(String(v));
+    if (t !== 'object')
+        return 'null';
+    if (depth >= 8)
+        return '"…"';
+    try {
+        if (seen.has(v))
+            return '"<cycle>"';
+        seen.add(v);
+        if (Array.isArray(v)) {
+            return `[${v.map((x) => canonicalAdminFileArgs(x, depth + 1, seen)).join(',')}]`;
+        }
+        const obj = v;
+        const keys = Object.keys(obj)
+            .filter((k) => {
+            const x = obj[k];
+            return x !== undefined && typeof x !== 'function' && typeof x !== 'symbol';
+        })
+            .sort();
+        return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalAdminFileArgs(obj[k], depth + 1, seen)}`).join(',')}}`;
+    }
+    catch {
+        return 'null';
+    }
+    finally {
+        try {
+            seen.delete(v);
+        }
+        catch { }
+    }
+}
+/** 参数摘要：sha256(canonicalJson(args)) 前 16 hex；绝不在指纹里保留内容原文 */
+export function adminFileArgsDigest(args) {
+    try {
+        let v = args;
+        /**
+         * 路径已在指纹第二行单独规范化；摘要里去掉路径字段，避免 `./a/../b` 与
+         * `b` 因写法不同而算出不同指纹（路径别名一并剔掉，内容/参数仍全量进摘要）。
+         */
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+            const rest = {};
+            for (const [k, x] of Object.entries(v)) {
+                if (!FILE_PATH_KEYS.includes(k))
+                    rest[k] = x;
+            }
+            v = rest;
+        }
+        return createHash('sha256').update(canonicalAdminFileArgs(v ?? null)).digest('hex').slice(0, 16);
+    }
+    catch {
+        return createHash('sha256').update('null').digest('hex').slice(0, 16);
+    }
+}
+/**
+ * 文件写操作指纹：`<tool>\n<规范化路径>\n<参数摘要 16 hex>`。
+ * 同工具同路径同参数稳定；工具 / 路径 / 内容任一变化即变。长内容只进摘要。
+ */
+export function fileWriteFingerprint(tool, args) {
+    const t = String(tool ?? '').trim().toLowerCase();
+    const p = adminFilePathOf(args);
+    return `${t}\n${p}\n${adminFileArgsDigest(args)}`;
+}
+/**
+ * 这一条工具调用是否属于「管理员文件写操作逐次确认」范围：
+ * 配置开 + 当前说话人是 admin 档 + 是 Roost 自己的会话 + 工具在写工具集合里。
+ * owner 档不走此分支；非 Roost 会话（`ours=false`）交回 DSH 自己的权限体系。
+ */
+export function adminFileConfirmApplies({ cfg, name, bucket, ours } = {}) {
+    const afc = cfg?.security?.adminFileConfirm;
+    if (!afc || afc.enabled !== true)
+        return false;
+    if (!ours)
+        return false;
+    if (String(bucket ?? '') !== 'admin')
+        return false;
+    return isFileWriteTool(name, afc.tools);
+}
+/**
+ * 管理员文件写操作的实际判定（纯逻辑 + 注入 gate/audit/warn，便于单测）：
+ *
+ *   1. 先 `consume(owner, 'admin-file:<tool>', fingerprint)`：通过 → 返回
+ *      `undefined`（放行一次；票据已消费，下次还得重新确认）；
+ *   2. 失败码非 `E_SETTLED` / `E_EXPIRED`（指纹不符 / 开关关 / 主人变 / bot 不符等）
+ *      → 直接拒绝 + 审计 `approval.deny`，不重新 ask；
+ *   3. `E_SETTLED` / `E_EXPIRED`（没票据或过期）→ 会话可问主人就 `ask(owner, ...)`
+ *      并返回「需要确认」文案；不可问（无 owner / 伪地址）→ 直接拒绝 + 审计。
+ *
+ * 文案与审计只带工具名与路径 basename（脱敏/截断），绝不带文件内容原文或完整敏感路径。
+ */
+export function decideAdminFileWrite({ name, args, tools = [], ownerId = '', askable = false, gate, audit = () => { }, warn = () => { }, } = {}) {
+    const tool = String(name ?? '').trim().toLowerCase();
+    if (!isFileWriteTool(tool, tools))
+        return undefined;
+    const key = `admin-file:${tool}`;
+    const fingerprint = fileWriteFingerprint(tool, args);
+    const owner = String(ownerId ?? '').trim();
+    const fullPath = adminFilePathOf(args);
+    const base = fullPath ? String(fullPath.split('/').pop() || '') : '';
+    const safeBase = base.replace(/[\r\n\t]+/g, ' ').slice(0, 80);
+    const label = safeBase ? `${tool} ${safeBase}` : tool;
+    let verdict;
+    try {
+        verdict = gate?.consume?.(owner, key, fingerprint);
+    }
+    catch (e) {
+        try {
+            warn(`管理员文件确认校验出错（${e?.message || e}）：${key}`);
+        }
+        catch { }
+        try {
+            audit({ op: 'approval.deny', note: 'admin-file consume-error' });
+        }
+        catch { }
+        return `已拒绝：管理员请求修改文件（${label}），确认校验出错，请重新发起。`;
+    }
+    if (verdict?.ok)
+        return undefined;
+    const code = String(verdict?.code || '');
+    if (code && code !== 'E_SETTLED' && code !== 'E_EXPIRED') {
+        try {
+            warn(`管理员文件确认复核未通过（${code}）：${key}`);
+        }
+        catch { }
+        try {
+            audit({ op: 'approval.deny', note: `admin-file ${code}` });
+        }
+        catch { }
+        return `这条确认已失效（${code}：安全开关、主人身份或配置在执行前变了），请重新发起。`;
+    }
+    if (!owner || !askable) {
+        try {
+            warn(`管理员文件修改已拒绝（${key}）：当前会话没有可用的主人私聊确认窗口`);
+        }
+        catch { }
+        try {
+            audit({ op: 'approval.deny', note: 'admin-file not-askable' });
+        }
+        catch { }
+        return `已拒绝：管理员请求修改文件（${label}），但当前会话没有可回确认的主人私聊窗口。`;
+    }
+    try {
+        gate.ask(owner, {
+            key,
+            reason: `管理员请求修改文件（${label}）：这是管理员发起的文件写操作，回复「确认」才执行`,
+            fingerprint,
+        });
+    }
+    catch (e) {
+        try {
+            warn(`管理员文件确认提示发送失败（${e?.message || e}）：${key}`);
+        }
+        catch { }
+        try {
+            audit({ op: 'approval.deny', note: 'admin-file ask-failed' });
+        }
+        catch { }
+        return `已拒绝：管理员请求修改文件（${label}），确认请求发不出去。`;
+    }
+    return `需要确认：管理员请求修改文件（${label}）。已在主人私聊里问你，回复「确认」后这条操作才执行。`;
+}
+/**
+ * 宿主 guard 分支的完整入口（纯逻辑，`gate` 注入）：条件不满足返回
+ * `{ handled:false }`（交回后续配额/DSH）；满足则返回 `{ handled:true, result }`，
+ * `result === undefined` 表示本次已获准放行，字符串则是要给模型的拒绝/待确认文案。
+ */
+export function runAdminFileConfirmGuard({ cfg, name, args, bucket, ours, chatId = '', ownerId = '', gate, audit = () => { }, warn = () => { }, } = {}) {
+    if (!adminFileConfirmApplies({ cfg, name, bucket, ours }))
+        return { handled: false };
+    const owner = String(ownerId ?? '').trim();
+    const cid = String(chatId ?? '').trim();
+    const askable = Boolean(owner) && Boolean(cid) && !/^(?:system:|consolidate)/i.test(cid);
+    const result = decideAdminFileWrite({
+        name,
+        args,
+        tools: cfg?.security?.adminFileConfirm?.tools,
+        ownerId: owner,
+        askable,
+        gate,
+        audit,
+        warn,
+    });
+    return { handled: true, result };
 }

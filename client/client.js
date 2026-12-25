@@ -5558,7 +5558,24 @@ window.__ModuleLoader__.load({
                         reload();
                     },
                 }))
-                : null), sec('人格', null, 
+                : null,
+            /** 009（002 ⑤-2）：换人格新开会话开关，默认关（旧行为：沿用当前 DSH 会话） */
+            h('div', { className: 'roost-item', style: { marginTop: 10 } }, h('span', { className: 't' }, '换人格时新开 DSH 会话', h('span', { className: 'd' }, ' · ' + (config?.persona?.switchNewSession === true ? '已开启' : '已关闭'))), h('div', {
+                style: {
+                    marginLeft: 'auto', display: 'flex', alignItems: 'center',
+                    gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end',
+                },
+            }, h('span', { className: 'd', style: { textAlign: 'right' } }, '默认关；开启后换人格会清掉该会话的旧对话映射，记忆 / 日记 / 人格文件不受影响。'), h(Switch, {
+                on: config?.persona?.switchNewSession === true,
+                disabled: !config,
+                label: '换人格时新开 DSH 会话',
+                onToggle: async (next) => {
+                    const r = await save({ persona: { switchNewSession: next } });
+                    if (r?.ok === false)
+                        return toast(r.message || '没存上');
+                    toast(next ? '已开启：换人格后新开会话' : '已关闭：换人格沿用当前会话');
+                },
+            })))), sec('人格', null,
             /**
              * 工具条：搜索 + 计数 + 入口。
              *
@@ -27320,7 +27337,8 @@ window.__ModuleLoader__.load({
              * 「输入框点了没反应」——现在这条顶到最上面，先说清为什么点不动。
              */
             config ? null : h('div', { className: 'roost-empty', style: { marginBottom: 8 } }, '配置还在读（开关暂时点不动）。一直这样的话点下面「去配置全文核一遍」看看 /config 接口。'), h(Sec, { n: '01', title: '危险命令确认' }, row('执行前先在 QQ 里问一句「确认」', s.dangerousConfirm !== false, '删根目录 / 格式化 / 关机 / 下载后执行；60 秒不回就拦下。', (next) => (next ? patch({ dangerousConfirm: true }, '已开启') : setAskOff(true))), h('div', { className: 'roost-note' }, '对应 config.security.dangerousConfirm。这是工具层的硬闸，不靠模型自觉；关掉等于把这些动作直接放行，'
-                + '所以关闭要先在面板上确认一次。')), h(Sec, { n: '02', title: '出站 URL 防护（SSRF）' }, row('默认拒绝内网地址', !ssrf.allowPrivate, '协议 / 端口 / DNS 解析后的逐 IP 都校验。', (next) => patch({ ssrf: { allowPrivate: !next } }, next ? '已改为放行内网' : '已恢复默认拒绝'), h('span', { className: 'd', style: { opacity: 0.7 } }, '（开着 = 允许自建内网服务）')), h('div', { className: 'roost-note' }, '关闭后只放开 10/8、172.16/12、192.168/16、100.64/10 这类局域网段；'
+                + '所以关闭要先在面板上确认一次。'), row('管理员请求修改文件时也逐次确认', s.adminFileConfirm?.enabled === true, '仅当管理员档被授予文件工具时才会触发；默认关。', (next) => patch({ adminFileConfirm: { enabled: next } }, next ? '已开启管理员文件确认' : '已关闭管理员文件确认')), h('div', { className: 'roost-note' }, '对应 config.security.adminFileConfirm。默认关；开启后管理员档（不是主人）调用 write / edit / apply_patch 等'
+                + '文件写工具时，每次都要在主人私聊里回复「确认」才执行一次。管理员档默认没有文件工具，只有你额外授予后才会触发。')), h(Sec, { n: '02', title: '出站 URL 防护（SSRF）' }, row('默认拒绝内网地址', !ssrf.allowPrivate, '协议 / 端口 / DNS 解析后的逐 IP 都校验。', (next) => patch({ ssrf: { allowPrivate: !next } }, next ? '已改为放行内网' : '已恢复默认拒绝'), h('span', { className: 'd', style: { opacity: 0.7 } }, '（开着 = 允许自建内网服务）')), h('div', { className: 'roost-note' }, '关闭后只放开 10/8、172.16/12、192.168/16、100.64/10 这类局域网段；'
                 + '回环、云元数据（169.254）和保留段照旧拦着。'), h('div', { style: { marginTop: 10 } }, h('div', { className: 'roost-note', style: { marginBottom: 6 } }, `显式放行的域名：${hosts.length} 个。每行一个，只写域名（端口和协议不用写）。`), h('textarea', {
                 className: 'roost-input',
                 value: draftHosts,

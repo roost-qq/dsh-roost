@@ -403,6 +403,18 @@ export const DEFAULTS = {
      */
     security: {
         dangerousConfirm: true,
+        /**
+         * 009（002 ⑥-1）：管理员档文件写操作逐次主人确认，**默认关**。
+         *
+         * 默认关时行为与旧版逐字节一致；管理员档（`admin`）默认没有文件工具，
+         * 只有主人显式授予 `write` / `edit` / `apply_patch` 等之后才会触发。
+         * 开启后每次管理员请求写文件都要主人在私聊里回「确认」，一次性放行。
+         * `tools` 可选追加工具名（默认空；归一化 trim/小写/去重/合法字符）。
+         */
+        adminFileConfirm: {
+            enabled: false,
+            tools: [],
+        },
         ssrf: {
             allowPrivate: false,
             allowHosts: [],
@@ -2308,6 +2320,15 @@ export const DEFAULTS = {
          * 支持 `前缀`（列表）、`前缀 off`（回全局）、`前缀 <名字>`（切换，名字可带空格）。
          */
         command: { enabled: false, prefix: '/persona' },
+        /**
+         * 009（002 ⑤-2）：换人格时新开 DSH 会话，**默认关**。
+         *
+         * 默认关时保持旧行为（旧会话映射/上下文沿用）；开启后四条切换入口
+         * （`/personas/use`、`/personas/unuse`、扩展 `onSwitched`、聊天 `/persona`）
+         * 在人格确实变化时调用 `resetSessionFor(chatId)` 清映射与模型套用状态，
+         * 下一轮按新人格重新开会话。记忆 / 日记 / 人格文件不受影响。
+         */
+        switchNewSession: false,
         text: '',
         rulesPrivate: '这是和主人的私聊，可以放开聊。',
         rulesSocial: '这是群聊，说话要短，别刷屏。',
@@ -3292,6 +3313,23 @@ export function normalizePersonaTeach(persona) {
     return box;
 }
 /**
+ * 009（002 ⑤-2）：`persona.switchNewSession` 的读盘 / 写盘归一化。
+ * 默认关；只有布尔 `true` 或字符串 `'true'`（trim、忽略大小写）才算开，
+ * 其余（`'false'` / 数字 / 缺键 / 非法）一律回落 `false`（默认关，旧行为不变）。
+ */
+export function normalizePersonaSwitchSession(persona) {
+    const box = persona && typeof persona === 'object' && !Array.isArray(persona) ? persona : {};
+    const bool = (v) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return false;
+        return v.trim().toLowerCase() === 'true';
+    };
+    box.switchNewSession = bool(box.switchNewSession);
+    return box;
+}
+/**
  * U43 批 A：`stability` 的读盘/存盘归一化（`pruneTo` 只裁键不裁值）。
  *
  * `enabled` / `anchorAuto` 只有显式 `false` / `'false'` 才算关（默认开）；
@@ -3501,6 +3539,42 @@ export function normalizeSecurityApproval(security) {
     if (!security || typeof security !== 'object' || Array.isArray(security))
         return security;
     security.approval = approvalSettingsOf({ security });
+    return security;
+}
+/**
+ * 009（002 ⑥-1）：`security.adminFileConfirm` 的读盘 / 写盘归一化（`pruneTo` 只裁键不裁值）。
+ *
+ * - `enabled`：默认关；只有布尔 `true` 或字符串 `'true'`（trim、忽略大小写）才算开，
+ *   其余（`'false'` / `1` / 缺键 / 非法）一律回落 `false`（fail-closed，不误开）；
+ * - `tools`：可选追加工具名数组，只收 trim 后的合法名字符（`[a-z][a-z0-9_.-]{0,63}`，折小写）、
+ *   去重、截断 32 个；非数组 / 非法项静默丢弃。就地改 `security` 并返回它。
+ */
+export function normalizeAdminFileConfirm(security) {
+    if (!security || typeof security !== 'object' || Array.isArray(security))
+        return security;
+    const raw = security.adminFileConfirm;
+    const box = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const bool = (v) => {
+        if (typeof v === 'boolean')
+            return v;
+        if (typeof v !== 'string')
+            return false;
+        return v.trim().toLowerCase() === 'true';
+    };
+    box.enabled = bool(box.enabled);
+    const out = [];
+    for (const x of Array.isArray(box.tools) ? box.tools : []) {
+        if (typeof x !== 'string')
+            continue;
+        const n = x.trim().toLowerCase();
+        if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(n) || out.includes(n))
+            continue;
+        out.push(n);
+        if (out.length >= 32)
+            break;
+    }
+    box.tools = out;
+    security.adminFileConfirm = box;
     return security;
 }
 /**
@@ -3730,6 +3804,8 @@ export function loadConfig() {
     normalizeVolcanoVoice(cfg.tts);
     /** U61：敏感操作授权中继配置读盘兜底（缺键归一出默认、布尔/数值夹取） */
     normalizeSecurityApproval(cfg.security);
+    /** 009：管理员文件逐次确认开关/追加工具名归一化（默认关，fail-closed） */
+    normalizeAdminFileConfirm(cfg.security);
     /** 030：群印象开关/上限的读盘兜底（默认开；字符串/越界值统一成合法值） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：记忆整理（memory.review）读盘兜底（缺键归一出默认、夹紧越界值） */
@@ -3744,6 +3820,8 @@ export function loadConfig() {
     normalizeReview(cfg.review);
     /** U40 批 A：人格现场教学开关的读盘兜底（`"false"` 字符串也要判成关） */
     normalizePersonaTeach(cfg.persona);
+    /** 009：换人格新开会话开关归一化（默认关） */
+    normalizePersonaSwitchSession(cfg.persona);
     /** U43 批 A：人格稳定度配置读盘兜底（缺省归一出默认，不触发写盘） */
     normalizeStability(cfg);
     /** U12 批 2：快照保留策略（keep/maxBytes）读盘兜底 */
@@ -4034,6 +4112,8 @@ export function saveConfig(next) {
     normalizeVolcanoVoice(cfg.tts);
     /** U61：存盘也归一化敏感操作授权中继配置（与 loadConfig 出口同一口径） */
     normalizeSecurityApproval(cfg.security);
+    /** 009：管理员文件逐次确认开关/追加工具名归一化（默认关，fail-closed） */
+    normalizeAdminFileConfirm(cfg.security);
     /** 030：存盘也归一化，非法值不落盘（与 loadConfig 出口同一口径） */
     normalizeChatImpression(cfg.memory);
     /** 169 B2：存盘也归一化 memory.review（与 loadConfig 出口同一口径） */
@@ -4054,6 +4134,8 @@ export function saveConfig(next) {
     normalizeAffinity(cfg.affinity);
     /** U40 批 A：存盘也归一化 persona.teach（与 loadConfig 出口同一口径） */
     normalizePersonaTeach(cfg.persona);
+    /** 009：换人格新开会话开关归一化（默认关） */
+    normalizePersonaSwitchSession(cfg.persona);
     /** U43 批 A：存盘也归一化 stability（与 loadConfig 出口同一口径） */
     normalizeStability(cfg);
     /** U12 批 2：存盘也归一化快照保留策略（与 loadConfig 出口同一口径） */
