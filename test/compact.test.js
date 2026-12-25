@@ -360,7 +360,7 @@ test('压缩：同一个占用值，群里不压、私聊压', async () => {
 
 /**
  * 2026-12-03：日常压缩改由 DSH 的 `compaction-basic` 摘要续聊负责
- * （`cordis.patch.yml` 配 `thresholdRatio: 0.3`），本模块自动换会话默认关。
+ * （`cordis.patch.yml` 配 `thresholdRatio: 0.2`），本模块自动换会话默认关。
  *
  * 这条钉两件事：① 默认配置下到阈值也**不**换会话；
  * ② **用量照旧回报**——以前 `!enabled` 直接 return，导致「关掉压缩 = 用量统计

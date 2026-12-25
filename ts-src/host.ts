@@ -134,7 +134,7 @@ import { projectTimeline } from './timeline-view.js';
 import { planHeat } from './memory-heat.js';
 import { rerankHits, keywordScore } from './rerank.js';
 import { isDangerousCommand, createConfirmGate, dangerScanArgs, isCommandTool } from './safety.js';
-import { createClosing, shouldNotePending } from './closing.js';
+import { createClosing, createClosingOnce, closingTurnText, shouldNotePending } from './closing.js';
 import { createAccount } from './account.js';
 import { createRewriter } from './rewrite.js';
 import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
@@ -5971,6 +5971,8 @@ export function apply(ctx) {
   let lastMoodObserveAt = 0;
   /** 对话收尾（只私聊）：记「收在哪 / 下次怎么接」，给下一轮和主动搭话用 */
   const closing = createClosing(() => cfg.closing);
+  /** 003：主轮「上次这段聊到」每段会话（chatId + sessionId）只注入一次的内存门闩 */
+  const closingOnce = createClosingOnce();
 
   /* ---------------- 日记 / 图谱 / 巩固 ---------------- */
 
@@ -16250,8 +16252,12 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        *
        * 放最前面而不是最后：它是"这段聊天的语境"，要先知道接着什么聊，
        * 再看对方这句话。
+       *
+       * 003：同一段会话（`chatId` + `agent.session.id`）且收尾记录未变（`at` 相同）
+       * 只注入一次——拼进 user 落历史后旧副本每轮都会重发，没必要每轮再补一份；
+       * 换会话或收尾 `at` 更新时再注入一次。文案、位置（最后 prepend 在最前）不变。
        */
-      const closeText = closing.text(chat.chatId);
+      const closeText = closingTurnText(closingOnce, closing, chat.chatId, agent?.session?.id || '');
       if (closeText) text = `${closeText}\n\n${text}`;
 
       /**

@@ -487,7 +487,8 @@ test('B31-12 主轮注入顺序：speaker/turnScenes/restrict → memState → v
   /** 最终 prepend 顺序：closing 最后 prepend 在最前，sentCtx 在 volatile 之前 */
   const iVol = slice.indexOf('const volatileText = volatileTurnText');
   const iSent = slice.indexOf('const sentCtx = sentContextBlock');
-  const iClose = slice.indexOf('const closeText = closing.text');
+  /** 003：closeText 改经 closingTurnText 幂等门控，仍由 closeText 变量最后 prepend（语义不变） */
+  const iClose = slice.indexOf('const closeText = closingTurnText(');
   assert.ok(iVol < iSent && iSent < iClose, 'prepend 顺序应为 volatile → sentCtx → closeText');
 });
 

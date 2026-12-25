@@ -2,7 +2,7 @@
  * 上下文压缩：**开新会话 + 摘要开场**，旧会话不删。
  *
  * ── 2026-12-03：日常压缩交给 DSH，这里改手动 ──
- * `cordis.patch.yml` 里 `compaction-basic` 现在配 `thresholdRatio: 0.3`，
+ * `cordis.patch.yml` 里 `compaction-basic` 现在配 `thresholdRatio: 0.2`（003 起），
  * 由它做**同会话摘要续聊**（只从替换点起丢缓存）。本模块的自动换会话
  * 默认关（`autoSwap: false`），只在两种场景走：面板「现在就压一次」，
  * 以及会话被归档后的自动恢复（`host.js` 那条 blocked 分支）。
@@ -45,7 +45,7 @@ export const DEFAULTS = {
      * 占用到阈值时**自动**换会话。默认关（2026-12-03 起）。
      *
      * 日常压缩改由 DSH 的 `compaction-basic` 摘要续聊接管（`cordis.patch.yml`
-     * 配 `thresholdRatio: 0.3`）：摘要只从替换点起丢缓存，换会话是整段丢。
+     * 配 `thresholdRatio: 0.2`）：摘要只从替换点起丢缓存，换会话是整段丢。
      * 本模块退为手动「现在就压一次」+ 误归档恢复（`host.js` 那条 blocked 分支）。
      *
      * **这是本模块唯一的开关**。原来的 `enabled` 已并入这里（2026-12-03）：
@@ -520,7 +520,7 @@ applyModelOf = async () => { }, log = () => { }, cfgOf = () => ({}), now = () =>
          * 关的是换会话，不是记账。
          *
          * `autoSwap` 是 2026-12-03 加的：DSH 的 `compaction-basic` 配了
-         * `thresholdRatio: 0.3` 同会话摘要续聊之后，本模块的自动换会话就该退场
+         * `thresholdRatio: 0.2` 同会话摘要续聊之后，本模块的自动换会话就该退场
          * （换会话会把 prompt 缓存整段打掉，比摘要贵得多）。手动「现在就压一次」
          * 和误归档恢复都还走 `compact()`，不受这个开关影响。
          */
