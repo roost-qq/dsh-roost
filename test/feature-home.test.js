@@ -27,7 +27,7 @@ import {
 /** 面板里真实存在的二级页签 key（与 client.js 的 TABS 对齐，只列本次涉及开关的页） */
 const REAL_TABS = new Set([
   'overview', 'talk', 'her', 'mood', 'memory', 'people',
-  'caps', 'express', 'stickers', 'groupchat', 'awake', 'security', 'ext', 'review',
+  'caps', 'express', 'stickers', 'groupchat', 'awake', 'security', 'ext',
 ]);
 
 test('每个可见开关都恰好有一个家，没有遗漏', () => {
@@ -36,20 +36,9 @@ test('每个可见开关都恰好有一个家，没有遗漏', () => {
   assert.deepEqual(unknown, [], `FEATURE_HOME 指向了不存在的开关：${unknown.join(', ')}`);
 });
 
-/**
- * 批23 · 238（U-04，方案 2）：`review` 是**显式豁免项**——审核页为自绘总开关
- * （ReviewTab 直接 patch({enabled}) 走 `/config`），不经 `FeatureGroup` 渲染；
- * `FEATURE_HOME.review = 'review'` 只表示「归审核页」与查找表自洽。
- * 下面只补一条说明性断言；既有 43 项计数与分组断言保持原样、不削弱。
- */
-test('review 页自绘总开关（显式豁免 FeatureGroup 渲染）', () => {
-  assert.equal(FEATURE_HOME.review, 'review');
-  assert.deepEqual(featureIdsOn('review'), ['review']);
-});
-
-test('FEATURE_HOME 覆盖数 = 可见开关数 = 43（191 三项 + 批19 review）', () => {
+test('FEATURE_HOME 覆盖数 = 可见开关数 = 42（014 移除 review 开关后）', () => {
   const visible = visibleFeatures();
-  assert.equal(visible.length, 43);
+  assert.equal(visible.length, 42);
   assert.equal(Object.keys(FEATURE_HOME).length, visible.length);
 });
 

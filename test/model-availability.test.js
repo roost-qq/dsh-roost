@@ -341,8 +341,8 @@ test('T11 源码切片：agentFor requireModel 在 controller().create 之前；
   const resetCount = (setModel.match(/modelAvailability\.reset\(\)/g) || []).length;
   assert.ok(resetCount >= 4, `setModelFor 四个写入分支都要 reset（实际 ${resetCount}）`);
 
-  const review = sliceBetween(src, 'async function reviewTurn(', 'const reviewLog = createReviewLog(');
-  assert.match(review, /modelAvailability\.modelFailure\(reviewProvider,\s*e\)/, 'reviewTurn 模型错误路径必须调 modelFailure');
+  const brokerTurn = sliceBetween(src, 'async function brokerReviewTurn(', 'const brokerReviewRunner = createBrokerReview(');
+  assert.match(brokerTurn, /modelAvailability\.modelFailure\(provider,\s*e\)/, 'brokerReviewTurn 模型错误路径必须调 modelFailure');
 
   const status = sliceBetween(src, "route('/status'", "route('/scripts/retry'");
   assert.match(status, /modelIssue/, '/status 响应必须带 modelIssue');

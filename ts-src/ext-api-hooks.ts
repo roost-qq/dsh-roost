@@ -34,6 +34,7 @@ import { historyRowOf } from './ledger-read.js';
 import { EXT_ID_RE } from './ext-registry.js';
 import { tuwenProblem } from './tuwen.js';
 import { writeFileAtomic } from './atomic.js';
+import { shouldBrokerReview } from './broker-review.js';
 import {
   classifyRoostCall, resolveExtTarget, narrowMsgSend,
   EXT_ROOST_READONLY, EXT_ROOST_CALLABLE, EXT_ROOST_SEND,
@@ -41,6 +42,46 @@ import {
 
 /** 规则本体搬到 `tuwen.js`（模型侧的 `<<card:>>` 也用同一份），这里继续对外导出。 */
 export { tuwenProblem };
+
+/* 014：扩展代发决断门控（仅 `scene==='c2c' && target===ownerId` 的代发路径） */
+function brokerOwnerKeyOf(ownerOf: any): string {
+  try {
+    return ownerOf ? String(ownerOf()) : '';
+  } catch {
+    return '';
+  }
+}
+
+function brokerHookRunnerOf(brokerReviewOf: any): any {
+  if (typeof brokerReviewOf !== 'function') return null;
+  const b = brokerReviewOf();
+  if (!b) return null;
+  return typeof b.brokerReview === 'function' ? b : null;
+}
+
+function brokerHookModuleId(client: any): string {
+  const id = client ? client.extId : '';
+  return id ? String(id) : '';
+}
+
+async function guardBrokerReviewSend(opts: any = {}): Promise<any> {
+  const box = opts || {};
+  const { scene, target } = box;
+  const ownerKey = brokerOwnerKeyOf(box.ownerOf);
+  if (!shouldBrokerReview({ scene, target, ownerId: ownerKey })) return null;
+  const broker = brokerHookRunnerOf(box.brokerReviewOf);
+  if (!broker) return null;
+  const verdict = await broker.brokerReview({
+    text: String(box.replyText == null ? '' : box.replyText),
+    scene,
+    target,
+    ownerId: ownerKey,
+    moduleId: brokerHookModuleId(box.client),
+  });
+  if (verdict == null) return null;
+  if (verdict.send !== false) return null;
+  return { ok: false, reason: 'broker_review_declined', message: '代发决断（brokerReview）未放行，这条没有发出' };
+}
 
 const MAX_TEXT = 4000;
 const MAX_FACT = 500;
@@ -160,10 +201,10 @@ export function createExtApiHooks({
   /** 扩展数据根目录（`<dataDir>/extensions/<id>/` 的上一层）。发文件要校验越界 */
   dataDirOf = () => '',
   /**
-   * 发送前审核（B2a）。传**函数**：审核器在 `host.js` 里比本模块晚创建。
-   * 为 null（老宿主 / 单测）时跳过审核——但那时也不会有外发通道。
+   * 代发决断（brokerReview，014）。传**函数**：实例在 `host.js` 里比本模块晚创建。
+   * 仅 `/v1/message` 回复目标为 `scene==='c2c' && target===ownerId` 时调用；为 null 时直发。
    */
-  reviewerOf = null,
+  brokerReviewOf = null,
   agentFor = null,
   mount = null,
   onInbound = null,
@@ -1098,27 +1139,12 @@ export function createExtApiHooks({
             const ch = channel().get?.();
             if (!ch?.send) return { ok: false, message: '发送通道不可用' };
             /**
-             * **发送前审核（B2a）**：脚本 / 扩展自己写的回复也要过。
-             *
-             * `__fromApi`（`/v1/message` 注入的会话）走的是同一条 `send`，
-             * 所以**不给它开绿灯**——扩展不是可信来源，它的正文同样可能
-             * 带错别字、说串事实、或把不该说的说出去。
-             *
-             * 拦下时一个字节都不发，只回 `ok:false` 给调用方（扩展自己看得到
-             * 原因，群友看不到任何东西）。
+             * 代发决断（014 对齐 aurabot brokerReview）：仅「私聊主人」目标过 `brokerReview`；
+             * 群聊、私聊非主人都直发，不调模型。模型判 `/` 时不发（只回 `{ ok:false }`），
+             * 判 `原样` 或异常 fail-open 时按**原文**发（绝不拿模型输出替换正文）。
              */
-            const reviewer = reviewerOf?.();
-            if (reviewer?.review) {
-              const reviewed = await reviewer.review({
-                text: String(replyText ?? ''),
-                scene: scene === 'group' ? 'group' : 'c2c',
-                chatId: target,
-              });
-              if (reviewed.decision === 'blocked') {
-                return { ok: false, reason: 'review_blocked', message: `这条被发送前审核拦下了（${reviewed.reason}）` };
-              }
-              replyText = reviewed.after;
-            }
+            const brokerBlock = await guardBrokerReviewSend({ scene, target, replyText, client, ownerOf, brokerReviewOf });
+            if (brokerBlock) return brokerBlock;
             let authz = true;
             if (scene === 'group') {
               try { authz = Boolean(memory().hasAuthz(target, 'group_push', aliasesOf(target))); }

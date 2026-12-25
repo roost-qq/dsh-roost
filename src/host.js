@@ -16,7 +16,7 @@ import { basename, dirname, join, resolve, extname, relative, sep } from 'node:p
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync, existsSync, renameSync, createReadStream, createWriteStream, readFileSync, rmSync, realpathSync } from 'node:fs';
-import { loadConfig, loadConfigForRecheck, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, backgroundSettings, formatSpan, currentBotId, isReviewLegacyDefault, normalizeVisionModel } from './config.js';
+import { loadConfig, loadConfigForRecheck, saveConfig, patchConfig, publicConfig, dataDir, setActiveBotId, sharedDir, readRawConfig, configRevision, collectSecrets, restoreMaskedSecrets, invalidatedSecrets, DEFAULTS, longTaskSettings, backgroundSettings, formatSpan, currentBotId, normalizeVisionModel } from './config.js';
 import { callStatus } from './provider-health.js';
 import { redactText, redactValue, addSecretProvider } from './redact.js';
 import { configBundleNote } from './support-config.js';
@@ -103,7 +103,8 @@ import { createExtPersona, composePersonaText } from './ext-persona.js';
 import { createExtConfigHooks } from './ext-config-hooks.js';
 import { createExtMemoryEdit } from './ext-memory-edit.js';
 import { createExtObserve } from './ext-observe.js';
-import { createReviewer, createReviewLog, createReviewRoutes, createReviewQueue, parseReviewModel, reviewBlockedToolMessage, REVIEW_SYSTEM_PROMPT, runNoToolStream } from './review.js';
+import { runNoToolStream, createNoToolQueue } from './no-tool-stream.js';
+import { createBrokerReview, BROKER_SYSTEM_PROMPT } from './broker-review.js';
 import { createExtAct } from './ext-act.js';
 import { createSubscriptionApiHooks } from './ext-subscriptions-hooks.js';
 /** 订阅会话别名（S4b）：别名值只在 ext-origin-alias 定义，宿主这里只取状态（ownerId / 最近授权群） */
@@ -2070,162 +2071,11 @@ export function apply(ctx) {
                 ? quotaRaw.charge(p)
                 : { ok: true, dryRun: true, message: '试运行，不扣额度' }),
         };
-        /* ---------------- 发送前审核（B2a） ---------------- */
-        /**
-         * 会话类型 → 审核场景。
-         *
-         * **不能复用 `sceneOfKind()`**：那个只有 group / c2c 两态（选人设、@ 标签用），
-         * 而审核的开关粒度是四档（`scopes.{group,c2c,guild,proactive}`）——
-         * 频道帖子和群聊在配置上是两件事（频道发出去的是公开文章，口径更严）。
-         */
-        const sceneOfChat = (chat) => {
-            const k = String(chat?.kind ?? '');
-            if (k === 'guild')
-                return 'guild';
-            if (k === 'group')
-                return 'group';
-            return 'c2c';
-        };
-        /**
-         * 审核轮串行链（051b）：审核请求串行执行 + 有界等待 + 等不到按「忙」降级直发。
-         *
-         * 批30（263）起审核改走无状态直调 `llm.stream`，不再共用 `system:review` 会话；
-         * 队列仍保留：既避免并发同时打审核模型，又保住 `REVIEW_BUSY` → `review.ts`
-         * 归 `skipped`/`reason:'busy'` 的既有降级分档，以及 `onStart` 后才起算模型预算。
-         */
-        const reviewQueue = createReviewQueue();
-        /**
-         * 审核轮：无状态直调 `llm.stream`，**零工具、零会话历史、独立审核员 system**。
-         *
-         * 批30（263）前的病根：跑在 `system:review` 长期会话里，系统提示是英文编程代理
-         * （5000 字符教模型调 read/bash/skill），后续 system-reminder 还要求调工具与澄清时间，
-         * 历史累积历轮 `{"verdict":"pass"}` 导致 pass 锚定与 token 膨胀。
-         *
-         * 现在（参照 aurabot V2 `generateModel`）：
-         *   · `llm` 用时现取 `ctx.get('llm')`（插件激活早于 `llm` 注册，抓常量会拿到 null）；
-         *   · 不传工具声明参数，模型侧只收到 `system: REVIEW_SYSTEM_PROMPT` 与 1 条 user 消息；
-         *   · 不建/不复用 agent 会话，不碰 `agent.model.select` / `applyDefaultModel`；
-         *   · 超时与取消由 `review.ts` `runWithTimeout` 管预算并经 `signal` 透传，
-         *     `runNoToolStream` 在本地循环同时响应 abort 并关闭底层迭代器。
-         */
-        async function reviewTurn(prompt, { timeoutMs = 4000, onStart = null, signal = null } = {}) {
-            /** 排队上限 timeoutMs/2（≥200ms）；等不到由 `reviewQueue.acquire` 抛 `REVIEW_BUSY` */
-            const waitMs = Math.max(200, Math.floor(Number(timeoutMs) / 2) || 200);
-            const release = await reviewQueue.acquire(waitMs);
-            try {
-                const llm = (() => { try {
-                    return ctx.get?.('llm');
-                }
-                catch {
-                    return null;
-                } })();
-                if (!llm || typeof llm.stream !== 'function')
-                    throw new Error('宿主没有暴露 llm.stream');
-                const agentDefaultModel = (() => { try {
-                    return ctx.get?.('agentDefaultModel');
-                }
-                catch {
-                    return null;
-                } })();
-                const globalSel = (() => { try {
-                    return agentDefaultModel?.currentSelection?.() || null;
-                }
-                catch {
-                    return null;
-                } })();
-                /** 默认选择：与 `applyDefaultModel` 给 `system:review` 会话套用的来源完全一致 */
-                const defaultSel = (() => {
-                    let eff = null;
-                    try {
-                        eff = modelStateOf('system:review', 'system')?.effective || null;
-                    }
-                    catch {
-                        eff = null;
-                    }
-                    if (eff?.provider && eff?.model)
-                        return eff;
-                    try {
-                        return pickModelFor({
-                            byChat: cfg.model?.byChat,
-                            byKind: cfg.model?.byKind,
-                            defaultSel: cfg.model?.default,
-                            chatId: 'system:review',
-                            kind: 'system',
-                            globalSel,
-                        });
-                    }
-                    catch {
-                        return null;
-                    }
-                })();
-                const wantModel = String(cfg.review?.model ?? '').trim();
-                const parsedModel = parseReviewModel(wantModel);
-                let reviewProvider = String(defaultSel?.provider ?? globalSel?.provider ?? '').trim();
-                let model = String(defaultSel?.model ?? globalSel?.model ?? '').trim();
-                if (wantModel && parsedModel) {
-                    model = parsedModel.model;
-                    reviewProvider = String(parsedModel.provider || reviewProvider || '').trim();
-                    if (!reviewProvider) {
-                        /** 裸 model 拿不到任何默认 provider：宁可报 model_error，也不静默用错 provider */
-                        log.warn(`review.model「${wantModel}」没写 provider 且取不到默认 provider，本轮按模型失败处理`);
-                        throw new Error(`review.model「${wantModel}」缺 provider 且取不到默认 provider`);
-                    }
-                }
-                else if (wantModel && !parsedModel) {
-                    log.warn(`review.model「${wantModel}」格式不合法（应为 provider/model 或 model），按当前模型审`);
-                }
-                if (!reviewProvider || !model) {
-                    throw new Error(`审核模型未解析到完整的 provider/model（provider=${reviewProvider || '空'}, model=${model || '空'}）`);
-                }
-                const params = {
-                    provider: reviewProvider,
-                    model,
-                    system: REVIEW_SYSTEM_PROMPT,
-                    messages: [{
-                            role: 'user',
-                            id: globalThis.crypto?.randomUUID?.() || `review-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-                            content: [{ type: 'text', text: String(prompt ?? '') }],
-                            source: { kind: 'plugin', plugin: 'dsh-roost' },
-                        }],
-                    /** 2000 字输入上限下留足 fix 全文 + JSON 包装的输出预算（默认配置 maxInputChars=2000） */
-                    maxTokens: 2400,
-                    temperature: 0.2,
-                    signal: signal || undefined,
-                };
-                try {
-                    return await runNoToolStream(llm, params, {
-                        signal: signal || undefined,
-                        /** 拿到队列锁、参数就绪后，紧挨发起 `llm.stream` 之前恰好回调一次 */
-                        onStart: () => { onStart?.(); },
-                        usageFromChunk: usageFromStreamChunk,
-                        onUsage: (billed) => {
-                            try {
-                                usage.recordOnce({ source: 'review', model, usage: billed });
-                            }
-                            catch (e) {
-                                log.debug?.(`审核用量归集失败：${e?.message ?? e}`);
-                            }
-                        },
-                    });
-                }
-                catch (e) {
-                    /** U03：模型真错归因（凭据失效会转成 ModelUnavailable 并记 5 分钟冷却），归因 provider 即本次实际 provider */
-                    const mapped = modelAvailability.modelFailure(reviewProvider, e);
-                    throw mapped instanceof ModelUnavailable ? mapped : e;
-                }
-            }
-            finally {
-                /** 无论成败都要放门，否则后面每一轮都堵在这条链上 */
-                release();
-            }
-        }
-        /** 观测数据层：`<dataDir>/review-log.json`（环形 200 条，052 面板直接消费） */
-        const reviewLog = createReviewLog({ dirOf: dataDir, log });
         /* ---------------- U55 插件过滤器生成轮（批 3） ---------------- */
         /** 生成轮串行链：限制并发打模型，排队超时按 `{ kind: 'timeout' }` 契约抛错 */
-        const pluginFilterQueue = createReviewQueue();
+        const pluginFilterQueue = createNoToolQueue();
         /**
-         * 插件过滤生成轮：无状态直调 `llm.stream`（批30 · 263 与 `reviewTurn` 同步隔离）。
+         * 插件过滤生成轮：无状态直调 `llm.stream`（批30 · 263 起与长会话隔离，无工具）。
          *
          * `input.system` 作为独立 `system` 参数传入（调用方 `plugin-filter-ux.ts` 恒传
          * `PLUGIN_FILTER_SYSTEM`；string 入参或空 system 时回落到一句简短默认说明），
@@ -2363,35 +2213,196 @@ export function apply(ctx) {
                 release();
             }
         }
-        const reviewer = createReviewer({
-            runTurn: (prompt, opts) => reviewTurn(prompt, opts),
-            /** 现读：面板改完配置下一轮就生效，不用重启 */
-            cfg: () => cfg.review || {},
-            quota: { charge: (o) => quota.charge(o) },
-            log,
-            store: reviewLog,
-            /**
-             * `reviewTurn` 会先排 `reviewQueue` 再跑模型 → 超时预算必须从**拿到执行权**
-             * 那刻起算，否则排队时间白吃模型预算（051c）。
-             */
-            waitsForStart: true,
-        });
-        /** 两条只读/放行路由的纯逻辑（抽出去是为了能单测，见 `test/review.test.js` T17） */
-        const reviewRoutes = createReviewRoutes({
-            store: reviewLog,
-            send: async ({ scene, target, text }) => {
-                /** `get('')` 与 `get()` 同义：空名会走 `pick()`，跟其余调用点一致 */
-                const ch = channels.get?.('');
-                if (!ch?.send)
-                    return { ok: false, message: '发送通道不可用' };
-                return await ch.send({
-                    scene,
-                    /** 频道必须带 `kind:'guild'`，否则会被当成群消息打到错的官方接口 */
-                    kind: scene === 'guild' ? 'guild' : '',
-                    target,
-                    text,
+        /**
+         * 代发决断轮（014 brokerReview）：无状态直调 `llm.stream`，零工具、独立短 system。
+         * 预算默认 120000ms（对齐 aurabot V2 brokerReview），走 `timers.after` 登记超时清理。
+         */
+        async function brokerReviewTurn(prompt, { timeoutMs = 120000, signal = null } = {}) {
+            const budget = brokerPositiveBudget(timeoutMs, 120000);
+            const llm = brokerCtxGet('llm');
+            if (!brokerHasStream(llm))
+                throw new Error('宿主没有暴露 llm.stream');
+            const sel = brokerResolveModel();
+            const provider = sel.provider;
+            const model = sel.model;
+            if (!brokerModelPairOk(sel))
+                throw new Error('代发决断模型未解析到完整的 provider/model');
+            const ctrl = new AbortController();
+            const outerAbort = () => brokerOuterAbort(ctrl, signal);
+            brokerLinkOuterSignal(signal, ctrl, outerAbort);
+            timers.after(() => {
+                try {
+                    ctrl.abort(new Error(`代发决断模型超时（${budget}ms）`));
+                }
+                catch { }
+            }, budget, '代发决断超时');
+            try {
+                const params = {
+                    provider,
+                    model,
+                    system: BROKER_SYSTEM_PROMPT,
+                    messages: [{
+                            role: 'user',
+                            id: brokerMsgId(),
+                            content: [{ type: 'text', text: brokerTextOf(prompt) }],
+                            source: { kind: 'plugin', plugin: 'dsh-roost' },
+                        }],
+                    maxTokens: 120,
+                    temperature: 0,
+                    signal: ctrl.signal,
+                };
+                return await runNoToolStream(llm, params, {
+                    signal: ctrl.signal,
+                    usageFromChunk: usageFromStreamChunk,
+                    onUsage: (billed) => recordBrokerUsage(usage, log, model, billed),
                 });
-            },
+            }
+            catch (e) {
+                if (brokerIsSelfTimeout(ctrl, signal)) {
+                    throw Object.assign(new Error(`代发决断模型超时（${budget}ms）`), { kind: 'timeout' });
+                }
+                const mapped = modelAvailability.modelFailure(provider, e);
+                return brokerThrowMapped(mapped, e);
+            }
+            finally {
+                brokerUnlinkOuterSignal(signal, outerAbort);
+            }
+        }
+        /* 以下小助手与 brokerReviewTurn 同处一个函数作用域，纯函数拆分便于阅读与单测切片 */
+        function brokerTextOf(v) {
+            return v == null ? '' : String(v);
+        }
+        function brokerProp(o, k) {
+            return o == null ? undefined : o[k];
+        }
+        function brokerPositiveBudget(ms, dft) {
+            const n = Number(ms);
+            return n > 0 ? n : dft;
+        }
+        function brokerCallSafe(fn, fb) {
+            try {
+                const v = fn();
+                return v === undefined ? fb : v;
+            }
+            catch {
+                return fb;
+            }
+        }
+        function brokerCallMethod(obj, method, fb) {
+            if (obj == null)
+                return fb;
+            if (typeof obj[method] !== 'function')
+                return fb;
+            return brokerCallSafe(() => obj[method](), fb);
+        }
+        function brokerCtxGet(key) {
+            return brokerCallSafe(() => (ctx && typeof ctx.get === 'function' ? ctx.get(key) : null), null);
+        }
+        function brokerHasStream(llm) {
+            return llm != null && typeof llm.stream === 'function';
+        }
+        function brokerModelPairOk(sel) {
+            if (!sel)
+                return false;
+            return Boolean(sel.provider) && Boolean(sel.model);
+        }
+        function brokerSelFields(sel) {
+            const s = sel || {};
+            return { provider: brokerTextOf(s.provider).trim(), model: brokerTextOf(s.model).trim() };
+        }
+        function brokerGlobalSelection() {
+            return brokerCallMethod(brokerCtxGet('agentDefaultModel'), 'currentSelection', null);
+        }
+        function brokerPickCfgModel(globalSel) {
+            const m = brokerProp(cfg, 'model') || {};
+            return brokerCallSafe(() => pickModelFor({
+                byChat: brokerProp(m, 'byChat'),
+                byKind: brokerProp(m, 'byKind'),
+                defaultSel: brokerProp(m, 'default'),
+                chatId: 'system:broker-review',
+                kind: 'system',
+                globalSel,
+            }), null);
+        }
+        function brokerResolveModel() {
+            const globalSel = brokerGlobalSelection();
+            const eff = brokerCallSafe(() => modelStateOf('system:broker-review', 'system'), null);
+            const effSel = brokerSelFields(brokerProp(eff, 'effective'));
+            const chosen = brokerModelPairOk(effSel) ? effSel : brokerPickCfgModel(globalSel);
+            const sel = brokerSelFields(chosen);
+            return {
+                provider: sel.provider || brokerTextOf(brokerProp(globalSel, 'provider')).trim(),
+                model: sel.model || brokerTextOf(brokerProp(globalSel, 'model')).trim(),
+            };
+        }
+        function brokerOuterAbort(ctrl, signal) {
+            brokerCallSafe(() => ctrl.abort(brokerProp(signal, 'reason')), undefined);
+        }
+        function brokerLinkOuterSignal(signal, ctrl, outerAbort) {
+            if (signal == null)
+                return;
+            if (signal.aborted) {
+                brokerOuterAbort(ctrl, signal);
+                return;
+            }
+            if (typeof signal.addEventListener === 'function')
+                signal.addEventListener('abort', outerAbort, { once: true });
+        }
+        function brokerUnlinkOuterSignal(signal, outerAbort) {
+            if (signal == null)
+                return;
+            if (typeof signal.removeEventListener === 'function')
+                signal.removeEventListener('abort', outerAbort);
+        }
+        function brokerIsSelfTimeout(ctrl, signal) {
+            const c = brokerProp(ctrl, 'signal');
+            if (!brokerProp(c, 'aborted'))
+                return false;
+            return !brokerProp(signal, 'aborted');
+        }
+        function brokerMsgId() {
+            const u = brokerCallMethod(brokerProp(globalThis, 'crypto'), 'randomUUID', '');
+            return brokerTextOf(u) || `broker-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        }
+        function recordBrokerUsage(usage, log, model, billed) {
+            try {
+                usage.recordOnce({ source: 'system', extId: 'broker-review', model, usage: billed });
+            }
+            catch (e) {
+                brokerCallSafe(() => log.debug(`代发决断用量归集失败：${brokerProp(e, 'message') || e}`), undefined);
+            }
+        }
+        function brokerThrowMapped(mapped, fallback) {
+            throw mapped instanceof ModelUnavailable ? mapped : fallback;
+        }
+        function brokerProfileMatches(r, want) {
+            if (r == null)
+                return false;
+            const key = brokerTextOf(brokerProp(r, 'key')).trim().toLowerCase();
+            if (key === want)
+                return true;
+            const aliases = brokerProp(r, 'aliases');
+            return Array.isArray(aliases) && aliases.some((a) => brokerTextOf(a).toLowerCase() === want);
+        }
+        function findBrokerProfile(profilesObj, ownerKey) {
+            const want = brokerTextOf(ownerKey).trim().toLowerCase();
+            const rows = brokerCallMethod(profilesObj, 'recent', []) || [];
+            const list = Array.isArray(rows) ? rows : [];
+            return list.find((r) => brokerProfileMatches(r, want)) || null;
+        }
+        /** 代发决断实例：仅 ext-api-hooks 的 c2c+主人门控后调用，开关复用 extensions.enabled */
+        const brokerReviewRunner = createBrokerReview({
+            enabledOf: () => extPanel.enabled(),
+            ownerIdOf: () => String(ownerId() || ''),
+            ownerNameOf: () => String(cfg.ownerName || '主人'),
+            personaTextOf: (chatId) => String(personas.resolve(chatId, cfg.persona || {})?.body || ''),
+            moodTextOf: () => String(mood.text() || ''),
+            profileOf: (ownerKey) => findBrokerProfile(profiles, ownerKey),
+            memoryOf: () => memory,
+            aliasesOf: (chatId) => aliasesOf(chatId),
+            recentChatOf: (chatId, limit) => journal.listChat(chatId, limit, aliasesOf(chatId)),
+            runTurn: (prompt, opts) => brokerReviewTurn(prompt, opts),
+            log,
         });
         /**
          * DSH 的模型清单（面板「模型」页下拉的数据源）。
@@ -5259,11 +5270,8 @@ export function apply(ctx) {
              */
             outActionsOf: () => outActions,
             dataDirOf: () => dataDir(),
-            /**
-             * 发送前审核（B2a）：脚本/扩展的 `send(replyText)` 也要过。
-             * 传函数不传值，与这个文件其余注入同一口径（都可能在 `createHost` 里更晚才就绪）。
-             */
-            reviewerOf: () => reviewer,
+            /** 代发决断（brokerReview，014）：仅 `/v1/message` 回复私聊主人时触发 */
+            brokerReviewOf: () => brokerReviewRunner,
             speakUpOf: () => speakUp,
             agentFor: (chat) => agentFor(chat),
             mount: (agent, chat) => mount(agent, chat),
@@ -8850,8 +8858,6 @@ export function apply(ctx) {
                 }
             },
             systemTurn,
-            /** 发送前审核（B2a）：频道帖子是公开发表，比群里的话更要过一道 */
-            reviewer,
             ledgerRecent: (q) => ledgerRead.recent(q),
             journalAdd: (row) => journal.add(row),
             log: (m) => log.warn(m),
@@ -11569,7 +11575,7 @@ export function apply(ctx) {
          *   · 独立会话 `/v1/agent.prompt` 与自驱 → `agent:<sessionId>`（同一会话共键）。
          *
          * 并发同键：投影读的是会话累计值，两轮并发读同一份累计会让差分错。这里按
-         * `meterKey` 做在途去重（后到者跳过并 debug），再叠加既有 reviewQueue / busy
+         * `meterKey` 做在途去重（后到者跳过并 debug），再叠加既有 busy 让路
          * 让路；失败只 `log.debug`，绝不抛错、不断轮。
          */
         const sessionUsageInflight = new Set();
@@ -11715,7 +11721,7 @@ export function apply(ctx) {
                     const cid = String(it.chatId || it.target || '');
                     if (!cid)
                         continue;
-                    journalAdd({ id: `delivery:${it.requestId}` }, { chatId: cid, aliases: aliasesOf(cid) }, 
+                    journalAdd({ id: `delivery:${it.requestId}` }, { chatId: cid, aliases: aliasesOf(cid) },
                     /** 用全文：`text` 只有 60 字（面板预览用），写进日记等于记半句话 */
                     it.full || it.text, 'bot', { kind: 'proactive' });
                 }
@@ -14574,14 +14580,7 @@ export function apply(ctx) {
                 catch { /* 标记处理失败不吞掉回复 */ }
                 if (!reply.trim() || /^<<\s*skip\s*>>\s*$/i.test(reply.trim()))
                     return { ok: true, silent: true };
-                const reviewed = await reviewer.review({
-                    text: guardOutbound(reply, chat),
-                    scene: sceneOfChat(chat),
-                    chatId: chat.chatId,
-                });
-                if (reviewed?.decision === 'blocked')
-                    return { ok: true, blocked: true };
-                const outText = String(reviewed?.after ?? reply);
+                const outText = guardOutbound(reply, chat);
                 const channelPayload = {
                     id: `task-review:${task.id}`,
                     target: chat.chatId,
@@ -15321,21 +15320,8 @@ export function apply(ctx) {
                                 return { ok: true, message: '现在是安静时段，这句先攒着' };
                             }
                         }
-                        /**
-                         * **发送前审核（B2a）在入队之前**，不碰 `outbound-policy.js`。
-                         *
-                         * 主动消息走独立队列（`proactiveQueue`），队列里的账本状态机
-                         * （`pending→sending→sent/failed/uncertain`）是 045/046 的幂等基础，
-                         * 碰一下就要重跑那一整套测试。而**被拦下的消息根本不该进账本**——
-                         * 它在入队前就死了，账本里留一条 `failed` 只会让回查逻辑白跑。
-                         */
-                        const reviewed = await reviewer.review({ text: body, scene: 'proactive', chatId: ownerId() });
-                        if (reviewed.decision === 'blocked') {
-                            /** 不发送、不回群里任何东西；原因只在日志与 `/review/log` 里 */
-                            return { ok: false, message: `发送前审核拦下了：${reviewed.reason}` };
-                        }
                         const r = proactiveQueue.submit({
-                            extId: 'autotelic', text: reviewed.after, target: 'owner', cause: 'autotelic-say',
+                            extId: 'autotelic', text: body, target: 'owner', cause: 'autotelic-say',
                         });
                         if (!r?.ok)
                             return { ok: false, message: `治理没放行：${r?.why || 'unknown'}` };
@@ -15589,28 +15575,7 @@ export function apply(ctx) {
                         });
                         if (at.note)
                             log.info(`@ 没挂上：${at.note}`);
-                        /**
-                         * **发送前审核（B2a）**：只审 `text`，**不审 `at.prefix`**。
-                         *
-                         * `@某某 ` 是结构不是措辞——把它交给模型，等于让它有机会改掉「@ 谁」，
-                         * 那正是审核要防的那类越界。所以 `at.prefix` 在审核之后才拼。
-                         */
-                        const reviewed = await reviewer.review({
-                            text,
-                            scene: sceneOfChat({ kind: c.kind }),
-                            chatId: c.chatId,
-                        });
-                        if (reviewed.decision === 'blocked') {
-                            /**
-                             * 不发送、不回群友任何东西。给模型的回执按 reason 分档（N3）：
-                             * 审核子系统/输出失败（model_error / timeout / bad_json）不是内容
-                             * 被否决——明确说「没发出去、服务异常、本轮不要重试」，不要用换说法
-                             * 这类话诱导模型同一轮反复重调 `qq_send`；其它/未知 reason（预留
-                             * 内容否决）才走旧口径。文案与判定统一由 review.ts 的纯函数提供。
-                             */
-                            return reviewBlockedToolMessage(reviewed.reason);
-                        }
-                        const sent = await postReply(c.payload, at.prefix ? at.prefix + reviewed.after : reviewed.after, false, {
+                        const sent = await postReply(c.payload, at.prefix ? at.prefix + text : text, false, {
                             requestId: opts.requestId,
                         });
                         /**
@@ -17615,29 +17580,10 @@ export function apply(ctx) {
                      * 不看的话，断线时日记里照样留下「我说过这句话」，下一轮拼
                      * 【刚才说到】就把它捞出来当既定事实——正是上面注释要避免的形态。
                      */
-                    /**
-                     * **发送前审核（B2a）**，顺序不能反：`guardOutbound` 先、审核后。
-                     * leak-guard 要删的句子不该先被审核模型润色一遍——润色之后可能
-                     * 变得「不像复读」而留下来，或者被判成「语气没问题」后原样发出。
-                     *
-                     * 拦下时的处置：**不发送**。这里把它映射成一次发送失败（`ok:false`），
-                     * 于是下面既有的「没发出去」分支自然接管——不写日记正文、只留文件那条，
-                     * 也不会把待跟进标成问过。**不在 QQ 里补一句「被拦下了」**：
-                     * 那等于把内部错误泄露给群友，还会打断对话。主人从 `/review/log` 看。
-                     */
-                    const reviewed = await reviewer.review({
-                        text: guardOutbound(reply, chat),
-                        scene: sceneOfChat(chat),
-                        chatId: chat?.chatId,
-                    });
-                    /**
-                     * U34 批 2：审核返回后进入发送窗口（`postReply` 前必须置 `sending`）——
-                     * 审核等待期间保持 `review`，两段都不允许新消息打断。
-                     */
+                    /** 014：逐句模型审核已移除，leak-guard 清洗后直接发 */
+                    const outText = guardOutbound(reply, chat);
                     turnControl.setStage(tcKey, 'sending');
-                    const sent = reviewed.decision === 'blocked'
-                        ? { ok: false, code: 'review_blocked', message: `发送前审核拦下（${reviewed.reason}）` }
-                        : await postReply(payload, reviewed.after, true, { requestId: `${payload.id}:main` });
+                    const sent = await postReply(payload, outText, true, { requestId: `${payload.id}:main` });
                     if (sent?.ok === false) {
                         log.warn(`主回复没发出去（${sent.message || sent.code || '未知原因'}），这一轮不写日记`);
                         /**
@@ -18383,9 +18329,6 @@ export function apply(ctx) {
                  * 安静时段攒下的话（P1）：安静结束就转交主动消息治理，别让它们烂在文件里。
                  * 只在「有攒货 + 不在安静时段」时做一次，转交成功的从文件里摘掉。
                  *
-                 * **转交前逐条过发送前审核（B2a）**：这批话是几小时前攒的，那会儿没审。
-                 * 拦下的**不转交、也不写回 `say-pending.json`**——写回去等于每分钟
-                 * 重审同一句，白烧钱；记一条 warn 就够了（原文在 `/review/log` 里）。
                  */
                 if (!autotelicQuietNow() && !forwarding) {
                     forwarding = true;
@@ -18400,13 +18343,8 @@ export function apply(ctx) {
                             const left = [];
                             for (const item of arr) {
                                 const text = String(item?.text || '');
-                                const reviewed = await reviewer.review({ text, scene: 'proactive', chatId: ownerId() });
-                                if (reviewed.decision === 'blocked') {
-                                    log.warn(`安静结束：一条攒下的话没过审核（${reviewed.reason}），不转交`);
-                                    continue;
-                                }
                                 const r = proactiveQueue.submit({
-                                    extId: 'autotelic', text: reviewed.after, target: 'owner', cause: 'autotelic-say',
+                                    extId: 'autotelic', text, target: 'owner', cause: 'autotelic-say',
                                 });
                                 if (!r?.ok)
                                     left.push(item);
@@ -19979,41 +19917,6 @@ export function apply(ctx) {
                         });
                     }
                     return send(res, 200, { ok: true, changed: r.changed, task: r.task });
-                }),
-                /**
-                 * 发送前审核的观测出口（B2a 数据层，052 面板直接消费）。
-                 *
-                 * 三条都在 `route()` 里注册 → 自动过 `fence()` 那道令牌栅栏，
-                 * 与其余面板接口同一套鉴权，不新造。
-                 *
-                 * 第一条只读：不写盘、不改状态，`limit` 默认 50、夹在 1–200。
-                 */
-                route('/review/log', (req, res) => {
-                    const u = new URL(req.url ?? '/', 'http://x');
-                    /** 批19 P1-3：additive 字段——旧版缺 review 键的配置在审核页显示升级告知（不新开路由） */
-                    return send(res, 200, { ...reviewRoutes.list({ limit: u.searchParams.get('limit') }), reviewLegacy: isReviewLegacyDefault() });
-                }),
-                /**
-                 * 一键放行：**把被拦下的原文真发出去**。
-                 *
-                 * 只认 `blocked` 的记录，且幂等（`released` 过的再点返回 `ok:false`）——
-                 * 否则同一条会被群发两遍。
-                 */
-                route('/review/release', async (req, res) => {
-                    const body = await bodyOf(req);
-                    const r = await reviewRoutes.release({ id: body?.id });
-                    return send(res, r.status || 200, r);
-                }),
-                /**
-                 * 清空审核日志（052 面板页头「清空日志」，二次确认在前端）。
-                 *
-                 * `review-log.json` 里是**全部外发正文的本地副本，含私聊**，所以面板必须
-                 * 给一个明确的删除口。幂等：空日志也回 `{ ok:true, removed:0 }`。
-                 * 同样只在 `route()` 里注册（自动过 `fence()`），不另开 `if (url === …)` 分支。
-                 */
-                route('/review/clear', async (req, res) => {
-                    const r = await reviewRoutes.clear();
-                    return send(res, r.status || 200, r);
                 }),
                 /**
                  * 订阅中心看板（061 · S2a 只读接口）。
@@ -24885,7 +24788,7 @@ export function apply(ctx) {
                     if (body.tier !== undefined)
                         patch.tier = String(body.tier);
                     // 面板上手动记的，等于人明确要求记住 → 高权重，别被后来的杂事挤掉
-                    const ok = memory.add(String(body.chatId ?? lastScene?.chatId ?? ''), fact, body.scope === 'chat' ? 'chat' : 'global', 
+                    const ok = memory.add(String(body.chatId ?? lastScene?.chatId ?? ''), fact, body.scope === 'chat' ? 'chat' : 'global',
                     // 手记没有消息来源，但要能和「她自己在聊天里记的」区分开——
                     // 以后想清理「模型自作主张记的」时，这就是唯一的分界线
                     // `status:'fact'`：人手写的就是本人确认过的事，也能把一条「听说的」升上来

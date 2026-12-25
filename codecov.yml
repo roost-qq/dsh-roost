@@ -1,0 +1,24 @@
+# Codecov 配置：只做覆盖率展示与 PR 评论辅助，不设强制门禁。
+# 覆盖率由 .github/workflows/ci.yml 的 coverage job 通过 OIDC 上传。
+coverage:
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 2%
+        informational: true
+    patch:
+      default:
+        informational: true
+
+comment:
+  layout: "reach,diff,flags,files"
+  behavior: default
+  require_changes: true
+
+ignore:
+  - "test/**"
+  - "docs/**"
+  - "personas/**"
+  - "scripts/**"
+  - ".github/**"

@@ -84,23 +84,24 @@ test('T9 handleTurn：begin 在 agentFor 前（带 restarted 链状态）；bind
   const runAt = ht.indexOf('turns.run(');
   assert.ok(modelAt >= 0 && modelAt < runAt, 'model 阶段必须在 turns.run 之前');
   const reviewAt = ht.indexOf("turnControl.setStage(tcKey, 'review')");
-  const reviewCallAt = ht.indexOf('reviewer.review(');
-  assert.ok(reviewAt >= 0 && reviewAt < reviewCallAt, 'review 阶段必须在 reviewer.review 之前');
+  const sendStageAt = ht.indexOf("turnControl.setStage(tcKey, 'sending')", reviewAt);
+  assert.ok(reviewAt >= 0 && sendStageAt > reviewAt, 'review 阶段必须在 sending 发送窗口之前');
 });
 
-test('T9b shouldDiscard 在 turns.run 返回后、applyMemoryMarkers 与 reviewer.review 之前；丢弃分支直接 return', () => {
+test('T9b shouldDiscard 在 turns.run 返回后、applyMemoryMarkers 与主回复发送之前；丢弃分支直接 return', () => {
   const ht = handleTurnSeg();
   const rawRunAt = ht.indexOf('const rawReply = await turns.run(');
   const discardAt = ht.indexOf('turnControl.shouldDiscard(tcKey)');
   const memAt = ht.indexOf('applyMemoryMarkers(');
-  const revAt = ht.indexOf('reviewer.review(');
-  assert.ok(rawRunAt >= 0 && discardAt > rawRunAt && discardAt < memAt && discardAt < revAt);
+  const sendAt = ht.indexOf('postReply(payload, outText');
+  assert.ok(sendAt > memAt, '主回复 postReply 应在 applyMemoryMarkers 之后');
+  assert.ok(rawRunAt >= 0 && discardAt > rawRunAt && discardAt < memAt && discardAt < sendAt);
   const blk = discardBlock(ht);
   assert.ok(blk, '找不到 shouldDiscard 命中分支');
   assert.ok(/\breturn;/.test(blk));
   assert.ok(!blk.includes('postReply('));
   assert.ok(!blk.includes('applyMemoryMarkers('));
-  assert.ok(!blk.includes('reviewer.review('));
+  assert.ok(!blk.includes('postReply(payload, outText'));
   assert.ok(blk.includes("setStage(tcKey, 'done')"));
   assert.ok(/parts\s*>\s*0/.test(blk) && blk.includes('journalAdd('));
   const fake = ht.replace('if (turnControl.shouldDiscard(tcKey))', 'if (false)');

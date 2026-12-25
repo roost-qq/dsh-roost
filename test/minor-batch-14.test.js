@@ -1,8 +1,7 @@
 // 199 · 批14 小修合集（四项最小改动守门）：
 //   A G1-08 pin 残余：install({pin:true})、setPin 失败降级、卸载清 pin、重装不继承、坏文件容错；
-//   B 051c：兜底/超时后迟到的 onStart 不再创建 budgetTimer（正常 onStart/超时语义不变）；
-//   C 119：面板脚本停用行在 disabled 且 disabledAt>0 时追加本地时间、0/缺失省略；
-//   D 手册目录结构 tools.js 补 memory_review + pin/来源边界说明。
+//   B 119：面板脚本停用行在 disabled 且 disabledAt>0 时追加本地时间、0/缺失省略；
+//   C 手册目录结构 tools.js 补 memory_review + pin/来源边界说明。
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,7 +15,6 @@ import {
 import { createExtMarket } from '../src/ext-market.js';
 import { hashDir } from '../src/ext-bundle.js';
 import * as extPins from '../src/ext-pins.js';
-import { createReviewer } from '../src/review.js';
 
 const HOMES = [];
 after(() => {
@@ -216,123 +214,6 @@ test('A5 损坏 pins 文件、写盘失败与脚本卸载路径都容错且清�
   assert.equal(fs.existsSync(scriptDir), false, '脚本目录已删');
   assert.equal(r3.market.pins.greet, undefined, '脚本孤儿 pin 已清');
   assert.equal(r3.market.pins.beta?.version, '1.0.0', '其它扩展 pin 保留');
-});
-
-/* ---------------- B 组：051c 迟到 onStart 清理 ---------------- */
-
-function withFakeTimers(fn) {
-  const realSet = globalThis.setTimeout;
-  const realClear = globalThis.clearTimeout;
-  let seq = 0;
-  const timers = new Map();
-  globalThis.setTimeout = (cb, ms) => {
-    const id = { id: ++seq };
-    timers.set(id, { cb, ms: Number(ms), cleared: false });
-    return id;
-  };
-  globalThis.clearTimeout = (id) => {
-    const t = timers.get(id);
-    if (t) t.cleared = true;
-  };
-  const list = () => [...timers.values()];
-  const run = (t) => {
-    if (!t || t.cleared) return;
-    t.cleared = true;
-    t.cb();
-  };
-  const api = {
-    list,
-    run,
-    active: () => list().filter((t) => !t.cleared).length,
-  };
-  return Promise.resolve().then(() => fn(api)).finally(() => {
-    globalThis.setTimeout = realSet;
-    globalThis.clearTimeout = realClear;
-  });
-}
-
-test('B1 兜底触发后迟到的 onStart 不再新建 budgetTimer，且晚到拒绝不 unhandled', async () => {
-  await withFakeTimers(async (ft) => {
-    let seenOpts = null;
-    let rejectTurn = null;
-    const runTurn = (prompt, opts) => {
-      seenOpts = opts;
-      return new Promise((_, reject) => { rejectTurn = reject; });
-    };
-    const r = createReviewer({
-      runTurn, cfg: () => ({ mode: 'tone', timeoutMs: 1000 }), waitsForStart: true,
-    });
-    const unhandled = [];
-    const onUnhandled = (e) => { unhandled.push(e); };
-    process.on('unhandledRejection', onUnhandled);
-    try {
-      const p = r.review({ text: '这句话要发出去看看吧' });
-      await Promise.resolve();
-      await Promise.resolve();
-      assert.ok(seenOpts, 'runTurn 应已进入');
-      assert.equal(ft.active(), 1, '只有兜底定时器在跑');
-      assert.equal(ft.list()[0].ms, 2000, '兜底 = timeoutMs * 2');
-      ft.run(ft.list()[0]);
-      const out = await p;
-      assert.equal(out.decision, 'blocked');
-      assert.match(out.reason, /timeout/);
-      assert.equal(ft.active(), 0, 'finally 后无活跃定时器');
-
-      const count = ft.list().length;
-      seenOpts.onStart();
-      assert.equal(ft.list().length, count, '迟到的 onStart 不能再创建 budgetTimer');
-      assert.equal(ft.active(), 0, '没有遗留活跃句柄');
-
-      rejectTurn(new Error('late reject'));
-      await new Promise((res) => setImmediate(res));
-      assert.equal(unhandled.length, 0, 'p.catch 要兜住晚到的拒绝');
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
-  });
-});
-
-test('B2 正常 onStart / 预算超时 / 等待排队语义不变', async () => {
-  await withFakeTimers(async (ft) => {
-    let seenOpts = null;
-    const runTurn = (prompt, opts) => {
-      seenOpts = opts;
-      opts.onStart();
-      return new Promise(() => {});
-    };
-    const r = createReviewer({
-      runTurn, cfg: () => ({ mode: 'tone', timeoutMs: 1000 }), waitsForStart: true,
-    });
-    const p = r.review({ text: '这条也要发出去看看吧' });
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.equal(ft.active(), 1, 'onStart 后只剩 budgetTimer（兜底已清）');
-    const budget = ft.list().find((t) => !t.cleared);
-    assert.equal(budget.ms, 1000, '预算从 onStart 起算 timeoutMs');
-    ft.run(budget);
-    const out = await p;
-    assert.equal(out.decision, 'blocked');
-    assert.match(out.reason, /timeout/);
-    assert.equal(seenOpts.signal.aborted, true, '预算超时要 abort signal');
-    assert.equal(ft.active(), 0);
-
-    /** 非 waitsForStart 路径：调用即起算（旧行为不变） */
-    let opts2 = null;
-    const r2 = createReviewer({
-      runTurn: (prompt, opts) => { opts2 = opts; return new Promise(() => {}); },
-      cfg: () => ({ mode: 'tone', timeoutMs: 1000 }),
-    });
-    const p2 = r2.review({ text: '旧路径也要保持原本超时行为' });
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.equal(ft.active(), 1, '默认 waitsForStart=false 立即 arm');
-    assert.equal(ft.list().find((t) => !t.cleared).ms, 1000);
-    ft.run(ft.list().find((t) => !t.cleared));
-    const out2 = await p2;
-    assert.equal(out2.decision, 'blocked');
-    assert.equal(opts2.signal.aborted, true);
-    assert.equal(ft.active(), 0);
-  });
 });
 
 /* ---------------- C 组：119 disabledAt 面板展示 ---------------- */

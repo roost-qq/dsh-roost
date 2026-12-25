@@ -411,7 +411,8 @@ test('W7 review 轮接线：只 task 工具、review token 门、turns.run 选�
   assert.match(fn, /retryEmptyThinking: false/, 'review 轮不触发空思考重试');
   assert.match(fn, /kind: 'roost-task-review'/, 'review 来源标记');
   assert.match(fn, /applyMemoryMarkers\(/, '走正常记忆标记');
-  assert.match(fn, /reviewer\.review\(/, '走发送前审核');
+  assert.equal(/reviewer\.review\(|createReviewer\(/.test(fn), false, '014 移除逐句审核后任务验收轮不再过发送前审核');
+  assert.match(fn, /guardOutbound\(reply, chat\)/, '仍走 guardOutbound 常规出站清洗出口');
   assert.match(fn, /postReply\(/, '走正常回话出口');
   assert.match(fn, /skip|静默|silent/, '允许沉默');
   assert.equal(fn.includes('journalAdd('), false, 'review 轮不写用户日记');
