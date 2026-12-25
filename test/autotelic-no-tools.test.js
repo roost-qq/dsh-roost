@@ -101,13 +101,13 @@ test('集成：noTools 分支接在 restrictTurnTools 里（先于能力策略�
   assert.match(block, /qqToolRegistry\.setDenied\(agent, plan\.deny\)/, 'setDenied 必须一起走，否则「本轮收了哪些」的记录与实际不符');
   assert.match(block, /qqToolRegistry\.wrapRestore\(agent, off\)/, 'wrapRestore 必须一起走');
 
-  // 追问调用点：真的传了 noTools: true，且见到 fatal 就放弃这一轮
+  // 追问调用点：真的传了 noTools: true，且收工具失败（006 起含非 fatal 非 nothing）就放弃这一轮
   const nudgeAt = artifact.indexOf('noTools: true');
   assert.ok(nudgeAt > 0, '追问调用点必须真的传 noTools: true');
   const sentAt = artifact.indexOf("return 'sent'", nudgeAt);
   assert.ok(sentAt > nudgeAt, '找不到追问的 return \'sent\'');
   const call = artifact.slice(nudgeAt, sentAt);
-  assert.match(call, /if \(!cut\.ok && cut\.fatal\)/, '追问调用点必须判 fatal');
+  assert.match(call, /if \(!cut\.ok && !cut\.nothing\)/, '追问调用点必须判 !cut.ok && !cut.nothing');
   assert.match(call, /return 'skipped'/, "放弃这一轮要返回 'skipped'——外层 .then 只在 'sent' 时推进标记");
   assert.doesNotMatch(call, /markCool\(/, 'skipped 不许加冷却（一次清单读不到不该冷却 15 分钟）');
 });

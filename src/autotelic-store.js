@@ -35,6 +35,33 @@ export function readJson(file, fallback) {
     }
     return typeof fallback === 'function' ? fallback() : fallback;
 }
+/**
+ * 只读辅助：与 readJson 同一套 BOM/空文件/重试口径，但把「文件不存在」和
+ * 「存在但读不出来/不是合法 JSON」区分开，供需要隔离损坏文件的调用方使用。
+ * 不改 readJson 的宽容默认语义（其它调用方保持逐字节旧行为）。
+ * @returns {{state:'ok'|'missing'|'invalid', value?:any, error?:any}}
+ */
+export function readJsonDetailed(file) {
+    let error = null;
+    for (let i = 0; i < 3; i++) {
+        try {
+            let text = readFileSync(file, 'utf8');
+            if (text.charCodeAt(0) === 0xfeff)
+                text = text.slice(1);
+            if (!text.trim())
+                throw Object.assign(new Error(`文件是空的：${file}`), { code: 'EMPTYFILE' });
+            return { state: 'ok', value: JSON.parse(text) };
+        }
+        catch (e) {
+            if (e.code === 'ENOENT')
+                return { state: 'missing' };
+            error = e;
+            if (i < 2)
+                sleepSync(40);
+        }
+    }
+    return { state: 'invalid', error };
+}
 /** 原子写 JSON：tmp + rename 语义，由 writeJsonAtomic 保证「宁可不写也不写坏」 */
 export function writeJson(file, value) {
     writeJsonAtomic(file, value, { indent: 2 });

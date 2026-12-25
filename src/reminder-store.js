@@ -9,7 +9,9 @@
  * 经 `sendOut` 投递到 QQ——DSH 会话本身到不了 QQ（见 host.js fireReminder）。
  * 纯函数 + 注入式依赖，可单测。
  */
-import { readJson, writeJson } from './autotelic-store.js';
+import nodeFs from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { readJsonDetailed, writeJson } from './autotelic-store.js';
 export const REMINDER_GRACE_MS = 15 * 60_000;
 export const REMINDER_RETRY_MS = 5 * 60_000;
 export const REMINDER_WAIT_MS = 4 * 60_000;
@@ -224,26 +226,148 @@ export function normalizeReminder(raw) {
     };
 }
 /**
+ * 小闹钟存储：损坏文件隔离（001 C-C）。
+ *
+ * 旧行为：`load()` 走 readJson 的宽容读，损坏/非数组一律当空表；随后任何
+ * `save()` 用新列表原子覆盖原文件，用户原有提醒永久丢失且无提示。
+ * 现在：`file` 存在但读/解析失败、或顶层不是数组 → 先把原文件 rename 为
+ * `<file>.bad-<时间戳>`（字节不变；同目录最多留最近 3 份，只清理 `.bad-*`），
+ * 再按空表加载（`legacyFile` 有效仍走旧只读回退）；`legacyFile` 损坏只 warn
+ * 不隔离。隔离本身失败（rename 抛错/占用/权限）→ 本实例标记 `damaged`，
+ * `save()` 拒绝写盘（绝不覆盖原损坏文件），读仍按空表，只 warn 一次。
+ * 正常文件 / ENOENT（首次运行）与 `file:''` 纯内存行为与旧版一致。
+ */
+export const REMINDER_BAD_KEEP = 3;
+/**
  * 造小闹钟存储。
  * @param {object} o
  * @param {string} o.file reminders.json 路径（必给；空则纯内存，测试用）
  * @param {string} [o.legacyFile] 旧 speakup-reminders.json 只读兼容路径
  * @param {()=>number} [o.now]
  * @param {(id:string)=>string} [o.newId] 生成 id（注入便于测试）
+ * @param {((m:string)=>void)|{warn?:((m:string)=>void)}} [o.log] 日志器（默认 console.warn）
+ * @param {object} [o.fs] 可选 fs 注入（仅隔离 rename/清理，单测模拟失败用）
  */
-export function createReminderStore({ file = '', legacyFile = '', now = () => Date.now(), newId = null } = {}) {
+export function createReminderStore({ file = '', legacyFile = '', now = () => Date.now(), newId = null, log = null, fs: fsIn = null, } = {}) {
+    const warn = (m) => {
+        try {
+            if (typeof log === 'function')
+                log(m);
+            else if (log && typeof log.warn === 'function')
+                log.warn(m);
+            else
+                console.warn(`[roost] ${m}`);
+        }
+        catch { /* 日志失败不影响存储 */ }
+    };
+    const pick = (name) => (fsIn && typeof fsIn[name] === 'function' ? fsIn[name] : nodeFs[name]);
+    const exists = pick('existsSync');
+    const rename = pick('renameSync');
+    const readdir = pick('readdirSync');
+    const rm = pick('rmSync');
+    /** 隔离失败后粘滞：拒绝一切写盘，避免覆盖还没救出来的损坏文件 */
+    let damaged = false;
+    let damagedWarned = false;
+    let legacyWarned = false;
+    const warnDamaged = (detail = '') => {
+        if (damagedWarned)
+            return;
+        damagedWarned = true;
+        warn(`小闹钟存储文件损坏且隔离失败${detail ? `（${detail}）` : ''}：${file}；`
+            + '为避免覆盖原文件已停止写入，请修复或移除该文件后重启');
+    };
+    /** 隔离损坏主文件：rename 保留原始字节；只清理本文件历史的 `.bad-*` */
+    const quarantine = (reason) => {
+        const dir = dirname(file);
+        const base = basename(file);
+        const t = Number(now());
+        const stamp = String(Number.isFinite(t) && t > 0 ? Math.trunc(t) : Date.now());
+        let target = `${file}.bad-${stamp}`;
+        let n = 1;
+        try {
+            while (exists(target))
+                target = `${file}.bad-${stamp}-${n++}`;
+            rename(file, target);
+        }
+        catch (e) {
+            damaged = true;
+            warnDamaged(`小闹钟 ${String(e?.code || e?.message || 'rename 失败').slice(0, 120)}`);
+            return '';
+        }
+        /** 容量上限：只数同目录 `<file>.bad-*`，按内嵌时间戳+后缀从旧到新清理，保留刚隔离的一份 */
+        try {
+            const prefix = `${base}.bad-`;
+            const keyOf = (name) => {
+                const m = /^(\d+)(?:-(\d+))?$/.exec(name.slice(prefix.length));
+                return m ? [Number(m[1]), Number(m[2] || 0)] : [0, 0];
+            };
+            const keepName = basename(target);
+            const bad = readdir(dir).filter((name) => name.startsWith(prefix));
+            bad.sort((a, b) => {
+                const ka = keyOf(a), kb = keyOf(b);
+                return (ka[0] - kb[0]) || (ka[1] - kb[1]) || a.localeCompare(b);
+            });
+            let excess = bad.length - REMINDER_BAD_KEEP;
+            for (const name of bad) {
+                if (excess <= 0)
+                    break;
+                if (name === keepName)
+                    continue;
+                try {
+                    rm(join(dir, name), { force: true });
+                    excess -= 1;
+                }
+                catch { /* 清理失败不阻断加载 */ }
+            }
+        }
+        catch { /* 清理失败不阻断加载 */ }
+        warn(`小闹钟存储文件损坏（${reason}），已隔离到 ${basename(target)}，本次按空表加载`);
+        return target;
+    };
+    /** 只读兼容的旧文件：损坏只警告一次，不隔离、不改写 */
+    const loadLegacy = () => {
+        if (!legacyFile)
+            return [];
+        const r = readJsonDetailed(legacyFile);
+        if (r.state === 'ok' && Array.isArray(r.value))
+            return r.value;
+        if (r.state === 'missing')
+            return [];
+        if (!legacyWarned) {
+            legacyWarned = true;
+            warn(`小闹钟旧兼容文件损坏，已忽略（只读不隔离）：${legacyFile}`);
+        }
+        return [];
+    };
     const load = () => {
-        const fresh = file ? readJson(file, null) : null;
-        const raw = Array.isArray(fresh) ? fresh : (() => {
-            if (!legacyFile)
-                return [];
-            const legacy = readJson(legacyFile, null);
-            return Array.isArray(legacy) ? legacy : [];
-        })();
+        let fresh = null;
+        if (file && !damaged) {
+            const r = readJsonDetailed(file);
+            if (r.state === 'ok' && Array.isArray(r.value)) {
+                fresh = r.value;
+            }
+            else if (r.state !== 'missing') {
+                /** 存在但读/解析失败，或 JSON 顶层不是数组：先隔离再当空表 */
+                /** 解析错误信息可能带原文片段，日志只写错误码/固定短语 */
+                const reason = r.state === 'invalid'
+                    ? String(r.error?.code || 'JSON 解析失败').slice(0, 40)
+                    : '顶层不是数组';
+                quarantine(reason);
+            }
+        }
+        const raw = Array.isArray(fresh) ? fresh : loadLegacy();
         return raw.map(normalizeReminder).filter(Boolean);
     };
-    const save = (list) => { if (file)
-        writeJson(file, list); };
+    const save = (list) => {
+        if (!file)
+            return;
+        if (damaged) {
+            /** 隔离失败：宁可这次没存下，也不能把原损坏文件覆盖掉 */
+            warnDamaged();
+            return;
+        }
+        writeJson(file, list);
+    };
     const prune = (at = now()) => {
         const raw = load();
         const live = raw.filter((r) => Number(r.expiresAt) > Number(at)
