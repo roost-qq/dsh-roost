@@ -172,6 +172,7 @@ dsh plugin --profile web add dsh-roost
 | [接入说明](docs/接入说明.md)                                                    | 接入链路与排障（旧版 `/inbound` 契约已废弃，见文首说明）                    |
 | [自驱引擎](docs/自驱引擎.md)                                                   | v1.4.5 起成链：目的引擎默认开、自驱子项默认关；面板入口、配置段、账本     |
 | [聊天内切人格指令](docs/聊天内切人格指令.md)                                         | `persona.command`，默认关                       |
+| [面板样式约定](docs/面板样式约定.md)                                            | 面板样式与主题交接契约：令牌体系、外观设置边界、无障碍与验收                |
 | [参与贡献](https://github.com/roost-qq/dsh-roost/blob/main/CONTRIBUTING.md) | 本地跑起来、PR 前检查、代码约定                                   |
 
 设计方案、调研、与其它项目的对照、阶段进度与交接记录**不入库**，归档在开发机 `D:\WorkBuddy\_archive\` 下，需要时查 git 历史。
