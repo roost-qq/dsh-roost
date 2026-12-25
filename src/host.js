@@ -187,7 +187,7 @@ import { createCapabilityClient } from './roost-capabilities.js';
 import { registerRoostTools } from './roost-tools.js';
 /** 170：统一异步任务与子智能体委派 B2（默认关，opt-in；独立台账 delegation/tasks.json） */
 import { createDelegationStore } from './delegation-store.js';
-import { createDelegationRuntime, buildReviewPrompt as buildDelegationReviewPrompt } from './delegation-runtime.js';
+import { createDelegationRuntime, createDelegationLiveVerifier, buildReviewPrompt as buildDelegationReviewPrompt } from './delegation-runtime.js';
 import { registerTaskTool, resolveTaskActor, isForcedDelegationActive, planForcedMainDeny, rankOfBucket, TASK_TURN_HINT, } from './delegation-tool.js';
 import { createRoundGuard, roundStep, TASK_TOOL_NAME } from './delegation-model.js';
 import { RAW_SUBAGENT_DENY } from './subagent-bridge.js';
@@ -2988,6 +2988,15 @@ export function apply(ctx) {
          */
         timers.every(() => { if (paused())
             return; tickReminders().catch(() => { }); }, 60_000, '她的小闹钟');
+        /** 005：委派任务发起人实时角色周期复核（复用 timers 生命周期登记统一 unref/clearAll，60s 低频；开关关闭或总开关停用时零副作用） */
+        timers.every(() => {
+            if (disposed || paused() || cfg.chat?.subagent?.enabled !== true || !delegationRuntime)
+                return;
+            try {
+                void delegationRuntime.recheckLive?.('tick')?.catch(() => { });
+            }
+            catch { }
+        }, 60_000, '委派任务实时资格复核');
         /**
          * 追问 nudge（A2）：她问了一句、主人 15–40 分钟没回，偶尔轻追一句。
          * 老 speakUp 引擎开着时它自己有 3–8 小时的追问刹车，两条链不能并行——
@@ -5277,6 +5286,13 @@ export function apply(ctx) {
             }
             /** 215：配置落定后复核在跑任务（撤权/关开关/换主人/换 bot 时中止并保留通知） */
             recheckAfterConfigChange('config');
+            /** 005：配置落定后顺带异步刷新实时角色缓存并复核；异常内部吞掉，不影响配置保存返回 */
+            if (delegationRuntime && typeof delegationRuntime.recheckLive === 'function') {
+                try {
+                    void delegationRuntime.recheckLive('config').catch(() => { });
+                }
+                catch { }
+            }
             return {
                 status: 200,
                 body: {
@@ -13979,6 +13995,8 @@ export function apply(ctx) {
                     generate: (task) => buildDelegationReviewPrompt(task),
                     wake: (req) => wakeTaskReview(req),
                     eligible: (task) => taskEligible(task),
+                    /** 005：异步实时资格钩子（仅明确实时降权返回 role_revoked，未知/超时/异常均返回 ok:true） */
+                    liveCheck: (task) => delegationLiveVerifier.check(task),
                     hostCaps: {
                         getSubagents: () => {
                             try {
@@ -14114,7 +14132,31 @@ export function apply(ctx) {
                 return base;
             }
         }
-        /** 通知失格判定（review 唤醒前/claim 前复验） */
+        /**
+         * 005：发起人实时角色查验器（共享给 runtime `liveCheck`/`recheckLive` 与 `wakeTaskReview` 前置查验）。
+         * 只缓存查询成功且档位明确的角色结果（TTL 45s），查询失败/超时/unknown 一律视为未知不误杀；
+         * 主人私聊/ownerAliases 别名保持原语义，不因外部 `roles.resolve` 对别名口径不同而误杀。
+         */
+        const delegationLiveVerifier = createDelegationLiveVerifier({
+            ttlMs: 45_000,
+            timeoutMs: 2_500,
+            resolveRoles: (params, timeoutMs) => roost.rpc('roles.resolve', params, { timeout: timeoutMs }),
+            isTrustedOwner: (task) => {
+                try {
+                    const u = String(task?.user ?? '').trim();
+                    if (!u)
+                        return false;
+                    if (u === String(ownerId() || '').trim())
+                        return true;
+                    const aliases = Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [];
+                    return aliases.some((x) => String(x ?? '').trim() === u);
+                }
+                catch {
+                    return false;
+                }
+            },
+        });
+        /** 通知失格判定（review 唤醒前/claim 前复验；保持同步，实时降权由 recheckLive/wakeTaskReview 异步前置判） */
         function taskEligible(task) {
             try {
                 if (cfg.chat?.subagent?.enabled !== true)
@@ -14148,6 +14190,13 @@ export function apply(ctx) {
             const el = taskEligible(task);
             if (!el.ok)
                 return el;
+            /** 005：入队前先 await 实时查验（带 2.5s 超时与 TTL 缓存）；仅明确 revoked 拒绝，未知/异常放行 */
+            try {
+                const live = await delegationLiveVerifier.check(task);
+                if (live && live.ok === false)
+                    return { ok: false, reason: String(live.reason || 'role_revoked') };
+            }
+            catch { /* 实时查验异常按未知放行，不误杀 */ }
             if (!turnQueue || typeof turnQueue.push !== 'function')
                 return { ok: false, reason: 'busy' };
             if (turnQueue.isBusy(task.room))

@@ -270,6 +270,178 @@ export function writeDelegationArtifact(opts = {}) {
         },
     };
 }
+/* ------------------------------------------------------------------ */
+/* 005 · 发起人实时角色查验器（带短 TTL 缓存 / 并发去重 / 超时 / 明确降权才判） */
+/* ------------------------------------------------------------------ */
+export const LIVE_ROLE_TTL_MS = 45_000;
+export const LIVE_ROLE_TIMEOUT_MS = 2_500;
+/**
+ * 有序档：owner(3) > admin(2) > member(1)。
+ * 框架 `roles.resolve` 返回 owner/admin/manager/helper/member；manager/helper 低于机器人 admin。
+ * stranger/member 同属普通成员档(1)。`unknown`/空/null/未识别一律不进表 → `liveRoleRankOf` 返回 null。
+ */
+const LIVE_ROLE_RANKS = Object.freeze({
+    owner: 3,
+    admin: 2,
+    member: 1,
+    stranger: 1,
+    manager: 1,
+    helper: 1,
+});
+export function liveRoleRankOf(bucket) {
+    const key = String(bucket ?? '').trim().toLowerCase();
+    if (!key || !Object.prototype.hasOwnProperty.call(LIVE_ROLE_RANKS, key))
+        return null;
+    return LIVE_ROLE_RANKS[key];
+}
+function snapshotRoleRankOf(bucket) {
+    const key = String(bucket ?? '').trim().toLowerCase();
+    if (key === 'owner')
+        return 3;
+    if (key === 'admin')
+        return 2;
+    return null;
+}
+/**
+ * 创建委派任务发起人实时角色查验器（纯内存、不自带周期定时器、依赖全部注入）。
+ *
+ * - 判据：仅当查询成功且明确得到已知低档位、且 `liveRank < snapshotRank` 才 `{ok:false, reason:'role_revoked'}`；
+ * - 未知：查询抛错、超时、返回空/`unknown`/未识别串一律 `{ok:true, unknown:true}`，不写缓存也不读过期缓存判死；
+ * - 缓存：只缓存明确已知的 bucket（默认 TTL 45s，键为 `kind:room:user`），并发同键请求合并为一次查询；
+ * - 别名保护：`options.isTrustedOwner(task)` 命中的快照 owner 任务跳过实时降权判定。
+ *
+ * @param {object} options
+ * @param {(params:any, timeoutMs:number)=>Promise<any>} options.resolveRoles 执行 `roles.resolve` 并返回原始响应
+ * @param {number} [options.ttlMs] 成功结果缓存 TTL（毫秒，默认 45000）
+ * @param {number} [options.timeoutMs] 单次查询超时（毫秒，默认 2500）
+ * @param {() => number} [options.now]
+ * @param {(task:any) => boolean} [options.isTrustedOwner] 可信主人/主人别名判定
+ */
+export function createDelegationLiveVerifier(options = {}) {
+    const resolveRoles = options?.resolveRoles;
+    const ttlMs = Number.isFinite(Number(options?.ttlMs)) && Number(options.ttlMs) >= 0
+        ? Number(options.ttlMs) : LIVE_ROLE_TTL_MS;
+    const timeoutMs = Number.isFinite(Number(options?.timeoutMs)) && Number(options.timeoutMs) > 0
+        ? Number(options.timeoutMs) : LIVE_ROLE_TIMEOUT_MS;
+    const nowFn = typeof options?.now === 'function' ? options.now : () => Date.now();
+    const isTrustedOwner = typeof options?.isTrustedOwner === 'function' ? options.isTrustedOwner : null;
+    const cache = new Map();
+    const inflight = new Map();
+    function normalizeKind(task) {
+        const raw = String(task?.chatKind || task?.kind || 'c2c');
+        return ['group', 'c2c', 'guild', 'dm'].includes(raw) ? raw : 'group';
+    }
+    function cacheKey(task) {
+        return `${normalizeKind(task)}:${String(task?.room ?? '').trim()}:${String(task?.user ?? '').trim()}`;
+    }
+    function verdictFrom(task, entry) {
+        if (!entry)
+            return { ok: true, unknown: true };
+        const snapRank = snapshotRoleRankOf(task?.bucket);
+        if (snapRank === null)
+            return { ok: true, unknown: true, bucket: entry.bucket };
+        if (entry.rank < snapRank) {
+            return { ok: false, reason: 'role_revoked', bucket: entry.bucket, liveRank: entry.rank, snapshotRank: snapRank };
+        }
+        return { ok: true, bucket: entry.bucket, liveRank: entry.rank };
+    }
+    function queryLive(key, task) {
+        const existing = inflight.get(key);
+        if (existing)
+            return existing;
+        const run = (async () => {
+            if (typeof resolveRoles !== 'function')
+                return null;
+            const room = String(task?.room ?? '').trim();
+            const user = String(task?.user ?? '').trim();
+            if (!room || !user)
+                return null;
+            const params = {
+                userId: user,
+                kind: normalizeKind(task),
+                chatId: room,
+                groupId: String(task?.groupId ?? room),
+                guildId: String(task?.guildId ?? ''),
+                channelId: String(task?.channelId ?? ''),
+            };
+            const ms = Math.max(1, timeoutMs);
+            let timer = null;
+            try {
+                const timeoutP = new Promise((resolve) => {
+                    timer = setTimeout(() => resolve(null), ms);
+                    try {
+                        timer?.unref?.();
+                    }
+                    catch { }
+                });
+                const raw = await Promise.race([
+                    Promise.resolve().then(() => resolveRoles(params, ms)),
+                    timeoutP,
+                ]);
+                const bucketRaw = typeof raw === 'string' ? raw : (raw && typeof raw === 'object' ? raw.bucket : null);
+                const rank = liveRoleRankOf(bucketRaw);
+                if (rank === null)
+                    return null;
+                const entry = { bucket: String(bucketRaw).trim().toLowerCase(), rank, at: nowFn() };
+                cache.set(key, entry);
+                return entry;
+            }
+            catch {
+                return null;
+            }
+            finally {
+                if (timer !== null) {
+                    try {
+                        clearTimeout(timer);
+                    }
+                    catch { }
+                }
+            }
+        })().catch(() => null);
+        inflight.set(key, run);
+        run.finally(() => { if (inflight.get(key) === run)
+            inflight.delete(key); }).catch(() => { });
+        return run;
+    }
+    function prune() {
+        if (!cache.size)
+            return;
+        const cutoff = Math.max(ttlMs, 60_000) * 2;
+        const t = nowFn();
+        for (const [k, v] of cache.entries()) {
+            if (t - v.at >= cutoff)
+                cache.delete(k);
+        }
+    }
+    async function check(task, opts = {}) {
+        const user = String(task?.user ?? '').trim();
+        const room = String(task?.room ?? '').trim();
+        if (!user || !room)
+            return { ok: true, unknown: true };
+        const snapRank = snapshotRoleRankOf(task?.bucket);
+        if (snapRank === 3 && isTrustedOwner) {
+            try {
+                if (isTrustedOwner(task))
+                    return { ok: true, unknown: true, skipped: 'trusted-owner' };
+            }
+            catch { }
+        }
+        const key = cacheKey(task);
+        prune();
+        if (opts?.force !== true) {
+            const hit = cache.get(key);
+            if (hit && nowFn() - hit.at < ttlMs)
+                return verdictFrom(task, hit);
+        }
+        const fresh = await queryLive(key, task);
+        return verdictFrom(task, fresh);
+    }
+    return {
+        check,
+        cacheSize: () => cache.size,
+        clearCache: () => { cache.clear(); },
+    };
+}
 /** 降级错误码（启动能力/部署类；业务错不在此列） */
 export const DEGRADE_ERROR_CODES = Object.freeze([
     'NO_PROVIDER', 'PRESET_UNAVAILABLE', 'WORKING_DIRECTORY_UNAVAILABLE',
@@ -409,11 +581,12 @@ function isValidAsyncResult(result, maxChars) {
  * @param {any|(() => any)} [options.hostCaps] {getSubagents,parentOf,workRoot,interruptChild,recordUsage,audit,degradeNotice}
  * @param {(req:any)=>Promise<any>} [options.wake] 唤醒 review 轮；返回 {ok:true}|{ok:false,reason,message}
  * @param {(task:any)=>any} [options.eligible] 通知失格判定；返回 true 或 {ok:false,reason}
+ * @param {(task:any)=>Promise<any>} [options.liveCheck] 可选异步实时资格查验；仅返回 {ok:false,reason} 且 reason 非 unknown/timeout/error 才判失格
  * @param {(fn:Function,ms:number)=>any} [options.setTimeout]
  * @param {(id:any)=>void} [options.clearTimeout]
  */
 export function createDelegationRuntime(options = {}) {
-    const { store, generate, wake, eligible, hostCaps, } = options;
+    const { store, generate, wake, eligible, liveCheck, hostCaps, } = options;
     if (!store || typeof store.save !== 'function' || typeof store.load !== 'function') {
         throw new TypeError('createDelegationRuntime 需要注入 delegation store');
     }
@@ -804,6 +977,61 @@ export function createDelegationRuntime(options = {}) {
             if (done && done.state === 'interrupted') {
                 summary.interrupted.push(String(t.id));
                 summary.reasons[String(t.id)] = why;
+                audit('task.recheck', done, { code: ABORTED, label: `${label}:${why}` });
+            }
+        }
+        return summary;
+    }
+    /**
+     * 005：异步实时资格复核（在 215 同步 `recheck` 之外补充，不改动同步路径）。
+     * 对 active（starting/running）任务逐条调用注入的 `liveCheck(task)`；
+     * 仅明确返回 `{ok:false, reason}`（且非 unknown/timeout/error）才走与 215 完全一致的
+     * `finishTask(id, 'interrupted', ...)`（终态 interrupted、错误文案一致、通知保持 pending 不自动重跑、
+     * 审计 `task.recheck`）。查询抛错/超时/未知一律跳过不中断；未注入 `liveCheck` 时为安全空操作。
+     */
+    async function recheckLive(reason = 'live') {
+        const label = oneLine(reason, 40) || 'live';
+        const summary = {
+            checked: 0,
+            interrupted: [],
+            reasons: {},
+            skipped: 0,
+        };
+        if (disposed || typeof liveCheck !== 'function')
+            return summary;
+        for (const t of [...tasks]) {
+            if (disposed)
+                break;
+            if (!t || !isActive(t))
+                continue;
+            summary.checked += 1;
+            let verdict;
+            try {
+                verdict = await liveCheck(t);
+            }
+            catch (e) {
+                summary.skipped += 1;
+                log.debug(`任务实时资格查询失败（跳过不中断）：${msgOf(e)}`);
+                continue;
+            }
+            if (disposed)
+                break;
+            const cur = getTask(t.id);
+            if (!cur || !isActive(cur))
+                continue;
+            const why = verdict && typeof verdict === 'object' ? String(verdict.reason ?? '') : '';
+            if (!verdict || typeof verdict !== 'object' || verdict.ok !== false || !why
+                || why === 'unknown' || why === 'timeout' || why === 'error') {
+                summary.skipped += 1;
+                continue;
+            }
+            const done = finishTask(String(cur.id), 'interrupted', {
+                errorCode: ABORTED,
+                errorMessage: '权限或配置已变更，任务已中断，结果未知，未自动重跑',
+            });
+            if (done && done.state === 'interrupted') {
+                summary.interrupted.push(String(cur.id));
+                summary.reasons[String(cur.id)] = why;
                 audit('task.recheck', done, { code: ABORTED, label: `${label}:${why}` });
             }
         }
@@ -1895,7 +2123,7 @@ export function createDelegationRuntime(options = {}) {
     }
     return {
         load, start, status, steer, cancel, accept, rework, resume, retry, forget, dispose,
-        deliverNotice, recheck, stopChildJobs,
+        deliverNotice, recheck, recheckLive, stopChildJobs,
         probe, checkSupport, resetDegradation, classifyStartFailure,
         supportInfo: () => supportInfo(),
         get degraded() { return degraded; },
