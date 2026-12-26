@@ -217,7 +217,7 @@ test('031 模型不可用（真实 debouncer 无数据目录）：普通回复�
 test('031 host 接线静态断言：createDebouncer 注入 + 按需 install + dispose + 状态字段', () => {
   const host = readFileSync(join(ROOT, 'ts-src/host.ts'), 'utf8');
   assert.ok(host.includes("import { createDebouncer } from './debouncer-small.js';"), '应引入 createDebouncer');
-  assert.match(host, /const debouncer = createDebouncer\(\{\s*dataDir: \(\) => dataDir\(\),\s*log,\s*\}\)/);
+  assert.match(host, /const debouncer = createDebouncer\(\{\s*dataDir: \(\) => dataDir\(\),\s*log,[\s\S]*?offline: process\.env\.DSH_ROOST_DEBOUNCER_OFFLINE === '1',\s*\}\)/, '应注入 createDebouncer（含沙箱离线开关）');
   assert.match(host, /const judgeFragment = \(text\) => \{[\s\S]*?debouncer\.install\(\)[\s\S]*?return debouncer\.judge\(text\);/);
   assert.match(host, /const roostMerger = createMerger\(\{[\s\S]*?checkCompleteness: \(\) => true,[\s\S]*?incompleteWaitSec: 0\.8,\s*judgeFragment,/);
   assert.ok(host.includes('debouncer.dispose()'), '应有生命周期释放');
