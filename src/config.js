@@ -495,12 +495,15 @@ export const DEFAULTS = {
             hard: true,
         },
         /**
-         * 166 B1 / 174 B3b：统一异步任务与子智能体委派（16 键，B3b 默认翻常开）。
+         * 166 B1 / 174 B3b / 027：统一异步任务与子智能体委派（16 个配置键 + 内部迁移标记
+         * `_schema`，共 17 键；B3b 起 enabled 默认开，027 起 forceDelegate 默认关）。
          *
          * `enabled` 总开关（`features.chatSubagent` 同源，B3b 起默认 true）；
-         * `forceDelegate` 强制主会话只用任务工具（B3b 起默认 true）。
-         * **显式 false 保持**：盘上写死的 `false`/`'false'` 由 `normalizeChatSubagent()`
-         * 原样保留，只有缺失键才取新默认——老用户不会因升级被偷偷打开。
+         * `forceDelegate` 强制主会话只用任务工具（027 起默认 false：默认不强制委派，
+         * 主会话直接拥有本机/联网工具，长任务才按需派 `roost_task`）。
+         * 一次性迁移：`normalizeChatSubagent()` 给输出打内部标记 `_schema: 2`；旧配置
+         * （无标记或 `_schema < 2`）的 `forceDelegate` 一律迁为 false（含旧默认写死的
+         * true），带标记后才保留用户显式 true。**显式 false 保持**。
          * `agentPreset`/`workspacePreset` 只接受安全 id；
          * `taskTimeoutMin` 1..180、`maxActive` 1..12、`maxActivePerUser` 1..4、
          * `reviewTimeoutSec` 10..600（旧 `timeoutSec` 别名迁移，新键优先）、
@@ -510,7 +513,7 @@ export const DEFAULTS = {
          */
         subagent: {
             enabled: true,
-            forceDelegate: true,
+            forceDelegate: false,
             agentPreset: 'roost-subagent',
             workspacePreset: 'roost-subagent-workspace',
             taskTimeoutMin: 30,
@@ -525,6 +528,8 @@ export const DEFAULTS = {
             noticeRetries: 3,
             keepReadOnly: false,
             sentContextWindowSec: 180,
+            /** 内部迁移标记（不是用户配置项；由 normalizeChatSubagent 输出并随保存落盘） */
+            _schema: 2,
         },
         /**
          * 167 工具定义折叠 B1（默认关）：开启后只常驻 always 8 个（7 核心 + `roost_task`）

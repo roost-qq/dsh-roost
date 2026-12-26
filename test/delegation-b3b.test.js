@@ -57,10 +57,10 @@ function cardByN(src, n) {
 /* ------------------------------------------------------------------ */
 /* ① 默认值（B3b 最终生效值）                                          */
 /* ------------------------------------------------------------------ */
-test('B3b-① 默认 enabled/forceDelegate=true，其余 14 键默认值与 159 §8.1 一致', () => {
+test('B3b-① 027 后默认 enabled=true、forceDelegate=false + _schema:2，其余 14 键默认值不变', () => {
   const expected = {
     enabled: true,
-    forceDelegate: true,
+    forceDelegate: false,
     agentPreset: 'roost-subagent',
     workspacePreset: 'roost-subagent-workspace',
     taskTimeoutMin: 30,
@@ -75,33 +75,44 @@ test('B3b-① 默认 enabled/forceDelegate=true，其余 14 键默认值与 159 
     noticeRetries: 3,
     keepReadOnly: false,
     sentContextWindowSec: 180,
+    _schema: 2,
   };
-  assert.deepEqual(DEFAULTS.chat.subagent, expected, 'DEFAULTS.chat.subagent 必须是 B3b 最终值');
+  assert.deepEqual(DEFAULTS.chat.subagent, expected, 'DEFAULTS.chat.subagent 必须是 027 默认值');
   assert.deepEqual(DEFAULT_SUBAGENT_CFG, expected, 'DEFAULT_SUBAGENT_CFG 同源同值');
-  // 16 键齐全，无旧键
-  assert.equal(Object.keys(expected).length, 16);
+  // 16 个配置键 + 1 个内部迁移标记 _schema，无旧键
+  assert.equal(Object.keys(expected).length, 17);
   assert.equal('timeoutSec' in DEFAULTS.chat.subagent, false, '旧 timeoutSec 不进默认块');
   assert.equal('maxPerTurn' in DEFAULTS.chat.subagent, false, 'maxPerTurn 不进默认块');
 });
 
 /* ------------------------------------------------------------------ */
-/* ② 显式 false 保持 + 缺省取 true                                     */
+/* ② 显式 false 保持 + 缺省取默认 false + 一次性迁移                    */
 /* ------------------------------------------------------------------ */
-test('B3b-② 显式 false 保持（布尔与字符串），缺省/非法回落取新默认 true', () => {
+test('B3b-② 显式 false 保持（布尔与字符串），缺省/非法回落默认 false；无标记旧 true 迁为 false', () => {
   // 显式 false：归一化不得改回 true
   assert.equal(normalizeChatSubagent({ enabled: false }).enabled, false);
   assert.equal(normalizeChatSubagent({ forceDelegate: false }).forceDelegate, false);
   assert.equal(normalizeChatSubagent({ enabled: 'false' }).enabled, false);
   assert.equal(normalizeChatSubagent({ forceDelegate: 'false' }).forceDelegate, false);
-  // 缺省 / 空 / 非法 → 取新默认 true
+  // 缺省 / 空 / 非法 → 取新默认 false
   assert.equal(normalizeChatSubagent(undefined).enabled, true);
-  assert.equal(normalizeChatSubagent(null).forceDelegate, true);
+  assert.equal(normalizeChatSubagent(null).forceDelegate, false);
   assert.equal(normalizeChatSubagent({}).enabled, true);
-  assert.equal(normalizeChatSubagent({ agentPreset: 'only-this' }).forceDelegate, true);
+  assert.equal(normalizeChatSubagent({ agentPreset: 'only-this' }).forceDelegate, false);
   assert.equal(normalizeChatSubagent({ enabled: 'maybe' }).enabled, true, '认不出的布尔回落默认 true');
-  // 显式 true 保持
+  // 无标记旧配置的 true（布尔/字符串）一次性迁为 false
   assert.equal(normalizeChatSubagent({ enabled: true, forceDelegate: true }).enabled, true);
-  assert.equal(normalizeChatSubagent({ enabled: 'true' }).forceDelegate, true);
+  assert.equal(normalizeChatSubagent({ enabled: true, forceDelegate: true }).forceDelegate, false, '旧配置无标记一律迁 false');
+  assert.equal(normalizeChatSubagent({ enabled: 'true' }).forceDelegate, false);
+  // 带标记后才保留用户显式 true
+  assert.equal(normalizeChatSubagent({ _schema: 2, forceDelegate: true }).forceDelegate, true, '带标记显式 true 保留');
+  assert.equal(normalizeChatSubagent({ _schema: 2, forceDelegate: 'true' }).forceDelegate, true);
+  assert.equal(normalizeChatSubagent({ _schema: 2, forceDelegate: false }).forceDelegate, false);
+  assert.equal(normalizeChatSubagent({ _schema: 2 }).forceDelegate, false, '带标记缺失 → 默认 false');
+  // 输出恒带当前迁移标记且幂等
+  assert.equal(normalizeChatSubagent({})._schema, 2);
+  assert.equal(normalizeChatSubagent({ forceDelegate: true })._schema, 2);
+  assert.equal(normalizeChatSubagent(normalizeChatSubagent({ forceDelegate: true })).forceDelegate, false);
 });
 
 test('B3b-② loadConfig 路径：盘上显式 false 不被 merge/归一化改回 true', () => {
@@ -125,7 +136,7 @@ test('B3b-② loadConfig 路径：盘上显式 false 不被 merge/归一化改�
   }
 });
 
-test('B3b-② loadConfig 路径：盘上完全没有 subagent 段 → 取新默认 true', () => {
+test('B3b-② loadConfig 路径：盘上完全没有 subagent 段 → 取新默认（enabled true / forceDelegate false）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'b3b-load2-'));
   const prev = process.env.DSH_ROOST_DATA;
   try {
@@ -133,7 +144,8 @@ test('B3b-② loadConfig 路径：盘上完全没有 subagent 段 → 取新默�
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ chat: { typing: true } }), 'utf8');
     const cfg = loadConfig();
     assert.equal(cfg.chat.subagent.enabled, true);
-    assert.equal(cfg.chat.subagent.forceDelegate, true);
+    assert.equal(cfg.chat.subagent.forceDelegate, false);
+    assert.equal(cfg.chat.subagent._schema, 2);
   } finally {
     if (prev === undefined) delete process.env.DSH_ROOST_DATA;
     else process.env.DSH_ROOST_DATA = prev;
@@ -169,8 +181,8 @@ test('B3b-④ features.chatSubagent default true / 文案 / affects / 分组 / �
   assert.deepEqual(def.path, ['chat', 'subagent', 'enabled']);
   assert.equal(def.advanced, true);
   assert.equal(def.label, '后台任务委派（默认开）');
-  assert.equal(def.desc, '把多步/本机任务交给后台子会话执行，主会话只聊天、派活与验收');
-  assert.equal(def.offHint, '关闭后主会话恢复本机工具，不能再使用后台任务；已运行的任务会完成并按通知回报。');
+  assert.equal(def.desc, '把长任务/耗时多步交给后台子会话执行，主会话默认直接处理；强制委派（高级）会收走主会话本机/联网工具');
+  assert.equal(def.offHint, '关闭后主会话不再注册 roost_task（本机/联网工具照常直接可用），已运行的任务会完成并按通知回报。');
   assert.equal(FEATURE_HOME.chatSubagent, 'talk');
   const groups = FEATURE_GROUPS.filter((g) => g.ids.includes('chatSubagent'));
   assert.equal(groups.length, 1, '只在 advanced 一组');
@@ -196,14 +208,18 @@ test('B3b-⑤ 默认开不收 roost_task；显式关才收；readFeatures 缺省
   assert.deepEqual(forcedDenyTools(DEFAULTS, {}, ['read', 'write']), []);
 });
 
-test('B3b-⑤ forceDelegate 默认 true、显式 true/false 判定矩阵（delegation-tool）', () => {
+test('B3b-⑤ forceDelegate 默认 false；带标记显式 true/false 判定矩阵（delegation-tool）', () => {
   const owner = { bucket: 'owner', kind: 'c2c', user: 'u', fromVerifiedTextMessage: true };
-  const cfgOf = (o = {}) => ({ chat: { subagent: { enabled: true, forceDelegate: true, ...o } } });
-  // B3b 默认（true/true）→ 强制委派生效
+  const cfgOf = (o = {}) => ({ chat: { subagent: { _schema: 2, enabled: true, forceDelegate: true, ...o } } });
+  // 默认（DEFAULTS：enabled true / forceDelegate false）→ 不强制委派
+  assert.equal(isForcedDelegationActive({ cfg: DEFAULTS, actor: owner, supported: true }), false);
+  // 带标记显式 true → 强制委派生效
   assert.equal(isForcedDelegationActive({ cfg: cfgOf(), actor: owner, supported: true }), true);
   assert.equal(isForcedDelegationActive({ cfg: cfgOf({ forceDelegate: false }), actor: owner, supported: true }), false);
   assert.equal(isForcedDelegationActive({ cfg: cfgOf({ enabled: false }), actor: owner, supported: true }), false);
   assert.equal(isForcedDelegationActive({ cfg: cfgOf(), actor: owner, supported: false }), false, '降级不强制');
+  // 无标记旧 true → 一次性迁移为 false，不再强制
+  assert.equal(isForcedDelegationActive({ cfg: { chat: { subagent: { enabled: true, forceDelegate: true } } }, actor: owner, supported: true }), false, '旧配置无标记迁 false');
 });
 
 /* ------------------------------------------------------------------ */

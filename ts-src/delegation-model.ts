@@ -65,10 +65,11 @@ export const TASK_ACTIONS = Object.freeze([
 
 export const TASK_TOOL_NAME = 'roost_task';
 export const TASK_TOOL_DESCRIPTION =
-  '后台任务工具（roost_task）。把自足、多步、需要操作本机或耗时执行的任务交给独立子会话在后台完成，完成后自动唤醒验收。'
-  + '先给用户一句回执再 start；接单成功或失败都结束本轮，不要轮询或重复派发。'
-  + 'action: start 派活（goal 写目标、材料与验收标准）；status 查询进度；steer 补要求；cancel 取消；'
-  + 'resume/retry 仅在用户明确要求时继续或重做；accept 验收；rework 按修正要求返工。';
+  '后台长任务工具（roost_task）。仅耗时较长、需要多步/后台执行时才用；'
+  + '闲聊、能直接回答的问题、单次搜索/网页读取、读写少量文件、短命令直接自己做，不要派活。'
+  + '先给用户一句回执再 start；接单成功或失败都结束本轮，不轮询。'
+  + 'action: start 派活（goal 写目标/材料/验收）；status 查进度；steer 补要求；cancel 取消；'
+  + 'resume/retry 仅用户要求时继续/重做；accept 验收；rework 返工。';
 
 export const TERMINAL_KEEP_MAX = 100;
 export const TERMINAL_KEEP_DAYS = 14;

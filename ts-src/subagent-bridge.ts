@@ -107,15 +107,24 @@ export type SubagentErrorCode =
 export const RAW_SUBAGENT_DENY = Object.freeze(['subagent', 'subagent_fork']);
 
 /**
+ * `chat.subagent._schema` 当前版本（内部迁移标记，不是用户配置项）。
+ *
+ * 027 起 `forceDelegate` 默认 false；旧配置（无标记或 `_schema < 2`）的
+ * `forceDelegate` 一律一次性迁为 false，带标记后才尊重用户显式 true。
+ */
+export const SUBAGENT_CFG_SCHEMA = 2;
+
+/**
  * `chat.subagent` 的默认块（与 `DEFAULTS.chat.subagent` 同源同值）。
  *
- * 166 B1 / 174 B3b：扩为 16 键（统一异步任务配置；B3b 起 enabled/forceDelegate 默认 true）。
+ * 166 B1 / 174 B3b / 027：16 个配置键 + 1 个内部迁移标记 `_schema`（共 17 键）。
+ * 027 起 `forceDelegate` 默认 false（默认不强制委派，长任务才按需派子会话）。
  * 显式 false 保持：normalizeChatSubagent 只让「缺失键」取这里的默认，写死的 false 原样保留。
  * 旧 `timeoutSec` → `reviewTimeoutSec` 别名迁移；`maxPerTurn` 读入忽略、不输出。
  */
 export const DEFAULT_SUBAGENT_CFG = Object.freeze({
   enabled: true,
-  forceDelegate: true,
+  forceDelegate: false,
   agentPreset: 'roost-subagent',
   workspacePreset: 'roost-subagent-workspace',
   taskTimeoutMin: 30,
@@ -130,6 +139,7 @@ export const DEFAULT_SUBAGENT_CFG = Object.freeze({
   noticeRetries: 3,
   keepReadOnly: false,
   sentContextWindowSec: 180,
+  _schema: SUBAGENT_CFG_SCHEMA,
 });
 
 /* ------------------------------------------------------------------ */
@@ -178,6 +188,17 @@ function finitePositive(v, d) {
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULT_PRESET = DEFAULT_SUBAGENT_CFG.agentPreset;
 
+/** `_schema >= 2` 视为已完成一次性迁移；非数字/负数/字符串等非法值按旧配置处理 */
+function isCurrentSubagentSchema(raw) {
+  const v = raw?._schema;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 2;
+}
+
+/** 旧配置（无标记或 `_schema < 2`）的 forceDelegate 一律迁 false；带标记才按显式值归一 */
+function forceDelegateOf(src, fallback) {
+  return isCurrentSubagentSchema(src) ? boolOf(src.forceDelegate, fallback) : false;
+}
+
 /**
  * `chat.subagent` 的读盘/存盘归一化。
  *
@@ -186,8 +207,11 @@ const DEFAULT_PRESET = DEFAULT_SUBAGENT_CFG.agentPreset;
  * - 数值越界夹紧，非数字/空串/NaN 回落默认并取整；
  * - `agentPreset`/`workspacePreset` 只接受安全 id 语义，空/非法回落默认；
  * - 旧键迁移：`timeoutSec` → `reviewTimeoutSec`（新键优先）；`maxPerTurn` 读入忽略、不输出；
- * - B3b 默认值：`enabled:true`、`forceDelegate:true`（缺省取新默认）；
- *   **显式 false 保持**（写死的 false 原样保留，尊重老用户）；`allowInGroup:false` 仍 fail-closed。
+ * - 027 默认值：`enabled:true`、`forceDelegate:false`（默认不强制委派）；
+ * - **一次性迁移 `_schema`**：无标记或 `_schema < 2`（含非数字/负数/字符串等非法值）的旧输入，
+ *   `forceDelegate` 一律迁为 `false`（无论旧值是 `true`/缺失/字符串 `'true'`），输出 `_schema:2`；
+ *   带标记 `_schema >= 2` 才按用户显式值归一（缺失→false、`true`/`'true'` 保留 true）；
+ *   **显式 false 保持**；纯函数、不改入参、幂等。`allowInGroup:false` 仍 fail-closed。
  */
 export function normalizeChatSubagent(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -202,7 +226,7 @@ export function normalizeChatSubagent(raw) {
     : src.timeoutSec;
   return {
     enabled: boolOf(src.enabled, D.enabled),
-    forceDelegate: boolOf(src.forceDelegate, D.forceDelegate),
+    forceDelegate: forceDelegateOf(src, D.forceDelegate),
     agentPreset: presetOf(src.agentPreset, D.agentPreset),
     workspacePreset: presetOf(src.workspacePreset, D.workspacePreset),
     taskTimeoutMin: intOf(src.taskTimeoutMin, D.taskTimeoutMin, 1, 180),
@@ -217,6 +241,7 @@ export function normalizeChatSubagent(raw) {
     noticeRetries: intOf(src.noticeRetries, D.noticeRetries, 0, 10),
     keepReadOnly: boolOf(src.keepReadOnly, D.keepReadOnly),
     sentContextWindowSec: intOf(src.sentContextWindowSec, D.sentContextWindowSec, 0, 600),
+    _schema: SUBAGENT_CFG_SCHEMA,
   };
 }
 
