@@ -124,6 +124,12 @@ export function guestKeepTools(cfg = {}, bucket = '') {
  * 记忆工具**故意不在这里**：她翻日记、记事，主动开口时同样用得上。
  */
 export const AWAKE_DENY_TOOLS = ['qq_send', 'qq_close', 'qq_send_file'];
+/** 工具清单读不出来（无读取 API / 抛错 / 空清单）的统一错误码：调用方据此按致命失败关闭 */
+export const TOOL_LIST_UNREADABLE = 'E_TOOL_LIST_UNREADABLE';
+/** 清单读取失败的计划结果：与「读成功但确实没有可收的」严格区分（后者才是 nothing:true） */
+function unreadablePlanFailure(reason) {
+    return { ok: false, fatal: true, code: TOOL_LIST_UNREADABLE, reason };
+}
 /**
  * 工具清单读取兼容层（批28 · 258）。
  *
@@ -134,23 +140,23 @@ export const AWAKE_DENY_TOOLS = ['qq_send', 'qq_close', 'qq_send_file'];
  * `getAll` 必须显式传 agent 作用域（`agent` 本身就是 ScopeKey），否则选中的
  * 是 unscoped 根而不是这个 agent 的根。
  *
- * 两个 API 都没有 / 抛错 / 清单为空一律 `{ok:false, reason}`（fail-closed），
+ * 两个 API 都没有 / 抛错 / 清单为空一律 `{ok:false, code:TOOL_LIST_UNREADABLE, reason}`（fail-closed），
  * 不把空清单当「没东西可禁」。
  *
  * @param {object} tools agent 的 tools 服务
  * @param {{scope?:object}} [opts] scope 传给 `getAll(scope)`
- * @returns {{ok:true, schemas:any[], via:'schemas'|'getAll'} | {ok:false, reason:string}}
+ * @returns {{ok:true, schemas:any[], via:'schemas'|'getAll'} | {ok:false, code:string, reason:string}}
  */
 export function readToolSchemas(tools, { scope } = {}) {
     if (!tools || (typeof tools.schemas !== 'function' && typeof tools.getAll !== 'function')) {
-        return { ok: false, reason: '这个 agent 的 tools 服务既没有 schemas() 也没有 getAll()（版本差异）' };
+        return { ok: false, code: TOOL_LIST_UNREADABLE, reason: '这个 agent 的 tools 服务既没有 schemas() 也没有 getAll()（版本差异）' };
     }
     if (typeof tools.schemas === 'function') {
         try {
             return { ok: true, schemas: tools.schemas(), via: 'schemas' };
         }
         catch (e) {
-            return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+            return { ok: false, code: TOOL_LIST_UNREADABLE, reason: `读不到工具清单：${e?.message || e}` };
         }
     }
     try {
@@ -158,7 +164,7 @@ export function readToolSchemas(tools, { scope } = {}) {
         return { ok: true, schemas: list, via: 'getAll' };
     }
     catch (e) {
-        return { ok: false, reason: `读不到工具清单：${e?.message || e}` };
+        return { ok: false, code: TOOL_LIST_UNREADABLE, reason: `读不到工具清单：${e?.message || e}` };
     }
 }
 /**
@@ -187,7 +193,7 @@ export function listToolNames(tools, { extraNames = [], scope } = {}) {
             if (n)
                 have.add(String(n));
     if (!have.size)
-        return { ok: false, reason: `DSH 报不出工具清单（${read.via}() 是空的）` };
+        return { ok: false, code: TOOL_LIST_UNREADABLE, reason: `DSH 报不出工具清单（${read.via}() 是空的）` };
     return { ok: true, names: [...have] };
 }
 /**
@@ -231,7 +237,7 @@ export function bindToolScope(tools, scope) {
 export function planDenyTools(tools, names = AWAKE_DENY_TOOLS, extraNames = []) {
     const read = listToolNames(tools, { extraNames });
     if (!read.ok)
-        return { ok: false, reason: read.reason };
+        return unreadablePlanFailure(read.reason);
     const have = new Set(read.names);
     const deny = (Array.isArray(names) ? names : []).filter((n) => have.has(n));
     if (!deny.length)
@@ -257,7 +263,7 @@ export function planGuestTools(tools, keep = GUEST_KEEP_TOOLS, extraNames = []) 
     const read = listToolNames(tools, { extraNames });
     // 清单是空的就别硬来：宁可明说「没收成」，也不要假装收住了
     if (!read.ok)
-        return { ok: false, reason: read.reason };
+        return unreadablePlanFailure(read.reason);
     const names = read.names;
     const keepSet = new Set(keep);
     const deny = names.filter((n) => !keepSet.has(n));
@@ -301,7 +307,7 @@ export const NO_TOOLS_KEEP = ['qq_send', 'qq_close', 'qq_send_file'];
 export function planNoToolsDeny(tools, extraNames = []) {
     const read = listToolNames(tools, { extraNames });
     if (!read.ok)
-        return { ok: false, reason: read.reason };
+        return unreadablePlanFailure(read.reason);
     const keep = new Set(NO_TOOLS_KEEP);
     const deny = read.names.filter((n) => !keep.has(n));
     return { ok: true, deny };
@@ -329,7 +335,7 @@ export function planNoToolsDeny(tools, extraNames = []) {
 export function planDenyAllTools(tools, extraNames = []) {
     const read = listToolNames(tools, { extraNames });
     if (!read.ok)
-        return { ok: false, reason: read.reason };
+        return unreadablePlanFailure(read.reason);
     return { ok: true, deny: [...read.names] };
 }
 /**
@@ -432,7 +438,7 @@ export function planPersonaTools(tools, personaTools, keep = null, extraNames = 
         return { ok: false, reason: '人格没有声明工具限制' };
     const read = listToolNames(tools, { extraNames });
     if (!read.ok)
-        return { ok: false, reason: read.reason };
+        return unreadablePlanFailure(read.reason);
     const names = read.names;
     let allowed = new Set(personaTools);
     if (Array.isArray(keep)) {

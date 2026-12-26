@@ -891,20 +891,22 @@ function makeLogger(ctx) {
  * 006 fail-closed：本轮工具限制未落地时的去留判定（纯函数）。
  *
  * 返回空串 = 可以跑；非空串 = 必须放弃本轮的原因。
- *   - `nothing:true`（确实没有要收的工具）一律放行，不误标失败；
+ *   - `fatal:true` / 清单读取失败（`E_TOOL_LIST_UNREADABLE`）一律跳过，任何 strict 档位都不放行；
+ *   - `nothing:true`（读清单成功且确实没有要收的工具）放行，但不得绕过上面的致命失败；
  *   - `strict:true`（强制委派主轮、所有宿主内部轮）：任何 `!ok && !nothing` 都跳过；
- *   - `strict:false`（非强制普通轮）：`fatal:true` 跳过，非 fatal 非 nothing 保留既有 warn 续跑。
+ *   - `strict:false`（非强制普通轮）：仅保留真正的非 fatal 软失败 warn 续跑口径。
  */
 export function restrictTurnSkipReason(cut, { strict = false } = {}) {
     if (!cut || typeof cut !== 'object')
         return '收工具结果为空';
     if (cut.ok === true)
         return '';
+    const reason = String(cut.reason || '收工具未落地');
+    if (cut.fatal === true || cut.code === 'E_TOOL_LIST_UNREADABLE')
+        return reason;
     if (cut.nothing === true)
         return '';
-    if (strict || cut.fatal === true)
-        return String(cut.reason || '收工具未落地');
-    return '';
+    return strict ? reason : '';
 }
 /**
  * 包住 `restrictTurnTools` 调用：同步抛错归一成 `ok:false, fatal:true`，
@@ -1355,40 +1357,33 @@ export function apply(ctx) {
         /**
          * 能力策略这一轮算出来的收工具计划。
          *
-         * 返回 `null` = **没启用 / 算不出来**，调用方回退旧逻辑。这个返回值是整个
-         * 接线方案的安全阀：只要 `capabilities.json` 不存在，或者 DSH 报不出工具清单，
-         * 行为就和升级前完全一致，不会因为新功能把机器人的手砍掉。
+         * 返回 `null` = **能力策略未启用**，调用方回退旧逻辑（`capabilities.json` 不存在时）。
+         * 清单读取失败 / 读异常一律返回带 `fatal:true` 与 `E_TOOL_LIST_UNREADABLE` 的致命失败，
+         * 不再 `return null` 回退旧路——旧路会读同一个失败接口，回退只会把失败摊薄成 nothing。
          *
-         * @returns {{ok:true, off:Function, names:string[]}|{ok:false, nothing?:boolean, reason:string}|null}
+         * @returns {{ok:true, off:Function, names:string[]}|{ok:false, fatal?:boolean, code?:string, nothing?:boolean, reason:string}|null}
          */
         function planByCapabilities(agent, { bucket, chatId, personaTools, denyExtra = [], forceMain = false, keepReadOnly = false, extraAllow = [] }) {
             try {
                 if (!capStore.enabled())
                     return null;
                 const rawT = agent?.ctx?.tools;
-                if (!rawT) {
-                    if (forceMain)
-                        return { ok: false, fatal: true, reason: '强制委派读不到工具清单：agent 无 tools 服务' };
-                    return null;
-                }
+                if (!rawT)
+                    return toolListUnreadableFailure('agent 无 tools 服务', forceMain);
                 /** 批28 · 258：兼容新内核（只有 getAll(scope)，没有 schemas()），作用域绑到 agent */
                 const t = bindToolScope(rawT, agent);
                 let pool = [];
                 try {
                     const read = listToolNames(t);
                     if (!read.ok) {
-                        log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${read.reason}）`);
-                        if (forceMain)
-                            return { ok: false, fatal: true, reason: `强制委派读不到工具清单：${read.reason}` };
-                        return null;
+                        log.warn(`能力页：读不到工具清单，本轮按失败关闭处理（${read.reason}）`);
+                        return toolListUnreadableFailure(read.reason, forceMain, read.code);
                     }
                     pool = read.names;
                 }
                 catch (e) {
-                    log.warn(`能力页：读不到工具清单，这一轮按旧规则收（${e?.message || e}）`);
-                    if (forceMain)
-                        return { ok: false, fatal: true, reason: `强制委派工具清单读取异常：${e?.message || e}` };
-                    return null;
+                    log.warn(`能力页：读不到工具清单，本轮按失败关闭处理（${e?.message || e}）`);
+                    return toolListUnreadableFailure(`工具清单读取异常：${e?.message || e}`, forceMain);
                 }
                 /**
                  * 167：工具折叠开启时把未注册的 deferred 名字也纳入本轮策略（默认关为空数组，行为不变）。
@@ -1531,6 +1526,34 @@ export function apply(ctx) {
                 return null;
             }
         }
+        /**
+         * 清单读不出来的统一致命失败（022）：带 `fatal` 与统一错误码，和「合法无工具」严格区分。
+         * 放在 planByCapabilities 与 restrictTurnTools 之间，旧路与能力策略共用同一形状。
+         */
+        function toolListUnreadableFailure(reason, forceMain = false, code = 'E_TOOL_LIST_UNREADABLE') {
+            const base = String(reason || '读不到工具清单').startsWith('读不到工具清单')
+                ? String(reason || '读不到工具清单')
+                : `读不到工具清单：${reason}`;
+            return {
+                ok: false,
+                fatal: true,
+                code,
+                reason: forceMain ? `强制委派读不到工具清单：${reason}` : base,
+            };
+        }
+        /** 失败结果是否属于「必须 fail-closed」的致命失败（fatal 或读清单失败码） */
+        function restrictFailureFatal(cut) {
+            return cut?.fatal === true || cut?.code === 'E_TOOL_LIST_UNREADABLE';
+        }
+        /** 旧路 base 阶段：按人格 / 档位白名单算基础 deny；读失败返回 fatal，合法无工具返回空 deny */
+        function planLegacyBaseTools(t, personaTools, keep, extraNames) {
+            const plan = Array.isArray(personaTools)
+                ? planPersonaTools(t, personaTools, keep, extraNames)
+                : (keep ? planGuestTools(t, keep, extraNames) : { ok: true, deny: [] });
+            if (plan.ok)
+                return { ok: true, deny: plan.deny };
+            return plan.nothing ? { ok: true, deny: [] } : plan;
+        }
         function restrictTurnTools(agent, { mode, bucket, chatId, personaTools, denyExtra = [], noTools = false, denyAll = false, extraAllow = [], forceMain = false, keepReadOnly = false, reviewOnly = false }) {
             const rawT = agent?.ctx?.tools;
             if (!rawT || typeof rawT.restrict !== 'function') {
@@ -1643,21 +1666,10 @@ export function apply(ctx) {
             const keep = mode === 'chat' ? guestKeepTools(cfg, bucket) : null;
             /** 167：预知 deferred 名集合（默认关为空，旧路逐字节不变） */
             const extraNames = loaderPreknown(agent);
-            let base = [];
-            if (Array.isArray(personaTools)) {
-                const plan = planPersonaTools(t, personaTools, keep, extraNames);
-                if (plan.ok)
-                    base = plan.deny;
-                else if (!plan.nothing)
-                    return plan;
-            }
-            else if (keep) {
-                const plan = planGuestTools(t, keep, extraNames);
-                if (plan.ok)
-                    base = plan.deny;
-                else if (!plan.nothing)
-                    return plan;
-            }
+            const basePlan = planLegacyBaseTools(t, personaTools, keep, extraNames);
+            if (!basePlan.ok)
+                return basePlan;
+            const base = basePlan.deny;
             /**
              * 额外要收的两类，一起按「实际挂着的」过滤：
              *   · `denyExtra`：调用方临时加的限制（主动搭话时收 qq_send / qq_close）；
@@ -1700,6 +1712,13 @@ export function apply(ctx) {
                 return { ok: false, reason: '强制委派读不到工具清单（版本差异）', fatal: true };
             }
             const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...mainDeny, ...subDefaultDeny], extraNames);
+            /**
+             * 清单读取失败必须按致命失败返回，绝不能把 `extra.ok===false` 静默丢掉后
+             * 再落到下面的 `nothing:true`（那会把「读不到清单、收不了工具」谎报成「没有工具要收」）。
+             * 只有「读清单成功但这些名字本来就没挂」才是可忽略的合法空集。
+             */
+            if (restrictFailureFatal(extra))
+                return toolListUnreadableFailure(extra.reason, false, extra.code);
             /** 输出通道硬保证：能力策略没启用时这条旧路同样要保住发言出口 */
             const deny = protectOutputTools([...new Set([...base, ...(extra.ok ? extra.deny : [])])], { denyExtra, forceDeny: forced });
             if (!deny.length)

@@ -21,6 +21,7 @@ import * as hostMod from '../src/host.js';
 import {
   bindToolScope, listToolNames, planPersonaTools, planGuestTools, planNoToolsDeny,
   planDenyAllTools, planDenyTools, guestKeepTools, memberLookAllowed, protectOutputTools,
+  TOOL_LIST_UNREADABLE,
 } from '../src/permissions.js';
 import { resolvePolicy } from '../src/capabilities.js';
 import { SUBSCRIPTION_TOOLS } from '../src/subscription-tools.js';
@@ -28,6 +29,7 @@ import { createReminderStore, REMINDER_RETRY_MS } from '../src/reminder-store.js
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const readSrc = (rel) => readFileSync(join(ROOT, rel), 'utf8');
+const restrictTurnSkipReason = hostMod.restrictTurnSkipReason;
 
 function sliceBetween(src, a, b, label) {
   const i = src.indexOf(a);
@@ -578,7 +580,7 @@ test('22 planByCapabilities forceMain：schemas 抛错 / 空清单 / 无读取 A
   assert.equal(gr?.fatal, true);
 });
 
-test('23 planByCapabilities forceMain：restrict 抛错带 fatal:true；非 forceMain 清单失败保留 null 回退', () => {
+test('23 planByCapabilities：restrict 抛错带 fatal:true；非 forceMain 清单失败同样致命失败（不再 null 回退）', () => {
   const { planByCapabilities } = loadRealRestrictFns({ capEnabled: true });
   const restrictBoom = fakeAgentForTools({
     schemasImpl: GOOD_SCHEMAS,
@@ -588,9 +590,19 @@ test('23 planByCapabilities forceMain：restrict 抛错带 fatal:true；非 forc
   assert.equal(r?.ok, false);
   assert.equal(r?.fatal, true, 't.restrict 未落地 = 无法完成限制 → fatal:true');
 
-  const readFail = fakeAgentForTools({ schemasImpl: () => { throw new Error('读不到'); } });
-  assert.equal(planByCapabilities(readFail, { bucket: 'owner', chatId: 'c', forceMain: false }), null,
-    '非 forceMain 清单失败仍返回 null 走既有旧路（不改普通分支非 fatal 口径）');
+  for (const agent of [
+    fakeAgentForTools({ schemasImpl: () => { throw new Error('读不到'); } }),
+    fakeAgentForTools({ schemasImpl: () => [] }),
+    fakeAgentForTools({}),
+    fakeAgentForTools({ getAllImpl: () => { throw new Error('getAll 读不到'); } }),
+  ]) {
+    const nf = planByCapabilities(agent, { bucket: 'owner', chatId: 'c', forceMain: false });
+    assert.ok(nf && typeof nf === 'object', '非 forceMain 清单失败也不得返回 null 回退旧路（旧路会读同一个失败接口）');
+    assert.equal(nf.ok, false);
+    assert.equal(nf.fatal, true, `非 forceMain 清单失败必须 fatal:true：${JSON.stringify(nf)}`);
+    assert.equal(nf.code, TOOL_LIST_UNREADABLE, '统一可区分错误码');
+    assert.equal(nf.nothing, undefined, '读失败不得标成 nothing');
+  }
 });
 
 test('24 restrictTurnTools 契约：forceMain 经能力策略读清单失败/异常为 fatal:true；旧路 forceMain 与无 restrict 服务也 fatal:true', () => {
@@ -634,5 +646,158 @@ test('25 边界保持：systemTurn / review 轮 fail-closed 未破坏，steer ti
     assert.match(s, /if\s*\(\s*!cut\?\.ok\s*\)\s*return \{ ok: false, reason: 'error', message: 'review 轮工具限制未落地' \}/, 'review 轮 fail-closed 保持');
     assert.match(s, /restrictTurnTools\(agent, \{ mode: 'chat', bucket: steererBucket, chatId \}\)/, 'steer tighten 调用形状不变');
     assert.match(s, /restrictTurnTools\(agent, \{ mode: 'chat', bucket: 'member', chatId \}\)/, '撤回收紧调用形状不变');
+  }
+});
+
+/* ================= 7. 022：清单读取失败 fail-closed 补漏 ================= */
+
+test('26 计划函数区分「清单读取失败」(fatal+code) 与「合法无工具」(nothing/普通空集)', () => {
+  const badTools = [
+    { schemas: () => { throw new Error('清单炸了'); } },
+    { schemas: () => [] },
+    { getAll: () => { throw new Error('getAll 炸了'); } },
+    { restrict() {} },
+  ];
+  for (const t of badTools) {
+    for (const [label, r] of [
+      ['planDenyTools', planDenyTools(t, ['qq_send'])],
+      ['planGuestTools', planGuestTools(t)],
+      ['planPersonaTools', planPersonaTools(t, [])],
+      ['planNoToolsDeny', planNoToolsDeny(t)],
+      ['planDenyAllTools', planDenyAllTools(t)],
+    ]) {
+      assert.equal(r.ok, false, `${label} 读失败必须 ok:false`);
+      assert.equal(r.fatal, true, `${label} 读失败必须 fatal:true`);
+      assert.equal(r.code, TOOL_LIST_UNREADABLE, `${label} 读失败必须带统一错误码`);
+      assert.equal(r.nothing, undefined, `${label} 读失败不得标成 nothing`);
+    }
+  }
+
+  // 合法「无工具可收」保持原语义：nothing:true 且不带 fatal/code
+  const outputOnly = { schemas: () => [{ name: 'qq_send' }, { name: 'qq_close' }] };
+  const persona = planPersonaTools(outputOnly, []);
+  assert.equal(persona.ok, false);
+  assert.equal(persona.nothing, true);
+  assert.equal(persona.fatal, undefined);
+  assert.equal(persona.code, undefined);
+  const guest = planGuestTools({ schemas: () => [{ name: 'qq_send' }, { name: 'qq_close' }, { name: 'memory_search' }] });
+  assert.equal(guest.ok, false);
+  assert.equal(guest.nothing, true);
+  assert.equal(guest.fatal, undefined);
+  assert.equal(guest.code, undefined);
+  // 合法「这些名字本来就没挂」：普通空集，不带 fatal/code/nothing
+  const denyNone = planDenyTools({ schemas: () => [{ name: 'qq_send' }] }, ['bash']);
+  assert.equal(denyNone.ok, false);
+  assert.equal(denyNone.fatal, undefined);
+  assert.equal(denyNone.code, undefined);
+  assert.equal(denyNone.nothing, undefined);
+  // 人格未声明 tools 仍不是读失败
+  const noDecl = planPersonaTools(outputOnly, null);
+  assert.equal(noDecl.ok, false);
+  assert.equal(noDecl.fatal, undefined);
+  assert.equal(noDecl.code, undefined);
+});
+
+test('27 restrictTurnSkipReason：fatal/读失败一律跳过（含 strict=false），nothing 不得绕过；合法 nothing 与软失败口径保留', () => {
+  const skip = hostMod.restrictTurnSkipReason;
+  for (const strict of [false, true]) {
+    assert.notEqual(skip({ ok: false, fatal: true, reason: 'fatal 失败' }, { strict }), '');
+    assert.notEqual(skip({ ok: false, fatal: true, nothing: true, reason: 'fatal+nothing' }, { strict }), '',
+      'nothing:true 不得绕过致命失败');
+    assert.notEqual(skip({ ok: false, code: TOOL_LIST_UNREADABLE, reason: '读不到清单' }, { strict }), '');
+    assert.notEqual(skip({ ok: false, code: TOOL_LIST_UNREADABLE, nothing: true, reason: '读不到清单' }, { strict }), '',
+      '读失败码优先于 nothing');
+    assert.equal(skip({ ok: false, nothing: true, reason: 'nothing' }, { strict }), '', '合法无工具可收仍放行');
+  }
+  assert.equal(skip({ ok: false, nothing: false, fatal: false, reason: '软失败' }, { strict: false }), '',
+    'strict=false 的真正非 fatal 软失败保留 006 续跑口径');
+  assert.notEqual(skip({ ok: false, nothing: false, fatal: false, reason: '软失败' }, { strict: true }), '');
+});
+
+test('28 全部 6 个调用点 × 三种清单失败 × 能力策略开关两路：restrict 输出均为 fatal 且必须跳过模型', () => {
+  const callsites = [
+    ['3058 主动搭话 speakup', { mode: 'all', bucket: 'owner', chatId: 'c', personaTools: null, denyExtra: ['qq_send'] }, true],
+    ['6981 凌晨巩固 consolidate', { mode: 'all', bucket: 'owner', chatId: '', personaTools: null, denyExtra: ['qq_send'] }, true],
+    ['10992 觉醒 awake', { mode: 'all', bucket: 'owner', chatId: 'c', personaTools: null, denyExtra: ['qq_send'] }, true],
+    ['16255 主轮强制委派', { mode: 'chat', bucket: 'owner', chatId: 'c', personaTools: null, forceMain: true }, true],
+    ['16268 普通主轮（personaTools=null）', { mode: 'chat', bucket: 'member', chatId: 'c', personaTools: null }, false],
+    ['16268 普通主轮（personaTools 数组）', { mode: 'chat', bucket: 'member', chatId: 'c', personaTools: ['qq_send'] }, false],
+    ['29977 /selftest 自测轮', { mode: 'all', bucket: 'owner', chatId: 'c', personaTools: null, denyExtra: ['qq_send'] }, true],
+  ];
+  const failures = [
+    ['schemas 抛错', () => fakeAgentForTools({ schemasImpl: () => { throw new Error('kernel boom'); } })],
+    ['无读取 API', () => fakeAgentForTools({})],
+    ['空清单', () => fakeAgentForTools({ schemasImpl: () => [] })],
+  ];
+  for (const capEnabled of [false, true]) {
+    const { restrictTurnTools } = loadRealRestrictFns({ capEnabled });
+    for (const [site, opts, strict] of callsites) {
+      for (const [failLabel, makeAgent] of failures) {
+        let restrictCalls = 0;
+        const agent = makeAgent();
+        agent.ctx.tools.restrict = () => { restrictCalls += 1; return () => {}; };
+        const cut = restrictTurnTools(agent, opts);
+        assert.equal(cut.ok, false, `${site} / ${failLabel} / cap=${capEnabled}`);
+        assert.equal(cut.fatal, true, `${site} / ${failLabel} / cap=${capEnabled} 必须 fatal`);
+        assert.equal(cut.nothing, undefined, `${site} / ${failLabel} 不得误判 nothing`);
+        const why = restrictTurnSkipReason(cut, strict ? { strict: true } : {});
+        assert.notEqual(why, '', `${site} / ${failLabel} / cap=${capEnabled} 必须跳过模型`);
+        assert.equal(restrictCalls, 0, `${site} 读不到清单时不得调用 restrict`);
+      }
+    }
+  }
+});
+
+test('29 合法「无工具可收」经真实旧路仍返回 nothing:true 并放行（不被当成读失败）', () => {
+  const { restrictTurnTools } = loadRealRestrictFns({ capEnabled: false });
+  // 清单只有 qq_send，默认 deny 目标（bg/sub/denyExtra）全都没挂 → 确实没有工具要收
+  const ownerAgent = fakeAgentForTools({ schemasImpl: () => [{ name: 'qq_send' }] });
+  const ownerCut = restrictTurnTools(ownerAgent, { mode: 'all', bucket: 'owner', chatId: 'c', personaTools: null, denyExtra: [] });
+  assert.equal(ownerCut.ok, false);
+  assert.equal(ownerCut.nothing, true, '全部读取成功且确实无 deny → nothing:true');
+  assert.equal(ownerCut.fatal, undefined);
+  assert.equal(restrictTurnSkipReason(ownerCut, { strict: true }), '');
+  assert.equal(restrictTurnSkipReason(ownerCut, { strict: false }), '');
+
+  // 群友 chat 档：清单全在白名单里 → planGuestTools nothing:true，extra 合法空集 → 放行
+  const guestAgent = fakeAgentForTools({
+    schemasImpl: () => [{ name: 'qq_send' }, { name: 'qq_close' }, { name: 'memory_search' }],
+  });
+  const guestCut = restrictTurnTools(guestAgent, { mode: 'chat', bucket: 'member', chatId: 'c', personaTools: null });
+  assert.equal(guestCut.ok, false);
+  assert.equal(guestCut.nothing, true);
+  assert.equal(guestCut.fatal, undefined);
+  assert.equal(restrictTurnSkipReason(guestCut, { strict: true }), '');
+
+  // 人格 tools 允许覆盖全部清单 → planPersonaTools nothing:true → 放行
+  const personaAgent = fakeAgentForTools({ schemasImpl: () => [{ name: 'qq_send' }, { name: 'qq_close' }] });
+  const personaCut = restrictTurnTools(personaAgent, { mode: 'all', bucket: 'owner', chatId: 'c', personaTools: [] });
+  assert.equal(personaCut.ok, false);
+  assert.equal(personaCut.nothing, true);
+  assert.equal(personaCut.fatal, undefined);
+  assert.equal(restrictTurnSkipReason(personaCut, { strict: true }), '');
+});
+
+test('30 小闹钟：真实 restrictTurnTools 清单读取失败（旧路/能力策略两路）得 fatal 非 nothing，跳过 markSending 与 turns.run', async () => {
+  for (const capEnabled of [false, true]) {
+    const { restrictTurnTools } = loadRealRestrictFns({ capEnabled });
+    const agent = fakeAgentForTools({ schemasImpl: () => { throw new Error('kernel boom'); } });
+    const cut = restrictTurnTools(agent, {
+      mode: 'all', bucket: 'owner', chatId: 'c', personaTools: null, denyExtra: ['qq_send'],
+    });
+    assert.equal(cut.ok, false);
+    assert.equal(cut.fatal, true, `cap=${capEnabled} 读失败必须 fatal`);
+    assert.equal(cut.nothing, undefined, `cap=${capEnabled} 不得误判 nothing`);
+    assert.equal(!cut.ok && !cut.nothing, true, 'fireReminder 的 !ok && !nothing 判据必须为真（跳过）');
+    const h = await runReminderTicks({ restrictSeq: [cut] });
+    try {
+      await h.tickReminders();
+      assert.equal(h.counts.markSending, 0, `cap=${capEnabled} 限制失败绝不落 markSending`);
+      assert.equal(h.counts.run, 0, `cap=${capEnabled} 限制失败绝不 turns.run`);
+      assert.equal(h.counts.off, 1);
+      const cur = h.inner.load().find((x) => x.id === 'rem-1');
+      assert.ok(cur);
+      assert.equal(cur.deliveryStatus, undefined);
+    } finally { rmSync(h.dir, { recursive: true, force: true }); }
   }
 });
