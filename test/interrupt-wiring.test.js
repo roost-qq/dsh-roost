@@ -256,7 +256,8 @@ test('T15 host：turnControl 在 roostMerger 前；enabled/hard 热读 isOff；m
   assert.match(ctl, /enabled:\s*\(\)\s*=>\s*!isOff\(cfg\.chat\?\.interrupt\?\.enabled\)/);
   assert.match(ctl, /hard:\s*\(\)\s*=>\s*!isOff\(cfg\.chat\?\.interrupt\?\.hard\)/);
   const merger = between(HOST, 'const roostMerger = createMerger({', 'onSteer:', 'roostMerger 选项：');
-  assert.match(merger, /maxSec:\s*\(\)\s*=>\s*Number\(cfg\.roostHost\?\.merge\?\.maxSec\)\s*\|\|\s*10/);
+  assert.match(merger, /maxSec:\s*\(\)\s*=>\s*Number\(cfg\.roostHost\?\.decide\?\.merge\?\.maxSec\)\s*\|\|\s*10/);
+  assert.match(merger, /adaptive:\s*\(\)\s*=>\s*cfg\.roostHost\?\.decide\?\.merge\?\.adaptive\s*!==\s*false/);
   assert.ok(merger.includes('supplementWaitMs: 1500'));
   assert.ok(merger.includes('supplementMaxMs: 10_000'));
   assert.ok(merger.includes('retypeMs: RETYPE_MS'));

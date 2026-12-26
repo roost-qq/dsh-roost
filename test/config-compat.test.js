@@ -15,15 +15,16 @@ import { createPayloadBuilder } from '../src/roost-payload.js';
 import { createRoostHostChannel } from '../src/channel.js';
 import { patchForFeature, readFeatures } from '../src/features.js';
 
-test('配置形状：三个旧设置项都在 DEFAULTS 里（否则面板保存会被 pruneTo 裁掉）', () => {
-  assert.equal(DEFAULTS.roostHost.decide.engagedMaxTurns, 6, '旧 ai-chat policyEngagedMaxTurns 默认 6');
+test('配置形状：旧设置项迁到 decide.policy / decide.merge（否则面板保存会被 pruneTo 裁掉）', () => {
+  assert.equal(DEFAULTS.roostHost.decide.policy.engagedMax, 4, '028 起连聊上限默认照搬 V2 = 4');
   assert.equal(DEFAULTS.roostHost.maxImages, 4, '旧 ai-chat maxImages 默认 4');
   /** 超大图压缩也必须在 DEFAULTS 里，否则面板关掉之后保存会被裁回默认开 */
   assert.equal(DEFAULTS.roostHost.compressImages, true, '超过上限先压缩，默认开');
   assert.equal(DEFAULTS.roostHost.imageMaxMB, 5, '单张读图上限默认 5MB，面板可改');
   assert.equal(DEFAULTS.roostHost.markdown, true, '旧 ai-chat markdown 默认开');
-  assert.equal(DEFAULTS.roostHost.merge.waitSec, 1.5);
-  assert.equal(DEFAULTS.roostHost.merge.maxSec, 10);
+  assert.equal(DEFAULTS.roostHost.decide.merge.waitSec, 1.5);
+  assert.equal(DEFAULTS.roostHost.decide.merge.maxSec, 10);
+  assert.equal(DEFAULTS.roostHost.decide.merge.adaptive, true);
 });
 
 test('U61：security.approval 段进 DEFAULTS，归一化夹取/回默认且幂等', () => {
@@ -107,30 +108,37 @@ test('U80：火山复刻两键在 DEFAULTS 里，归一截断 120 / 白名单回
   }
 });
 
-test('连聊上限：按配置走，不再硬编码 3', () => {
-  const group = { chat: { kind: 'group', chatId: 'g1' }, sender: { openid: 'u1' }, content: '继续聊' };
-  const d = createDecider({
-    cfg: () => ({
-      roostHost: {
-        decide: { mode: 'engaged', engagedMaxTurns: 2, maxPerHour: 100 },
+test('连聊上限：按配置走（engagedMax），不再硬编码 3', () => {
+  let t = new Date(2026, 0, 1, 12, 0, 0).getTime();
+  const group = (msgId) => ({ chat: { kind: 'group', chatId: 'g1' }, sender: { openid: 'u1' }, content: '继续聊', msgId });
+  const cfg = {
+    enabled: true,
+    roostHost: {
+      decide: {
+        _schema: 2,
+        policy: { ...DEFAULTS.roostHost.decide.policy, engagedEnabled: true, engagedMax: 2, interjectChance: 1, cooldownSec: 0, maxPerHour: 100, burstMax: 100 },
+        triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+        responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {},
+        merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
       },
-    }),
-  });
+    },
+  };
+  const d = createDecider({ cfg: () => cfg, now: () => t, random: () => 0.1 });
+  assert.equal(d.check(group('m1')).go, true);
   d.noteReplied('g1');
-  assert.equal(d.check(group).go, true);
-  assert.equal(d.check(group).go, true);
-  const third = d.check(group);
-  assert.equal(third.go, false, '超过上限要停');
-  assert.match(third.reason, /连着接了 2 次/);
-
-  /** 不传就用旧默认 6，不是 3 */
-  const d2 = createDecider({
-    cfg: () => ({ roostHost: { decide: { mode: 'engaged', maxPerHour: 100 } } }),
-  });
-  d2.noteReplied('g2');
-  const g2 = { ...group, chat: { kind: 'group', chatId: 'g2' } };
-  for (let i = 0; i < 6; i++) assert.equal(d2.check(g2).go, true);
-  assert.equal(d2.check(g2).go, false);
+  t += 1000;
+  const a = d.check(group('m2'));
+  assert.equal(a.go, true);
+  assert.equal(a.mode, 'engaged');
+  d.noteReplied('g1');
+  t += 1000;
+  const b = d.check(group('m3'));
+  assert.equal(b.go, true);
+  d.noteReplied('g1');
+  t += 1000;
+  const c = d.check(group('m4'));
+  assert.equal(c.go, false, '超过 engagedMax=2 要停');
+  assert.match(c.reason, /连续次数上限/);
 });
 
 test('图片上限：maxImages 热读，0 = 一次都不下图，函数值生效', async () => {

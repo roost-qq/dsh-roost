@@ -51,6 +51,20 @@ function fakeApi(over = {}) {
       calls.push(['setResponseMode', chatId, mode]);
       return mode;
     },
+    setMuteMinutes: (chatId, minutes) => {
+      calls.push(['setMuteMinutes', chatId, minutes]);
+      const n = Math.max(0, Math.min(7 * 24 * 60, Math.floor(Number(minutes) || 0)));
+      return { ok: true, minutes: n };
+    },
+    clearMute: (chatId) => {
+      calls.push(['clearMute', chatId]);
+      return { ok: true };
+    },
+    setPace: (chatId, mode) => {
+      calls.push(['setPace', chatId, mode]);
+      return { ok: true };
+    },
+    muteStatus: () => ({ muted: false, pace: '', until: 0 }),
     remember: (chatId, text) => {
       calls.push(['remember', chatId, text]);
       return true;
@@ -109,7 +123,7 @@ function mk(over = {}) {
 /* 清单                                                                */
 /* ------------------------------------------------------------------ */
 
-test('清单：默认 14 条、usage 跟着前缀走、不注册 /help', () => {
+test('清单：15 条、usage 跟着前缀走、不注册 /help', () => {
   const specs = hostCommandSpecs({ prefix: '!' });
   assert.equal(specs.length, HOST_COMMANDS.length);
   const names = specs.map((s) => s.name);
@@ -240,14 +254,34 @@ test('/silent 在私聊里不假装成功（那张表只有群在用）', async 
   assert.equal(calls.filter((c) => c[0] === 'setResponseMode').length, 0);
 });
 
-test('/silent /quiet /normal /active 落到 responseModes', async () => {
+test('/silent /quiet /chatty /normal /active：responseMode / pace / 解除静音各走各的', async () => {
   const { cmds, calls } = mk();
   await cmds.run({ name: 'silent', msg: msgOf([], '!silent') });
   await cmds.run({ name: 'quiet', msg: msgOf([], '!quiet') });
+  await cmds.run({ name: 'chatty', msg: msgOf([], '!chatty') });
   await cmds.run({ name: 'normal', msg: msgOf([], '!normal') });
   await cmds.run({ name: 'active', msg: msgOf([], '!active') });
   const modes = calls.filter((c) => c[0] === 'setResponseMode').map((c) => c[2]);
-  assert.deepEqual(modes, ['off', 'observe', null, null]);
+  assert.deepEqual(modes, ['off', null], '/silent 写 off；/active 删覆盖');
+  const paces = calls.filter((c) => c[0] === 'setPace').map((c) => c[2]);
+  assert.deepEqual(paces, ['quiet', 'chatty', ''], '/quiet /chatty 写 pace，/normal 复原');
+  assert.equal(calls.filter((c) => c[0] === 'clearMute').length, 2, '/normal 与 /active 都要解除静音');
+});
+
+test('/silent N：时长静音落盘（上限 7 天）；/silent 0 解除；写盘失败不得报成功', async () => {
+  const { cmds, calls } = mk();
+  const r = await cmds.run({ name: 'silent', msg: msgOf(['30'], '!silent 30') });
+  assert.match(r, /安静 30 分钟/);
+  assert.deepEqual(calls.find((c) => c[0] === 'setMuteMinutes'), ['setMuteMinutes', 'group-1', 30]);
+  const zero = await cmds.run({ name: 'silent', msg: msgOf(['0'], '!silent 0') });
+  assert.match(zero, /解除/);
+  assert.equal(calls.filter((c) => c[0] === 'clearMute').length, 1);
+  const bad = await cmds.run({ name: 'silent', msg: msgOf(['abc'], '!silent abc') });
+  assert.match(bad, /用法/);
+  const fail = mk({ api: { setMuteMinutes: () => ({ ok: false, message: '磁盘满' }) } });
+  const f = await fail.cmds.run({ name: 'silent', msg: msgOf(['10'], '!silent 10') });
+  assert.match(f, /静音没设上/);
+  assert.match(f, /磁盘满/);
 });
 
 /* ------------------------------------------------------------------ */

@@ -25,9 +25,9 @@ const msgOf = (over = {}) => ({
   ...over,
 });
 
-test('清单：默认无覆盖时 14 条输出与既有断言逐项一致、无 hidden 字段', () => {
+test('清单：默认无覆盖时 15 条输出与既有断言逐项一致、无 hidden 字段', () => {
   const specs = hostCommandSpecs({ prefix: '/' });
-  assert.equal(specs.length, 14);
+  assert.equal(specs.length, 15);
   const model = specs.find((s) => s.name === 'model');
   assert.deepEqual(model.aliases, ['模型', '换模型']);
   assert.deepEqual(Object.keys(model).sort(), ['admin', 'aliases', 'desc', 'name', 'ownerOnly', 'usage']);
@@ -60,7 +60,7 @@ test('清单：合并自定义别名（声明在前）；禁用别名/主名/全
     overrides: { 'host:model': { ...EMPTY_OV(), disabledNames: ['model', '模型', '换模型'] } },
   });
   assert.equal(allOff.some((s) => s.name === 'model'), false, '全部触发名禁用时整条不上报');
-  assert.equal(allOff.length, 13);
+  assert.equal(allOff.length, 14);
 
   const tooMany = hostCommandSpecs({
     overrides: { 'host:model': { ...EMPTY_OV(), aliases: ['选模型', '换一换', '看看'] } },
@@ -281,7 +281,7 @@ test('扩展 gate：按 ext:<id>:<name> 查覆盖，禁用/权限/冷却与宿�
   assert.equal(noOverride.cooldownSec, 0);
 });
 
-test('HOST_COMMANDS 14 条顺序仍与既有断言一致', () => {
+test('HOST_COMMANDS 15 条顺序仍与既有断言一致', () => {
   assert.deepEqual(HOST_COMMANDS.slice(0, 3).map((c) => c.name), ['model', 'effort', 'silent']);
-  assert.equal(HOST_COMMANDS.length, 14);
+  assert.equal(HOST_COMMANDS.length, 15);
 });

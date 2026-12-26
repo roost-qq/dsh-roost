@@ -62,6 +62,9 @@ export function buildFakeEvent(input = {}) {
         sender: { id: openid, name, uin },
         text,
         mentioned: input.mentioned === true,
+        atOthers: input.atOthers === true,
+        replyTo: String(input.replyTo ?? ''),
+        trigger: String(input.trigger ?? ''),
         attachments: Array.isArray(input.attachments) ? input.attachments : [],
         /** 模拟永远不真发，所以带一个假 msgId：真链路里它决定「被动回复、不占主动额度」 */
         msgId: 'SIM_MSG',
@@ -75,6 +78,18 @@ const step = (layer, ok, reason, detail = null) => ({
     reason: String(reason ?? ''),
     detail,
 });
+/** 028：decide 层给面板看的只读判定细节（kind/tier/chance/waitMs 供模拟器与排障） */
+function decideDetailOf(verdict) {
+    return {
+        force: Boolean(verdict.force),
+        cooling: Boolean(verdict.cooling),
+        delayMs: Number(verdict.delayMs) || 0,
+        kind: String(verdict.kind ?? ''),
+        tier: String(verdict.tier ?? ''),
+        chance: Number(verdict.chance) || 0,
+        waitMs: Number(verdict.waitMs) || 0,
+    };
+}
 /**
  * 跑一次模拟。
  *
@@ -115,15 +130,16 @@ export function simulate({ input = {}, cfg = {}, tools = null, now = Date.now(),
     const decider = createDecider({ cfg: () => cfg, now: () => Number(now) || Date.now(), random: () => random });
     const verdict = decider.check({
         chat: evt.chat,
+        sender: { openid: evt.sender.id, name: evt.sender.name, uin: evt.sender.uin },
         content: evt.text,
         mentioned: evt.mentioned,
+        atOthers: evt.atOthers,
+        replyTo: evt.replyTo,
+        trigger: evt.trigger,
         attachments: evt.attachments,
+        msgId: evt.msgId,
     });
-    steps.push(step('decide', verdict.go === true, verdict.reason, {
-        force: Boolean(verdict.force),
-        cooling: Boolean(verdict.cooling),
-        delayMs: Number(verdict.delayMs) || 0,
-    }));
+    steps.push(step('decide', verdict.go === true, verdict.reason, decideDetailOf(verdict)));
     /* ---------- 3. model：用哪个模型、什么思考强度 ---------- */
     const m = cfg?.model ?? {};
     const sel = pickModelFor({

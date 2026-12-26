@@ -1387,6 +1387,43 @@ stickers/
 
 ---
 
+## 群聊接话判定（028 起：aurabot V2 形态）
+
+`roostHost.decide` 整体换成 V2 形态（`_schema: 2`）。旧配置首次载入时一次性迁移，并把被清掉的旧键记进
+`_migrated`（面板据此给一次性提示）：
+
+- **策略 12 键**：`proactiveEnabled`（主动接话总开关，默认开）、`engagedEnabled`（连聊三态：`null` 跟随
+  `interjectChance > 0`、`true/false` 显式）、`interjectChance`（0–1，普通消息放行概率，默认 **0.22**）、
+  `cooldownSec`（60）、`maxPerHour`（10）、`quietHours`（`[起, 止)` 整点，默认 `[1, 8]`）、`engagedMax`（4）、
+  `burstMax` / `burstWindowSec`（8 / 120）、`mustMaxPerHour`（100，主人豁免）、`ignoreAtOthers`（false）、
+  `guestQuietFrom` / `guestQuietTo`（对外静默 `HH:MM`，默认 null）。
+- **5 个触发开关**：`triggers.private / mention / quote / name / poke`（默认 `true/true/true/true/false`）；
+  引用直接判 `quotedBot`，不再有「最近 8 条」窗口；戳一戳 20s 去抖。
+- **唤醒词**：人格卡 `wakeWords: 名字, 小名`（可选）优先，`decide.wakeWords` 作全局回退位；
+  `ignoreAtOthers` 为真且消息 @ 了别人时忽略名字唤醒。
+- **响应模式**：`chat` 正常 / `modules` 只有扩展模块可请求发言 / `off` 不回复；`off` 与 `modules`
+  下消息仍进旁听记录（原 `observe` 落点）。
+- **判定顺序**（照 V2）：总开关/私聊开关/静音 → `ignoreWords`（我方保留：QQ 插件指令前缀，在必回之前）→
+  响应模式 → 触发 → 场景归属（`group-scene`：direct / continue / candidate / ambiguous / background）→
+  策略裁决（direct 受 `mustMaxPerHour` → ambiguous/background → continuing 连聊**在静默时段之前** →
+  静默时段 → 突发 → continue 连聊 → 主动旁听开关 → 冷却/每小时 → `interjectChance × mood.chatty` 抽签）→
+  排队中的 interject 计入冷却与配额 → 扩展钩子 `group/decide`（异常/超时 fail-open）→ verdict。
+- **自适应等待**：群聊按场景引擎 P80 间隔（clamp 3.5–15 秒）决定攒批窗口；无历史/私聊回落
+  `decide.merge.waitSec`（1.5s），`decide.merge.maxSec`（10s）是硬上限；`adaptive: false` 退回固定窗口。
+- **`<await-reply user="…" kind="image|message"/>`**：模型在回复末尾写它，表示在等某位参与者回图/回话，
+  下一条该参与者的回应会归到同一场景（continue）。
+- **扩展钩子 `group/decide`**：宿主在最终放行前同步调用，可 veto（`{ reply: false }`）或改写判定。
+- **迁移映射**：旧 `group.interruptChance`（0–100，<100 时 ÷100，缺省或 100 → 0.22）；旧
+  `quietStartHour/quietEndHour` 合法且不等则保留，否则回落 `[1, 8]`（**行为变化**：旧默认 0/0 = 关，
+  迁移后是凌晨 1–8 点静默）；旧 `mode`：`mention → proactiveEnabled:false`，`ai/window/engaged/未识别 → true`；
+  旧 `silent:true → responseMode:'off'`；旧 `group.overrides` / `guild.overrides` 的 `interruptChance` 换算为
+  `interjectChance`、`observe → responseMode:'off'`，其余旧键丢弃；旧话题四键（`interests / minRelevance /
+  minRecentMessages / activeWindowSec`）不迁、清空并记 warn + `_migrated.cleared`；`wakeWords` / `ignoreWords` 保留。
+- **按会话覆写**：`decide.overrides[chatId]`（频道另有 `guild.overrides`，优先）只接受 4 个键：
+  `proactiveEnabled / engagedEnabled / interjectChance / responseMode`，多余键读时丢弃。
+
+---
+
 ## 聊天内命令
 
 装了框架 1.2.0 以上的 roost，宿主会把这些命令注册到框架侧：群里直接发，
@@ -1396,10 +1433,11 @@ stickers/
 |---|---|---|---|
 | `/model` | 模型、换模型 | 管理员 | 看当前会话用的模型；`/model list` 列清单，`/model 3` 按序号换，`/model provider/model` 直填，`/model off` 恢复默认 |
 | `/effort` | 思考 | 管理员 | 看/改思考强度（`/effort 高`、`/effort 默认`） |
-| `/silent` | 闭嘴 | 管理员 | 这个群先不接话，直到 `/active` |
-| `/quiet` | 少说 | 管理员 | 这个群只旁听，被叫到才回 |
-| `/normal` | 正常 | 管理员 | 这个群恢复正常接话 |
-| `/active` | 说话 | 管理员 | 清掉这个群的响应模式覆盖 |
+| `/silent` | 闭嘴 | 管理员 | 这个群先不接话（`responseMode='off'`，消息仍进旁听），直到 `/active`；`/silent N` 安静 N 分钟（上限 7 天，落盘 `mutes.json`），`/silent 0` 解除 |
+| `/quiet` | 少说 | 管理员 | 这个群少插话（pace=quiet：主动旁听与连聊关掉，被叫到才回） |
+| `/chatty` | 多聊 | 管理员 | 这个群多聊两句（pace=chatty：插话概率提到 0.4、主动与连聊打开） |
+| `/normal` | 正常 | 管理员 | 复原这个群的静音与节奏档 |
+| `/active` | 说话 | 管理员 | 解除时长静音并清掉这个群的响应模式覆盖 |
 | `/remember <内容>` | 记住、记一下 | 管理员 | 记一条事实进本会话记忆 |
 | `/reset` | 重开 | 主人 | 清本会话上下文（记忆和配置不动），下一条开新会话 |
 | `/on` / `/off` | 开机 / 关机 | 主人 | 总开关，关掉后一条消息都不接 |
@@ -1412,8 +1450,9 @@ stickers/
 
 - **权限由框架判**：管理员档是「主人 + 群管理员」，主人档只有机器人主人。
   扩展自己挂的命令由扩展声明权限。
-- `/silent` `/quiet` `/normal` `/active` **只对群生效**（写的是 `group.responseModes`，和面板
-  「群与频道」改的是同一处，不存在两套真相）；私聊里发会直接说明，不会假装关掉。
+- `/silent` `/quiet` `/chatty` `/normal` `/active` **只对群生效**（响应模式写的是
+  `roostHost.decide.overrides[chatId].responseMode`，和面板「群与频道」改的是同一处，不存在两套真相；
+  时长静音与 pace 走 `mutes.json` / 进程内 pace 档）；私聊里发会直接说明，不会假装关掉。
 - `/help` 用的是框架自带的那个，这些命令会自动出现在菜单里（`/help 协议` 是单独一栏，
   不和插件混在一起）。
 - **与已有插件命令重名时会自动改名**：框架把它注册成 `/dsh-<命令名>`（例如装了别的插件
@@ -1454,8 +1493,10 @@ src/
   channel.js     通道抽象（目前只有框架外接协议直连一个实现）
   roost-host.js   外接协议客户端（WS / SSE，seq 补拉与退避重连）
   roost-payload.js 事件 → inbound payload 整形
-  roost-merge.js  连发合并窗口
-  roost-decide.js 接话策略（冷却 / 限频 / 静默时段）
+  roost-merge.js  连发合并窗口（自适应等待 waitMs + judgeIncomplete 去抖单函数）
+  roost-decide.js 接话判定内核（V2 形态：策略裁决 + 触发 + 场景归属接线）
+  group-scene.js  群聊场景归属引擎（移植自 aurabot V2，MIT）
+  roost-mutes.js  时长静音（mutes.json）+ pace 临时档
   roost-pair.js   一键直连（走 Roost 面板 API）
   setup-wizard.js 首次接入向导（版本号 + 完成前自测）
   registration.js 接入方式抽象（扫码 / 手动填）

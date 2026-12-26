@@ -62,10 +62,11 @@ export const HOST_COMMANDS = Object.freeze([
     usage: '/effort [档位|默认]',
     admin: true,
   },
-  { name: 'silent', aliases: ['闭嘴'], desc: '这个会话先不接话（直到 /active）', usage: '/silent', admin: true },
-  { name: 'active', aliases: ['说话'], desc: '恢复这个会话接话', usage: '/active', admin: true },
-  { name: 'quiet', aliases: ['少说'], desc: '这个会话只旁听，被叫到才回', usage: '/quiet', admin: true },
-  { name: 'normal', aliases: ['正常'], desc: '这个会话恢复正常接话', usage: '/normal', admin: true },
+  { name: 'silent', aliases: ['闭嘴'], desc: '这个会话先不接话（/silent 关掉，/silent N 安静 N 分钟，上限 7 天）', usage: '/silent [分钟]', admin: true },
+  { name: 'active', aliases: ['说话'], desc: '恢复这个会话接话（同时解除时长静音）', usage: '/active', admin: true },
+  { name: 'quiet', aliases: ['少说'], desc: '这个会话少插话（被叫到才回）', usage: '/quiet', admin: true },
+  { name: 'chatty', aliases: ['多聊'], desc: '这个会话多聊两句（插话更积极）', usage: '/chatty', admin: true },
+  { name: 'normal', aliases: ['正常'], desc: '这个会话恢复正常接话（复原静音与节奏）', usage: '/normal', admin: true },
   {
     name: 'remember',
     aliases: ['记住', '记一下'],
@@ -167,8 +168,8 @@ function modelLabel(sel) {
 
 const MODE_TEXT = {
   chat: '正常接话',
-  observe: '只旁听（被叫到才回）',
-  off: '不接话',
+  modules: '仅扩展模块可请求发言（消息仍进旁听）',
+  off: '不接话（消息仍进旁听）',
 };
 
 /**
@@ -254,15 +255,72 @@ export function createChatCommands({ prefix = () => '/', api, log = () => {} }: 
 
   async function setMode(msg, mode, label) {
     /**
-     * 只对**群**生效：这张表是 `group.responseModes`，私聊/频道根本没人读它。
-     * 不拦的话，在私聊里发 /silent 会回一句「好」，但其实什么都没关——
-     * 假装成功比报错更难查。
+     * 只对**群**生效：这张表是 `roostHost.decide.overrides[chatId].responseMode`，
+     * 私聊/频道根本不读它。不拦的话，在私聊里发 /silent 会回一句「好」，
+     * 但其实什么都没关——假装成功比报错更难查。
      */
     if (kindOf(msg) !== 'group') {
       return '这个命令只在群里有用：私聊直接不找我说话就行；频道请在面板里改。';
     }
     await api.setResponseMode(chatOf(msg), mode);
     return label;
+  }
+
+  async function setPace(msg, mode, label) {
+    if (kindOf(msg) !== 'group') return '这个命令要在群里用。';
+    if (typeof api.setPace !== 'function') return '这个版本不支持节奏档。';
+    await api.setPace(chatOf(msg), mode);
+    return label;
+  }
+
+  const clearMuteOf = async (msg) => {
+    if (typeof api.clearMute !== 'function') return null;
+    const r = await api.clearMute(chatOf(msg));
+    return r && r.ok === false ? r.message || '写盘失败' : null;
+  };
+
+  async function silentClear(msg) {
+    if (typeof api.clearMute !== 'function') return '这个版本不支持时长静音。';
+    const err = await clearMuteOf(msg);
+    return err ? `没解除成：${err}` : '好，静音解除了。';
+  }
+
+  async function silentFor(msg, n) {
+    if (typeof api.setMuteMinutes !== 'function') return '这个版本不支持时长静音。';
+    const r = await api.setMuteMinutes(chatOf(msg), n);
+    if (!r || r.ok === false) return `静音没设上：${r?.message || '写盘失败'}`;
+    return `好，这个会话安静 ${r.minutes} 分钟（到点自动恢复，也可以发 ${P()}active 解除）。`;
+  }
+
+  async function cmdSilent(msg, args) {
+    if (kindOf(msg) !== 'group') {
+      return '这个命令只在群里有用：私聊直接不找我说话就行；频道请在面板里改。';
+    }
+    const arg = String(args?.[0] ?? '').trim();
+    if (!arg) return setMode(msg, 'off', '好，这个会话我先不接话了。发 /active 叫我。');
+    if (!/^-?\d+$/.test(arg)) {
+      return `用法：${P()}silent（关掉接话）｜${P()}silent <分钟>（安静一段时间，上限 7 天）｜${P()}silent 0（解除）`;
+    }
+    const n = Number(arg);
+    return n <= 0 ? silentClear(msg) : silentFor(msg, n);
+  }
+
+  async function cmdActive(msg) {
+    if (kindOf(msg) !== 'group') {
+      return '这个命令只在群里有用：私聊直接不找我说话就行；频道请在面板里改。';
+    }
+    const err = await clearMuteOf(msg);
+    if (err) return `静音没解除成：${err}`;
+    await api.setResponseMode(chatOf(msg), null);
+    return '好，恢复正常了。';
+  }
+
+  async function cmdNormal(msg) {
+    if (kindOf(msg) !== 'group') return '这个命令要在群里用。';
+    const err = await clearMuteOf(msg);
+    if (err) return `没复原成：${err}`;
+    if (typeof api.setPace === 'function') await api.setPace(chatOf(msg), '');
+    return '好，按平常的样子来。';
   }
 
   async function cmdRemember(msg, args, raw) {
@@ -342,10 +400,11 @@ export function createChatCommands({ prefix = () => '/', api, log = () => {} }: 
   const RUNNERS = {
     model: cmdModel,
     effort: cmdEffort,
-    silent: (msg) => setMode(msg, 'off', '好，这个会话我先不接话了。发 /active 叫我。'),
-    active: (msg) => setMode(msg, null, '好，恢复正常了。'),
-    quiet: (msg) => setMode(msg, 'observe', '好，这个会话我少说话，被叫到才回。'),
-    normal: (msg) => setMode(msg, null, '好，这个会话恢复正常接话。'),
+    silent: cmdSilent,
+    active: cmdActive,
+    quiet: (msg) => setPace(msg, 'quiet', '好，这个群里没人叫我我就不插话。'),
+    chatty: (msg) => setPace(msg, 'chatty', '好耶，那我在这个群多说两句。'),
+    normal: cmdNormal,
     remember: cmdRemember,
     diary: cmdDiary,
     reset: cmdReset,

@@ -88,12 +88,17 @@ test('guestQuietSkip：reason 里带出窗口，排障时能直接看到是哪�
   assert.match(v.reason, /22:00–07:00/);
 });
 
-test('guestQuietSkip：单群覆写能单独关掉窗口（走 resolveGroupPolicy）', () => {
+test('guestQuietSkip：resolveGroupPolicy 读出全局 policy 的对外静默窗口；覆写只认 4 键', () => {
   const cfg = {
-    roostHost: { decide: { ...QUIET } },
-    group: { overrides: { QUIET_OFF: { guestQuietFrom: '', guestQuietTo: '' } } },
+    roostHost: {
+      decide: {
+        _schema: 2,
+        policy: { ...QUIET },
+        overrides: { QUIET_OFF: { guestQuietFrom: '', guestQuietTo: '' } },
+      },
+    },
   };
-  assert.equal(guestQuietSkip(at(23, 0), resolveGroupPolicy(cfg, 'QUIET_OFF').decide, 'member').skip, false);
+  assert.equal(guestQuietSkip(at(23, 0), resolveGroupPolicy(cfg, 'QUIET_OFF').decide, 'member').skip, true, '028 起对外静默不在 4 键覆写白名单里');
   assert.equal(guestQuietSkip(at(23, 0), resolveGroupPolicy(cfg, 'OTHER').decide, 'member').skip, true);
 });
 

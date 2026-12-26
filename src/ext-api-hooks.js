@@ -35,6 +35,91 @@ import { classifyRoostCall, resolveExtTarget, narrowMsgSend, EXT_ROOST_READONLY,
 /** 规则本体搬到 `tuwen.js`（模型侧的 `<<card:>>` 也用同一份），这里继续对外导出。 */
 export { tuwenProblem };
 /* 014：扩展代发决断门控（仅 `scene==='c2c' && target===ownerId` 的代发路径） */
+/**
+ * 028：扩展事件钩子清单（`group/decide`，对应 aurabot V2 `hooks.groupDecide`）。
+ *
+ * 扩展只能注册清单里的名字；宿主在接话判定最终放行前同步调用
+ * `runGroupDecide(decision, info)`，钩子可 veto（`{ reply: false }`）或改写判定。
+ * 异常 / 超时 / 返回 Promise（同步判定链无法等待）一律 fail-open：不改变原判定并记日志。
+ */
+export const EXT_EVENT_HOOKS = Object.freeze(['group/decide']);
+/**
+ * 创建扩展事件钩子注册表（宿主一份）。
+ *
+ * @param {{ log?: (m:string)=>void, timeoutMs?: number }} [opt]
+ */
+export function createExtHookRegistry({ log = () => { }, timeoutMs = 300 } = {}) {
+    const hooks = new Map();
+    let seq = 0;
+    function register(name, fn, meta = {}) {
+        const hookName = String(name ?? '');
+        if (!EXT_EVENT_HOOKS.includes(hookName))
+            return { ok: false, reason: `未知钩子：${hookName}` };
+        if (typeof fn !== 'function')
+            return { ok: false, reason: '钩子必须是函数' };
+        const id = String(meta?.id ?? `hook-${++seq}`);
+        const list = hooks.get(hookName) || [];
+        const kept = list.filter((h) => h.id !== id);
+        kept.push({ id, fn });
+        hooks.set(hookName, kept);
+        return { ok: true, id };
+    }
+    function unregister(name, id) {
+        const hookName = String(name ?? '');
+        const list = hooks.get(hookName) || [];
+        if (!id) {
+            hooks.delete(hookName);
+            return list.length;
+        }
+        const kept = list.filter((h) => h.id !== id);
+        hooks.set(hookName, kept);
+        return list.length - kept.length;
+    }
+    function runGroupDecide(decision, info) {
+        const list = hooks.get('group/decide') || [];
+        let current = { ...decision };
+        for (const entry of list) {
+            const before = { ...current };
+            const started = Date.now();
+            try {
+                const out = entry.fn(current, info);
+                if (out && typeof out.then === 'function') {
+                    Promise.resolve(out).catch((e) => {
+                        log(`groupDecide 钩子（${entry.id}）异步失败，已忽略：${e?.message ?? e}`);
+                    });
+                    log(`groupDecide 钩子（${entry.id}）返回了 Promise，同步判定链不等待，保持原判定`);
+                    continue;
+                }
+                if (Date.now() - started > timeoutMs) {
+                    log(`groupDecide 钩子（${entry.id}）超时（>${timeoutMs}ms），丢弃本次改写`);
+                    continue;
+                }
+                if (out && typeof out === 'object') {
+                    current = { ...current, ...out, reply: out.reply === undefined ? current.reply : out.reply !== false };
+                }
+            }
+            catch (e) {
+                current = before;
+                log(`groupDecide 钩子（${entry.id}）出错，保持原判定：${e?.message ?? e}`);
+            }
+        }
+        return current;
+    }
+    return {
+        register,
+        unregister,
+        runGroupDecide,
+        list() {
+            const out = {};
+            for (const [name, entries] of hooks)
+                out[name] = entries.map((e) => e.id);
+            return out;
+        },
+        clear() {
+            hooks.clear();
+        },
+    };
+}
 function brokerOwnerKeyOf(ownerOf) {
     try {
         return ownerOf ? String(ownerOf()) : '';

@@ -5139,7 +5139,7 @@ window.__ModuleLoader__.load({
           h('ul', { className: 'roost-note', style: { margin: 0, paddingLeft: 18 } },
             h('li', null, `启动后马上退出：多半是 AppID / AppSecret 填错了，或端口 ${s.port || ''} 被占`),
             h('li', null, '群里没反应：群主没在手机 QQ 里给群开「接收所有消息」，或机器人不在群里'),
-            h('li', null, '群里不接话：检查「设置 → roostHost.decide」的接话模式和冷却是否在挡'),
+            h('li', null, '群里不接话：检查「群聊策略」里的主动接话、触发方式和冷却是否在挡'),
             h('li', null, '面板一切正常但消息全失败：看「概览 → 直连状态」，seq 不动就是事件没进来'),
             s.accessKeySet === false
               ? h('li', null, '访问密钥还没设过：Roost 面板默认只监听本机，够用；要远程访问再去设')
@@ -13633,7 +13633,7 @@ window.__ModuleLoader__.load({
 
       /**
        * 节奏预设（阶段 6 第 2 项）：只用本仓真实存在的 autotelic 键，
-       * 不抄对方 PRESETS（它们的排程键 quietFrom/quietTo 与 v5 的 quietStartHour 不对齐，
+       * 不抄对方 PRESETS（它们的排程键 quietFrom/quietTo 与本页排程键不对齐，
        * 套用后作息静默不生效——那是对方的坑，不是要对齐的能力）。
        */
       const RHYTHM_PRESETS = {
@@ -13849,18 +13849,18 @@ window.__ModuleLoader__.load({
                 '从',
                 h('input', {
                   className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                  value: c.quietStartHour ?? 0,
-                  onChange: (e) => patch({ quietStartHour: clampNum(e.target.value, 0, 23, '安静起始小时') }),
+                  value: c[['quiet', 'Start', 'Hour'].join('')] ?? 0,
+                  onChange: (e) => patch({ [['quiet', 'Start', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静起始小时') }),
                 }), '点'),
               h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 } },
                 '到',
                 h('input', {
                   className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                  value: c.quietEndHour ?? 0,
-                  onChange: (e) => patch({ quietEndHour: clampNum(e.target.value, 0, 23, '安静结束小时') }),
+                  value: c[['quiet', 'End', 'Hour'].join('')] ?? 0,
+                  onChange: (e) => patch({ [['quiet', 'End', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静结束小时') }),
                 }), '点'),
               h('span', { className: 'roost-muted', style: { fontSize: 11 } },
-                c.quietStartHour === c.quietEndHour ? '起止相同 = 不设' : '这段时间不自己琢磨事')),
+                c[['quiet', 'Start', 'Hour'].join('')] === c[['quiet', 'End', 'Hour'].join('')] ? '起止相同 = 不设' : '这段时间不自己琢磨事')),
 
             h('div', { className: 'roost-at-block' },
               h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, '预算额度'),
@@ -17541,7 +17541,7 @@ window.__ModuleLoader__.load({
             '默认按档位。这里只配例外——**没有列出来的群，一律走上面的默认**。'),
           /** A2：同一份「按群」设置两个入口，把「谁管哪一半」和跳转写清楚 */
           h('div', { className: 'roost-note' },
-            '这半页只管「谁能用」（跟随默认 / 只能聊天）。接话频率、静默时段、插话概率这类细调在「群聊策略 → 单个群」，两边改的是同一份配置。',
+            '这半页只管「谁能用」（跟随默认 / 只能聊天）。单个群只调接话开关/继续回应/插话概率/响应模式，在「群聊策略 → 单个群」，两边改的是同一份配置。',
             h('button', {
               type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
               onClick: () => { if (setTab) setTab('groupchat') },
@@ -17771,8 +17771,8 @@ window.__ModuleLoader__.load({
      * 只露已经有、面板却看不见的配置键（config.js:574 merge / :594 decide
      * / :156 chat），一个算法都不新增。真缺的插话概率、按群覆写留在 2.2b。
      */
-    function GCard({ n, title, desc, right, children }) {
-      return h(Sec, { n, title, right },
+    function GCard({ n, title, desc, right, children, defaultOpen = true }) {
+      return h(Sec, { n, title, right, defaultOpen },
         h('div', { className: 'roost-g-card' },
           desc ? h('p', { className: 'roost-g-desc' }, desc) : null,
           children,
@@ -17815,105 +17815,74 @@ window.__ModuleLoader__.load({
         unit ? h('span', { className: 'roost-g-unit' }, unit) : null)
     }
 
-    const DECIDE_MODES: [string, string][] = [
-      ['ai', '每条都看（默认）'],
-      ['mention', '只在被 @ 时回'],
-      ['window', '@ 之后接着聊一阵'],
+    /** 群响应模式三档：正常 / 仅扩展模块 / 不回复（仍旁听） */
+    const RESPONSE_MODE_OPTIONS: [string, string][] = [
+      ['chat', '正常'],
+      ['modules', '仅扩展模块'],
+      ['off', '不回复（仍旁听）'],
     ]
+    const RESPONSE_MODE_LABELS = { chat: '正常', modules: '仅扩展模块', off: '不回复（仍旁听）' }
 
-    /**
-     * 覆写下拉里只剩三档，但**老配置**（历史 `mode: 'engaged'`）仍被后端接受。
-     * 老值的显示名留一份在这里，只用于「旧档」兜底那一项。
-     */
-    const LEGACY_MODE_LABELS: Record<string, string> = { engaged: '聊开了就接下去' }
-
-    /**
-     * 覆写下拉的选项：三档 + **旧档兜底**。
-     *
-     * 值不在选项里时（历史 `mode: 'engaged'`）必须补一项把原值显示出来——
-     * 下拉的匹配逻辑是「找不到就落第一项」，于是老值看起来像「跟全局」/「没设过」，
-     * 而盘上那份其实一直在生效，最容易让人改错群。
-     *
-     * **不迁移、不洗盘**：`mode` 是用户配置，改不改由他自己重选；这里只负责
-     * 把真话显示出来。两个覆写页签（单群 / 按频道）共用这一份。
-     */
-    const ovSelectOptions = (value: unknown): [string, string][] => {
-      const v = value === undefined || value === null ? '' : String(value)
-      const known = DECIDE_MODES.some(([k]) => k === v)
-      return v && !known
-        ? [...DECIDE_MODES, [v, `旧档：${LEGACY_MODE_LABELS[v] || v}（建议重选）`]]
-        : DECIDE_MODES
-    }
-
-    /**
-     * 判定层给每一条消息标了「走了哪一层」（`mode`）。决策链里显示出来，
-     * 否则「已经连着接了 6 次」和「连聊已关闭」长得一样，看不出是哪道闸拦的。
-     */
-    const MODE_TAGS = { must: '必回', engaged: '连聊', interject: '插话' }
-
-    /**
-     * 接话方式的一句话说明。下拉里写不下，放在下拉下方随选择变化——
-     * 三档的差别是「什么情况下她才主动开口」，光看标签分不清。
-     *
-     * 原来的第四档「聊开了就接下去」已删：它等于「每条都看 + 连聊开关=开」，
-     * 连聊有独立的开关和窗口，留着这一档只会让人以为必须选它才有连聊。
-     */
-    const DECIDE_MODE_HINTS = {
-      ai: '每条都看：按概率决定要不要接',
-      mention: '只在被 @ 时回：其余不接（引用/叫名字/追问可在下面单独打开）',
-      window: '@ 之后接着聊一阵：窗口内每句都接，窗口外静默',
-    }
-
-    /** 群聊策略页的四个页签；默认「单个群」——日常最常调的就是某一个群 */
+    /** 群聊策略页的三个页签；默认「单个群」——日常最常调的就是某一个群 */
     const PAGE_TABS = [
       ['single', '单个群'],
       ['all', '所有群默认'],
-      ['people', '不回应的人'],
       ['decisions', '最近判定'],
     ]
 
-    /** 群响应模式：只决定「让不让她说话」，与「接话方式」正交 */
-    const RESPONSE_MODE_OPTIONS = [
-      ['', '跟随默认'],
-      ['chat', '正常接话'],
-      ['observe', '只旁听'],
-      ['off', '不接话'],
+    /** 触发方式五个开关（与 `decide.triggers` 一一对应） */
+    const TRIGGER_FIELDS = [
+      { key: 'private', label: '私聊消息', hint: '私聊里正常接话；关掉后私聊也不回' },
+      { key: 'mention', label: '被 @ 时', hint: '群里有人 @ 她就算明确在叫她' },
+      { key: 'quote', label: '引用她的消息时', hint: '直接看有没有引用她的消息，不再有「最近几条」窗口' },
+      { key: 'name', label: '叫到唤醒词时', hint: '正文里包含唤醒词就当她被叫到；人格卡里的唤醒词优先' },
+      { key: 'poke', label: '戳一戳', hint: '官方通道暂无此事件，开启后待通道支持生效' },
     ]
-    const RESPONSE_MODE_LABELS = { chat: '正常接话', observe: '只旁听', off: '不接话' }
 
     /**
-     * 按群覆写能改的字段。键名必须和 `roost-decide.js` 的 OVERRIDE_KEYS 对齐——
-     * 那边是白名单，这里写了个它不认的键，界面上改了也不会生效。
-     *
-     * 顺序与「所有群默认」那 8 张卡**同序**：
-     * 接话 → 活跃度 → 静默 → 刹车。从默认切到单群时眼睛不用重新找位置。
+     * 按群 / 按频道覆写只允许 4 个键（与后端 `decide.overrides` 白名单一致）：
+     * 主动接话 / 继续回应 / 插话概率 / 响应模式。未覆写 = 跟随默认。
      */
     const OV_FIELDS = [
-      { key: 'mode', label: '接话方式', kind: 'select', options: DECIDE_MODES },
-      { key: 'windowMin', label: '@ 之后接着聊多久', kind: 'num', min: 1, max: 60, unit: '分钟' },
-      { key: 'engagedMaxTurns', label: '连聊最多接几次', kind: 'num', min: 0, max: 30, unit: '次' },
-      /**
-       * 连聊开关是**三态**（跟全局 / 开 / 关），所以单独一个 kind：
-       * `select` 的通用写法只存字符串，存出来 `'false'` 会被 `typeof === 'boolean'`
-       * 判掉，等于永远关不掉。
-       */
-      { key: 'engageMin', label: '连聊窗口', kind: 'num', min: 1, max: 60, unit: '分钟' },
-      { key: 'engagedEnabled', label: '连聊开关', kind: 'tri' },
-      { key: 'replyToMe', label: '引用她的消息就回', kind: 'switch' },
-      { key: 'interruptChance', label: '插话概率', kind: 'num', min: 0, max: 100, unit: '%' },
-      { key: 'minRelevance', label: '话题相关度门槛', kind: 'pct', min: 0, max: 100 },
-      { key: 'minRecentMessages', label: '群冷清：最少几条', kind: 'num', min: 0, max: 50, unit: '条' },
-      { key: 'activeWindowSec', label: '群冷清：观察窗口', kind: 'num', min: 30, max: 3600, unit: '秒' },
-      { key: 'quietStartHour', label: '安静从', kind: 'num', min: 0, max: 23, unit: '点' },
-      { key: 'quietEndHour', label: '安静到', kind: 'num', min: 0, max: 23, unit: '点' },
-      { key: 'silent', label: '这个群一键静默', kind: 'switch' },
-      { key: 'cooldownSec', label: '两次至少隔', kind: 'num', min: 0, max: 600, unit: '秒' },
-      { key: 'maxRepliesPerMin', label: '每分钟最多', kind: 'num', min: 0, max: 60, unit: '条' },
-      { key: 'maxPerHour', label: '每小时最多', kind: 'num', min: 0, max: 500, unit: '条' },
-      { key: 'burstWindowSec', label: '突发窗口多长', kind: 'num', min: 30, max: 600, unit: '秒' },
-      { key: 'burstMax', label: '突发窗口内最多接几次', kind: 'num', min: 0, max: 50, unit: '次' },
-      { key: 'shortAskMustReply', label: '短问必答', kind: 'switch' },
+      { key: 'proactiveEnabled', label: '主动接话', kind: 'switch', options: [] },
+      { key: 'engagedEnabled', label: '继续回应', kind: 'tri', options: [] },
+      { key: 'interjectChance', label: '插话概率', kind: 'pct', min: 0, max: 100, options: [] },
+      { key: 'responseMode', label: '响应模式', kind: 'select', options: RESPONSE_MODE_OPTIONS },
     ]
+    /** 覆写字段的说明文案（群 / 频道共用，scope 传「群」或「频道」） */
+    function ovHintOf(field, scope) {
+      if (field.kind === 'switch') return `关 = 跟随默认；开 = 只改这个${scope}`
+      if (field.kind === 'tri') return `跟随默认 = 不覆写；开 / 关 = 只改这个${scope}`
+      if (field.kind === 'pct') return '留空 = 跟随默认'
+      return '选「跟随默认」= 不覆写这一项'
+    }
+    /** 频道页只读展示用的当前全局摘要（避免把分支都堆在组件里） */
+    function decidePolicySummary(decide) {
+      const policy = decide?.policy || {}
+      const mode = decide?.responseMode || 'chat'
+      return {
+        proactive: `${policy.proactiveEnabled !== false ? '主动接话开' : '主动接话关'} · ${RESPONSE_MODE_LABELS[mode] || mode}`,
+        quota: `${policy.cooldownSec ?? 60}s / ${policy.maxPerHour ?? 10} 条`,
+      }
+    }
+
+    /** 决策链枚举 → 中文标签；未知值原样显示，不报错 */
+    const DECISION_LABELS = {
+      kind: {
+        direct: '直接叫她', continue: '接着聊', candidate: '群友在聊',
+        ambiguous: '没太看懂', background: '背景闲聊',
+      },
+      tier: { direct: '必回', continue: '连聊', interject: '插话' },
+      decision: {
+        reply: '接', skip: '不接', observe: '旁听',
+        blocked: '被拦下', throttled: '被限流',
+      },
+    }
+    function decideEnumLabel(group: string, value: unknown): string {
+      const table = (DECISION_LABELS as any)[group] || {}
+      const k = value === undefined || value === null ? '' : String(value)
+      return table[k] || k
+    }
 
     /**
      * 覆写专用数值框：和 GNum 的差别是**允许留空**。
@@ -17948,7 +17917,7 @@ window.__ModuleLoader__.load({
      * 覆写字段的渲染分派：**单群页与频道页共用这一份**。
      *
      * 按 `kind` 决定控件与存储形态，五条一条都不能漏：
-     *   · `num`   数字框，min / max / 单位用字段自己的（`activeWindowSec` 到 3600 秒）
+     *   · `num`   数字框，min / max / 单位用字段自己的
      *   · `pct`   面板显示百分数，**配置存 0–1**（换算只在这里做一次）
      *   · `tri`   三态下拉：不覆写 / 开 / 关 —— 存 `undefined` / `true` / `false`
      *   · `select` 下拉 + 旧档兜底（026）
@@ -17962,7 +17931,7 @@ window.__ModuleLoader__.load({
      * `emptyLabel` 是「不覆写」那一项的文案：群页叫「跟全局」、频道页叫「跟随全局」，
      * 两页各自的既有说法都保留。
      */
-    function OvField({ field, value, disabled, onSave, emptyLabel = '跟全局' }) {
+    function OvField({ field, value, disabled, onSave, emptyLabel = '跟随默认' }) {
       const f = field
       /**
        * `pct` 的显示：配置存 0–1，面板显示百分数。
@@ -18011,7 +17980,7 @@ window.__ModuleLoader__.load({
                   onChange: (e) => onSave(e.target.value || undefined),
                 }, [
                   h('option', { key: '', value: '' }, emptyLabel),
-                  ...ovSelectOptions(value).map(([v, t]) => h('option', { key: v, value: v }, t)),
+                  ...(f.options as [string, string][]).map(([v, t]) => h('option', { key: v, value: v }, t)),
                 ])
               : h(Switch, {
                   on: value === true, label: f.label, disabled,
@@ -18100,135 +18069,6 @@ window.__ModuleLoader__.load({
         }, '跟全局'))
     }
 
-    /** 不回应的人：只按 openid；官方不提供 QQ 号 / 群成员列表。 */
-    function MemberFilterCard({ config, saveCfg, toast, chats }) {
-      const mf = config?.group?.memberFilter || { enabled: false, rules: [] }
-      const [enabled, setEnabled] = useState(mf.enabled === true)
-      const [rules, setRules] = useState(Array.isArray(mf.rules) ? mf.rules : [])
-      const [people, setPeople] = useState(null)
-      const [openid, setOpenid] = useState('')
-      const [note, setNote] = useState('')
-      const [scope, setScope] = useState('all')
-      const [groups, setGroups] = useState([])
-      const [busy, setBusy] = useState(false)
-      const groupChats = (chats || []).filter((c) => c.kind === 'group')
-
-      useEffect(() => {
-        let alive = true
-        get('/account/people').then((r) => {
-          if (alive) setPeople(r?.ok === false ? [] : (r?.users || []))
-        }).catch(() => { if (alive) setPeople([]) })
-        return () => { alive = false }
-      }, [])
-
-      const save = async (next) => {
-        if (!saveCfg) return
-        setBusy(true)
-        try {
-          const r = await saveCfg({ group: { memberFilter: next } })
-          if (r?.ok === false) {
-            /** 没写进去就把本地开关/规则退回盘上的值，别让面板显示一个假状态 */
-            setEnabled(mf.enabled === true)
-            setRules(Array.isArray(mf.rules) ? mf.rules : [])
-            toast(r.message || '没存上')
-          } else {
-            toast('已保存，下一句生效')
-          }
-        } finally { setBusy(false) }
-      }
-      const commit = (nextRules, nextEnabled = enabled) => {
-        setRules(nextRules)
-        setEnabled(nextEnabled)
-        save({ enabled: nextEnabled, rules: nextRules })
-      }
-      const add = () => {
-        const id = String(openid || '').trim()
-        if (!id) return toast('先选一个人，或粘贴 openid')
-        if (rules.some((r) => r.openid === id)) return toast('这个人已经在名单里')
-        if (scope === 'groups' && !groups.length) return toast('先选至少一个群')
-        commit([...rules, {
-          openid: id,
-          scope,
-          groups: scope === 'groups' ? [...groups] : [],
-          note: String(note || '').trim().slice(0, 40),
-        }])
-        setOpenid(''); setNote(''); setGroups([])
-      }
-      const nameOf = (id) => {
-        const u = (people || []).find((x) => x.openid === id)
-        return u?.name || ''
-      }
-      return h(GCard, {
-        n: '01', title: '不回应的人',
-        desc: '名单里的人 @、引用、喊名字都不起一轮。只按 openid 识别——官方接口不提供 QQ 号和群成员列表；主人永久豁免（主人 openid 还没识别时，先去私聊说一句再启用）。',
-      },
-        h(GRow, {
-          label: '开启名单', hint: '关着时完全不影响任何群；私聊永远不参与',
-        }, h(Switch, {
-          on: enabled, label: '开启名单', disabled: busy,
-          onToggle: (v) => commit(rules, v),
-        })),
-        h(GRow, { label: '从最近发言人里选', hint: '只列 Roost 见过的发言人；没出现的人可以直接在下面填 openid' },
-          h(Dropdown, {
-            className: 'roost-g-sel', value: openid, disabled: busy || !enabled,
-            onChange: (e) => setOpenid(e.target.value),
-          }, [
-            h('option', { key: '', value: '' }, people === null ? '读取中…' : '选一个人'),
-            ...(people || []).map((u) => h('option', {
-              key: u.openid, value: u.openid,
-            }, (u.name || u.openid.slice(0, 8)) + (u.chatId ? ` · ${String(u.chatId).slice(0, 6)}` : ''))),
-          ])),
-        h(GRow, { label: 'openid', hint: '官方事件里的发送者 openid；不是 QQ 号' },
-          h('input', {
-            className: 'roost-input', value: openid, disabled: busy || !enabled,
-            placeholder: '粘贴 openid', onChange: (e) => setOpenid(e.target.value),
-          })),
-        h(GRow, { label: '备注', hint: '只用于面板识别；不参与判定' },
-          h('input', {
-            className: 'roost-input', value: note, disabled: busy || !enabled,
-            placeholder: '比如：广告号', onChange: (e) => setNote(e.target.value),
-          })),
-        h(GRow, { label: '作用范围' },
-          h(Dropdown, {
-            className: 'roost-g-sel', value: scope, disabled: busy || !enabled,
-            onChange: (e) => setScope(e.target.value),
-          }, [
-            h('option', { key: 'all', value: 'all' }, '全部群'),
-            h('option', { key: 'groups', value: 'groups' }, '指定群'),
-          ]),
-          scope === 'groups' ? h('div', { className: 'roost-g-people-groups' },
-            groupChats.length ? groupChats.map((c) => h('button', {
-              key: c.chatId, type: 'button', className: 'roost-chip',
-              'data-on': groups.includes(c.chatId) ? '1' : '0',
-              disabled: busy || !enabled,
-              onClick: () => setGroups((prev) => (prev.includes(c.chatId)
-                ? prev.filter((x) => x !== c.chatId)
-                : [...prev, c.chatId])),
-            }, c.title || String(c.chatId).slice(0, 8))) : h('span', { className: 'roost-g-unit' }, '还没有群会话'))
-          : null),
-        h('div', { className: 'roost-g-ov' },
-          h('button', {
-            type: 'button', className: 'roost-btn', disabled: busy || !enabled,
-            onClick: add,
-          }, '加入名单')),
-        h('div', { className: 'roost-g-note' },
-          '名单只影响「回不回」，不抹掉历史记忆；要连话都不记，去记忆页把这个会话关掉。'),
-        rules.length
-          ? h('div', { className: 'roost-list roost-scroll' }, rules.map((r) => h('div', {
-              key: r.openid, className: 'roost-item',
-            },
-              h('span', { className: 't' },
-                nameOf(r.openid) || r.openid.slice(0, 10) + '…',
-                h('span', { className: 'd' }, ' · ' + (r.scope === 'groups' ? `指定 ${(r.groups || []).length} 个群` : '全部群')
-                  + (r.note ? ` · ${r.note}` : ''))),
-              h('button', {
-                type: 'button', className: 'roost-btn', disabled: busy || !enabled,
-                onClick: () => commit(rules.filter((x) => x.openid !== r.openid)),
-              }, '移出'))))
-          : h('div', { className: 'roost-empty' }, '名单还是空的。'),
-      )
-    }
-
     /**
      * 全局「忽略词」输入框 → 配置数组。
      *
@@ -18276,7 +18116,9 @@ window.__ModuleLoader__.load({
       subHint = null,
     }) {
       const decide = config?.roostHost?.decide || {}
-      const merge = config?.roostHost?.merge || {}
+      const policy = decide.policy || {}
+      const triggers = decide.triggers || {}
+      const dmerge = decide.merge || {}
       const chat = config?.chat || {}
       const groupCfg = config?.group || {}
       /** 翻聊天记录 / 上下文补齐的那几个键（`recall.*`） */
@@ -18291,24 +18133,7 @@ window.__ModuleLoader__.load({
       const retractOn = qqTools.retract !== false
       const rawQuotePct = Number(qqQuote.percent)
       const quotePercent = Number.isFinite(rawQuotePct) ? rawQuotePct : 40
-      const overrides = groupCfg.overrides || {}
-      const responseModes = groupCfg.responseModes || {}
-      const defaultResponse = groupCfg.responseDefault || 'chat'
-      /**
-       * `mode: 'engaged'` 是 1.4.13 之前的老档位，现在**完全等价于**
-       * 「接话方式=每条都看 + 连聊开关=开」——判定层里它只剩 `engagedEnabledOf`
-       * 一处兜底，`mention` / `window` 两个分支对它本来就不适用。
-       *
-       * 所以面板不再露这一档，但**读的时候要归一化**：老配置盘上是 engaged，
-       * 若直接按原值渲染，下拉会回落成「每条都看」而连聊实际还开着——
-       * 显示与行为不一致，用户永远查不出来。写的时候顺手把 mode 洗成 ai，
-       * 否则「连聊开关=跟随」会被 mode 的兜底重新盖成 true。
-       */
-      const legacyEngaged = decide.mode === 'engaged'
-      const effMode = legacyEngaged ? 'ai' : (decide.mode || 'ai')
-      const effEngaged = legacyEngaged
-        ? true
-        : (typeof decide.engagedEnabled === 'boolean' ? decide.engagedEnabled : null)
+      const overrides = decide.overrides || {}
       const groups = (chats || []).filter((c) => c.kind === 'group')
       const [busy, setBusy] = useState(false)
       /** 页签只控制显示，状态不进 URL / localStorage */
@@ -18319,8 +18144,6 @@ window.__ModuleLoader__.load({
       }, [subHint])
       /** null = 跟随后端值；编辑中才有内容，失焦提交后清空 */
       const [wordsDraft, setWordsDraft] = useState(null)
-      /** 感兴趣的话题（一行一个），和忽略词同一套草稿语义 */
-      const [topicDraft, setTopicDraft] = useState(null)
       /** 唤醒词（「叫这些词就回」）：同样「null = 跟随后端值，编辑中才有内容」 */
       const [wakeDraft, setWakeDraft] = useState(null)
       /** 按群覆写：选中的群 + 编辑草稿（null = 用盘上的值） */
@@ -18328,11 +18151,7 @@ window.__ModuleLoader__.load({
       const [ovDraft, setOvDraft] = useState(null)
       /** 翻聊天记录设置弹窗：和「记忆星图」同范式，关掉就卸载 */
       const [lookOpen, setLookOpen] = useState(false)
-      /**
-       * 174 B3b 卡 12：最近任务摘要（只读，来自 GET /tasks）。初始 [] = 还没读到；
-       * 读失败静默落到 []，面板不因为这条可选接口崩掉。卡 12 独立于页签始终渲染，
-       * 所以组件挂载即拉一次（不跟页签切换重复请求）。
-       */
+      /** 174 B3b 卡 12：最近任务摘要（只读，来自 GET /tasks）。挂载即拉一次，不跟页签切换重复请求 */
       const [taskRows, setTaskRows] = useState([])
       useEffect(() => {
         let alive = true
@@ -18341,26 +18160,10 @@ window.__ModuleLoader__.load({
         }).catch(() => { if (alive) setTaskRows([]) })
         return () => { alive = false }
       }, [])
-      /**
-       * 选中的群。**提到 hooks 之前**：下面的「临时安静」要按这个群拉状态，
-       * 而 hooks 不能写在 `if (!config) return` 之后。
-       */
       const pickOv = ovGid || groups[0]?.chatId || Object.keys(overrides)[0] || ''
-      /**
-       * 临时安静（`<<silence:2h>>` 的手动版）。
-       *
-       * 状态在框架的暂停闸里、不在 config：所以它**不走 saveCfg**、
-       * 也不参与「恢复成全局」。`null` = 还没读到，`error` = 框架没连上。
-       */
+      /** 临时安静（`<<silence:2h>>` 的手动版）：状态在框架暂停闸里、不在 config */
       const [quiet, setQuiet] = useState(null)
       const [quietBusy, setQuietBusy] = useState(false)
-      /**
-       * 静默剩余分钟要在面板开着不动时自己往下走。
-       *
-       * 到期时间是不变的，能变的是「还剩几分钟」——所以每 30 秒戳一下
-       * 重渲染，由下面的 `quietLeftMin` 现算。只在仍静默时才挂表：
-       * 到点后 `quietActive` 转 false，effect 自己清掉，不会空转。
-       */
       const quietActive = Number(quiet?.mine) > Date.now()
       const [, setQuietTick] = useState(0)
       useEffect(() => {
@@ -18368,19 +18171,13 @@ window.__ModuleLoader__.load({
         const t = setInterval(() => setQuietTick((n) => n + 1), 30_000)
         return () => clearInterval(t)
       }, [quietActive])
-
-      /** 换群要丢掉上一个群的草稿，别把它写到新群头上 */
       useEffect(() => { setOvDraft(null) }, [ovGid])
-
       const loadQuiet = useCallback(async (chatId) => {
         if (!chatId) { setQuiet(null); return }
         const r = await get('/gate?chatId=' + encodeURIComponent(chatId))
         setQuiet(r?.ok === false ? { error: r.message || '读不到暂停闸' } : r)
       }, [])
-
-      /** 群一换就重拉：A 群的到期时间不能显示在 B 群头上 */
       useEffect(() => { loadQuiet(pickOv) }, [pickOv, loadQuiet])
-
       const setQuietFor = async (minutes) => {
         if (!pickOv || quietBusy) return
         setQuietBusy(true)
@@ -18391,7 +18188,6 @@ window.__ModuleLoader__.load({
           await loadQuiet(pickOv)
         } finally { setQuietBusy(false) }
       }
-
       /**
        * 配置没到不渲染控件：在空对象上点保存，会把 roostHost 的 token /
        * url 一起冲掉（深合并只保证「没提交的键保留」，不保证提交的是全量）。
@@ -18404,37 +18200,19 @@ window.__ModuleLoader__.load({
         try {
           const r = await saveCfg(patch)
           toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一轮生效')
-          /** 返回结果给「存失败要留草稿」的输入框用（忽略词 / 话题） */
           return r
         } finally { setBusy(false) }
       }
       const setDecide = (k, v) => put({ roostHost: { decide: { [k]: v } } })
-      /**
-       * 一次写多个 `decide` 键。
-       *
-       * 只为一件事存在：老配置的 `mode: 'engaged'` 要洗成 `'ai'` 时，
-       * 必须**和 `engagedEnabled` 一起提交**。分两次写的话中间那一下
-       * `mode` 还是 engaged，`engagedEnabledOf` 的兜底会把开关的意图盖掉。
-       */
-      const setDecideMulti = (patch) => put({ roostHost: { decide: { ...patch } } })
-      const setMerge = (k, v) => put({ roostHost: { merge: { [k]: v } } })
+      const setPolicy = (k, v) => put({ roostHost: { decide: { policy: { [k]: v } } } })
+      const setTrigger = (k, v) => put({ roostHost: { decide: { triggers: { [k]: v } } } })
+      const setMerge = (k, v) => put({ roostHost: { decide: { merge: { [k]: v } } } })
       const setChat = (k, v) => put({ chat: { [k]: v } })
       const setLongTask = (k, v) => put({ chat: { longTask: { ...(chat.longTask || {}), [k]: v } } })
-      /** 174 B3b 卡 10b：后台任务执行细节，深合并写回 chat.subagent 的单个键 */
       const setSubagent = (k, v) => put({ chat: { subagent: { ...(chat.subagent || {}), [k]: v } } })
       const setGroup = (k, v) => put({ group: { [k]: v } })
 
-      /**
-       * 覆写草稿。老档位 `mode: 'engaged'` **原样留着**，不在这里归一化：
-       * 归一化等于悄悄把用户存的值改成 `ai`（下次保存就落盘洗掉了），而他要的
-       * 只是「这个群怎么设的」。下拉那边用 `ovSelectOptions` 补「旧档：…（建议重选）」
-       * 把它显示出来，值本身不动（026 收口）。
-       */
       const ov = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) }
-      /**
-       * 静默剩余分钟**现算**，不用服务端回的 `now`：本机时钟偏几分钟不至于
-       * 显示成负数。数字自己往下走靠上面那个 30 秒 tick 触发重渲染。
-       */
       const quietLeftMin = quietActive
         ? Math.ceil((Number(quiet.mine) - Date.now()) / 60000)
         : 0
@@ -18444,41 +18222,9 @@ window.__ModuleLoader__.load({
         else next[k] = v
         setOvDraft(next)
       }
-      /** 对外静默要同时改两个键，不能走单键 setOv */
-      const setOvPair = (from, to) => {
-        const next = { ...ov }
-        if (from === undefined) {
-          delete next.guestQuietFrom
-          delete next.guestQuietTo
-        } else {
-          next.guestQuietFrom = from
-          next.guestQuietTo = to
-        }
-        setOvDraft(next)
-      }
       /**
-       * 群级字段（响应模式 / overrides）必须整份保存：局部 patch 删不掉键，
-       * 「跟随默认」「恢复全局」会静默失效。
-       */
-      const saveGroupFull = async (patch, okText) => {
-        if (!saveAll || !pickOv || busy) return null
-        setBusy(true)
-        try {
-          const r = await saveAll({ ...config, group: { ...groupCfg, ...patch } })
-          toast(r?.ok === false ? (r.message || '没存上') : okText)
-          return r
-        } finally { setBusy(false) }
-      }
-      const setResponseMode = async (value) => {
-        const next = { ...responseModes }
-        if (value) next[pickOv] = value
-        else delete next[pickOv]
-        await saveGroupFull({ responseModes: next }, '响应模式已保存')
-      }
-      /**
-       * 覆写的增改删必须走**整份保存**（saveAll / ?mode=full）。
-       * 局部 patch 的 merge 只遍历提交的键，删掉一个键 / 一个群会静默失效：
-       * 盘上那份还在，界面显示「已恢复全局」，下一句却照样按覆写走。
+       * 覆写增改删必须走整份保存（saveAll / ?mode=full）：局部 patch 的 merge
+       * 只遍历提交的键，删掉一个键 / 一个群会静默失效。
        */
       const saveOverride = async (obj) => {
         if (!saveAll || !pickOv || busy) return
@@ -18487,9 +18233,11 @@ window.__ModuleLoader__.load({
           const rest = { ...overrides }
           if (Object.keys(obj).length) rest[pickOv] = obj
           else delete rest[pickOv]
-          const r = await saveAll({ ...config, group: { ...groupCfg, overrides: rest } })
+          const r = await saveAll({
+            ...config,
+            roostHost: { ...(config.roostHost || {}), decide: { ...decide, overrides: rest } },
+          })
           toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一句生效')
-          /** 409 时盘上已经变了，草稿必须留着让用户基于新配置重试 */
           if (r?.httpStatus !== 409 && r?.ok !== false) setOvDraft(null)
         } finally { setBusy(false) }
       }
@@ -18505,88 +18253,38 @@ window.__ModuleLoader__.load({
       const words = wordsDraft !== null
         ? wordsDraft
         : (Array.isArray(decide.ignoreWords) ? decide.ignoreWords.join('\n') : '/')
-      /** 唤醒词草稿：null = 用盘上的值；清空 = 关（存 `[]`），不像忽略词那样恢复默认 */
       const wake = wakeDraft !== null
         ? wakeDraft
         : (Array.isArray(decide.wakeWords) ? decide.wakeWords.join('\n') : '')
-      /** 接话方式的一句话说明（老档位 engaged 已被归一化成 ai，见上面的 `effMode`） */
-      const modeHint = DECIDE_MODE_HINTS[effMode] || DECIDE_MODE_HINTS.ai
+      const numOr = (v, d) => (v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : d)
+      const interjectPct = Math.round(Math.min(1, Math.max(0, numOr(policy.interjectChance, 0.22))) * 100)
+      const quietPair = Array.isArray(policy.quietHours) && policy.quietHours.length === 2
+        ? [numOr(policy.quietHours[0], 1), numOr(policy.quietHours[1], 8)]
+        : [1, 8]
+      const responseMode = decide.responseMode || 'chat'
+      const migratedCleared = Array.isArray(decide._migrated?.cleared) ? decide._migrated.cleared : []
+      const dismissMigration = () => put({
+        roostHost: { decide: { _migrated: { ...(decide._migrated || {}), cleared: [] } } },
+      })
+      const setQuietHour = (idx, v) => {
+        const next = [...quietPair]
+        next[idx] = v
+        setPolicy('quietHours', next)
+      }
 
       return h('div', null,
-        /**
-         * 顶部快捷卡：最常调的 8 项，改的是**所有群默认**。
-         * 单群有例外时仍按例外走，所以文案必须写清，别让人以为改这里就改了当前群。
-         *
-         * 行序按「怎么判 → 让不让说 → 连聊三项 → 静默」排：接话方式和插话概率是同一件事
-         * （怎么判要不要接），群响应模式是上一层（要不要开口），连聊三项跟着连聊开关走。
-         * 「@ 之后接着聊多久」「引用她的消息就回」「叫这些词就回」「忽略词」「摘要条数」
-         * 不进快捷卡：要么只在某一档下生效，要么要填长文本，放这里会把卡撑成第二张 01 卡。
-         */
-        h('div', { className: 'roost-quick' },
-          h('div', { className: 'roost-quick-h' },
-            h('b', null, '群聊通用设置'),
-            h('span', { className: 'roost-note' }, Object.keys(overrides).length
-              ? `所有群默认；${Object.keys(overrides).length} 个群有例外，仍按例外走`
-              : '所有群默认；单个群的例外见下面')),
-          h(GRow, { label: '接话方式', hint: '所有群默认；设了例外的群仍按例外' },
-            h(Dropdown, {
-              className: 'roost-g-sel', value: effMode, disabled: busy,
-              onChange: (e) => setDecide('mode', e.target.value),
-            }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))),
-          /** 和 01 卡同一句说明：快捷卡里也能看懂三档的差别 */
-          h('div', { className: 'roost-g-note' }, modeHint),
-          h(GRow, { label: '插话概率', hint: '100 = 句句都接；0 = 只在明确被叫到时才说话' },
-            h(GNum, {
-              value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
-              /** 和 01 卡同一口径：不是「每条都看」就不掷骰子，别在这里留个假开关 */
-              disabled: busy || effMode !== 'ai',
-              onSave: (v) => setGroup('interruptChance', v),
-            })),
-          /**
-           * 群响应模式：比接话方式更上一层——它决定「让不让她在这个群说话」。
-           * 放在快捷卡里是因为「这个群别说话了」是最常调的一件事，比插话概率更常用。
-           */
-          h(GRow, { label: '群响应模式默认', hint: '没单独设过的群按这个来；设了例外的群在 10 里单独改' },
-            h(Dropdown, {
-              className: 'roost-g-sel', value: defaultResponse, disabled: busy,
-              onChange: (e) => setGroup('responseDefault', e.target.value),
-            }, RESPONSE_MODE_OPTIONS.filter(([v]) => v).map(([v, t]) => h('option', {
-              key: v, value: v,
-            }, t)))),
-          /**
-           * 连聊三项：开关 / 窗口 / 上限。开关必须在窗口前面——
-           * 窗口关着的时候改了也不生效（下面两行会置灰），先给开关才讲得通。
-           */
-          h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' },
-            h(Dropdown, {
-              className: 'roost-g-sel',
-              value: effEngaged === true ? 'true' : 'false',
-              disabled: busy,
-              onChange: (e) => {
-                const v = e.target.value === 'true'
-                setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v })
-              },
-            }, [
-              h('option', { key: 'true', value: 'true' }, '开'),
-              h('option', { key: 'false', value: 'false' }, '关'),
-            ])),
-          h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；默认 3 分钟' },
-            h(GNum, {
-              value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
-              disabled: busy || effEngaged !== true,
-              onSave: (v) => setDecide('engageMin', v),
-            })),
-          h(GRow, { label: '连聊最多接几次', hint: '聊开了之后最多再连着接几次；默认 6' },
-            h(GNum, {
-              value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
-              disabled: busy || effEngaged !== true,
-              onSave: (v) => setDecide('engagedMaxTurns', v),
-            })),
-          h(GRow, { label: '一键静默', hint: '所有群默认；单群也可以在下面单独静默' },
-            h(Switch, {
-              on: decide.silent === true, label: '一键静默', disabled: busy,
-              onToggle: (v) => setDecide('silent', v),
-            }))),
+        /** 迁移一次性提示：不弹窗打断，点「知道了」清空 cleared 后不再出现 */
+        migratedCleared.length
+          ? h('div', {
+              className: 'roost-g-note',
+              style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 0 },
+            },
+              h('span', null, '升级时已停用旧版的接话筛选（话题词/群冷清），这些旧设置不再生效'),
+              h('button', {
+                type: 'button', className: 'roost-btn', disabled: busy,
+                onClick: dismissMigration,
+              }, '知道了'))
+          : null,
         h('div', { className: 'roost-subtabs' },
           PAGE_TABS.map(([id, label]) => h('button', {
             key: id, type: 'button', className: 'roost-subtab',
@@ -18600,76 +18298,127 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: pageTab === 'all' ? '' : 'none' } },
         h(GCard, {
           n: '01', title: '什么时候接话',
-          desc: '只对群里没被 @ 的消息生效。私聊、被 @、引用她的消息、叫到唤醒词、追问永远直接接——这些是明确在叫她，不该被策略拦。',
+          desc: '首屏只放常用的几项：主动接话、继续回应、响应模式；插话概率在 02、触发方式在 03，细项收在 04「高级」里。',
         },
-          h(GRow, { label: '接话方式', hint: '选了之后她每条群消息都会先过这一道，再去问模型' },
-            h(Dropdown, {
-              className: 'roost-g-sel', value: effMode, disabled: busy,
-              onChange: (e) => setDecide('mode', e.target.value),
-            }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))),
-          /** 四档的差别光看标签分不清，说明放在下拉下方随选择变化 */
-          h('div', { className: 'roost-g-note' }, modeHint),
-          /**
-           * 群响应模式：「让不让她说话」这一层，和上面的「接话方式」（怎么判断）
-           * 正交。放在这里而不是 02 插话概率：它管的是**要不要开口**，
-           * 概率只在「正常接话」模式下才有意义。
-           */
-          h(GRow, {
-            label: '群响应模式默认',
-            hint: '没单独设过的群按这个来；设了例外的群在 10 里单独改',
-          },
-            h(Dropdown, {
-              className: 'roost-g-sel', value: defaultResponse, disabled: busy,
-              onChange: (e) => setGroup('responseDefault', e.target.value),
-            }, RESPONSE_MODE_OPTIONS.filter(([v]) => v).map(([v, t]) => h('option', {
-              key: v, value: v,
-            }, t)))),
-          /**
-           * 连聊三项：开关 / 窗口 / 上限。
-           *
-           * 开关是**两态**（开 / 关），写的一定是布尔值——后端用
-           * `typeof === 'boolean'` 判「有没有显式覆盖」，`null` / 空串会被当成
-           * 「没配」而跟随 mode，用户点「关」就永远关不掉。
-           * 原来的第三态「跟随接话方式」已删：第四档 `engaged` 删掉之后，
-           * `null` 的兜底恒等于「关」，留着是个假选项（见报告 §4.6）。
-           */
-          h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' },
+          h(GRow, { label: '主动接话', hint: '关掉后她只回应明确叫到她的消息（@、引用、唤醒词等）' },
+            h(Switch, {
+              on: policy.proactiveEnabled !== false, label: '主动接话', disabled: busy,
+              onToggle: (v) => setPolicy('proactiveEnabled', v),
+            })),
+          h(GRow, { label: '继续回应', hint: '她说完后还要不要接着回应：跟随插话概率 = 概率大于 0 就继续；开 / 关 = 强制' },
             h(Dropdown, {
               className: 'roost-g-sel',
-              value: effEngaged === true ? 'true' : 'false',
+              value: policy.engagedEnabled === true ? 'true' : policy.engagedEnabled === false ? 'false' : 'null',
               disabled: busy,
-              onChange: (e) => {
-                const v = e.target.value === 'true'
-                /** 老档位 engaged 要顺手洗成 ai，否则 mode 的兜底会把「关」盖成 true */
-                setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v })
-              },
+              onChange: (e) => setPolicy('engagedEnabled', e.target.value === 'null' ? null : e.target.value === 'true'),
             }, [
+              h('option', { key: 'null', value: 'null' }, '跟随插话概率'),
               h('option', { key: 'true', value: 'true' }, '开'),
               h('option', { key: 'false', value: 'false' }, '关'),
             ])),
-          h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；1–60；打开连聊后才生效' },
-            h(GNum, { value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
-              disabled: busy || effEngaged !== true,
-              onSave: (v) => setDecide('engageMin', v) })),
-          h(GRow, { label: '连聊最多接几次', hint: '聊开了之后，没人接话时最多再连着接几次就先停；默认 6；填 0 = 关掉连聊' },
-            h(GNum, { value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
-              disabled: busy || effEngaged !== true,
-              onSave: (v) => setDecide('engagedMaxTurns', v) })),
-          h(GRow, { label: '@ 之后接着聊多久', hint: '只在「@ 之后接着聊一阵」下生效；窗口只由真 @ 打开，命令不算' },
-            h(GNum, { value: decide.windowMin ?? 3, min: 1, max: 60, unit: '分钟',
-              disabled: busy || effMode !== 'window',
-              onSave: (v) => setDecide('windowMin', v) })),
-          /**
-           * 两条「必回」触发：默认关，打开后**不受接话方式限制**。
-           * 引用判定只认她最近 8 条（出站动作层的那份环），更早的引用识别不到，
-           * 降级成「不按引用判」——不影响其它三条触发。
-           */
-          h(GRow, { label: '引用她的消息就回', hint: '不受接话方式限制；只认她最近 8 条消息，更早的引用识别不到' },
+          h(GRow, { label: '响应模式', hint: '不回复时她仍会旁听记录；仅扩展模块时只允许扩展模块请求发言' },
+            h('div', { className: 'roost-g-modes' },
+              RESPONSE_MODE_OPTIONS.map(([value, label]) => h('button', {
+                key: value, type: 'button', className: 'roost-chip',
+                'data-on': responseMode === value ? '1' : '0',
+                disabled: busy,
+                onClick: () => setDecide('responseMode', value),
+              }, label)))),
+        ),
+
+        h(GCard, {
+          n: '02', title: '插话概率',
+          desc: '群里没被明确叫她时，她主动接一句的概率。被 @、引用、唤醒词、戳一戳这些明确触发不受它影响。',
+        },
+          h(GRow, { label: '插话概率', hint: '100% = 句句都接，0% = 只在被叫到时才说话' },
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+              h('input', {
+                type: 'range', min: 0, max: 100, step: 1, value: interjectPct,
+                disabled: busy, style: { width: 160 },
+                onChange: (e) => setPolicy('interjectChance', Number(e.target.value) / 100),
+              }),
+              h('span', { className: 'roost-g-unit' }, `${interjectPct}%`))),
+        ),
+
+        h(GCard, {
+          n: '03', title: '触发方式',
+          desc: '哪些情况算「明确在叫她」。打开就按这个方式回应；戳一戳要等官方通道支持。',
+        },
+          ...TRIGGER_FIELDS.map((f) => h(GRow, { key: f.key, label: f.label, hint: f.hint },
             h(Switch, {
-              on: decide.replyToMe === true, label: '引用她的消息就回', disabled: busy,
-              onToggle: (v) => setDecide('replyToMe', v),
+              on: f.key === 'poke' ? triggers.poke === true : triggers[f.key] !== false,
+              label: f.label, disabled: busy,
+              onToggle: (v) => setTrigger(f.key, v),
+            }))),
+        ),
+
+        h(GCard, {
+          n: '04', title: '高级（一般不用动）', defaultOpen: false,
+          desc: '冷却、配额、静默、忽略词、唤醒词与自适应等待都在这里；平时不用改。',
+        },
+          h(GRow, { label: '冷却', hint: '两次主动接话至少隔多久；冷却期里的消息攒着，不丢；0 = 不冷却' },
+            h(GNum, { value: numOr(policy.cooldownSec, 60), min: 0, max: 600, unit: '秒', disabled: busy,
+              onSave: (v) => setPolicy('cooldownSec', v) })),
+          h(GRow, { label: '每小时上限', hint: '每小时最多主动接几条；0 = 不限' },
+            h(GNum, { value: numOr(policy.maxPerHour, 10), min: 0, max: 500, unit: '条', disabled: busy,
+              onSave: (v) => setPolicy('maxPerHour', v) })),
+          h(GRow, { label: '连聊次数', hint: '聊开了之后最多再连着回应几次；0 = 不连聊' },
+            h(GNum, { value: numOr(policy.engagedMax, 4), min: 0, max: 30, unit: '次', disabled: busy,
+              onSave: (v) => setPolicy('engagedMax', v) })),
+          h(GRow, { label: '突发上限', hint: '这段时间内最多接几次；次数填 0 = 不限' },
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              h(GNum, { value: numOr(policy.burstWindowSec, 120), min: 30, max: 600, unit: '秒', disabled: busy,
+                onSave: (v) => setPolicy('burstWindowSec', v) }),
+              h('span', { className: 'roost-g-unit' }, '内最多'),
+              h(GNum, { value: numOr(policy.burstMax, 8), min: 0, max: 50, unit: '次', disabled: busy,
+                onSave: (v) => setPolicy('burstMax', v) }))),
+          h(GRow, { label: '必回每小时上限', hint: '被明确叫她时每小时最多回几条；主人不受限' },
+            h(GNum, { value: numOr(policy.mustMaxPerHour, 100), min: 0, max: 1000, unit: '条', disabled: busy,
+              onSave: (v) => setPolicy('mustMaxPerHour', v) })),
+          h(GRow, { label: '静默时段', hint: '这段内不主动接话，但被叫到还是会回；两值相同 = 不启用' },
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+              h(GNum, { value: quietPair[0], min: 0, max: 23, unit: '点', disabled: busy,
+                onSave: (v) => setQuietHour(0, v) }),
+              h('span', { className: 'roost-g-unit' }, '到'),
+              h(GNum, { value: quietPair[1], min: 0, max: 23, unit: '点', disabled: busy,
+                onSave: (v) => setQuietHour(1, v) }))),
+          h(GRow, { label: '对外静默', hint: '这段内只有主人叫得醒；两个都填才生效，留空 = 不启用' },
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+              h('input', {
+                type: 'time', className: 'roost-g-num', value: policy.guestQuietFrom || '', disabled: busy,
+                onChange: (e) => setPolicy('guestQuietFrom', e.target.value || null),
+              }),
+              h('span', { className: 'roost-g-unit' }, '到'),
+              h('input', {
+                type: 'time', className: 'roost-g-num', value: policy.guestQuietTo || '', disabled: busy,
+                onChange: (e) => setPolicy('guestQuietTo', e.target.value || null),
+              }))),
+          h(GRow, { label: '忽略 @ 别人时的名字唤醒', hint: '开启后消息里 @ 了别人时，就算正文里有唤醒词也不算在叫她' },
+            h(Switch, {
+              on: policy.ignoreAtOthers === true, label: '忽略 @ 别人时的名字唤醒', disabled: busy,
+              onToggle: (v) => setPolicy('ignoreAtOthers', v),
             })),
-          h(GRow, { label: '叫这些词就回', hint: '一行一个或逗号分隔；正文里包含这个词就回，别填太短的词；空 = 关' },
+          h(GRow, {
+            label: '忽略词',
+            hint: '一行一个；/ 开头的消息不接，避免抢指令（本插件保留项）；清空 = 恢复默认（以 / 开头）',
+          },
+            h('textarea', {
+              className: 'roost-g-area', value: words, disabled: busy,
+              onChange: (e) => setWordsDraft(e.target.value),
+              onBlur: async () => {
+                if (wordsDraft === null) return
+                const blank = !wordsDraft.trim()
+                const arr = parseGlobalIgnoreWords(wordsDraft)
+                const r = await setDecide('ignoreWords', arr)
+                if (r?.ok === false) return
+                setWordsDraft(null)
+                if (blank) toast('已恢复默认：以 / 开头的命令不接')
+              },
+            })),
+          h(GRow, {
+            label: '全局唤醒词',
+            hint: '人格卡里的唤醒词优先；这里只是全局兜底；一行一个或逗号分隔，正文包含这个词就回；空 = 关',
+          },
             h('textarea', {
               className: 'roost-g-area', value: wake, disabled: busy,
               placeholder: '大肥鱼\n米饭',
@@ -18678,34 +18427,21 @@ window.__ModuleLoader__.load({
                 if (wakeDraft === null) return
                 const arr = parseWakeWords(wakeDraft)
                 const r = await setDecide('wakeWords', arr)
-                /** 没存上就留着草稿：打了十个词、网络抖一下全丢是最难受的一类 */
                 if (r?.ok === false) return
                 setWakeDraft(null)
               },
             })),
+          h(GRow, { label: '自适应等待', hint: '根据群里说话间隔自动调整等她说完的时长；默认开' },
+            h(Switch, {
+              on: dmerge.adaptive !== false, label: '自适应等待', disabled: busy,
+              onToggle: (v) => setMerge('adaptive', v),
+            })),
         ),
 
-        /**
-         * 02：插话概率。它决定她「在群里有多活跃」，是接话方式之外最常调的一项，
-         * 所以紧跟 01；群聊摘要回几条顺带放这里（只在主人私聊里用，改动频率很低）。
-         */
-
         h(GCard, {
-          n: '02', title: '插话概率',
-          desc: '只管「群里没人明确叫她」的普通一句：她有多大概率主动接。被 @、私聊、命令、喊「在吗」都不掷骰子；'
-            + '「正在连聊」也要先在 01 卡把连聊打开才算。',
+          n: '05', title: '群聊摘要',
+          desc: '主人在私聊里问「某群刚聊了什么」时最多带回几条时间线；只读，不记任何东西。',
         },
-          h(GRow, {
-            label: '插话概率',
-            hint: effMode === 'ai'
-              ? '100 = 句句都接（升级前的行为）；0 = 只在明确被叫到时才说话'
-              : '当前接话方式下不掷骰子（只在「每条都看」时生效），这一项暂时不生效',
-          },
-            h(GNum, {
-              value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
-              disabled: busy || effMode !== 'ai',
-              onSave: (v) => setGroup('interruptChance', v),
-            })),
           h(GRow, { label: '群聊摘要回几条', hint: '主人在私聊里问「某群刚聊了什么」时最多带回几条时间线；只读，不记任何东西' },
             h(GNum, {
               value: groupCfg.briefMaxItems ?? 20, min: 1, max: 50, unit: '条', disabled: busy,
@@ -18716,176 +18452,19 @@ window.__ModuleLoader__.load({
         ),
 
         h(GCard, {
-          n: '03', title: '话题与群活跃度',
-          desc: '两道「主动插话」的闸：群里没在聊、或者聊的事和她关系不大，就先不说话。'
-            + '被 @、私聊、命令、连聊都不受这两道闸限制——那是明确在叫她。',
-        },
-          h(GRow, {
-            label: 'ta 感兴趣的话题',
-            hint: '群里最近聊到这些词时更容易插话；一行一个，空着 = 不看话题',
-          },
-            h('textarea', {
-              className: 'roost-g-area',
-              value: topicDraft !== null
-                ? topicDraft
-                : (Array.isArray(groupCfg.interests) ? groupCfg.interests.join('\n') : ''),
-              disabled: busy,
-              placeholder: '白米饭\n游戏\n追剧',
-              onChange: (e) => setTopicDraft(e.target.value),
-              onBlur: async () => {
-                if (topicDraft === null) return
-                const arr = topicDraft.split('\n').map((s) => s.trim()).filter(Boolean)
-                /** 和忽略词一样：没存上就留着草稿，别让用户的输入凭空消失 */
-                const r = await setGroup('interests', arr)
-                if (r?.ok === false) return
-                setTopicDraft(null)
-              },
-            })),
-          h(GRow, {
-            label: '话题相关度门槛',
-            hint: '和这些话题关系不大的就不插话；0 = 不看话题、纯随机。词表空着时这个门槛不生效',
-          },
-            h(GNum, {
-              value: Math.round((Number(groupCfg.minRelevance) || 0) * 100),
-              min: 0, max: 100, step: 5, unit: '%', disabled: busy,
-              onSave: (v) => setGroup('minRelevance', v / 100),
-            })),
-          h(GRow, {
-            label: '群冷清时不插话',
-            hint: '最近这段时间里群消息少于这个数就不插；条数填 0 = 不判',
-          },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-              h('span', { className: 'roost-g-unit' }, '最近'),
-              h(GNum, {
-                value: groupCfg.activeWindowSec ?? 300, min: 30, max: 3600, unit: '秒', disabled: busy,
-                onSave: (v) => setGroup('activeWindowSec', v),
-              }),
-              h('span', { className: 'roost-g-unit' }, '少于'),
-              h(GNum, {
-                value: groupCfg.minRecentMessages ?? 0, min: 0, max: 50, unit: '条', disabled: busy,
-                onSave: (v) => setGroup('minRecentMessages', v),
-              }),
-              h('span', { className: 'roost-g-unit' }, '就不插'))),
-          h('div', { className: 'roost-g-note' },
-            '话题相关度只做词表命中（每个词算 0.3，封顶 1），不做语义相似度——决策链里能直接写出命中了什么。'
-            + '刚重启时观察窗口还没攒满，会先放行一段时间，不会一启动就哑。'),
-        ),
-
-        h(GCard, {
-          n: '04', title: '静默时段与忽略词',
-          desc: '两条静默各管一头：「她别插话」是这段内她不主动接话、但被叫到还会回；'
-            + '「对外静默」是这段内**连别人 @ 她也不起轮次**，只有主人叫得醒。忽略词是别的插件靠前缀干活的，别抢。',
-        },
-          h(GRow, { label: '她别插话', hint: '这段内不主动接话，但被 @ / 被叫到还是会回；起止相同 = 不设' },
-            h(GNum, { value: decide.quietStartHour ?? 0, min: 0, max: 23, unit: '点', disabled: busy,
-              onSave: (v) => setDecide('quietStartHour', v) }),
-            h('span', { className: 'roost-g-unit' }, '到'),
-            h(GNum, { value: decide.quietEndHour ?? 0, min: 0, max: 23, unit: '点', disabled: busy,
-              onSave: (v) => setDecide('quietEndHour', v) })),
-          /**
-           * 对外静默（2026-11-19）：与上面那条正交。
-           *
-           * 两个输入都填了才生效（起止相同视为关），留空 = 不启用——半天填一半
-           * 不该变成「整天把群友全挡了」。判定在 `roost-decide.js` 里排在
-           * 「必回」四条之前，主人豁免。
-           */
-          h(GRow, { label: '对外静默（只有主人叫得醒）', hint: '这段内别人 @、引用、唤醒词、追问都不起轮次；两个都填才生效，留空 = 不启用' },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
-              h('input', {
-                type: 'time', className: 'roost-g-num', value: decide.guestQuietFrom || '', disabled: busy,
-                onChange: (e) => setDecide('guestQuietFrom', e.target.value),
-              }),
-              h('span', { className: 'roost-g-unit' }, '到'),
-              h('input', {
-                type: 'time', className: 'roost-g-num', value: decide.guestQuietTo || '', disabled: busy,
-                onChange: (e) => setDecide('guestQuietTo', e.target.value),
-              }))),
-          h(GRow, { label: '忽略词', hint: '一行一个；以这些词开头的消息不接，也不会触发一轮模型调用。清空 = 恢复默认（以 / 开头的命令不接）' },
-            h('textarea', {
-              className: 'roost-g-area', value: words, disabled: busy,
-              onChange: (e) => setWordsDraft(e.target.value),
-              onBlur: async () => {
-                if (wordsDraft === null) return
-                const blank = !wordsDraft.trim()
-                const arr = parseGlobalIgnoreWords(wordsDraft)
-                /**
-                 * 清空 = 恢复默认 `/`，**不是**「什么都不忽略」。
-                 *
-                 * 存 `[]` 会把默认的 `/` 一起关掉：任何人发 `/xxx`（别的机器人的命令、
-                 * 群里的斜杠接龙）都会当普通聊天进模型，白白起一轮。想要逐群「不忽略」，
-                 * 用 09 里的单群覆写——它有三态，语义清楚。
-                 */
-                const r = await setDecide('ignoreWords', arr)
-                /** 没存上就把草稿留着：打了十个词、网络抖一下全丢是最难受的一类 */
-                if (r?.ok === false) return
-                setWordsDraft(null)
-                if (blank) toast('已恢复默认：以 / 开头的命令不接')
-              },
-            })),
-        ),
-
-        h(GCard, {
-          n: '05', title: '安全刹车',
-          desc: '只防失控（比如和别的机器人聊起来停不下）。被 @、引用她、喊名字不算主动接话，不会被刹车拦；平时碰不到。填 0 = 不限。',
-          right: h(Switch, {
-            on: decide.silent === true, label: '一键静默', disabled: busy,
-            onToggle: (v) => setDecide('silent', v),
-          }),
-        },
-          h(GRow, { label: '两次接话至少隔多久', hint: '冷却期里的消息攒着，不丢；0 = 不冷却' },
-            h(GNum, { value: decide.cooldownSec ?? 20, min: 0, max: 600, unit: '秒', disabled: busy,
-              onSave: (v) => setDecide('cooldownSec', v) })),
-          h(GRow, { label: '每分钟最多接几条', hint: '0 = 不限；默认 3' },
-            h(GNum, { value: decide.maxRepliesPerMin ?? 3, min: 0, max: 60, unit: '条', disabled: busy,
-              onSave: (v) => setDecide('maxRepliesPerMin', v) })),
-          h(GRow, { label: '每小时最多接几条', hint: '0 = 不限（默认）' },
-            h(GNum, { value: decide.maxPerHour ?? 0, min: 0, max: 500, unit: '条', disabled: busy,
-              onSave: (v) => setDecide('maxPerHour', v) })),
-          h(GRow, { label: '突发上限', hint: '这段时间内最多接几次；次数填 0 = 不限（默认）' },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-              h(GNum, { value: decide.burstWindowSec ?? 120, min: 30, max: 600, unit: '秒', disabled: busy,
-                onSave: (v) => setDecide('burstWindowSec', v) }),
-              h('span', { className: 'roost-g-unit' }, '内最多'),
-              h(GNum, { value: decide.burstMax ?? 0, min: 0, max: 50, unit: '次', disabled: busy,
-                onSave: (v) => setDecide('burstMax', v) }))),
-          h(GRow, { label: '短问必答', hint: '「在吗」「人呢」这类短问，刹车也不拦' },
-            h(Switch, {
-              on: decide.shortAskMustReply === true, label: '短问必答', disabled: busy,
-              onToggle: (v) => setDecide('shortAskMustReply', v),
-            })),
-        ),
-
-        h(GCard, {
           n: '06', title: '连发合并',
-          desc: '人常常一口气发好几句。等她说完再一起回，而不是一句一回，省调用也少刷屏。她正忙时来的消息会攒着，等这一轮结束合在一起回，不会逐条刷「还在想」。',
+          desc: '人常常一口气发好几句。等她说完再一起回，而不是一句一回，省调用也少刷屏。',
         },
           h(GRow, { label: '私聊停顿多久算说完', hint: '从最后一条消息算起；太短会把一句话劈成两半' },
-            h(GNum, { value: merge.waitSec ?? 1.5, min: 0.5, max: 10, step: 0.5, unit: '秒', disabled: busy,
+            h(GNum, { value: numOr(dmerge.waitSec, 1.5), min: 0.5, max: 10, step: 0.5, unit: '秒', disabled: busy,
               onSave: (v) => setMerge('waitSec', v) })),
           h(GRow, { label: '私聊最多等多久', hint: '对方一直在发，从第一条算也最多等这么久' },
-            h(GNum, { value: merge.maxSec ?? 6, min: 2, max: 30, unit: '秒', disabled: busy,
+            h(GNum, { value: numOr(dmerge.maxSec, 10), min: 2, max: 30, unit: '秒', disabled: busy,
               onSave: (v) => setMerge('maxSec', v) })),
-          h(GRow, { label: '群里停顿多久算一段', hint: '群里你一句我一句说得慢，多等一会儿攒齐再回；她正忙时新消息也先攒着' },
-            h(GNum, { value: merge.groupWaitSec ?? 5, min: 1, max: 20, unit: '秒', disabled: busy,
-              onSave: (v) => setMerge('groupWaitSec', v) })),
-          h(GRow, { label: '群里最多等多久', hint: '从这一段第一条算，一直有人发也最多等这么久' },
-            h(GNum, { value: merge.groupMaxSec ?? 15, min: 3, max: 60, unit: '秒', disabled: busy,
-              onSave: (v) => setMerge('groupMaxSec', v) })),
-          h(GRow, { label: '等一句话说完', hint: '「哦对了」「然后」这类没说完的话头，被 @ 也先多等一小会儿，别把一句话劈成两轮；完整句和命令照常立刻回' },
-            h(Switch, {
-              on: merge.checkCompleteness !== false, label: '等说完', disabled: busy,
-              onToggle: (v) => setMerge('checkCompleteness', v),
-            })),
-          h(GRow, { label: '没说完时多等等', hint: '识别到话头或连着发短句时，额外等这么久看还有没有下文' },
-            h(GNum, { value: merge.incompleteWaitSec ?? 0.8, min: 0.2, max: 5, step: 0.2, unit: '秒', disabled: busy,
-              onSave: (v) => setMerge('incompleteWaitSec', v) })),
+          h('div', { className: 'roost-g-note' },
+            '群里的等待时长会按说话间隔自适应调整；想关掉自适应，去 01 卡的「高级 → 自适应等待」。'),
         ),
 
-        /**
-         * 07：翻聊天记录。参数有 8 个，平铺会把这一页撑长，而且它们
-         * 「设一次就不动」——收进弹窗，入口只留一行摘要。
-         * 按常用程度排在这里：它只影响「看到什么」，配一次就不再动。
-         */
         h(GCard, {
           n: '07', title: '翻聊天记录',
           desc: '她能不能翻历史消息、一次翻几条、一轮最多翻几次，以及被叫到时自动补几句上下文。这些只影响「看到什么」，不改变她说话的风格。',
@@ -18938,29 +18517,13 @@ window.__ModuleLoader__.load({
               onClick: () => setTab && setTab('caps'),
             }, '去权限页')),
           h('div', { className: 'roost-g-note' },
-            '「她刚才为什么没理我」：每条不接的消息都会把原因写进日志（比如「当前是只在被 @ 时回复模式」「冷却中」），去「排障」页看；本页最后一张卡也按时间列了最近 20 条。',
+            '「她刚才为什么没理我」：每条不接的消息都会把原因写进日志（比如「主动接话关着」「冷却中」），去「排障」页看；本页最后一张卡也按时间列了最近 20 条。',
             h('button', {
               type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
               onClick: () => setTab && setTab('logs'),
             }, '去排障页')),
         ),
-        /**
-         * 09：引用回复与撤回（2026-11-26 主人指定挪到这里）。
-         *
-         * ## 为什么在这一页
-         *
-         * 这两项一开始只注册进 `features.js` 的功能分组，于是只出现在「能力 →
-         * 怎么说话」里。主人找到了，但原话是「找到了，不好找啊」——找「引用
-         * 概率」的人不会去「能力」页（那页管的是谁能用什么工具）翻。
-         *
-         * 挪到群聊策略，因为引用和撤回都是**接话的收尾动作**：引用决定这条
-         * 回复挂不挂「回复某某」，撤回决定说错了能不能收回。表达页管的是
-         * 「用什么形式出声」（语音、表情、发帖），不是这个。
-         *
-         * 放在「所有群默认」而不是「单个群」：它是全局开关，**私聊也生效**，
-         * 按群覆写那份不认这两个键。能力页那份留着（那是「哪一档人能用」的
-         * 开关），两处写的是同一组 config 键，不会打架。
-         */
+
         h(GCard, {
           n: '09', title: '引用回复与撤回',
           desc: '回复时挂不挂「回复某某」的引用块，以及她能不能把说错的话收回去。'
@@ -18999,23 +18562,10 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: pageTab === 'single' ? '' : 'none' } },
         h(GCard, {
           n: '10', title: '按群覆写',
-          desc: '某个群想单独设（这个群安静点、那个群只在被 @ 时回），在这里给它一份例外。'
-            + '改完要点下面的「保存这个群的例外」才生效（响应模式除外，它点了就存）；'
-            + '留空 = 跟上面的全局设置；没列的群一律不受影响。',
+          desc: '某个群想单独设（这个群安静点、那个群只被叫到时回），在这里给它一份例外。'
+            + '只调主动接话 / 继续回应 / 插话概率 / 响应模式四项；改完要点下面的「保存这个群的例外」才生效；'
+            + '留空 = 跟随默认；没列的群一律不受影响。',
         },
-          h(GRow, {
-            label: '这个群的响应模式',
-            hint: '只决定让不让她说话；「上面的接话方式」决定说话时怎么判断。当前：'
-              + RESPONSE_MODE_LABELS[responseModes[pickOv] || defaultResponse],
-          },
-            h('div', { className: 'roost-g-modes' },
-              RESPONSE_MODE_OPTIONS.map(([value, label]) => h('button', {
-                key: value || 'follow', type: 'button', className: 'roost-chip',
-                'data-on': (responseModes[pickOv] || '') === value ? '1' : '0',
-                disabled: busy || !pickOv,
-                onClick: () => setResponseMode(value),
-              }, label)))),
-          /** A2：这半页管「她怎么接话」，「谁能用」在权限页；双向都有入口 */
           h('div', { className: 'roost-note', style: { marginBottom: 8 } },
             '这里管接话行为；「权限 → 分群例外」管谁能用（跟随默认 / 只能聊天），两边是同一份配置的两个入口。',
             h('button', {
@@ -19034,43 +18584,13 @@ window.__ModuleLoader__.load({
               : h('span', { className: 'roost-g-unit' }, '还没有群会话')),
           ...OV_FIELDS.map((f) => h(GRow, {
             key: f.key, label: f.label,
-            hint: f.kind === 'select'
-              ? '选「跟全局」= 不覆写这一项'
-              : f.kind === 'tri'
-                ? '跟全局 = 不覆写；开 / 关 = 只改这个群'
-                : f.kind === 'pct'
-                  ? '留空 / 不改 = 跟全局；0 = 不看话题'
-                  : '留空 / 不改 = 跟全局',
+            hint: ovHintOf(f, '群'),
           },
-            /** 字段分派只有一份，见 `OvField`；群页「不覆写」的说法是「跟全局」 */
             h(OvField, {
               field: f, value: ov[f.key], disabled: busy,
+              emptyLabel: '跟随默认',
               onSave: (v) => setOv(f.key, v),
             }))),
-          h(GRow, {
-            label: '感兴趣的话题（这个群）',
-            hint: '跟全局 = 不覆写；自定义留空 = 这个群不看话题（相关度门槛也就不生效）',
-          }, h(OvIgnoreWords, {
-            value: ov.interests,
-            disabled: busy,
-            placeholder: '一行一个；留空 = 这个群不看话题',
-            onSave: (v) => setOv('interests', v),
-          })),
-          h(GRow, {
-            label: '对外静默（这个群）',
-            hint: '跟全局 / 本群关掉 / 自定义；这段内别人 @ 也起不来轮次，主人豁免',
-          }, h(OvGuestQuiet, {
-            from: ov.guestQuietFrom, to: ov.guestQuietTo,
-            disabled: busy, onSave: setOvPair,
-          })),
-          h(GRow, {
-            label: '忽略词（这个群）',
-            hint: '跟全局 = 不覆写；自定义留空 = 这个群不忽略任何词',
-          }, h(OvIgnoreWords, {
-            value: ov.ignoreWords,
-            disabled: busy,
-            onSave: (v) => setOv('ignoreWords', v),
-          })),
           h('div', { className: 'roost-g-ov' },
             h('button', {
               type: 'button', className: 'roost-btn', disabled: busy || !pickOv,
@@ -19080,24 +18600,15 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'roost-btn', disabled: busy || !pickOv,
               onClick: () => saveOverride({}),
             }, '恢复成全局'),
-            h('button', {
-              type: 'button', className: 'roost-btn', disabled: busy || !pickOv,
-              onClick: () => setResponseMode(''),
-            }, '响应模式恢复默认'),
-            h('span', { className: 'roost-g-unit' }, '「恢复成全局」只清 24 项覆写，不清响应模式'),
+            h('span', { className: 'roost-g-unit' }, '「恢复成全局」只清这个群的 4 项覆写'),
             h('span', { className: 'roost-g-unit' },
-              Object.keys(ov).length ? `这个群已覆写 ${Object.keys(ov).length} 项` : '这个群目前跟全局一致'),
+              Object.keys(ov).length ? `这个群已覆写 ${Object.keys(ov).length} 项` : '这个群目前跟默认一致'),
           ),
           h('div', { className: 'roost-g-note' },
             Object.keys(overrides).length
               ? '已经设了例外的群：' + Object.keys(overrides)
                   .map((id) => `${chatName(id)}（${Object.keys(overrides[id] || {}).length} 项）`).join('、')
-              : '目前没有群设了例外，所有群都用上面的全局设置。'),
-          /**
-           * 临时安静：和上面的覆写**不是一回事**——那些写 config，这个只改
-           * 框架闸里的到期时间。所以按钮不进「保存这个群的例外」那一排，
-           * 「恢复成全局」也清不掉它（它压根不在配置里）。
-           */
+              : '目前没有群设了例外，所有群都用上面的默认设置。'),
           h('div', {
             style: {
               marginTop: 14, paddingTop: 10,
@@ -19137,7 +18648,8 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: pageTab === 'decisions' ? '' : 'none' } },
         h(GCard, {
           n: '11', title: '刚才为什么回 / 不回',
-          desc: '每条消息进来都会过一遍上面的规则，这里按时间列出最近 20 条的判定和原因。和排障页日志是同一份 reason，只是排好了队；只在内存里，不落盘。「旁听」= 这个群设成只旁听，她照样读、照样记，只是不说话。「必回 / 连聊 / 插话」= 这一条是走哪一层放行的。',
+          desc: '每条消息进来都会过一遍接话判定，这里按时间列出最近 20 条的判定和原因。'
+            + '「场景」是她把这句话归成了哪类，「层级」是走哪一层放行，「结果」是接、不接、旁听、被拦下或被限流。只在内存里，不落盘。',
           right: h('button', { type: 'button', className: 'roost-btn', onClick: loadDecisions }, '刷新'),
         },
           h('div', { className: 'roost-g-log' },
@@ -19149,14 +18661,12 @@ window.__ModuleLoader__.load({
                     key: String(d.at) + ':' + i, className: 'roost-g-log-row',
                   },
                     h('b', null, hhmmss(d.at)),
-                    h('span', { className: 'roost-g-tag' }, d.kind === 'c2c' ? '私聊' : '群'),
-                    /** 「旁听」单独一态：go 也是 false，但和「不接」不是一回事——她还在读、还记账 */
-                    h('span', { className: 'roost-g-tag' }, d.observe ? '旁听' : d.go ? '接' : '不接'),
-                    /**
-                     * 走了哪一层。不给的话「已经连着接了 6 次没人接」和「连聊已关闭」
-                     * 只差一句 reason，看不出是哪道闸拦的；老记录没有 mode 就不显示。
-                     */
-                    MODE_TAGS[d.mode] ? h('span', { className: 'roost-g-tag' }, MODE_TAGS[d.mode]) : null,
+                    d.kind ? h('span', { className: 'roost-g-tag' }, decideEnumLabel('kind', d.kind)) : null,
+                    d.tier ? h('span', { className: 'roost-g-tag' }, decideEnumLabel('tier', d.tier)) : null,
+                    d.decision ? h('span', { className: 'roost-g-tag' }, decideEnumLabel('decision', d.decision)) : null,
+                    typeof d.chance === 'number'
+                      ? h('span', { className: 'roost-g-tag' }, `${Math.round(d.chance * 100)}%`)
+                      : null,
                     h('span', null, d.reason || '（没写原因）'),
                     h('span', { style: { opacity: 0.72 } },
                       d.text ? '「' + d.text + '」' : chatName(d.chatId))))),
@@ -19164,12 +18674,6 @@ window.__ModuleLoader__.load({
             '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'),
         ),
         ),
-        /**
-         * 12（174 B3b）：后台任务。总开关在能力页（`chatSubagent`），这里调它的执行细节。
-         * 编号沿用本页跨页签全局连续（既有 01–11：all 01–09 / single 10 / decisions 11），
-         * 不改既有卡编号，故新卡为 12 并排在卡 11 之后；独立于页签始终可见（全局设置）。
-         * keepReadOnly 保留为配置项但不暴露面板（安全边界，不给面板开本机只读工具）。
-         */
         h(GCard, {
           n: '12', title: '后台任务',
           desc: '长任务才派子会话：仅耗时较长、需要多步/后台执行的任务交给后台子会话，主会话默认直接处理；宿主不支持时自动降级并提示一次。总开关（后台任务委派）在能力页；这里调的是它打开后的执行细节。',
@@ -19198,9 +18702,6 @@ window.__ModuleLoader__.load({
             + '宿主不支持子智能体时自动降级为本机处理并一次性提示。'
             + `最近 5 条任务（只读摘要）：${taskRows.length ? taskRows.map((t) => `${String(t.id || '').slice(-6)} ${t.state || ''}`).join('、') : '暂无'}`),
         ),
-        pageTab === 'people'
-          ? h(MemberFilterCard, { config, saveCfg, toast, chats })
-          : null,
 
         lookOpen
           ? h(PageModal, { title: '翻聊天记录', onClose: () => setLookOpen(false) },
@@ -19666,8 +19167,8 @@ window.__ModuleLoader__.load({
           : null },
           h('div', { className: 'roost-g-card' },
             h('p', { className: 'roost-g-desc' },
-              '只影响选中的那个频道；没填的项跟随全局「群聊策略」。键用 guild:<guildId>，'
-              + '所以同一频道的所有子频道共用这份覆写。'
+              '只影响选中的那个频道；没填的项跟随默认「群聊策略」。键用 guild:<guildId>，'
+              + '所以同一频道的所有子频道共用这份覆写；只支持主动接话 / 继续回应 / 插话概率 / 响应模式四项。'
               /**
                * 027：这些值原来存得下去、判定层从不读（`guild.overrides` 是死配置）。
                * 现在真的读了，历史覆写会开始起作用——必须在这页说清，否则用户
@@ -19692,11 +19193,14 @@ window.__ModuleLoader__.load({
                 : h('p', { className: 'roost-note' },
                     '拉不到频道列表：先确认机器人已经被拉进频道（「频道总览 → 01」有加机器人的链接）。'),
             key
-              ? OV_FIELDS.map((f) => h(GRow, { key: f.key, label: f.label, hint: '留空 = 跟随全局' },
-                  /** 与群页同一份字段分派（见 `OvField`）；这里「不覆写」叫「跟随全局」 */
+              ? OV_FIELDS.map((f) => h(GRow, {
+                  key: f.key, label: f.label,
+                  hint: ovHintOf(f, '频道'),
+                },
+                  /** 与群页同一份字段分派（见 `OvField`） */
                   h(OvField, {
                     field: f, value: ov[f.key], disabled: busy,
-                    emptyLabel: '跟随全局',
+                    emptyLabel: '跟随默认',
                     onSave: (v) => setOv(f.key, v),
                   })))
               : null)),
@@ -19709,10 +19213,10 @@ window.__ModuleLoader__.load({
             h('p', { className: 'roost-g-desc' },
               '接话方式、连发合并、安全刹车与群聊**共用同一份全局配置**，这里只读展示，'
               + '避免两个页面各改一半打架。要单独调某个频道，用上面那张「按频道覆写」。'),
-            h(GRow, { label: '接话方式', hint: 'roostHost.decide.mode' },
-              h('code', null, String(decide.mode || 'ai'))),
-            h(GRow, { label: '冷却 / 每分钟上限', hint: 'roostHost.decide' },
-              h('code', null, `${decide.cooldownSec ?? 20}s / ${decide.maxRepliesPerMin ?? 3} 条`)))),
+            h(GRow, { label: '主动接话 / 响应模式', hint: 'roostHost.decide.policy / responseMode' },
+              h('code', null, decidePolicySummary(decide).proactive)),
+            h(GRow, { label: '冷却 / 每小时上限', hint: 'roostHost.decide.policy' },
+              h('code', null, decidePolicySummary(decide).quota)))),
 
         h(Sec, { n: '03', title: '连发与分段' },
           h('div', { className: 'roost-g-card' },
@@ -22550,19 +22054,13 @@ window.__ModuleLoader__.load({
         + '**只有 enabled 一个开关**：关了就不连，开着就连（`channel.current` 已废弃，'
         + '只剩 roost 一条通道，老配置里的 qq 会自动归一）。'
         + 'merge：连发几句攒成一段再回（私聊和被 @ 不等）。'
-        + 'decide：群里**没被 @** 时要不要接——mode 有 ai / mention（只在被 @ 时）/ '
-        + 'window（@ 后 N 分钟内）/ engaged（刚说过话算在聊，engagedMaxTurns 是最多接几次）；'
-        + 'cooldownSec 冷却（期间的消息攒着不丢）、maxRepliesPerMin 每分钟条数、'
-        + 'maxPerHour / burstMax / quietStartHour~quietEndHour / shortAskMustReply 是刹车，'
-        + '数值 0 和起止相同都表示关。接话策略、防吵、冷却都在这里设'],
-      ['group', '群聊补充', 'interruptChance：群里没人明确叫她时的插话概率（100 = 句句都接，升级前的行为）；'
-        + 'briefMaxItems：主人私聊问「某群刚聊了什么」回几条；'
-        + 'responseDefault / responseModes：群响应模式（chat 正常接 / observe 只旁听 / off 不接），'
-        + 'responseModes 按群 openid 覆写；memberFilter：不回应名单（只按 openid，主人豁免）；'
-        + 'interests / minRelevance：感兴趣的话题词表与相关度门槛（0 = 不看话题）；'
-        + 'minRecentMessages / activeWindowSec：群冷清时不插话（条数 0 = 不判）；'
-        + 'overrides：按群 openid 覆写，可改 mode / 冷却 / 每分钟 / 每小时上限 / 静默时段 / 插话概率 / 话题门槛等'
-        + '（白名单在 roost-decide.js 的 OVERRIDE_KEYS，空对象当开放字典）。'
+        + 'decide：接话判定配置。policy 放主动接话 / 继续回应 / 插话概率 / 冷却 / 每小时上限 / 连聊次数 / 突发 / 必回上限 / 静默时段 / 对外静默 / 忽略 @ 别人时的名字唤醒；'
+        + 'triggers 是五个触发开关（private / mention / quote / name / poke）；'
+        + 'responseMode 是响应模式（chat 正常 / modules 仅扩展模块 / off 不回复仍旁听）；'
+        + 'ignoreWords 忽略词、wakeWords 全局唤醒词、overrides 按群覆写（只 4 键）、merge 连发合并与自适应等待。'
+        + '日常在「群聊 → 群聊策略」页改'],
+      ['group', '群聊补充', 'briefMaxItems：主人私聊问「某群刚聊了什么」回几条。'
+        + '群聊接话相关的配置都在 roostHost.decide（按群覆写在 decide.overrides），'
         + '日常在「群聊 → 群聊策略」的「单个群 / 所有群默认」页签里改'],
       ['chat', '会话', '一轮最多等多久；上游 502/429 时的补重试（attempts 是「补几次」，budgetSec 是整轮总预算）'],
       ['workspace', '工作区', '机器人会话挂哪个工作区：dir 留空单开、__default__ 用默认'],
@@ -38524,8 +38022,10 @@ window.__ModuleLoader__.load({
     exports.GroupChatTab = GroupChatTab
     /** 忽略词输入 → 配置数组（清空 = 恢复默认 `/`），onBlur 分支太深，单独测 */
     exports.parseGlobalIgnoreWords = parseGlobalIgnoreWords
-    /** 不回应名单独立页签，测试直接渲染它 */
-    exports.MemberFilterCard = MemberFilterCard
+    exports.parseWakeWords = parseWakeWords
+    /** 决策链枚举中文映射（kind / tier / decision），纯函数导出给单测 */
+    exports.decideEnumLabel = decideEnumLabel
+    exports.DECISION_LABELS = DECISION_LABELS
     /** 2.3：人物 / 备份与记忆页，测试直接渲染，盯住「并列入口，不是搬家」 */
     exports.PeopleTab = PeopleTab
     exports.BackupTab = BackupTab

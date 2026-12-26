@@ -2178,7 +2178,7 @@ test('路由：宿主没有 ctx.llm 时清单给一句人话，不是 500', asyn
  * 断言返回 6 层、私聊会回、群里没 @ 不回、响应里带假身份清单。
  */
 test('路由：/simulate/run 跑通六层，私聊会回、群里没 @ 不回', async () => {
-  const { call, off } = await bootHost({ roostHost: { decide: { mode: 'mention' } } });
+  const { call, off } = await bootHost({ roostHost: { decide: { _schema: 2, policy: { proactiveEnabled: false } } } });
 
   const c2c = await call('/simulate/run', { method: 'POST', body: { text: '在吗', kind: 'c2c' } });
   assert.equal(c2c.status, 200);
@@ -2198,7 +2198,7 @@ test('路由：/simulate/run 跑通六层，私聊会回、群里没 @ 不回', 
   assert.equal(group.status, 200);
   assert.equal(group.json.verdict, 'silent');
   const decide = group.json.steps.find((s) => s.layer === 'decide');
-  assert.match(decide.reason, /只在被 @ 时回复/);
+  assert.match(decide.reason, /主动旁听关闭/);
   assert.equal(group.json.outbound.willSend, false);
   assert.equal(group.json.ledger.wouldWrite, false, '不发就不该记账');
 
@@ -2472,8 +2472,8 @@ test('路由：/panel/chat-commands 暴露命令表与开关状态，且只读',
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.enabled, false);
   assert.deepEqual(r.json.disabled, ['mood', 'diary']);
-  /** 命令表来自 chat-commands.js 的 specs()，不另造一份；14 条按固定顺序 */
-  assert.equal(r.json.commands.length, 14);
+  /** 命令表来自 chat-commands.js 的 specs()，不另造一份；15 条按固定顺序 */
+  assert.equal(r.json.commands.length, 15);
   assert.deepEqual(r.json.commands.slice(0, 3).map((c) => c.name), ['model', 'effort', 'silent']);
   assert.ok(r.json.commands.every((c) => typeof c.desc === 'string' && Array.isArray(c.aliases)),
     '每条都要带说明与中文别名，面板才能逐条勾选');
@@ -2481,7 +2481,7 @@ test('路由：/panel/chat-commands 暴露命令表与开关状态，且只读',
   assert.equal(r.json.report, null, '还没上报过框架');
   /** U56 追加字段：统一行模型 / 归一覆盖 / 保留名 / 限额 / 版本 / 框架只读说明 */
   assert.equal(Array.isArray(r.json.rows), true);
-  assert.equal(r.json.rows.length, 14);
+  assert.equal(r.json.rows.length, 15);
   assert.equal(r.json.rows[0].key, 'host:model');
   assert.equal(r.json.rows[0].source, 'host');
   assert.deepEqual(r.json.overrides, {});

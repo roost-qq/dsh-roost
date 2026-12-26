@@ -62,6 +62,8 @@ const INDIRECT_NAMES = [
 const EXEMPT = new Set([
   'ext-pins.json', 'memory-review.lock', 'modules',
   'rewrite-backups', 'roost', 'scripts', 'tts-edge', 'tts-models', 'tts-runtime', 'workspace',
+  /** 028 新增：时长静音状态 mutes.json（运行态；清数据白名单归属由后续单处理，本任务不改 support-reset.ts） */
+  'mutes.json',
 ]);
 
 test('CLEAR 名单含全部必补项；无重复；与 KEEP 不交集', () => {

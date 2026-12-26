@@ -727,10 +727,10 @@ test('忙时：steer 失败且 release 抢跑，消息也能放行（不永久�
   m.dispose();
 });
 
-test('忙时：群聊窗口用 groupWaitSec / groupMaxSec（可配）', async () => {
+test('忙时：adaptive:false 退回固定窗口 groupWaitSec / groupMaxSec（旧值可配）', async () => {
   const flushed = [];
   const m = createMerger({
-    waitSec: 0.02, maxSec: 0.05, groupWaitSec: 0.12, groupMaxSec: 0.3,
+    waitSec: 0.02, maxSec: 0.05, groupWaitSec: 0.12, groupMaxSec: 0.3, adaptive: false,
     onFlush: (_id, b) => flushed.push(b),
   });
   m.add(mkEvt('群里一句'));
@@ -746,8 +746,9 @@ test('忙时：群聊窗口用 groupWaitSec / groupMaxSec（可配）', async ()
 /* ------------------------------------------------------------------ */
 
 test('策略：私聊与被 @ 一律接，且不走冷却', async () => {
-  const { createDecider } = await import('../src/roost-decide.js');
-  const d = createDecider({ cfg: () => ({ roostHost: { decide: { cooldownSec: 600 } } }), now: () => 1000 });
+  const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
+  const cfg = { enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY, cooldownSec: 600 }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } };
+  const d = createDecider({ cfg: () => cfg, now: () => 1000 });
   const c2c = d.check({ chat: { chatId: 'U', kind: 'c2c' }, content: 'x' });
   assert.equal(c2c.go, true);
   assert.equal(c2c.force, true);
@@ -756,89 +757,88 @@ test('策略：私聊与被 @ 一律接，且不走冷却', async () => {
   assert.equal(at.force, true);
 });
 
-test('策略：忽略词与空消息不接（别抢别的插件的指令）', async () => {
-  const { createDecider } = await import('../src/roost-decide.js');
-  const d = createDecider({ cfg: () => ({ roostHost: { decide: {} } }), now: () => 1000 });
-  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, content: '/roll' }).go, false);
+test('策略：忽略词在必回之前；空消息 / 普通消息按概率', async () => {
+  const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
+  const mk = (policy = {}) => createDecider({ cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY, ...policy }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }), now: () => 1000, random: () => 0.42 });
+  const d = mk();
+  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, content: '/roll', mentioned: true }).go, false, '忽略词即使 @ 也不接');
   assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, content: '', attachments: [] }).go, false);
-  /** 纯语音有 asrText 就不算空 */
-  const voice = d.check({
+  /** 纯语音有 asrText 就算正文，按普通消息走概率 */
+  const voice = mk({ interjectChance: 1 }).check({
     chat: { chatId: 'G', kind: 'group' }, content: '',
     attachments: [{ type: 'voice', asrText: '在吗' }],
   });
   assert.equal(voice.go, true);
 });
 
-test('策略：mention 模式只在被 @ 时接', async () => {
-  const { createDecider } = await import('../src/roost-decide.js');
-  const d = createDecider({ cfg: () => ({ roostHost: { decide: { mode: 'mention' } } }), now: () => 1000 });
-  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, content: '随便聊聊' }).go, false);
+test('策略：responseMode off / modules 不接且只旁听；私聊不受影响', async () => {
+  const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
+  const mk = (mode) => createDecider({ cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: mode, ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }), now: () => 1000 });
+  const off = mk('off').check({ chat: { chatId: 'G', kind: 'group' }, content: '随便聊聊' });
+  assert.equal(off.go, false);
+  assert.equal(off.observe, true);
+  const mod = mk('modules').check({ chat: { chatId: 'G', kind: 'group' }, content: '随便聊聊' });
+  assert.equal(mod.go, false);
+  assert.equal(mod.observe, true);
+  assert.equal(mk('off').check({ chat: { chatId: 'U', kind: 'c2c' }, content: '你好' }).go, true);
 });
 
-test('策略：window 模式的窗口只由真 @ 打开', async () => {
-  const { createDecider } = await import('../src/roost-decide.js');
-  let t = 1_000_000;
-  const d = createDecider({
-    cfg: () => ({ roostHost: { decide: { mode: 'window', windowMin: 3 } } }),
-    now: () => t,
-  });
-  const base = { chat: { chatId: 'G', kind: 'group' }, content: '嗯' };
-  assert.equal(d.check(base).go, false, '还没被 @ 过');
-  d.check({ ...base, mentioned: true });
-  t += 60_000;
-  assert.equal(d.check(base).go, true, '窗口内');
-  t += 5 * 60_000;
-  assert.equal(d.check(base).go, false, '窗口过了要恢复安静');
+test('策略：triggers.mention=false 时被 @ 也不接', async () => {
+  const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
+  const d = createDecider({ cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY }, triggers: { private: true, mention: false, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }), now: () => 1000 });
+  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, content: '随便聊聊', mentioned: true }).go, false);
 });
 
-test('策略：冷却期内不丢消息，压到冷却结束再交', async () => {
-  const { createDecider } = await import('../src/roost-decide.js');
+test('策略：冷却期内普通消息不接（旁听预算或间隔）', async () => {
+  const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
   let t = 1_000_000;
   const d = createDecider({
-    cfg: () => ({ roostHost: { decide: { cooldownSec: 20, maxRepliesPerMin: 0 } } }),
+    cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY, interjectChance: 1, cooldownSec: 20, maxPerHour: 10, burstMax: 100 }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }),
     now: () => t,
+    random: () => 0.1,
   });
-  const evt = { chat: { chatId: 'G', kind: 'group' }, content: '接着说' };
+  const evt = { chat: { chatId: 'G', kind: 'group' }, sender: { openid: 'U1' }, content: '接着说', msgId: 'm1' };
+  assert.equal(d.check(evt).go, true);
   d.noteReplied('G');
   t += 5_000;
-  const v = d.check(evt);
-  assert.equal(v.go, true, '不能丢');
-  assert.equal(v.cooling, true);
-  assert.ok(v.delayMs > 0 && v.delayMs <= 15_000, `还剩 15 秒左右，实际 ${v.delayMs}`);
+  const v = d.check({ ...evt, sender: { openid: 'U2' }, msgId: 'm2' });
+  assert.equal(v.go, false);
+  assert.equal(v.reason, '旁听预算或间隔');
+  t += 16_000;
+  assert.equal(d.check({ ...evt, sender: { openid: 'U2' }, msgId: 'm3' }).go, true, '冷却过后恢复');
 });
 
-test('策略：每分钟条数用满就不接', async () => {
-  const { createDecider } = await import('../src/roost-decide.js');
+test('策略：maxPerHour 用满就不接，过一小时恢复', async () => {
+  const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
   let t = 1_000_000;
   const d = createDecider({
-    cfg: () => ({ roostHost: { decide: { cooldownSec: 0, maxRepliesPerMin: 2 } } }),
+    cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY, interjectChance: 1, cooldownSec: 0, maxPerHour: 1, burstMax: 100, quietHours: [0, 0] }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }),
     now: () => t,
+    random: () => 0.1,
   });
-  const evt = { chat: { chatId: 'G', kind: 'group' }, content: 'x' };
-  d.noteReplied('G'); d.noteReplied('G');
-  assert.equal(d.check(evt).go, false);
-  t += 61_000;
-  assert.equal(d.check(evt).go, true, '过了一分钟额度要恢复');
+  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, sender: { openid: 'U1' }, content: 'x', msgId: 'm1' }).go, true);
+  d.noteReplied('G');
+  t += 1000;
+  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, sender: { openid: 'U2' }, content: 'x', msgId: 'm2' }).go, false);
+  t += 3_600_001;
+  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, sender: { openid: 'U2' }, content: 'x', msgId: 'm3' }).go, true, '过了一小时额度要恢复');
 });
 
-test('策略：静默时段与短问必答', async () => {
-  const { createDecider } = await import('../src/roost-decide.js');
+test('策略：静默时段拦普通消息，但 direct 照接', async () => {
+  const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
   const h = new Date().getHours();
+  const quiet = [h, (h + 2) % 24];
+  if (quiet[0] === quiet[1]) quiet[1] = (h + 1) % 24;
   const d = createDecider({
-    cfg: () => ({
-      roostHost: {
-        decide: {
-          cooldownSec: 0, maxRepliesPerMin: 0,
-          quietStartHour: h, quietEndHour: (h + 2) % 24,
-          shortAskMustReply: true,
-        },
-      },
-    }),
-    now: () => 1_000_000,
+    cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY, interjectChance: 1, cooldownSec: 0, maxPerHour: 100, burstMax: 100, quietHours: quiet }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }),
+    now: () => Date.now(),
+    random: () => 0.1,
   });
-  assert.equal(d.check({ chat: { chatId: 'G', kind: 'group' }, content: '随便说点什么' }).go, false);
-  const ask = d.check({ chat: { chatId: 'G', kind: 'group' }, content: '在吗？' });
-  assert.equal(ask.go, true, '明确在叫人时刹车不该拦');
+  const plain = d.check({ chat: { chatId: 'G', kind: 'group' }, sender: { openid: 'U1' }, content: '随便说点什么', msgId: 'q1' });
+  assert.equal(plain.go, false);
+  assert.equal(plain.reason, '静默时段');
+  const ask = d.check({ chat: { chatId: 'G', kind: 'group' }, sender: { openid: 'U1' }, content: '在吗？', mentioned: true, msgId: 'q2' });
+  assert.equal(ask.go, true, 'direct 不受静默时段限制');
   assert.equal(ask.force, true);
 });
 

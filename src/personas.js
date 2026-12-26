@@ -111,6 +111,16 @@ export function personaName(cfgName, persona) {
     return String(persona?.label || persona?.name || persona?.id || '').trim() || '大肥鱼';
 }
 /**
+ * 028：人格卡级唤醒词（V2 `personaWakeWords` 对应物）。
+ * 人格卡写了 `wakeWords` 就优先用它；没写/为空返回空数组，由调用方回落到
+ * `roostHost.decide.wakeWords` 全局回退位。
+ */
+export function personaWakeWords(persona) {
+    if (!Array.isArray(persona?.wakeWords))
+        return [];
+    return persona.wakeWords.map((w) => String(w ?? '').trim()).filter(Boolean);
+}
+/**
  * 解析聊天内切人格指令（抄 AstrBot 的 `/persona`）。
  *
  * 名字**整段取**，不按空格切——AstrBot 就踩过「人格名带空格匹配失败」的坑
@@ -181,7 +191,7 @@ export function parsePersona(id, raw) {
      * `label` 是 0.11 的新字段（面板显示用）；`name` 废弃，仍认，当 label 的别名。
      * 名字本身不再由人格决定——见 `config.persona.name`。
      */
-    const meta = { id, name: id, label: id, tags: [], tools: null, selfName: '' };
+    const meta = { id, name: id, label: id, tags: [], tools: null, selfName: '', wakeWords: [] };
     let labelField = '';
     let nameField = '';
     /**
@@ -209,6 +219,20 @@ export function parsePersona(id, raw) {
                 nameField = kv[2].trim();
             if (key === 'selfname')
                 meta.selfName = kv[2].trim();
+            /**
+             * 028：人格级唤醒词 `wakeWords: 名字, 小名`（可选，逗号分隔；优先于
+             * `roostHost.decide.wakeWords` 全局回退位）。写错/为空就当没写，
+             * 不报错——人格文件是手写 Markdown，不能因为多一行把整份人格读挂。
+             */
+            if (key === 'wakewords') {
+                meta.wakeWords = kv[2]
+                    .split('#')[0]
+                    .replace(/^\[|\]$/g, '')
+                    .split(/[,，]/)
+                    .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+                    .filter(Boolean)
+                    .slice(0, 20);
+            }
             if (key === 'tags') {
                 meta.tags = kv[2]
                     .replace(/^\[|\]$/g, '')

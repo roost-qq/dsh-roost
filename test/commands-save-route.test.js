@@ -133,14 +133,14 @@ test('GET /panel/chat-commands：旧字段保留 + 追加 rows/overrides/reserve
     // 旧字段
     assert.equal(r.json.enabled, true);
     assert.deepEqual(r.json.disabled, ['mood']);
-    assert.equal(r.json.commands.length, 14);
+    assert.equal(r.json.commands.length, 15);
     assert.equal(r.json.support, false);
     assert.equal(r.json.prefix, '/');
     assert.equal(r.json.report, null);
 
     // 新字段
     assert.equal(Array.isArray(r.json.rows), true);
-    assert.equal(r.json.rows.length, 14);
+    assert.equal(r.json.rows.length, 15);
     assert.equal(r.json.reserved.length, 17);
     assert.ok(r.json.reserved.includes('help') && r.json.reserved.includes('群插件'));
     assert.deepEqual(r.json.limits, { maxAliases: 4, maxCustomAliases: 4, maxCooldownSec: 86400, maxAuthorities: 5 });
@@ -192,7 +192,7 @@ test('GET：扩展 ui.commands 以 ext:<id>:<name> 列入 rows；无效/MCP 扩�
   try {
     const r = await h.call('/panel/chat-commands');
     assert.equal(r.status, 200);
-    assert.equal(r.json.rows.length, 16, '14 宿主 + 2 扩展');
+    assert.equal(r.json.rows.length, 17, '15 宿主 + 2 扩展');
     const ext = r.json.rows.find((x) => x.key === 'ext:bili:refresh');
     assert.ok(ext, '缺扩展命令行');
     assert.equal(ext.name, 'refresh');

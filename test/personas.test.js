@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { pickPersonaId } from '../src/personas.js';
+import { pickPersonaId, parsePersona, personaWakeWords } from '../src/personas.js';
 /**
  * 单人专属人设的优先级。
  *
@@ -38,4 +38,12 @@ test('pickPersonaId：脏配置不崩、空发送者不误命中', () => {
     pickPersonaId({ persona: { bySender: { '': 'oops' }, current: 'default' }, senderId: '' }),
     'default',
   );
+});
+
+test('028 人格卡 wakeWords：可选字段解析（逗号分隔），空/缺省为空数组', () => {
+  const card = parsePersona('p1', '---\nlabel: 小A\nwakeWords: 小A, 阿A，A酱\n---\n正文');
+  assert.deepEqual(card.wakeWords, ['小A', '阿A', 'A酱']);
+  assert.deepEqual(personaWakeWords(card), ['小A', '阿A', 'A酱']);
+  assert.deepEqual(personaWakeWords(parsePersona('p2', '正文')), []);
+  assert.deepEqual(personaWakeWords(null), []);
 });

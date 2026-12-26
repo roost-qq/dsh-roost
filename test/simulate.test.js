@@ -4,9 +4,21 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { simulate, buildFakeEvent, formatSimulation, SIM_LAYERS, LAYER_TITLES } from '../src/simulate.js';
+import { DEFAULT_POLICY } from '../src/roost-decide.js';
 
 const cfgBase = {
-  roostHost: { decide: { mode: 'mention' } },
+  roostHost: {
+    decide: {
+      _schema: 2,
+      policy: { ...DEFAULT_POLICY, interjectChance: 0.22 },
+      triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+      responseMode: 'chat',
+      ignoreWords: ['/'],
+      wakeWords: [],
+      overrides: {},
+      merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
+    },
+  },
   group: {},
   model: {},
 };
@@ -22,37 +34,56 @@ test('私聊一律回，decide 层说「私聊」', () => {
   const d = r.steps.find((s) => s.layer === 'decide');
   assert.equal(d.ok, true);
   assert.equal(d.reason, '私聊');
+  assert.equal(d.detail.kind, 'direct');
+  assert.equal(d.detail.tier, 'direct');
   assert.equal(r.verdict, 'reply');
 });
 
-test('群聊没 @ 且是 mention 模式：不回，原因要说清是模式', () => {
-  const r = simulate({ input: { text: '今天好热', kind: 'group', mentioned: false }, cfg: cfgBase });
+test('群聊没 @：按概率没中 → 不回（本次旁听）', () => {
+  const r = simulate({ input: { text: '今天好热', kind: 'group', mentioned: false }, cfg: cfgBase, random: 0.5 });
   const d = r.steps.find((s) => s.layer === 'decide');
   assert.equal(d.ok, false);
-  assert.match(d.reason, /只在被 @ 时回复/);
+  assert.equal(d.reason, '本次旁听');
+  assert.equal(d.detail.kind, 'candidate');
+  assert.equal(d.detail.chance, 0.22);
   assert.equal(r.verdict, 'silent');
   assert.equal(r.outbound.willSend, false);
   assert.equal(r.ledger.wouldWrite, false);
 });
 
-test('群聊被 @ 就直接回', () => {
+test('群聊被 @ 就直接回（direct / must）', () => {
   const r = simulate({ input: { text: '你看这个', kind: 'group', mentioned: true }, cfg: cfgBase });
-  assert.equal(r.steps.find((s) => s.layer === 'decide').reason, '被 @');
+  const d = r.steps.find((s) => s.layer === 'decide');
+  assert.equal(d.reason, '被直接叫到');
+  assert.equal(d.detail.force, true);
+  assert.equal(d.detail.kind, 'direct');
+  assert.equal(d.detail.tier, 'direct');
   assert.equal(r.verdict, 'reply');
 });
 
-test('忽略词：以 / 开头当成别的插件的指令，不接', () => {
-  const r = simulate({ input: { text: '/roll', kind: 'group', mentioned: true }, cfg: cfgBase });
-  /** 被 @ 的优先级高于忽略词（判定顺序本身是语义），所以这里改成不 @ */
-  const r2 = simulate({ input: { text: '/roll', kind: 'group', mentioned: false }, cfg: { roostHost: { decide: { mode: 'ai' } }, group: {}, model: {} } });
-  assert.equal(r.steps.find((s) => s.layer === 'decide').ok, true);
-  assert.equal(r2.steps.find((s) => s.layer === 'decide').ok, false);
-  assert.match(r2.steps.find((s) => s.layer === 'decide').reason, /像是别的插件的指令/);
+test('忽略词在必回之前：以 / 开头即使 @ 也不接', () => {
+  const at = simulate({ input: { text: '/roll', kind: 'group', mentioned: true }, cfg: cfgBase });
+  const d1 = at.steps.find((s) => s.layer === 'decide');
+  assert.equal(d1.ok, false);
+  assert.match(d1.reason, /像是别的插件的指令/);
+  const plain = simulate({ input: { text: '/roll', kind: 'group', mentioned: false }, cfg: cfgBase });
+  assert.equal(plain.steps.find((s) => s.layer === 'decide').ok, false);
+  assert.match(plain.steps.find((s) => s.layer === 'decide').reason, /像是别的插件的指令/);
 });
 
-test('空消息不接', () => {
-  const r = simulate({ input: { text: '   ', kind: 'group', mentioned: false }, cfg: cfgBase });
-  assert.match(r.steps.find((s) => s.layer === 'decide').reason, /空消息/);
+test('空消息：走场景候选且未命中概率 → 不接', () => {
+  const r = simulate({ input: { text: '   ', kind: 'group', mentioned: false }, cfg: cfgBase, random: 0.5 });
+  const d = r.steps.find((s) => s.layer === 'decide');
+  assert.equal(d.ok, false);
+  assert.equal(d.reason, '本次旁听');
+});
+
+test('响应模式 off：不接但 observe 语义保留（decide 层 ok=false）', () => {
+  const cfg = { ...cfgBase, roostHost: { decide: { ...cfgBase.roostHost.decide, responseMode: 'off' } } };
+  const r = simulate({ input: { text: '你好', kind: 'group', mentioned: true }, cfg });
+  const d = r.steps.find((s) => s.layer === 'decide');
+  assert.equal(d.ok, false);
+  assert.match(d.reason, /不接话/);
 });
 
 test('模型层：按会话单独配的优先，effort 按类型兜底', () => {
@@ -119,25 +150,25 @@ test('账本层永远标 dry，且说明不写盘', () => {
   assert.match(r.ledger.note, /不写账本/);
 });
 
-test('冷却中：会回但要等，summary 里带秒数', () => {
-  const cfg = { ...cfgBase, roostHost: { decide: { mode: 'ai', cooldownSec: 20 } } };
-  /** 用同一个 now 跑两次：第一次模拟自己不会 noteReplied，所以要手工造出「刚回过」的状态 */
+test('新建模拟实例没有历史：cooling 恒 false，delayMs 0', () => {
+  const cfg = { ...cfgBase, roostHost: { decide: { ...cfgBase.roostHost.decide, policy: { ...DEFAULT_POLICY, cooldownSec: 20 } } } };
   const r = simulate({ input: { text: 'hi', kind: 'group', mentioned: false }, cfg, now: 1000 });
-  /** 新建实例没有历史，第一次必然不冷却——这里只锁「不冷却时不会瞎报」 */
-  assert.equal(r.steps.find((s) => s.layer === 'decide').detail.cooling, false);
+  const d = r.steps.find((s) => s.layer === 'decide');
+  assert.equal(d.detail.cooling, false);
+  assert.equal(d.detail.delayMs, 0);
 });
 
 test('summary 是给顶栏看的一句话，不回时要带原因', () => {
-  const silent = simulate({ input: { text: '今天好热', kind: 'group', mentioned: false }, cfg: cfgBase });
+  const silent = simulate({ input: { text: '今天好热', kind: 'group', mentioned: false }, cfg: cfgBase, random: 0.5 });
   assert.match(silent.summary, /不会回/);
-  assert.match(silent.summary, /只在被 @ 时回复/);
+  assert.match(silent.summary, /本次旁听/);
 
   const reply = simulate({ input: { text: 'hi', kind: 'c2c' }, cfg: cfgBase });
   assert.match(reply.summary, /会回/);
 });
 
 test('formatSimulation 出纯文本，带 ✓/✗ 和「没真发」的收尾', () => {
-  const r = simulate({ input: { text: '今天好热', kind: 'group', mentioned: false }, cfg: cfgBase });
+  const r = simulate({ input: { text: '今天好热', kind: 'group', mentioned: false }, cfg: cfgBase, random: 0.5 });
   const text = formatSimulation(r);
   assert.match(text, /【模拟结果】/);
   assert.match(text, /✗ 要不要接/);
