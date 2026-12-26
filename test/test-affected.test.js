@@ -10,6 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +27,9 @@ import {
   normalizeChangedFiles,
   classifyChange,
   logicalUnit,
+  matchTestText,
+  listChangedFiles,
+  resolveBaseRef,
   selectTests,
   formatSummary,
   formatList,
@@ -45,6 +49,7 @@ const UNIVERSE = [
   'test/g-generic.test.js',
   'test/h-imports-index.test.js',
   'test/i-template.test.js',
+  'test/j-bare-generic.test.js',
 ];
 
 const TEXTS = new Map([
@@ -57,6 +62,7 @@ const TEXTS = new Map([
   ['test/g-generic.test.js', "const s = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');\n"],
   ['test/h-imports-index.test.js', "import '../src/index.js';\n"],
   ['test/i-template.test.js', "const h = await import(`../src/host.js?ak=${Date.now()}`);\nassert.equal(PKG.exports['.'], './src/host.js');\n"],
+  ['test/j-bare-generic.test.js', "const s = readFileSync('index.js', 'utf8');\n"],
 ]);
 
 const readText = (t) => TEXTS.get(t) ?? '';
@@ -86,14 +92,23 @@ test('TA-1 parseArgs 默认值、--files 重复/逗号/等号形态与非法参�
   assert.equal(a.jobs, 8);
   assert.equal(a.timeout, 5000);
 
-  const empty = parseArgs(['--files', '']);
-  assert.equal(empty.filesProvided, true);
-  assert.deepEqual(empty.files, []);
+  assert.throws(() => parseArgs(['--files', '']), /^Error: --files .*不能为空/);
+  assert.throws(() => parseArgs(['--files=']), /^Error: --files .*不能为空/);
+  assert.throws(() => parseArgs(['--files=,,']), /^Error: --files 不能为空/);
+  assert.throws(() => parseArgs(['--files', '--list']), /^Error: --files /);
+  assert.throws(() => parseArgs(['--base', '--list']), /^Error: --base /);
+  assert.throws(() => parseArgs(['--jobs', '--list']), /^Error: --jobs /);
+  assert.throws(() => parseArgs(['--timeout', '--list']), /^Error: --timeout /);
+  assert.throws(() => parseArgs(['--base=']), /^Error: --base /);
+  assert.throws(() => parseArgs(['--timeout=']), /^Error: --timeout /);
+  assert.throws(() => parseArgs(['--jobs=']), /^Error: --jobs /);
 
   assert.throws(() => parseArgs(['--nope']), /未知参数/);
   assert.throws(() => parseArgs(['--jobs', '0']), /正整数/);
   assert.throws(() => parseArgs(['--timeout', 'abc']), /正整数/);
   assert.throws(() => parseArgs(['--base']), /缺少参数值/);
+  assert.throws(() => parseArgs(['--files']), /缺少参数值/);
+  assert.throws(() => parseArgs(['--timeout']), /缺少参数值/);
 });
 
 test('TA-2 splitFiles / normalizeRel / normalizeChangedFiles 归一化与去重排序', () => {
@@ -223,14 +238,15 @@ test('TA-11 空变更集回退全量并说明原因', () => {
   assert.match(r.reason, /empty changed set/);
 });
 
-test('TA-12 basename 兜底有明确规则：独立文件名命中、通用名黑名单不命中', () => {
+test('TA-12 basename 兜底有明确规则：独立文件名命中、通用名黑名单不命中，但分段显式路径可命中', () => {
   assert.ok(GENERIC_BASENAMES.has('index.js'));
   assert.ok(!GENERIC_BASENAMES.has('x.js'));
   const x = selectTests({ changedFiles: ['ts-src/x.ts'], tests: UNIVERSE, readText });
   assert.ok(x.selected.includes('test/f-basename.test.js'));
   const idx = selectTests({ changedFiles: ['ts-src/index.ts'], tests: UNIVERSE, readText });
   assert.ok(idx.selected.includes('test/h-imports-index.test.js'), '显式 import 应命中');
-  assert.ok(!idx.selected.includes('test/g-generic.test.js'), '通用名 index.js 不参与 basename 兜底');
+  assert.ok(idx.selected.includes('test/g-generic.test.js'), "join(ROOT, 'src', 'index.js') 拼成显式路径 src/index.js 应命中");
+  assert.ok(!idx.selected.includes('test/j-bare-generic.test.js'), '裸独立通用名 index.js 仍不参与 basename 兜底');
 });
 
 test('TA-13 模板字面量静态前缀与 ./ 根相对路径字面量也能命中', () => {
@@ -271,7 +287,6 @@ test('TA-14 formatSummary / formatList 摘要可 grep，CLI --list 退出码与�
 });
 
 test('TA-15 package.json 脚本契约：test 未改、新增 3 个脚本、新脚本不进包', () => {
-  assert.equal(PKG.version, '1.5.0');
   assert.equal(PKG.scripts.test, 'node --test "test/**/*.test.js"', 'test 脚本必须保持原样');
   assert.equal(PKG.scripts['test:affected'], 'node scripts/test-affected.mjs');
   assert.equal(
@@ -304,4 +319,255 @@ test('TA-16 smoke 清单规模 6–12、去重、覆盖主链路且文件真实�
     assert.match(f, /^test\/.+\.test\.js$/);
     assert.ok(fs.existsSync(path.join(ROOT, f)), `smoke/审计文件不存在：${f}`);
   }
+});
+
+/* ------------------------------------------------------------------ */
+/* 026 加固回归用例（A2/A3/A4/A5/A6）                                    */
+/* ------------------------------------------------------------------ */
+
+function gitIn(dir, args) {
+  const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`);
+  return r.stdout;
+}
+
+function makeIsolatedRepo(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  gitIn(dir, ['init', '-q', '-b', 'main']);
+  gitIn(dir, ['config', 'user.email', 'ta@example.com']);
+  gitIn(dir, ['config', 'user.name', 'ta']);
+  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'scripts/test-affected.mjs'), path.join(dir, 'scripts/test-affected.mjs'));
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n');
+  return dir;
+}
+
+function writeMinimalTests(dir) {
+  for (const s of DEFAULT_SMOKE) {
+    fs.mkdirSync(path.dirname(path.join(dir, s)), { recursive: true });
+    fs.writeFileSync(path.join(dir, s), "import test from 'node:test';\ntest('ok', () => {});\n");
+  }
+}
+
+function runScriptCli(dir, args) {
+  // 在 node --test 内 spawn 子 node --test 时须去掉 NODE_TEST_* 环境变量，避免被当作递归 run() 跳过执行
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('NODE_TEST')));
+  return spawnSync(process.execPath, ['scripts/test-affected.mjs', ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    windowsHide: true,
+    env,
+  });
+}
+
+function makeIndexes(tsPaths) {
+  const pathIndex = new Map();
+  const basenameIndex = new Map();
+  for (const p of tsPaths) {
+    const u = logicalUnit(p);
+    for (const key of u.paths) pathIndex.set(key, new Set([...(pathIndex.get(key) || []), u.paths[0]]));
+    for (const b of u.basenames) basenameIndex.set(b, new Set([...(basenameIndex.get(b) || []), u.paths[0]]));
+  }
+  return { pathIndex, basenameIndex };
+}
+
+test('TA-17 重命名保留新旧路径（--no-renames）：引用旧路径字面量的测试被选中', () => {
+  const dir = makeIsolatedRepo('ta-rename-');
+  try {
+    fs.mkdirSync(path.join(dir, 'ts-src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ts-src/legacy-util.ts'), 'export const v = 1;\n');
+    fs.writeFileSync(path.join(dir, 'src/legacy-util.js'), 'export const v = 1;\n');
+    fs.writeFileSync(path.join(dir, 'test/legacy-contract.test.js'), "const p = 'src/legacy-util.js';\n");
+    writeMinimalTests(dir);
+    gitIn(dir, ['add', '.']);
+    gitIn(dir, ['commit', '-qm', 'init']);
+    const base = gitIn(dir, ['rev-parse', 'HEAD']).trim();
+
+    gitIn(dir, ['mv', 'ts-src/legacy-util.ts', 'ts-src/modern-util.ts']);
+    gitIn(dir, ['mv', 'src/legacy-util.js', 'src/modern-util.js']);
+    gitIn(dir, ['commit', '-qm', 'rename']);
+
+    const changed = listChangedFiles(dir, base);
+    for (const f of ['src/legacy-util.js', 'src/modern-util.js', 'ts-src/legacy-util.ts', 'ts-src/modern-util.ts']) {
+      assert.ok(changed.includes(f), `重命名变更集应同时含新旧路径，缺 ${f}：${JSON.stringify(changed)}`);
+    }
+    const res = selectTests({
+      changedFiles: changed,
+      tests: listTestFilesForRepo(dir),
+      readText: (t) => fs.readFileSync(path.join(dir, t), 'utf8'),
+      base,
+    });
+    assert.equal(res.mode, 'affected');
+    assert.ok(res.selected.includes('test/legacy-contract.test.js'), '引用旧路径的测试必须被选中');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+function listTestFilesForRepo(dir) {
+  const out = [];
+  for (const name of fs.readdirSync(path.join(dir, 'test'))) {
+    if (name.endsWith('.test.js')) out.push(`test/${name}`);
+  }
+  return out;
+}
+
+test('TA-18 git diff 失败不吞错：listChangedFiles 抛错，CLI 回退全量并执行已跟踪改动对应测试', () => {
+  const dir = makeIsolatedRepo('ta-gitfail-');
+  try {
+    fs.mkdirSync(path.join(dir, 'ts-src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ts-src/host.ts'), 'export const v = 1;\n');
+    fs.writeFileSync(path.join(dir, 'src/host.js'), 'export const v = 1;\n');
+    fs.writeFileSync(path.join(dir, 'test/host.test.js'), "import '../src/host.js';\nimport test from 'node:test';\nimport fs from 'node:fs';\ntest('host', () => { fs.appendFileSync('EXECUTED.log', 'host\\n'); });\n");
+    writeMinimalTests(dir);
+    gitIn(dir, ['add', '.']);
+    gitIn(dir, ['commit', '-qm', 'init']);
+
+    fs.writeFileSync(path.join(dir, 'ts-src/host.ts'), 'export const v = 2;\n');
+    fs.writeFileSync(path.join(dir, 'src/host.js'), 'export const v = 2;\n');
+
+    // 删除 HEAD 的 tree 对象：rev-parse HEAD^{commit} 仍成功，但 git diff HEAD 真实 exit 128
+    const treeSha = gitIn(dir, ['rev-parse', 'HEAD^{tree}']).trim();
+    const treeObj = path.join(dir, '.git/objects', treeSha.slice(0, 2), treeSha.slice(2));
+    fs.chmodSync(treeObj, 0o666);
+    fs.rmSync(treeObj);
+
+    assert.throws(() => listChangedFiles(dir, 'HEAD'), /git diff 查询失败/);
+    // 场景：git diff 失败 + 存在 untracked docs 文件（旧实现会只跑 docs+smoke 漏掉 host）
+    fs.writeFileSync(path.join(dir, 'docs/untracked-note.md'), 'hello\n');
+    const cli = runScriptCli(dir, ['--base', 'HEAD', '--jobs', '2', '--timeout', '20000']);
+    assert.equal(cli.status, 0, `回退全量后测试应通过，stderr=${cli.stderr}`);
+    const firstLine = cli.stdout.split(/\r?\n/)[0];
+    assert.match(firstLine, /mode=full reason=full fallback: git query failed/);
+    assert.match(cli.stderr, /Git 变更查询失败，回退全量/);
+    const executed = fs.existsSync(path.join(dir, 'EXECUTED.log')) ? fs.readFileSync(path.join(dir, 'EXECUTED.log'), 'utf8') : '';
+    assert.ok(executed.split(/\r?\n/).includes('host'), '回退全量必须实际执行 host.test.js');
+
+    // --files 模式不走 git，不受对象缺失影响
+    const byFiles = runScriptCli(dir, ['--list', '--files', 'README.md']);
+    assert.equal(byFiles.status, 0);
+    assert.match(byFiles.stdout.split(/\r?\n/)[0], /mode=affected reason=docs:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('TA-19 参数严格校验 CLI 层：--files --list、空 --files、flag 缺值一律 exit 2 且不执行测试', () => {
+  const dir = makeIsolatedRepo('ta-args-');
+  const badArgs = [
+    ['--files', '--list'],
+    ['--files', ''],
+    ['--files='],
+    ['--base', '--list'],
+    ['--jobs', '--list'],
+    ['--timeout', '--list'],
+    ['--files', '--smoke'],
+  ];
+  try {
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'test/marker.test.js'), "import test from 'node:test';\nimport fs from 'node:fs';\ntest('m', () => fs.writeFileSync('RAN.marker', '1'));\n");
+    for (const argv of badArgs) {
+      const r = runScriptCli(dir, [...argv, '--jobs', '1']);
+      assert.equal(r.status, 2, `${JSON.stringify(argv)} 应 exit 2，实际 ${r.status}（${r.stdout.slice(0, 120)}）`);
+      const flag = argv[0].split('=')[0];
+      assert.ok(r.stderr.includes(flag), `错误信息应写明 ${flag}：${r.stderr}`);
+      assert.equal(fs.existsSync(path.join(dir, 'RAN.marker')), false, `${JSON.stringify(argv)} 不应执行任何测试`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+  // 验证 --list 未被吞掉且未执行任何测试：--files a.js --list 是合法组合，只列清单不执行
+  const ok = spawnSync(process.execPath, ['scripts/test-affected.mjs', '--files', 'docs/USER-MANUAL.md', '--list'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout.split(/\r?\n/)[0], /^\[test:affected\] .*mode=affected/);
+});
+
+test('TA-20 默认基准去掉 HEAD~1（缺失回退全量）且 --full --base 坏 ref exit 2', () => {
+  const dir = makeIsolatedRepo('ta-base-');
+  try {
+    fs.mkdirSync(path.join(dir, 'ts-src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ts-src/alpha.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(dir, 'src/alpha.js'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(dir, 'test/alpha.test.js'), "import '../src/alpha.js';\n");
+    writeMinimalTests(dir);
+    gitIn(dir, ['add', '.']);
+    gitIn(dir, ['commit', '-qm', 'base']);
+    gitIn(dir, ['checkout', '-qb', 'feature']);
+    gitIn(dir, ['branch', '-D', 'main']);
+    fs.writeFileSync(path.join(dir, 'ts-src/alpha.ts'), 'export const a = 2;\n');
+    fs.writeFileSync(path.join(dir, 'src/alpha.js'), 'export const a = 2;\n');
+    gitIn(dir, ['commit', '-qam', 'modify alpha']);
+    fs.writeFileSync(path.join(dir, 'README.md'), 'doc\n');
+    gitIn(dir, ['add', '.']);
+    gitIn(dir, ['commit', '-qm', 'docs']);
+
+    assert.throws(() => resolveBaseRef(dir, null), /无法确定默认基准/);
+    const cli = runScriptCli(dir, ['--list']);
+    assert.equal(cli.status, 0, `stderr=${cli.stderr}`);
+    assert.match(cli.stdout.split(/\r?\n/)[0], /mode=full reason=full fallback: default base missing/);
+    assert.ok(!cli.stdout.split(/\r?\n/)[0].includes('base=HEAD~1'), '摘要不应再显示 HEAD~1 基准');
+
+    const fullBad = runScriptCli(dir, ['--list', '--full', '--base', 'does-not-exist-ref']);
+    assert.equal(fullBad.status, 2, `--full 显式坏 ref 应 exit 2，实际 ${fullBad.status}`);
+    assert.match(fullBad.stderr, /基准不存在：does-not-exist-ref/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('TA-21 导入扫描器反例全部命中：同行转义、路径含转义、模板插值、拼接、超 400 字符', () => {
+  const { pathIndex, basenameIndex } = makeIndexes(['ts-src/x.ts', "ts-src/it's.ts"]);
+  const cases = [
+    ['普通单引号 import', "import '../src/x.js';", 'ts-src/x.ts'],
+    ['普通双引号 require', 'const x = require("../src/x.js");', 'ts-src/x.ts'],
+    ['await import 双引号', 'await import("../src/x.js");', 'ts-src/x.ts'],
+    ['同行前面有转义单引号', "const label = 'it\\'s ok'; import('../src/x.js');", 'ts-src/x.ts'],
+    ['同行双引号内转义双引号', 'const label = "say \\"hi\\""; import(\'../src/x.js\');', 'ts-src/x.ts'],
+    ['路径本身含转义引号', "import('../src/it\\'s.js');", "ts-src/it's.ts"],
+    ['模板目录插值', 'await import(`../${dir}/x.js`);', 'ts-src/x.ts'],
+    ['模板 query 插值', 'await import(`../src/x.js?ak=${Date.now()}`);', 'ts-src/x.ts'],
+    ['字符串拼接路径', "import('../src/' + name + '.js');", 'ts-src/x.ts'],
+    ['超 400 字符路径', "import('./" + 'a/'.repeat(200) + "../src/x.js');", 'ts-src/x.ts'],
+  ];
+  for (const [label, code, expected] of cases) {
+    const hits = matchTestText('test/sample.test.js', code, pathIndex, basenameIndex);
+    assert.ok(hits.has(expected), `${label} 应命中 ${expected}：${code}`);
+  }
+  const itsHits = matchTestText('test/sample.test.js', "import('../src/it\\'s.js');", pathIndex, basenameIndex);
+  assert.ok(itsHits.has("ts-src/it's.ts"), "路径含转义单引号应还原为 it's.ts 并命中");
+
+  // 完全无法界定目录与文件名的动态路径引用：触发 selectTests 全量回退（不得只跑 smoke 绿灯）
+  const dynText = "await import(`../${a}/${b}`);";
+  const full = selectTests({
+    changedFiles: ['ts-src/x.ts'],
+    tests: [...DEFAULT_SMOKE, 'test/dyn.test.js'],
+    readText: (t) => (t === 'test/dyn.test.js' ? dynText : ''),
+  });
+  assert.equal(full.mode, 'full');
+  assert.match(full.reason, /unresolvable dynamic path ref/);
+});
+
+test('TA-22 分段路径 join 命中黑名单通用名；文件名控制字符净化保证摘要单行', () => {
+  const { pathIndex, basenameIndex } = makeIndexes(['ts-src/utils.ts']);
+  const hits = matchTestText('test/sample.test.js', "readFileSync(join(ROOT, 'src', 'utils.js'), 'utf8')", pathIndex, basenameIndex);
+  assert.ok(hits.has('ts-src/utils.ts'), "join(ROOT, 'src', 'utils.js') 应拼成 src/utils.js 命中，不被黑名单挡住");
+
+  const dirty = 'src/evil\nname.js';
+  const n = normalizeRel(dirty);
+  assert.ok(!/[\r\n\u0000-\u001f]/.test(n), `normalizeRel 不应残留控制字符：${JSON.stringify(n)}`);
+  const summary = formatSummary({ base: 'main\ninject', changedCount: 1, selectedCount: 1, totalCount: 10, mode: 'affected', reason: 'source: evil\nfake' });
+  assert.equal(summary.split('\n').length, 1, 'formatSummary 必须保持单行');
+  const listed = formatList({ reason: 'x\ny', selected: ['test/a.test.js'], total: 1, mode: 'affected', changed: ['src/a\nb.js'] }, { base: 'main' });
+  assert.equal(listed.split('\n').length, 2, '--list 输出应为摘要一行 + 选中文件一行');
 });

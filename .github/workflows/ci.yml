@@ -114,7 +114,7 @@ jobs:
         # --test-reporter 与 --test-reporter-destination 必须成对；
         # 全量 577 文件一次跑 --experimental-test-coverage 时父进程聚合覆盖率数据会吃满
         # 4GB/8GB 堆（2026-12-25 两次 OOM，exit 134），故按测试文件轮转分 8 片分别生成
-        # lcov，再一并交给 Codecov 合并。分片内仍用并发 4 + 超时 120s 防挂死。
+        # lcov，再一并交给 Codecov 合并。分片内用并发 1（--test-concurrency=1，防内存峰值）+ 超时 120s 防挂死。
         env:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
@@ -138,9 +138,17 @@ jobs:
           done
           ls -lh coverage
 
+      # codecov-action@v5 内部 Get OIDC token 步骤失败不受 fail_ci_if_error: false 约束；
+      # step 级 continue-on-error 兜住整个 composite 失败，再用 steps.<id>.outcome 打可见 warning（避免静默缺报告）。
       - name: 上传 Codecov（OIDC 免 token）
+        id: codecov_upload
         uses: codecov/codecov-action@v5
+        continue-on-error: true
         with:
           use_oidc: true
           files: coverage/lcov-0.info,coverage/lcov-1.info,coverage/lcov-2.info,coverage/lcov-3.info,coverage/lcov-4.info,coverage/lcov-5.info,coverage/lcov-6.info,coverage/lcov-7.info
           fail_ci_if_error: false
+
+      - name: Codecov 上传失败告警（不阻塞 CI）
+        if: steps.codecov_upload.outcome == 'failure'
+        run: echo "::warning::Codecov 上传未成功（含 OIDC 取令牌失败），覆盖率报告可能缺失（不阻塞 CI）"

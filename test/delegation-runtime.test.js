@@ -9,6 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -265,20 +266,36 @@ function fileTasks(file) {
   return JSON.parse(readFileSync(file, 'utf8')).tasks || [];
 }
 
+/** 生成一对高熵唯一哨兵（碰撞概率可忽略，扫整条记录也不会被随机目录名误伤）。 */
+function makeSentinels() {
+  return { reasonMark: `REASON_${randomUUID()}`, toolMark: `TOOL_${randomUUID()}` };
+}
+
 /**
- * R5：只取任务记录里承载结果/错误/提示的字段，排除 cwd/workdir/id/child/dedupeKey
- * 等随机值或路径字段（mkdtemp 随机目录名可能碰巧含 s1，整对象扫描会误报）。
+ * R5 防泄漏断言：扫描内存整条 task JSON + 落盘 tasks.json 与 .bak 全文（若存在），
+ * 同时正向断言任务已真实落盘且 state/error.code 符合预期（防空文件/清空式假通过）。
  */
-function resultFieldsOf(task) {
-  return JSON.stringify({
-    result: task.result,
-    error: task.error,
-    progress: task.progress,
-    notice: task.notice,
-    cleanup: task.cleanup,
-    artifact: task.artifact,
-    artifactError: task.artifactError,
-  });
+function assertNoLeakOnDiskAndMemory(rt, task, { expectedCode, marks, label }) {
+  const { reasonMark, toolMark } = marks;
+  const memJson = JSON.stringify(task);
+  assert.equal(memJson.includes(reasonMark), false, `${label} 内存整条记录不应保存 reasoning 文本`);
+  assert.equal(memJson.includes(toolMark), false, `${label} 内存整条记录不应保存工具入参`);
+
+  assert.ok(existsSync(rt.file), `${label} 台账 tasks.json 必须已落盘存在`);
+  const diskRaw = readFileSync(rt.file, 'utf8');
+  const diskRow = fileTasks(rt.file).find((t) => t.id === task.id);
+  assert.ok(diskRow, `${label} tasks.json 中应存在该任务记录 ${task.id}`);
+  assert.equal(diskRow.state, task.state, `${label} 落盘 state 应与内存一致`);
+  assert.equal(diskRow.error?.code, expectedCode, `${label} 落盘 error.code 应为 ${expectedCode}`);
+  assert.equal(diskRaw.includes(reasonMark), false, `${label} tasks.json 落盘全文不应含 reasoning 哨兵`);
+  assert.equal(diskRaw.includes(toolMark), false, `${label} tasks.json 落盘全文不应含工具入参哨兵`);
+
+  const bakFile = `${rt.file}.bak`;
+  if (existsSync(bakFile)) {
+    const bakRaw = readFileSync(bakFile, 'utf8');
+    assert.equal(bakRaw.includes(reasonMark), false, `${label} tasks.json.bak 不应含 reasoning 哨兵`);
+    assert.equal(bakRaw.includes(toolMark), false, `${label} tasks.json.bak 不应含工具入参哨兵`);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -427,22 +444,24 @@ test('R4 childId 不一致 / 缺失：dispose + failed + 降级，不静默回�
 /* R5 结果提取 / 截断 / 用量归属                                         */
 /* ------------------------------------------------------------------ */
 
-test('R5 异步结果加严：只收 text、拒 tool-call/非 completed/error/空；截断与用量分账', async () => {
+test('R5 异步结果加严：只收 text、拒 tool-call/非 completed/error/空；截断与用量分账，哨兵不落内存整记录与磁盘', async () => {
   const rt = makeRuntime();
+  const marks = makeSentinels();
+  const { reasonMark, toolMark } = marks;
   try {
     rt.runtime.load();
-    const { id, act } = await completeTask(rt, {}, {
+    const { id } = await completeTask(rt, {}, {
       stopReason: 'completed',
       output: [
         { type: 'text', text: '第一段' },
-        { type: 'reasoning', text: '不能外泄的思考' },
+        { type: 'reasoning', text: reasonMark },
         { type: 'text', text: '第二段' },
       ],
     });
     const t = rt.runtime.getTask(id);
     assert.equal(t.state, 'completed');
     assert.equal(t.result, '第一段\n第二段', '只拼 text 块，不要 reasoning');
-    assert.equal(t.result.includes('思考'), false);
+    assert.equal(JSON.stringify(t).includes(reasonMark), false, 'completed 任务整条记录不含 reasoning 哨兵');
     assert.equal(t.accepted, false);
     assert.equal(t.notice.state, 'pending', '终态置通知待发');
     assert.equal(rt.usages.length, 1, '终态尝试用量归属');
@@ -452,19 +471,28 @@ test('R5 异步结果加严：只收 text、拒 tool-call/非 completed/error/�
     assert.ok(rt.audits.some((a) => a.op === 'task.finish' && /state=completed/.test(a.note)));
 
     const cases = [
-      ['含 tool-call', { stopReason: 'completed', output: [{ type: 'text', text: 'x' }, { type: 'tool-call', name: 'bash', input: { secret: 's1' } }] }, INCOMPLETE],
-      ['非 completed', { stopReason: 'length', output: [{ type: 'text', text: '半截' }] }, INCOMPLETE],
-      ['error 字段', { stopReason: 'completed', error: { message: 'boom' }, output: [{ type: 'text', text: '错' }] }, INCOMPLETE],
+      ['含 tool-call', {
+        stopReason: 'completed',
+        output: [{ type: 'text', text: 'x' }, { type: 'reasoning', text: reasonMark }, { type: 'tool-call', name: 'bash', input: { secret: toolMark } }],
+      }, INCOMPLETE],
+      ['非 completed', {
+        stopReason: 'length',
+        output: [{ type: 'text', text: '半截' }, { type: 'reasoning', text: reasonMark }, { type: 'tool-call', name: 'bash', input: { secret: toolMark } }],
+      }, INCOMPLETE],
+      ['error 字段', {
+        stopReason: 'completed',
+        error: { message: toolMark },
+        output: [{ type: 'text', text: '错' }, { type: 'reasoning', text: reasonMark }],
+      }, INCOMPLETE],
       ['无文本', { stopReason: 'completed', output: [] }, EMPTY_OUTPUT],
     ];
     for (const [label, result, code] of cases) {
       const c = await completeTask(rt, { goal: `任务-${label}` }, result);
       const task = rt.runtime.getTask(c.id);
+      assert.ok(task, `${label} 任务记录必须存在`);
       assert.equal(task.state, 'failed', `${label} 必须 failed`);
       assert.equal(task.error.code, code, `${label} 错误码`);
-      const persisted = resultFieldsOf(task);
-      assert.equal(persisted.includes('不能外泄'), false, `${label} 不保存 reasoning 文本`);
-      assert.equal(persisted.includes('s1'), false, `${label} 不保存工具入参`);
+      assertNoLeakOnDiskAndMemory(rt, task, { expectedCode: code, marks, label });
     }
   } finally { rt.cleanup(); }
 
@@ -487,28 +515,28 @@ test('R5 异步结果加严：只收 text、拒 tool-call/非 completed/error/�
 /* R6-R8 超时 / 清理 / 取消                                              */
 /* ------------------------------------------------------------------ */
 
-test('R5 回归：固定 cwd 含 s1 时结果承载字段仍不保存工具入参（旧整对象扫描会误报）', async () => {
+test('R5 回归：固定 cwd 含 s1 时整条记录与落盘仍不含哨兵（高熵标记替代短串 s1，不再误报）', async () => {
   const base = freshDir();
   const dir = join(base, 'cwd-s1');
   mkdirSync(dir, { recursive: true });
   const rt = makeRuntime({ dir });
+  const marks = makeSentinels();
   try {
     rt.runtime.load();
     const { id } = await completeTask(rt, { goal: '固定目录回归' }, {
       stopReason: 'completed',
       output: [
         { type: 'text', text: 'x' },
-        { type: 'reasoning', text: '不能外泄的思考' },
-        { type: 'tool-call', name: 'bash', input: { secret: 's1' } },
+        { type: 'reasoning', text: marks.reasonMark },
+        { type: 'tool-call', name: 'bash', input: { secret: marks.toolMark } },
       ],
     });
     const task = rt.runtime.getTask(id);
+    assert.ok(task, '任务记录必须存在');
     assert.equal(task.state, 'failed');
     assert.equal(task.error.code, INCOMPLETE);
     assert.ok(task.cwd.includes('s1'), '前提：任务 cwd 落在含 s1 的固定目录');
-    const persisted = resultFieldsOf(task);
-    assert.equal(persisted.includes('不能外泄'), false, '不保存 reasoning 文本');
-    assert.equal(persisted.includes('s1'), false, '不保存工具入参');
+    assertNoLeakOnDiskAndMemory(rt, task, { expectedCode: INCOMPLETE, marks, label: '固定 cwd 含 s1' });
   } finally {
     rt.cleanup();
     rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
