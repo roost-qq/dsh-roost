@@ -168,7 +168,11 @@ export function readToolSchemas(tools, { scope } = {}) {
     }
 }
 /**
- * 读工具名集合（兼容层），并入 `extraNames`（167 工具折叠的预知 deferred 名）。
+ * 读工具名集合（兼容层），实际清单非空后才并入 `extraNames`（167 工具折叠的预知 deferred 名）。
+ *
+ * 034（#235 H2）：先校验**实际清单**非空，再合并 `extraNames`。实际 `readToolSchemas`
+ * 返回空清单/非数组时即使 `extraNames` 非空也必须 fail-closed——否则「实际清单读不到」
+ * 会被预知名掩盖成 `ok:true`，后续 deny 计划按空集放行。
  *
  * 返回项兼容字符串与 `{name}` / `{tool:{name}}` / `{function:{name}}` 三种形状。
  *
@@ -188,12 +192,12 @@ export function listToolNames(tools, { extraNames = [], scope } = {}) {
         if (n)
             have.add(n);
     }
+    if (!have.size)
+        return { ok: false, code: TOOL_LIST_UNREADABLE, reason: `DSH 报不出工具清单（${read.via}() 是空的）` };
     if (Array.isArray(extraNames))
         for (const n of extraNames)
             if (n)
                 have.add(String(n));
-    if (!have.size)
-        return { ok: false, code: TOOL_LIST_UNREADABLE, reason: `DSH 报不出工具清单（${read.via}() 是空的）` };
     return { ok: true, names: [...have] };
 }
 /**

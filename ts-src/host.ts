@@ -1598,10 +1598,16 @@ export function apply(ctx) {
        * 整批收走——即使能力页手改 allow 也绕不过这道 deny-first。
        */
       const bgDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
-      /** 170：强制委派主会话收走本机/MCP/执行/原始子代理（按实际 schema 算，不列未知名） */
+      /**
+       * 170：强制委派主会话收走本机/MCP/执行/原始子代理（按实际 schema 算，不列未知名）。
+       * 034（#236 M1）：原生子代理 `RAW_SUBAGENT_DENY` 与 forceMain 解耦——默认非强制
+       * 主人主会话也始终收走，避免绕开 `roost_task` 的任务台账/验收/权限；工具不存在时按
+       * 实际池过滤，`roost_task` 与显式强制逻辑不受影响（子会话不走这里）。
+       */
+      const rawSubDeny = RAW_SUBAGENT_DENY.filter((n) => pool.includes(n));
       const mainDeny = forceMain
-        ? [...new Set([...planForcedMainDeny(pool, { keepReadOnly }), ...RAW_SUBAGENT_DENY.filter((n) => pool.includes(n))])]
-        : [];
+        ? [...new Set([...planForcedMainDeny(pool, { keepReadOnly }), ...rawSubDeny])]
+        : rawSubDeny;
       const forced = [...new Set([...forcedDenyTools(cfg, capNow, pool), ...(capNow.forceDeny || []), ...subDefaultDeny, ...bgDeny, ...mainDeny])];
 
       /**
@@ -1626,9 +1632,8 @@ export function apply(ctx) {
         extraNames,
       });
       if (!r.ok) {
-        log.warn(`能力页：${r.reason}，这一轮按旧规则收`);
-        if (forceMain) return { ok: false, fatal: true, reason: `强制委派策略计算失败：${r.reason}` };
-        return null;
+        log.warn(`能力页：${r.reason}，这一轮按失败关闭处理`);
+        return { ok: false, fatal: true, reason: `能力策略计算失败：${r.reason}` };
       }
       if (r.warnings?.length) log.info(`能力页：${r.warnings.join('；')}`);
       if (r.removed?.length) log.info(`能力页：配置里有 ${r.removed.length} 个工具已经不在了（${r.removed.slice(0, 5).join('、')}）`);
@@ -1689,9 +1694,8 @@ export function apply(ctx) {
         return { ok: false, reason: `${e?.message || e}（清单：${deny.join('、')}）`, fatal: true };
       }
     } catch (e) {
-      log.warn(`能力页：策略算炸了，这一轮按旧规则收（${e?.message || e}）`);
-      if (forceMain) return { ok: false, fatal: true, reason: `强制委派工具限制异常：${e?.message || e}` };
-      return null;
+      log.warn(`能力页：策略算炸了，这一轮按失败关闭处理（${e?.message || e}）`);
+      return { ok: false, fatal: true, reason: `工具限制异常：${e?.message || e}` };
     }
   }
 
@@ -1752,7 +1756,7 @@ export function apply(ctx) {
       const preNoTools = loaderPreknown(agent);
       const plan = preNoTools.length ? planNoToolsDeny(t, preNoTools) : planNoToolsDeny(t);
       /** 禁不掉就别跑：`fatal` 是给调用方的信号（放弃这一轮），与 `nothing`（可以跑）区分 */
-      if (!plan.ok) return { ok: false, reason: plan.reason, fatal: true };
+      if (!plan.ok) return { ok: false, reason: plan.reason, fatal: true, ...(plan.code ? { code: plan.code } : {}) };
       if (!plan.deny.length) return { ok: true, off: () => {}, names: [], nothing: true };
       try {
         const off = t.restrict({ deny: plan.deny });
@@ -1780,7 +1784,7 @@ export function apply(ctx) {
       const preDenyAll = loaderPreknown(agent);
       const plan = preDenyAll.length ? planDenyAllTools(t, preDenyAll) : planDenyAllTools(t);
       /** 禁不掉就别跑：`fatal` 是给调用方的信号（放弃这一轮） */
-      if (!plan.ok) return { ok: false, reason: plan.reason, fatal: true };
+      if (!plan.ok) return { ok: false, reason: plan.reason, fatal: true, ...(plan.code ? { code: plan.code } : {}) };
       const deny = plan.deny;
       try {
         const off = deny.length ? t.restrict({ deny }) : () => {};
@@ -1804,7 +1808,7 @@ export function apply(ctx) {
       try {
         /** 批28 · 258：兼容层读清单；读不到/为空 fail-closed（不许静默变空清单放行全量工具） */
         const read = listToolNames(t);
-        if (!read.ok) return { ok: false, reason: `review 轮读不到工具清单（${read.reason}）`, fatal: true };
+        if (!read.ok) return { ok: false, code: 'E_TOOL_LIST_UNREADABLE', reason: `review 轮读不到工具清单（${read.reason}）`, fatal: true };
         const names = read.names;
         const deny = names.filter((n: string) => n !== TASK_TOOL_NAME);
         const off = deny.length ? t.restrict({ deny }) : () => {};
@@ -1858,25 +1862,34 @@ export function apply(ctx) {
     const subDefaultDeny = SUBSCRIPTION_TOOLS.filter((n) => !subExtra.has(n));
     /** F2 B2：非 owner 或后台开关关闭时，后台任务两工具整批收走 */
     const bgDefaultDeny = (bucket === 'owner' && cfg.background?.enabled === true) ? [] : BG_TOOLS;
-    /** 170：旧路（未启用能力策略）同样按实际 schema 收走主会话本机/MCP/执行/原始子代理 */
+    /**
+     * 170 / 034：主会话始终按实际 schema 收走原始子代理（#236 M1 与 forceMain 解耦）；
+     * 强制委派时再叠加本机/MCP/执行类收窄。旧路（未启用能力策略）同样覆盖。
+     */
     const mainDeny = (() => {
-      if (!forceMain) return [];
       try {
         /** 批28 · 258：兼容层读清单；读不到返回 null，下面按 fail-closed 放弃这一轮 */
         const read = listToolNames(t);
         if (!read.ok) {
-          log.warn(`强制委派：读不到工具清单（${read.reason}）`);
+          log.warn(`${forceMain ? '强制委派' : '主会话'}：读不到工具清单（${read.reason}）`);
           return null;
         }
         const names = read.names;
-        return [...new Set([...planForcedMainDeny(names, { keepReadOnly }), ...RAW_SUBAGENT_DENY.filter((n) => names.includes(n))])];
+        const rawSubDeny = RAW_SUBAGENT_DENY.filter((n) => names.includes(n));
+        if (!forceMain) return rawSubDeny;
+        return [...new Set([...planForcedMainDeny(names, { keepReadOnly }), ...rawSubDeny])];
       } catch (e: any) {
-        log.warn(`强制委派：读不到工具清单（${e?.message || e}）`);
+        log.warn(`${forceMain ? '强制委派' : '主会话'}：读不到工具清单（${e?.message || e}）`);
         return null;
       }
     })();
     if (mainDeny === null) {
-      return { ok: false, reason: '强制委派读不到工具清单（版本差异）', fatal: true };
+      return {
+        ok: false,
+        code: 'E_TOOL_LIST_UNREADABLE',
+        reason: forceMain ? '强制委派读不到工具清单（版本差异）' : '读不到工具清单（版本差异）',
+        fatal: true,
+      };
     }
     const extra = planDenyTools(t, [...denyExtra, ...forced, ...bgDefaultDeny, ...mainDeny, ...subDefaultDeny], extraNames);
     /**
@@ -16657,27 +16670,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       /**
        * 三工具已注册到池子里时，即使旧路 `mode === 'all'` 也必须走一次
        * restrictTurnTools 把默认的订阅工具收走；没注册时保持原行为不变。
-       */
-      const subToolsRegistered = (() => {
-        try {
-          const names = registeredToolNames(agent);
-          return Boolean(names && SUBSCRIPTION_TOOLS.some((n) => names.has(n)));
-        } catch {
-          return false;
-        }
-      })();
-      /** 170：已挂过 roost_task 后即使热关开关也把它收走（默认关不出现新工具） */
-      const taskToolsRegistered = (() => {
-        try {
-          const names = registeredToolNames(agent);
-          return Boolean(names && names.has(TASK_TOOL_NAME));
-        } catch {
-          return false;
-        }
-      })();
-      /**
-       * 006 fail-closed：收工具限制未落地时不进入 `turns.run`（在模型调用与写日记/记忆计数之前早退，
-       * 由本函数 `finally` 统一还原 speaker / steerTightens / turnControl / roostMerger 与 `restore`）。
+       * 034（#236 H1）：不再用「要不要收」的进门条件跳过权限检查——每一轮 QQ 回话
+       * 都必须完成工具清单读取与权限校验（默认主人私聊也走），失败在模型调用前中止。
        */
       let restrictAbort = '';
       if (delegationTurn.forced) {
@@ -16697,12 +16691,17 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
             log.warn(`强制委派收工具失败：${r.reason}。这一轮会拿到比预期更多的工具`);
           }
         }
-      } else if (capStore.enabled() || mode === 'chat' || personaTools || subExtraAllow.length > 0 || subToolsRegistered || taskToolsRegistered) {
+      } else {
+        /**
+         * 034（#236 H1）：默认主人私聊（mode==='all'、能力页未启用、无特殊工具）也每轮执行，
+         * 且按 strict 口径——清单读不到/空、fatal、策略算失败一律在模型调用前中止本轮。
+         * 正常可读且 owner 全权时只会得到合法 nothing（放行），不制造额外 deny。
+         */
         const r = runRestrictTurnTools(() =>
           restrictTurnTools(agent, { mode, bucket, chatId: chat.chatId, personaTools, extraAllow: subExtraAllow }));
         if (r.ok) restore = r.off;
         else {
-          const why = restrictTurnSkipReason(r);
+          const why = restrictTurnSkipReason(r, { strict: true });
           if (why) {
             disposeRestrictTurnTools(r);
             restrictAbort = `收走本地工具未落地：${why}`;

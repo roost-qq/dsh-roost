@@ -199,7 +199,7 @@ test('09 主轮非强制分支：fatal:true 与抛异常均不进 turns.run 并�
   assert.equal(throwRun.posts.length, 1);
 });
 
-test('10 主轮非强制分支：{ok:false, nothing:true} 仍跑；非 fatal 非 nothing 保留既有 warn 续跑口径', async () => {
+test('10 主轮非强制分支：{ok:false, nothing:true} 仍跑；任意非 nothing 失败（含软失败）同样 fail-closed 不进 turns.run', async () => {
   const nothingRun = await runHandleTurnRestrictSlice({
     forced: false, capEnabled: true, mode: 'chat',
     restrictImpl: () => ({ ok: false, nothing: true, reason: 'nothing' }),
@@ -211,9 +211,9 @@ test('10 主轮非强制分支：{ok:false, nothing:true} 仍跑；非 fatal 非
     forced: false, capEnabled: true, mode: 'chat',
     restrictImpl: () => ({ ok: false, reason: '软失败' }),
   });
-  assert.equal(softRun.simRuns.length, 1, '既定口径：非 fatal 非 nothing 普通分支保留 warn 续跑');
-  assert.equal(softRun.posts.length, 0);
-  assert.ok(softRun.warns.some((w) => w.includes('收走本地工具失败')), '保留 warn 日志');
+  assert.equal(softRun.simRuns.length, 0, '034：非强制分支同样 strict fail-closed，非 nothing 失败不得进模型');
+  assert.equal(softRun.posts.length, 1, '禁止静默无响应：给用户一句提示');
+  assert.ok(softRun.warns.some((w) => w.includes('收走本地工具未落地')), '记录 fail-closed 日志');
 });
 
 test('11 源码契约：handleTurn 在 turns.run 之前 fail-closed，speaker → turnScenes → restrict 顺序与产物一致', () => {

@@ -319,8 +319,8 @@ test('T15 host 源码契约：reviewOnly / mainDeny / planByCapabilities / 二�
     assert.match(restrictFn, /bindToolScope\(rawT,\s*agent\)/, `${rel}：restrictTurnTools 必须绑定 agent 作用域`);
     assert.match(restrictFn, /listToolNames\(t\)/, `${rel}：reviewOnly/mainDeny 必须走 listToolNames(t)`);
     assert.doesNotMatch(restrictFn, /typeof t\.schemas === 'function'\s*\?\s*t\.schemas\(\)\s*:\s*\[\]/, `${rel}：不得再静默回退空清单 []`);
-    assert.match(restrictFn, /if \(reviewOnly\) \{[\s\S]*?if \(!read\.ok\)\s*\{?\s*return \{ ok: false, reason: `review 轮读不到工具清单/, `${rel}：reviewOnly 读不到清单必须 fail-closed`);
-    assert.match(restrictFn, /if \(mainDeny === null\) \{\s*return \{ ok: false, reason: '强制委派读不到工具清单（版本差异）', fatal: true \};/, `${rel}：mainDeny 读不到清单必须 fatal`);
+    assert.match(restrictFn, /if \(reviewOnly\) \{[\s\S]*?if \(!read\.ok\)\s*\{?\s*return \{ ok: false, code: 'E_TOOL_LIST_UNREADABLE', reason: `review 轮读不到工具清单/, `${rel}：reviewOnly 读不到清单必须 fail-closed`);
+    assert.match(restrictFn, /if \(mainDeny === null\) \{\s*return \{\s*ok: false,\s*code: 'E_TOOL_LIST_UNREADABLE',\s*reason: forceMain \? '强制委派读不到工具清单（版本差异）' : '读不到工具清单（版本差异）',\s*fatal: true,\s*\};/, `${rel}：mainDeny 读不到清单必须 fatal`);
     assert.match(restrictFn, /planForcedMainDeny\(/, `${rel}：mainDeny 仍用实际清单算`);
     // denyAll 仍走 planDenyAllTools + fatal
     const denyAllAt = restrictFn.indexOf('if (denyAll)');
@@ -328,7 +328,7 @@ test('T15 host 源码契约：reviewOnly / mainDeny / planByCapabilities / 二�
     assert.ok(denyAllAt > 0 && reviewOnlyAt > denyAllAt, `${rel}：denyAll 仍在 reviewOnly 之前`);
     const denyAllBlock = restrictFn.slice(denyAllAt, reviewOnlyAt);
     assert.match(denyAllBlock, /planDenyAllTools\(t/, `${rel}：denyAll 走兼容层 planDenyAllTools`);
-    assert.match(denyAllBlock, /if \(!plan\.ok\)\s+return \{ ok: false, reason: plan\.reason, fatal: true \}/, `${rel}：denyAll 读不到清单 fatal`);
+    assert.match(denyAllBlock, /if \(!plan\.ok\)\s+return \{ ok: false, reason: plan\.reason, fatal: true, \.\.\.\(plan\.code \? \{ code: plan\.code \} : \{\}\) \}/, `${rel}：denyAll 读不到清单 fatal`);
 
     const capFn = sliceBetween(src, 'function planByCapabilities(', 'function restrictTurnTools(', `${rel} planByCapabilities`);
     assert.match(capFn, /bindToolScope\(rawT,\s*agent\)/, `${rel}：能力策略绑定作用域`);

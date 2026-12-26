@@ -15861,7 +15861,7 @@ window.__ModuleLoader__.load({
                         : null, h('span', null, d.reason || '（没写原因）'), h('span', { style: { opacity: 0.72 } }, d.text ? '「' + d.text + '」' : chatName(d.chatId))))), h('div', { className: 'roost-g-note' }, '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'))), h(GCard, {
                 n: '12', title: '后台任务',
                 desc: '长任务才派子会话：仅耗时较长、需要多步/后台执行的任务交给后台子会话，主会话默认直接处理；宿主不支持时自动降级并提示一次。总开关（后台任务委派）在能力页；这里调的是它打开后的执行细节。',
-            }, h(GRow, { label: '强制委派（高级：开启后收走主会话本机/联网工具，默认关）', hint: '高级开关，默认关。开启后委派可用时主会话只留 QQ / 记忆 / 任务工具，本机/联网/MCP 工具交给后台子会话；关掉则主会话保留本机/联网工具，仍可按需把长任务派给后台子会话' }, h(Switch, {
+            }, h(GRow, { label: '强制委派（高级：开启后收走主会话本机/联网工具，默认关）', hint: '高级开关，默认关。开启后委派可用时主会话只留 QQ / 记忆 / 任务工具，本机文件/命令工具交给后台子会话；联网/MCP 等取决于子预设（默认 roost-subagent 未挂）；关掉则主会话保留本机/联网工具，仍可按需把长任务派给后台子会话' }, h(Switch, {
                 on: chat.subagent?.forceDelegate === true, label: '强制委派', disabled: busy,
                 onToggle: (v) => setSubagent('forceDelegate', v),
             })), h(GRow, { label: '任务最长执行（分钟）', hint: '后台子任务的执行时限，默认 30 分钟；1–180' }, h(GNum, { value: chat.subagent?.taskTimeoutMin ?? 30, min: 1, max: 180, unit: '分钟', disabled: busy,

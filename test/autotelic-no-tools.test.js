@@ -94,8 +94,8 @@ test('集成：noTools 分支接在 restrictTurnTools 里（先于能力策略�
   assert.match(block, /planNoToolsDeny\(t\)/, 'noTools 分支必须调 planNoToolsDeny');
   assert.match(
     block,
-    /if \(!plan\.ok\)\s*return \{ ok: false, reason: plan\.reason, fatal: true \}/,
-    '!plan.ok 必须返回带 fatal 的对象（「限制没落地，别跑」）',
+    /if \(!plan\.ok\)\s*return \{ ok: false, reason: plan\.reason, fatal: true, \.\.\.\(plan\.code \? \{ code: plan\.code \} : \{\}\) \}/,
+    '!plan.ok 必须返回带 fatal 的对象（「限制没落地，别跑」），034 起同时透传读失败错误码',
   );
   assert.match(block, /t\.restrict\(\{ deny: plan\.deny \}\)/, '正常路径必须真 restrict');
   assert.match(block, /qqToolRegistry\.setDenied\(agent, plan\.deny\)/, 'setDenied 必须一起走，否则「本轮收了哪些」的记录与实际不符');

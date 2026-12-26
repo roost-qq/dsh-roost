@@ -65,8 +65,9 @@ export const TASK_ACTIONS = Object.freeze([
 
 export const TASK_TOOL_NAME = 'roost_task';
 export const TASK_TOOL_DESCRIPTION =
-  '后台长任务工具（roost_task）。仅耗时较长、需要多步/后台执行时才用；'
+  '后台长任务工具（roost_task）。默认非强制委派时：仅耗时较长、需要多步/后台执行时才用；'
   + '闲聊、能直接回答的问题、单次搜索/网页读取、读写少量文件、短命令直接自己做，不要派活。'
+  + '强制委派生效时主会话已无本机/联网/MCP 工具：脚本、文件读写、长命令、多步任务一律用 roost_task 派给后台子会话，不要自己试工具。'
   + '先给用户一句回执再 start；接单成功或失败都结束本轮，不轮询。'
   + 'action: start 派活（goal 写目标/材料/验收）；status 查进度；steer 补要求；cancel 取消；'
   + 'resume/retry 仅用户要求时继续/重做；accept 验收；rework 返工。';
