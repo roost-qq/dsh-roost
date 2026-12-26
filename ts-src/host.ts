@@ -27,7 +27,7 @@ import {
   faqSlice, dshLogInfo, frameworkLogInfo, readTail, openCmd, diagnosticsText,
   pickRecent, bundleName, bundleText, sizeText, frameworkWebUrl,
 } from './support.js';
-import { createSessions, chatSessionKey } from './sessions.js';
+import { createSessions, chatSessionKey, resolveSessionChatKeys, chatIdFromSessionKey } from './sessions.js';
 import { refreshLiveChat } from './live-chat.js';
 import { createTurnRunner } from './turn.js';
 import { createTurnQueue } from './turnqueue.js';
@@ -138,7 +138,7 @@ import { isDangerousCommand, createConfirmGate, dangerScanArgs, isCommandTool, r
 import { createClosing, createClosingOnce, closingTurnText, shouldNotePending } from './closing.js';
 import { createAccount } from './account.js';
 import { createRewriter } from './rewrite.js';
-import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId } from './personas.js';
+import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId, nextByChatWithKeys } from './personas.js';
 import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaRefs } from './persona-refs.js';
@@ -900,21 +900,99 @@ export async function canSeeForAuto({ cfg, modelCatalog, pickChatSel }: any = {}
 /**
  * 009（002 ⑤-2）：换人格后是否需要清掉该会话的 DSH 会话映射（纯函数）。
  *
- * 返回要清的目标 chatId；空串 = 不重置。规则：
+ * 返回要清的**会话存储键 `sessionKey`**；空串 = 不重置。规则：
  *   · 开关不是显式 `true`（默认关）→ 不重置（旧行为逐字节不变）；
- *   · 没有 chatId（全局人格切换无法定位单个会话）→ 不重置，保持原行为；
+ *   · 没有 sessionKey/chatId（全局人格切换无法定位单个会话）→ 不重置，保持原行为；
  *   · 前后人格相同（no-op）或新人格为空 → 不重置；
- *   · 否则返回 trim 后的 chatId，由调用方执行 `resetSessionFor(chatId)`。
+ *   · 否则返回 trim 后的 sessionKey（缺省兼容取 chatId），由调用方执行 `resetSessionFor`。
  */
-export function personaSwitchResetTarget({ enabled = false, chatId = '', prevPersona = '', nextPersona = '' }: any = {}) {
+export function personaSwitchResetTarget({ enabled = false, chatId = '', sessionKey = '', prevPersona = '', nextPersona = '' }: any = {}) {
   if (enabled !== true) return '';
-  const cid = String(chatId ?? '').trim();
+  const cid = String(sessionKey || chatId || '').trim();
   if (!cid) return '';
   const next = String(nextPersona ?? '').trim();
   if (!next) return '';
   const prev = String(prevPersona ?? '').trim();
   if (prev === next) return '';
   return cid;
+}
+
+function mapGetOrEmptyStr(map, key) {
+  return map ? map.get(key) || '' : '';
+}
+
+/** 读临时切人格缓存：先查原始 chatId，再回退 sessionKey（兼容旧混写内存键） */
+export function runtimePickOf(pickMap, chatId, sessionKey) {
+  const direct = mapGetOrEmptyStr(pickMap, chatId);
+  if (direct) return direct;
+  const sk = String(sessionKey || '').trim();
+  if (!sk) return '';
+  if (sk === chatId) return '';
+  return mapGetOrEmptyStr(pickMap, sk);
+}
+
+/** 按统一键口径求某会话当前生效人格：原始 chatId 查 byChat/keywordPick，sessionKey 作旧键回退 */
+export function pickSessionPersonaId(personaCfg, pickMap, chatId, sessionKey) {
+  return String(pickPersonaId({
+    persona: personaCfg || {}, chatId, sessionKey,
+    runtimePick: runtimePickOf(pickMap, chatId, sessionKey),
+  }) || '');
+}
+
+function deleteMapKeys(map, keys) {
+  for (const k of keys.filter(Boolean)) map.delete(k);
+}
+
+function setNoteForKeys(noteMap, keys, note) {
+  if (!note) return;
+  for (const k of keys.filter(Boolean)) noteMap.set(k, note);
+}
+
+function resetKeyList(pa, pb) {
+  return [...new Set([pa.chatId, pa.sessionKey, pb.chatId, pb.sessionKey].filter(Boolean))];
+}
+
+function rowMatchesResetKey(row, keySet) {
+  return keySet.has(unscopeKey(row.chatId)) || keySet.has(String(row.chatId)) || keySet.has(String(row.originChatId || ''));
+}
+
+function liveResetRows(rows, keySet) {
+  return rows.filter((r) => rowMatchesResetKey(r, keySet)).filter((r) => Boolean(r.sessionId));
+}
+
+function resetRowOpts(row) {
+  return {
+    preset: row.preset || '', title: row.title || '', kind: row.kind || '',
+    originChatId: row.originChatId || '',
+  };
+}
+
+function mergeSessionKeyEntry(out, key, rawOrigin) {
+  if (!key) return;
+  const prev = out.get(key);
+  const origin = String(rawOrigin || prev?.originChatId || '');
+  out.set(key, { chatId: key, sessionKey: key, originChatId: origin });
+}
+
+/**
+ * 扩展 `session.configure` 切人格后的宿主收尾（由 `onSwitched` 调用，独立导出供离线直测真实链路）。
+ * `chatId`（personaKey）管 `keywordPick`/`keywordNote` 与 `byChat`，`sessionKey` 管会话重置；两者分离。
+ * `deps` = `{ prevCfg, cfg, keywordPick, keywordNote, resolveKeys, switchEnabled, resetSession }`。
+ */
+export function runExtPersonaSwitch(deps: any, chatId: any, label: any) {
+  const { prevCfg, cfg, keywordPick, keywordNote, resolveKeys, switchEnabled, resetSession } = deps;
+  const cid = String(chatId || '').trim();
+  if (!cid) return { target: '' };
+  const sk = String(resolveKeys(cid).sessionKey || cid);
+  const prevId = pickSessionPersonaId(prevCfg?.persona || cfg.persona, keywordPick, cid, sk);
+  deleteMapKeys(keywordPick, [cid, sk]);
+  keywordNote.set(cid, `说话方式刚换成「${label}」，从这一轮起按新的来，别延续之前的语气。`);
+  const nextId = pickSessionPersonaId(cfg.persona, null, cid, sk);
+  const target = personaSwitchResetTarget({
+    enabled: switchEnabled === true, chatId: cid, sessionKey: sk, prevPersona: prevId, nextPersona: nextId,
+  });
+  if (target) resetSession(cid, target);
+  return { personaKey: cid, sessionKey: sk, prevId, nextId, target };
 }
 
 export const name = 'roost';
@@ -2194,6 +2272,27 @@ export function apply(ctx) {
 
   const sessionsStore = createSessions({ dataDir: dataDir(), log: (m) => log.warn(m) });
   const sessions = personaScope.wrapSessions(sessionsStore);
+
+  /** 运行期观察到的 sessionKey → 原始 chatId 映射（频道 guild:G1 ↔ CH-SUB-1、dm:U1 ↔ DMS-…） */
+  const chatSessionLinks = new Map();
+  function rememberChatKeys(chat) {
+    const sk = String(chat?.sessionKey || '').trim();
+    const cid = String(chat?.chatId || '').trim();
+    if (!sk || !cid) return;
+    chatSessionLinks.delete(sk);
+    chatSessionLinks.set(sk, cid);
+    if (chatSessionLinks.size > PERSONA_MAP_MAX) chatSessionLinks.delete(chatSessionLinks.keys().next().value);
+  }
+  /** 会话存储行归并成逻辑 sessionKey 视图（人格隔离的 `::p:` 物理行合并，originChatId 一并保留） */
+  function logicalSessionEntriesForKeys() {
+    const out = new Map();
+    for (const r of sessionsStore.list()) mergeSessionKeyEntry(out, unscopeKey(r.chatId), r.originChatId);
+    return [...out.values()];
+  }
+  /** 入参给原始 chatId 或 sessionKey 都行，统一解析出 `{ chatId: 人格映射键, sessionKey: 存储/重置键 }` */
+  function resolveChatKeys(input = '') {
+    return resolveSessionChatKeys(input, { entries: logicalSessionEntriesForKeys(), links: chatSessionLinks });
+  }
 
   /**
    * 清掉历史上「漏了 sessionKey」留下的那条映射。
@@ -5645,6 +5744,7 @@ export function apply(ctx) {
     personas,
     cfgOf: () => cfg,
     loadDiskCfg: () => loadConfig(),
+    resolveKeys: (k) => resolveChatKeys(k),
     saveCfg: (next) => {
       extPersonaPrevCfg = cfg;
       cfg = saveConfig(next);
@@ -5671,15 +5771,14 @@ export function apply(ctx) {
       if (chatId) {
         /**
          * 009（⑤-2）：换前这个会话实际用的人格（含临时选择）；换后按新配置重算。
-         * 只有确实变了且开关打开才清映射。全局切换（无 chatId）保持原行为，
-         * 没有单个会话可清，不能乱清所有会话。
+         * `chatId` 已由 ext-persona 归一为原始 chatId（人格映射键），`resolveChatKeys` 解析出 sessionKey 清会话。
+         * 全局切换（无 chatId）保持原行为，没有单个会话可清，不能乱清所有会话。
          */
-        const prevPick = keywordPick.get(chatId) || '';
-        const prevId = String(pickPersonaId({ persona: prevCfg?.persona || cfg.persona, chatId, runtimePick: prevPick }) || '');
-        keywordPick.delete(chatId);
-        keywordNote.set(chatId, `说话方式刚换成「${label}」，从这一轮起按新的来，别延续之前的语气。`);
-        const nextId = String(pickPersonaId({ persona: cfg.persona, chatId }) || '');
-        resetSessionAfterPersonaSwitch(chatId, prevId, nextId);
+        runExtPersonaSwitch({
+          prevCfg: prevCfg || {}, cfg, keywordPick, keywordNote,
+          resolveKeys: resolveChatKeys, switchEnabled: cfg.persona?.switchNewSession === true,
+          resetSession: (personaKey, sk) => resetSessionFor(personaKey, sk),
+        }, chatId, label);
       } else {
         switchNote.set(label);
       }
@@ -6252,29 +6351,22 @@ export function apply(ctx) {
   function personaCfgFor(chat) {
     /**
      * 四层优先级收在 `pickPersonaId()` 里（`personas.js`，纯函数、可单测）：
-     * 当轮 `<<persona:>>` > 按人 > 按会话 > 全局 current。
+     * 当轮 `<<persona:>>` > 按人 > 按会话（原始 chatId，回退旧 sessionKey 键）> 全局 current。
      *
-     * 这里只做一件事：把结果塞回 `byChat[chatId]`，`personas.resolve()`
+     * 这里只做一件事：把结果塞回 `byChat[chat.chatId]`，`personas.resolve()`
      * 不用知道上面有几层——它只看 `byChat[chatId]`。
      */
+    const chatId = String(chat?.chatId ?? '');
+    const sessionKey = String(chat?.sessionKey ?? '');
     const picked = pickPersonaId({
       persona: cfg.persona,
-      chatId: chat?.chatId,
+      chatId,
+      sessionKey,
       /** 发送者 openid（不是 chatId）：群里 chatId 是群 openid，查不到按人那层 */
       senderId: chat?.senderId,
-      runtimePick: keywordPick.get(chat?.chatId) || '',
+      runtimePick: runtimePickOf(keywordPick, chatId, sessionKey),
     });
-    if (!picked) return cfg.persona;
-    /**
-     * **空 chatId 绝不写进 `byChat`。**
-     *
-     * `resolve()` 查的是 `byChat[chatId]`，写一个 `''` 键谁都不会命中——这次
-     * 选择等于白算；更糟的是这个空键会跟着并进临时配置，日志里看不出异常，
-     * 表现只有「人格换了但没生效」。没有 chatId 的轮次（协议构造的内部轮次）
-     * 本来也谈不上会话级覆盖，直接回原配置就是正确行为。
-     */
-    const chatId = String(chat?.chatId ?? '');
-    if (!chatId) return cfg.persona;
+    if (!picked || !chatId) return cfg.persona;
     return { ...cfg.persona, byChat: { ...(cfg.persona?.byChat || {}), [chatId]: picked } };
   }
 
@@ -10042,35 +10134,41 @@ export function apply(ctx) {
     return mode || responseModeOf(cfg, id);
   }
 
-  /** 单独重置一个会话：清映射 + 清轮数，不动记忆与配置 */
-  function resetSessionFor(chatId = '') {
-    const id = String(chatId ?? '');
-    if (!id) return { had: false };
-    const sid = sessions.get(id) || '';
-    if (!sid) return { had: false };
-    sessions.set(id, '', { preset: '', title: '', kind: '' });
-    rounds.delete(id);
+  /**
+   * 单独重置一个会话：清映射 + 清轮数 + 清模型套用标记，不动记忆与配置。
+   * 入参 `chatId` 与 `sessionKey` 可同时给（`chatId` 给原始 chatId、第二参给 sessionKey），
+   * 只给一个键时该键原样传或任一形态均可——内部两键互相解析后一起匹配存储行，避免落空。
+   */
+  function resetSessionFor(chatId = '', sessionKey = '') {
+    const pA = resolveChatKeys(chatId);
+    const pS = resolveChatKeys(sessionKey);
+    const keys = resetKeyList(pA, pS);
+    const liveRows = liveResetRows(sessionsStore.list(), new Set(keys));
+    for (const row of liveRows) sessionsStore.set(row.chatId, '', resetRowOpts(row));
+    for (const k of keys) rounds.delete(k);
+    const sids = new Set(liveRows.map((r) => String(r.sessionId)));
     /** 下一轮要重新套模型：不清会以为「已经套过了」，新会话拿不到模型 */
-    modelApplied.delete(sid);
-    modelFailed.delete(sid);
-    return { had: true };
+    for (const sid of sids) { modelApplied.delete(sid); modelFailed.delete(sid); }
+    return { had: liveRows.length > 0 };
   }
 
   /**
    * 009（002 ⑤-2）：换人格成功且 `persona.switchNewSession === true` 时，
    * 清掉该会话的 DSH 映射（`resetSessionFor` 一并清 `modelApplied` /
    * `modelFailed` / `rounds`，下一轮会按新人格新开会话并重新套模型）。
-   * 默认关时 `personaSwitchResetTarget` 直接返回空串，不产生任何副作用。
+   * 入参 `personaKey`（原始 chatId，人格映射键）与 `sessionKey`（会话存储键）分离；
+   * 只传前三个参数时沿用旧契约（第一参兼作重置定位键）。默认关时不产生任何副作用。
    */
-  function resetSessionAfterPersonaSwitch(chatId, prevPersona, nextPersona) {
+  function resetSessionAfterPersonaSwitch(personaKey, prevPersona, nextPersona, sessionKey = '') {
     const target = personaSwitchResetTarget({
       enabled: cfg.persona?.switchNewSession === true,
-      chatId,
+      chatId: personaKey,
+      sessionKey,
       prevPersona,
       nextPersona,
     });
     if (!target) return '';
-    resetSessionFor(target);
+    resetSessionFor(personaKey, target);
     return target;
   }
 
@@ -12642,6 +12740,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       warnOnce('chat-no-key', '有会话既没有 sessionKey 也没有 chatId，这一轮不建会话');
       throw new Error('会话缺 sessionKey / chatId');
     }
+    rememberChatKeys(chat);
     /**
      * U03：模型可用性预检——必须在 `sessions.get` / `controller().create` **之前**。
      * 没有可用模型 / 凭据失效时直接抛 ModelUnavailable，不建会话、不发模型请求。
@@ -12673,7 +12772,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         if (rename) {
           try {
             await controller().rename({ sessionId: sid, title: want });
-            sessions.set(chat.sessionKey, sid, { preset: chat.preset, title: want, kind: chat.kind });
+            sessions.set(chat.sessionKey, sid, { preset: chat.preset, title: want, kind: chat.kind, originChatId: chat.chatId });
           } catch {}
         }
         /**
@@ -12695,7 +12794,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
     try {
       await controller().rename({ sessionId: newSid, title });
     } catch {}
-    sessions.set(chat.sessionKey, newSid, { preset: chat.preset, title, kind: chat.kind });
+    sessions.set(chat.sessionKey, newSid, { preset: chat.preset, title, kind: chat.kind, originChatId: chat.chatId });
     log.info(`为 ${chat.chatId} 新建 DSH 会话 ${newSid.slice(-8)}（${chat.preset}）`);
     await applyDefaultModel(newSid, chat.chatId, chat.kind);
     return { agent: await resolveAgent(newSid), sessionId: newSid };
@@ -15999,6 +16098,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       log.warn('收到没有 chatId 的消息，忽略');
       return;
     }
+    rememberChatKeys(chat);
     /**
      * 称呼别名登记（T2）：平台在 `mentions[]` 里直接给出「被 @ 的 openid 此刻叫什么」，
      * 这是最可靠的别名来源——比启发式硬、比模型猜准（对齐 rabbit 的 `seeAlias`）。
@@ -16325,7 +16425,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
        * openid 短码（私聊最明显——群还有群名兜着，私聊就只剩一串乱码）。
        * 这里不新建映射、不改 sessionId，只把空字段补上。
        */
-      sessions.patch(chat.sessionKey, { title: chat.name, kind: chat.kind, preset: chat.preset });
+      sessions.patch(chat.sessionKey, { title: chat.name, kind: chat.kind, preset: chat.preset, originChatId: chat.chatId });
 
       /**
        * 头像先落本地再给模型。
@@ -16599,30 +16699,24 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         const cmd = parseSwitchCommand(text, cfg.persona.command.prefix, names);
         if (cmd) {
           const avail = names.map((n) => n.label).join('、');
-          /** 009（⑤-2）：执行指令前这个会话用的人格，用来判断是否真的换了人 */
-          const prevChatPersona = String(pickPersonaId({
-            persona: cfg.persona,
-            chatId: chat.chatId,
-            runtimePick: keywordPick.get(chat.chatId) || '',
-          }) || '');
-          /** 映射键优先 sessionKey（频道/dm 与 chatId 不同），与 resetSessionFor 同口径 */
+          /** 009（⑤-2）：执行指令前这个会话用的人格，用来判断是否真的换了人；keywordPick 用原始 chatId */
+          const prevChatPersona = pickSessionPersonaId(cfg.persona, keywordPick, chat.chatId, chat.sessionKey);
+          /** 会话存储键用 sessionKey（频道/dm 与原始 chatId 不同），与 resetSessionFor 同口径 */
           const resetTargetId = String(chat.sessionKey || chat.chatId || '');
           if (cmd.kind === 'list') {
             keywordNote.set(chat.chatId, `主人想看可用的说话方式。可用：${avail}。简短列出来，别展开。`);
           } else if (cmd.kind === 'clear') {
             keywordPick.delete(chat.chatId);
             keywordNote.set(chat.chatId, '主人刚让你恢复原来的说话方式。回一句确认即可，别复述这条提示。');
-            const nextChatPersona = String(pickPersonaId({ persona: cfg.persona, chatId: chat.chatId }) || '');
-            resetSessionAfterPersonaSwitch(resetTargetId, prevChatPersona, nextChatPersona);
+            const nextChatPersona = pickSessionPersonaId(cfg.persona, null, chat.chatId, chat.sessionKey);
+            resetSessionAfterPersonaSwitch(chat.chatId, prevChatPersona, nextChatPersona, resetTargetId);
           } else if (cmd.match) {
             keywordPick.set(chat.chatId, cmd.match.id);
             keywordNote.set(chat.chatId, `主人刚换了说话方式（现在是「${cmd.match.label}」）。用这个语气回一句确认：一句话，别复述这条提示，说人话就行。`);
-            const nextChatPersona = String(pickPersonaId({
-              persona: cfg.persona,
-              chatId: chat.chatId,
-              runtimePick: cmd.match.id,
-            }) || '');
-            resetSessionAfterPersonaSwitch(resetTargetId, prevChatPersona, nextChatPersona);
+            const nextChatPersona = pickPersonaId({
+              persona: cfg.persona, chatId: chat.chatId, sessionKey: chat.sessionKey, runtimePick: cmd.match.id,
+            });
+            resetSessionAfterPersonaSwitch(chat.chatId, prevChatPersona, nextChatPersona, resetTargetId);
           } else {
             keywordNote.set(chat.chatId, `主人想换说话方式，但「${clean(cmd.arg)}」不存在。可用：${avail}。简短说明并列出。`);
           }
@@ -24335,12 +24429,23 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
       }),
 
-      /** 4.5：物理键统一还原成逻辑 chatId 再去重，面板不该看到 `::p:` */
+      /**
+       * 4.5：物理键统一还原成逻辑 chatId 再去重，面板不该看到 `::p:`。
+       * 兼容约定：`chatId` 仍是会话存储键（sessionKey），新增 `sessionKey`（同值）与
+       * `originChatId`（原始 chatId，人格映射键；未观测到时暂回落 sessionKey）。
+       */
       route('/chats', (req, res) => {
         const raw = sessions.list?.() || [];
+        const originByKey = new Map(logicalSessionEntriesForKeys().map((e) => [e.chatId, e.originChatId || '']));
         const seen = new Set();
         const chats = raw
-          .map((c) => ({ ...c, chatId: unscopeKey(c.chatId) }))
+          .map((c) => {
+            const sk = unscopeKey(c.chatId);
+            return {
+              ...c, chatId: sk, sessionKey: sk,
+              originChatId: originByKey.get(sk) || chatIdFromSessionKey(sk) || sk,
+            };
+          })
           .filter((c) => {
             if (!c.chatId || seen.has(c.chatId)) return false;
             seen.add(c.chatId);
@@ -28851,33 +28956,36 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
          * config.json 的话，用旧快照整份写会把他的修改回滚掉。
          */
         const prevCurrent = cfg.persona.current;
+        /** 键职责拆分：`personaKey` 写 byChat / keywordNote，sessionKey 清会话；输入给任一键都兼容 */
+        const keys = chatId ? resolveChatKeys(chatId) : { chatId: '', sessionKey: '' };
+        const personaKey = keys.chatId;
+        const sessionKey = keys.sessionKey;
         /**
-         * 009（⑤-2）：切之前这个会话实际用哪个人格（含聊天指令的临时选择）。
+         * 009（⑤-2）：切之前这个会话实际用哪个人格（含聊天指令的临时选择、旧 sessionKey 键回退）。
          * 只在传了 chatId 时算；切后同值视为 no-op，不重置会话。
          */
-        const prevSessionPersona = chatId
-          ? String(pickPersonaId({ persona: cfg.persona, chatId, runtimePick: keywordPick.get(chatId) || '' }) || '')
+        const prevSessionPersona = personaKey
+          ? pickSessionPersonaId(cfg.persona, keywordPick, personaKey, sessionKey)
           : '';
         const next = structuredClone(loadConfig());
-        if (chatId) {
-          /** 面板显式指定优先于聊天指令：清掉内存里的临时选择 */
-          keywordPick.delete(chatId);
-          next.persona.byChat = { ...(next.persona.byChat || {}), [chatId]: id };
-        }
+        /** 面板显式指定优先于聊天指令：清掉两键名下残留的临时选择；byChat 只写 canonical personaKey */
+        deleteMapKeys(keywordPick, [personaKey, sessionKey, chatId]);
+        if (personaKey) next.persona.byChat = nextByChatWithKeys(next.persona.byChat, { personaKey, sessionKey }, id);
         else next.persona.current = id;
         cfg = saveConfig(next);
-        if (chatId) {
-          const nextSessionPersona = String(pickPersonaId({ persona: cfg.persona, chatId }) || '');
-          resetSessionAfterPersonaSwitch(chatId, prevSessionPersona, nextSessionPersona);
+        if (personaKey) {
+          const nextSessionPersona = pickSessionPersonaId(cfg.persona, null, personaKey, sessionKey);
+          resetSessionAfterPersonaSwitch(personaKey, prevSessionPersona, nextSessionPersona, sessionKey);
         }
 
         /** 换人格后给下一轮一句提示：旧 system 和历史还在，模型容易沿用旧语气 */
         const label = hit.label || hit.name || hit.id;
-        if (chatId) keywordNote.set(chatId, `说话方式刚换成「${label}」，从这一轮起按新的来，别延续之前的语气。`);
-        else if (cfg.persona.current !== prevCurrent) switchNote.set(label);
+        const note = personaKey ? `说话方式刚换成「${label}」，从这一轮起按新的来，别延续之前的语气。` : '';
+        setNoteForKeys(keywordNote, [personaKey, sessionKey, chatId], note);
+        if (!personaKey && cfg.persona.current !== prevCurrent) switchNote.set(label);
 
-        addLog('info', 'persona', chatId
-          ? `群 ${chatId.slice(0, 8)}… 指定人格：${id}`
+        addLog('info', 'persona', personaKey
+          ? `群 ${personaKey.slice(0, 8)}… 指定人格：${id}`
           : `当前人格：${id}`);
         return send(res, 200, { ok: true, current: cfg.persona.current, byChat: cfg.persona.byChat });
       }),
@@ -28936,18 +29044,21 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
 
         const next = structuredClone(loadConfig());
-        /** 009（⑤-2）：取消本群指定前，这个会话实际用的是哪个人格（含临时选择） */
-        const prevSessionPersona = String(pickPersonaId({ persona: cfg.persona, chatId, runtimePick: keywordPick.get(chatId) || '' }) || '');
-        keywordPick.delete(chatId);
-        const map = { ...(next.persona.byChat || {}) };
-        delete map[chatId];
-        next.persona.byChat = map;
+        /** 同时解析原始 chatId（byChat 键）与 sessionKey（存储/旧残留键），unuse 两键一起清 */
+        const keys = resolveChatKeys(chatId);
+        const personaKey = keys.chatId;
+        const sessionKey = keys.sessionKey;
+        /** 009（⑤-2）：取消本群指定前，这个会话实际用的是哪个人格（含临时选择与 sessionKey 旧键回退） */
+        const prevSessionPersona = pickSessionPersonaId(cfg.persona, keywordPick, personaKey, sessionKey);
+        deleteMapKeys(keywordPick, [personaKey, sessionKey, chatId]);
+        const cleared = nextByChatWithKeys(next.persona.byChat, { personaKey, sessionKey }, '');
+        next.persona.byChat = nextByChatWithKeys(cleared, { personaKey: chatId }, '');
         cfg = saveConfig(next);
         /** 恢复到全局（可能换回另一个人格）同样按开关决定是否清映射 */
-        const nextSessionPersona = String(pickPersonaId({ persona: cfg.persona, chatId }) || '');
-        resetSessionAfterPersonaSwitch(chatId, prevSessionPersona, nextSessionPersona);
+        const nextSessionPersona = pickSessionPersonaId(cfg.persona, null, personaKey, sessionKey);
+        resetSessionAfterPersonaSwitch(personaKey, prevSessionPersona, nextSessionPersona, sessionKey);
         /** 回退到全局也要给一句提示，否则这一轮还按旧人格说话 */
-        keywordNote.set(chatId, '说话方式刚回到全局设定。回一句确认即可。');
+        setNoteForKeys(keywordNote, [personaKey, sessionKey, chatId], '说话方式刚回到全局设定。回一句确认即可。');
         return send(res, 200, { ok: true, byChat: cfg.persona.byChat });
       }),
 

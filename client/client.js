@@ -5141,6 +5141,25 @@ window.__ModuleLoader__.load({
             }
             return `将用输入内容整份覆盖${where}的补全${n}；只影响${where}，另一视角不动。`;
         }
+        function rowHasChatKey(row, key) {
+            if (!row)
+                return false;
+            if (row.chatId === key)
+                return true;
+            return Boolean(row.originChatId) && row.originChatId === key;
+        }
+        function byChatValOrEmpty(byChat, key) {
+            return key ? byChat[key] || '' : '';
+        }
+        /** 当前查看会话在 byChat 里的覆盖：/chats 的 chatId 是 sessionKey、originChatId 是原始 chatId，两者兼容查 */
+        function personaViewTarget(byChat, chatId, chats) {
+            const rows = Array.isArray(chats) ? chats : [];
+            const curChat = rows.find((c) => rowHasChatKey(c, chatId));
+            const pick = byChatValOrEmpty(byChat, chatId)
+                || byChatValOrEmpty(byChat, curChat && curChat.originChatId)
+                || byChatValOrEmpty(byChat, curChat && curChat.chatId);
+            return { curChat, pick: chatId ? pick : '' };
+        }
         function HerTab({ config, personas, mem, chats, onPickChat, toast, save, reload, quick, repoSeed, feat, reloadCaps, busy, setupSt = null, status = null, chatsErr = '' }) {
             /** 编辑区正在打开的人格 id */
             const [editId, setEditId] = useState('');
@@ -5294,11 +5313,12 @@ window.__ModuleLoader__.load({
                 await reload();
             };
             const byChatCount = Object.keys(byChat).length;
-            const curId = byChat[mem?.chatId] || personas?.current || config?.persona?.current || 'default';
             /** 全局当前（可能被本群覆盖，选择器要显示全局值） */
             const globalId = personas?.current || config?.persona?.current || 'default';
             const chatId = mem?.chatId || '';
-            const chatPick = chatId ? byChat[chatId] : '';
+            /** /chats 的 chatId 是 sessionKey、originChatId 是原始 chatId；mem.chatId 可能是两者之一，按行归一 */
+            const { curChat, pick: chatPick } = personaViewTarget(byChat, chatId, chats);
+            const curId = chatPick || globalId;
             const usage = personas?.usage || {};
             const labelOf = (id) => {
                 const p = (personas?.personas || []).find((x) => x.id === id);
@@ -5313,7 +5333,6 @@ window.__ModuleLoader__.load({
                 const nm = c?.title || (c?.chatId ? c.chatId.slice(0, 10) : '');
                 return tag ? `${nm}（${tag}）` : nm;
             };
-            const curChat = (chats || []).find((c) => c.chatId === chatId);
             const curChatName = chatNameOf(curChat) || (chatId ? chatId.slice(0, 10) : '');
             /** 011：按群人格的目标选择器（只读 `/chats` + 当前机器人身份/在线态） */
             const targetBot = targetBotContextOf(status, setupSt);

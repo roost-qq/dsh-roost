@@ -55,6 +55,105 @@ export function chatSessionKey(chat) {
   return String(chat?.sessionKey || chat?.chatId || '').trim();
 }
 
+function trimStr(v) {
+  return String(v ?? '').trim();
+}
+
+function asArrayOrEmpty(v) {
+  return Array.isArray(v) ? v : [];
+}
+
+function mapGetOrEmpty(map, key) {
+  if (!map || typeof map.get !== 'function') return '';
+  return trimStr(map.get(key));
+}
+
+/** channel 模式键 `guild:<gid>:ch:<cid>` 自带子频道 id；聚合 guild / dm 键推不出原始 chatId 时返回空串 */
+export function chatIdFromSessionKey(key) {
+  const k = trimStr(key);
+  if (!k.startsWith('guild:')) return '';
+  const i = k.indexOf(':ch:');
+  return i >= 0 ? k.slice(i + 4).trim() : '';
+}
+
+const keyOfRow = (row) => trimStr(row?.sessionKey || row?.chatId);
+
+function rowHasStorageKey(row, raw) {
+  return keyOfRow(row) === raw || trimStr(row?.chatId) === raw;
+}
+
+function rowHasOriginChatId(row, raw) {
+  return trimStr(row?.originChatId) === raw;
+}
+
+function pairFromRow(row, fallbackChatId, links) {
+  const sk = keyOfRow(row);
+  const origin = trimStr(row?.originChatId) || mapGetOrEmpty(links, sk) || chatIdFromSessionKey(sk);
+  return { chatId: origin || fallbackChatId, sessionKey: sk };
+}
+
+function linkKeyForChatId(raw, links) {
+  if (typeof links?.[Symbol.iterator] !== 'function') return '';
+  for (const [sk, cid] of links) {
+    if (trimStr(cid) !== raw) continue;
+    const key = trimStr(sk);
+    if (key) return key;
+  }
+  return '';
+}
+
+function fallbackSessionPair(raw) {
+  return { chatId: chatIdFromSessionKey(raw) || raw, sessionKey: raw };
+}
+
+/**
+ * 把任意的会话标识（`sessionKey` 或原始 `chatId`）解析成一对职责分明的键：
+ *   · `chatId`：人格映射键（`byChat`/`keywordPick` 用原始 chatId）；暂不知原始 chatId 时退回原键，
+ *     读取侧用 `byChat[chatId] || byChat[sessionKey]` 回退兼容；
+ *   · `sessionKey`：会话存储/重置键（`sessions.get/set` 用）。
+ *
+ * `opts.entries` 为逻辑会话项 `{ chatId, sessionKey?, originChatId? }`，`opts.links` 为运行期 sessionKey → 原始 chatId Map。
+ */
+const rowsOf = (opts) => asArrayOrEmpty(opts?.entries);
+const linksOf = (opts) => (opts && opts.links) || null;
+
+export function resolveSessionChatKeys(input, opts) {
+  const raw = trimStr(input);
+  if (!raw) return { chatId: '', sessionKey: '' };
+  const rows = rowsOf(opts);
+  const links = linksOf(opts);
+  const byKey = rows.find((e) => rowHasStorageKey(e, raw));
+  if (byKey) return pairFromRow(byKey, raw, links);
+  const byOrigin = rows.find((e) => rowHasOriginChatId(e, raw));
+  if (byOrigin) return { chatId: raw, sessionKey: keyOfRow(byOrigin) };
+  const direct = mapGetOrEmpty(links, raw);
+  if (direct) return { chatId: direct, sessionKey: raw };
+  const linkedKey = linkKeyForChatId(raw, links);
+  if (linkedKey) return { chatId: raw, sessionKey: linkedKey };
+  return fallbackSessionPair(raw);
+}
+
+function fillEmptySessionText(e, fields) {
+  let dirty = false;
+  for (const k of ['title', 'kind', 'preset']) {
+    const v = fields?.[k];
+    if (v && !e[k]) {
+      e[k] = String(v);
+      dirty = true;
+    }
+  }
+  return dirty;
+}
+
+function applyOriginChatId(e, originId, storageKey) {
+  const origin = trimStr(originId);
+  if (!origin) return false;
+  if (origin === storageKey) return false;
+  if (origin === e.originChatId) return false;
+  e.originChatId = origin;
+  return true;
+}
+
 export function createSessions({ dataDir, log = () => {} }: any) {
   const file = join(dataDir, 'sessions.json');
 
@@ -276,7 +375,7 @@ export function createSessions({ dataDir, log = () => {} }: any) {
      * 第一行撤销墓碑是刻意的：显式绑定意味着「这个 chatId 现在要有记录了」，
      * 不能让之前的 `remove()` 继续压制它。
      */
-    set(chatId, sessionId, { preset = '', title = '', kind = '' }: any = {}) {
+    set(chatId, sessionId, { preset = '', title = '', kind = '', originChatId = '' }: any = {}) {
       /**
        * **空键一律不写。** 写下去就会变成 `"undefined"` / `"null"` / `""` 这种
        * 谁都能命中的公共槽位，而症状（两个功能共用一个 DSH 会话）要到很久以后
@@ -287,7 +386,11 @@ export function createSessions({ dataDir, log = () => {} }: any) {
         return;
       }
       tombs.delete(chatId);
-      map.chats[chatId] = { sessionId: String(sessionId), preset, title, kind, at: Date.now() };
+      const entry: any = { sessionId: String(sessionId), preset, title, kind, at: Date.now() };
+      /** 仅当原始 chatId 与存储键不同（频道 / 频道私信）时记录，普通群/私聊落盘形状不变 */
+      const origin = String(originChatId || map.chats[chatId]?.originChatId || '').trim();
+      if (origin && origin !== chatId) entry.originChatId = origin;
+      map.chats[chatId] = entry;
       save();
     },
 
@@ -308,13 +411,9 @@ export function createSessions({ dataDir, log = () => {} }: any) {
       const e = map.chats[chatId];
       if (!e) return false;
       let dirty = false;
-      for (const k of ['title', 'kind', 'preset']) {
-        const v = fields[k];
-        if (v && !e[k]) {
-          e[k] = String(v);
-          dirty = true;
-        }
-      }
+      /** 原始 chatId（频道子频道 / createDms 会话 id）补登，供 sessionKey ↔ chatId 反查 */
+      if (fillEmptySessionText(e, fields)) dirty = true;
+      if (applyOriginChatId(e, fields?.originChatId, chatId)) dirty = true;
       if (dirty) save();
       return dirty;
     },

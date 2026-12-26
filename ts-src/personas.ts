@@ -474,13 +474,53 @@ export function dupGroups(list) {
  * 抽成纯函数是为了能单测——`host.js` 里那段内联逻辑测不到，而优先级错了
  * 表现只是「人格不对」，没有任何报错。
  */
-export function pickPersonaId({ persona = {}, chatId = '', senderId = '', runtimePick = '' }: any = {}) {
+function plainObjOrEmpty(v) {
+  if (typeof v !== 'object' || v === null) return {};
+  if (Array.isArray(v)) return {};
+  return v;
+}
+
+function cleanStrKey(v) {
+  return String(v ?? '').trim();
+}
+
+function byKeyOrEmpty(obj, key) {
+  const k = cleanStrKey(key);
+  return k ? String(obj[k] || '') : '';
+}
+
+function withoutMapKeys(obj, dropSet) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (!dropSet.has(k)) out[k] = v;
+  }
+  return out;
+}
+
+export function pickPersonaId({ persona = {}, chatId = '', sessionKey, senderId = '', runtimePick = '' }: any = {}) {
   if (runtimePick) return String(runtimePick);
-  const bySender = persona?.bySender && typeof persona.bySender === 'object' ? persona.bySender : {};
+  const bySender = plainObjOrEmpty(persona?.bySender);
   const one = senderId ? bySender[senderId] : '';
   if (one) return String(one);
-  const byChat = persona?.byChat && typeof persona.byChat === 'object' ? persona.byChat : {};
-  return String(byChat[chatId] || persona?.current || 'default');
+  /** 主键用原始 chatId；旧配置误写 sessionKey（如 guild:G1）时回退命中，两者并存时原始 chatId 优先 */
+  const byChat = plainObjOrEmpty(persona?.byChat);
+  return String(byChat[chatId] || byKeyOrEmpty(byChat, sessionKey) || persona?.current || 'default');
+}
+
+/**
+ * 写/删按会话映射（`persona.byChat` 或 `model.byChat`），统一键职责并清掉旧 `sessionKey` 条目：
+ *   · `value` 非空 = 写：只写 canonical `personaKey`（原始 chatId），顺带删除 `sessionKey` 名下的旧键（迁移）；
+ *   · `value` 为空 = 删：同时删 `personaKey` 与 `sessionKey` 两键，旧键残留也能取消干净。
+ * 返回新对象不改原对象；计算属性 `{ [pk]: v }` 写键是 own data property，不会触发 `__proto__` setter。
+ */
+export function nextByChatWithKeys(byChat, keys: any = {}, value = '') {
+  const box = keys || {};
+  const pk = cleanStrKey(box.personaKey);
+  const sk = cleanStrKey(box.sessionKey);
+  const out = withoutMapKeys(plainObjOrEmpty(byChat), new Set([pk, sk].filter(Boolean)));
+  if (!value) return out;
+  if (!pk) return out;
+  return { ...out, [pk]: String(value) };
 }
 
 export function createPersonas({ dataDir, builtinDir, log = () => {} }: any) {

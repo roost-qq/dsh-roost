@@ -180,7 +180,9 @@
 
 ### 换人格时新开会话（`persona.switchNewSession`，默认关）
 
-默认关时换人格沿用当前 DSH 会话（上下文继续）；开启后，面板选人格（`/personas/use`）、取消会话指定（`/personas/unuse`）、扩展切换人格（`onSwitched`，带会话 id 时）和聊天内 `/persona` 指令在**人格确实变化**时清掉该会话到 DSH 的映射（同时清模型套用标记，下一轮按新会话重新套用模型）；切换到同一个人格不重置；全局切换没有单个会话 id，保持原行为不清任何会话。记忆 / 日记 / 人格文件不受影响。面板「人格」页有同一个开关。
+默认关时换人格沿用当前 DSH 会话（上下文继续）；开启后，面板选人格（`/personas/use`）、取消会话指定（`/personas/unuse`）、扩展切换人格（`/v1/session.configure` / `onSwitched`，带会话 id 时）和聊天内 `/persona` 指令在**人格确实变化**时清掉该会话到 DSH 的映射（同时清模型套用标记，下一轮按新会话重新套用模型）；切换到同一个人格不重置；全局切换没有单个会话 id，保持原行为不清任何会话。记忆 / 日记 / 人格文件不受影响。面板「人格」页有同一个开关。
+
+会话键职责：`sessionKey` 用于会话存储与重置（频道 `guild:<guildId>` 或 `guild:<guildId>:ch:<channelId>`、频道私信 `dm:<userId>`），原始 `chatId` 用于人格映射（`persona.byChat` / `keywordPick`）。面板 `/chats` 的 `chatId` 字段保持为 `sessionKey` 并附带 `sessionKey` / `originChatId` 字段；`/personas/use`、`/personas/unuse` 与 `/v1/session.configure` 传原始 `chatId` 或 `sessionKey` 都能正确写入/清除 `byChat` 并重置对应会话，旧配置里误写在 `sessionKey` 名下的 `byChat` 读取时也会回退兼容并在再次指定/取消时清理。
 
 ---
 
