@@ -812,7 +812,7 @@ test('策略：maxPerHour 用满就不接，过一小时恢复', async () => {
   const { createDecider, DEFAULT_POLICY } = await import('../src/roost-decide.js');
   let t = 1_000_000;
   const d = createDecider({
-    cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY, interjectChance: 1, cooldownSec: 0, maxPerHour: 1, burstMax: 100 }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }),
+    cfg: () => ({ enabled: true, roostHost: { decide: { _schema: 2, policy: { ...DEFAULT_POLICY, interjectChance: 1, cooldownSec: 0, maxPerHour: 1, burstMax: 100, quietHours: [0, 0] }, triggers: { private: true, mention: true, quote: true, name: true, poke: false }, responseMode: 'chat', ignoreWords: ['/'], wakeWords: [], overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true } } } }),
     now: () => t,
     random: () => 0.1,
   });
