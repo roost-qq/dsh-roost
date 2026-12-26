@@ -532,7 +532,8 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
        * 顺着正文续写进来，或者把「（思考：…）」「最终回答：」写在里面。
        * 先洗再判空——洗完什么都不剩，说明整段都是不该发的。
        */
-      const t = cleanOutbound(String(text ?? '').trim());
+      const rawText = String(text ?? '').trim();
+      const t = cleanOutbound(rawText);
       if (!t) return { ok: false, message: '要说什么？' };
       /**
        * 只剩 `say` / `button` / `silence` 要拦（`image` / `image-alone` /
@@ -584,7 +585,7 @@ export function buildQqToolDefs({ callerOf, sendOf, closeOf, fileOf, cfgOf, stat
          * 而不是拦模型重试。
          */
         const requestId = `qs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-        const r = await sendOf(t, { at: String(at ?? '').trim(), requestId });
+        const r = await sendOf(t, { at: String(at ?? '').trim(), requestId, rawText });
         if (!r?.ok) return { ok: false, message: r?.message || '没发出去' };
         /**
          * 宿主可能**没 @ 成**（私聊 / 非第一段 / markdown 关 / id 不像）。

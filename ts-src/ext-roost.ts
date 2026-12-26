@@ -20,6 +20,7 @@
  */
 
 import { READONLY_METHODS, PRIVILEGED_METHODS } from './roost-capabilities.js';
+import { stripAwaitReply } from './roost-decide.js';
 
 /** 主人/管理员专属的只读方法也不给扩展（日志、插件运行数据、配置快照） */
 const PRIVILEGED = new Set(PRIVILEGED_METHODS);
@@ -158,6 +159,12 @@ export function resolveExtTarget(raw, {
   return { ok: true, scene: scene === 'group' ? 'group' : 'c2c', target: s, ownerAlias: false };
 }
 
+/** 扩展直发 markdown 时同步剥离内部控制标记（不改原对象） */
+function stripMarkdownAwait(markdown) {
+  if (typeof markdown?.content !== 'string') return markdown;
+  return { ...markdown, content: stripAwaitReply(markdown.content) };
+}
+
 /**
  * 收窄 `msg.send` 的参数：**只保留扩展该有的那几个**。
  *
@@ -169,7 +176,7 @@ export function resolveExtTarget(raw, {
  */
 export function narrowMsgSend(input, { scene, target, ownerAlias }: any = {}) {
   const p = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const content = String(p.content ?? p.text ?? '').slice(0, 4000).trim();
+  const content = stripAwaitReply(String(p.content ?? p.text ?? '')).slice(0, 4000).trim();
   const card = p.card && typeof p.card === 'object' && !Array.isArray(p.card) ? p.card : null;
   const markdown = p.markdown && typeof p.markdown === 'object' && !Array.isArray(p.markdown) ? p.markdown : null;
   if (!content && !card && !markdown) {
@@ -189,7 +196,7 @@ export function narrowMsgSend(input, { scene, target, ownerAlias }: any = {}) {
     url: String(card.url ?? '').slice(0, 1024),
     picUrl: String(card.picUrl ?? card.pic_url ?? '').slice(0, 1024),
   };
-  if (markdown && !card) params.markdown = markdown;
+  if (markdown && !card) params.markdown = stripMarkdownAwait(markdown);
   /** 幂等键由宿主按「扩展 id + 调用内容」生成，不许扩展自报 */
   return { ok: true, params, ownerAlias: Boolean(ownerAlias) };
 }

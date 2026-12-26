@@ -19,6 +19,7 @@
 
 import { INJECT_STRONG, INJECT_LINE, ALL_HEADS } from './inject-heads.js';
 import { codeRanges, inCode } from './outbound-actions.js';
+import { stripAwaitReply } from './roost-decide.js';
 
 /**
  * 正则转义：标题目前都是中文，但作者以后可能写 `·`、`#`、括号这类字符进来，
@@ -177,6 +178,12 @@ export function cleanOutbound(raw, opts: any = {}) {
    */
   t = t.replace(/<\s*acp(?:\s[^<>]*)?>([\s\S]*?)<\s*\/\s*acp\s*>/gi, '$1');
   t = t.replace(/<\s*\/?\s*acp(?:\s[^<>]*)?\/?>/gi, '');
+
+  /**
+   * 2.6) 内部控制标记 `<await-reply …/>`：只供宿主解析等待状态，任何对外
+   * 文本（正文 / Markdown / 主动 / 代发）都不能残留标记与 user openid。
+   */
+  t = stripAwaitReply(t);
 
   // 3) 显式思考块
   t = t.replace(THINK_BLOCK_RE, '');

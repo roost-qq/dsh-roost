@@ -47,6 +47,7 @@ import { parseCardValue, tuwenProblem } from './tuwen.js';
 import { MAX_REF_IDX } from './quote-auto.js';
 import { encodeButtonData } from './roost-interaction.js';
 import { dimsOfPath } from './image-size.js';
+import { stripAwaitReply } from './roost-decide.js';
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)(?:[?#].*)?$/i;
 const VOICE_EXT = /\.(silk|amr|mp3|wav|ogg|m4a)(?:[?#].*)?$/i;
@@ -350,7 +351,8 @@ export function buildPickKeyboard(picks, nonce, { max = 4, perRow = 2 }: any = {
  */
 export function parseOutboundActions(raw, opts: any = {}) {
   const actions = [];
-  let out = String(raw ?? '');
+  /** `<await-reply …/>` 是内部控制标记：解析动作前先剥离，正文与语音都不外泄 */
+  let out = stripAwaitReply(String(raw ?? ''));
   const resolveImage = typeof opts?.resolveImage === 'function' ? opts.resolveImage : null;
 
   /**
@@ -567,6 +569,11 @@ export function parseOutboundActions(raw, opts: any = {}) {
 
   out = out.replace(/\n{3,}/g, '\n\n').trim();
   return { text: out, actions, wantSkip };
+}
+
+/** 通知宿主「这一段真的发出去了」：带上分段类型与是否试运行，供等待状态只认正文成功 */
+function sentMeta(seg, res) {
+  return { seg, dryRun: res?.dryRun === true };
 }
 
 /**
@@ -794,10 +801,10 @@ export function createActionRunner({
     if (unknownKeys.length) {
       log(`出站参数没接住：${unknownKeys.join(' / ')}——传了等于没传，去查 createActionRunner 的解构`);
     }
-    /** 发送成功统一出口：有真实 msgId 就登记归属（引用识别用），再通知 onSent */
-    const markOwnSent = (res) => {
+    /** 发送成功统一出口：有真实 msgId 就登记归属（引用识别用），再带分段元信息通知 onSent */
+    const markOwnSent = (res, meta = sentMeta('body', res)) => {
       rememberOwnSent(target, res?.id);
-      onSent();
+      onSent(meta);
     };
     const { text: body0, actions, wantSkip } = parseOutboundActions(text, { resolveImage });
     let body = body0;
@@ -1230,7 +1237,7 @@ export function createActionRunner({
           lastSent.set(target, rec);
           rememberSent(target, rec);
         }
-        markOwnSent(r);
+        markOwnSent(r, sentMeta('body', r));
       }
     } else if (skipOnly) {
       log('这一轮是 <skip>：不发消息');
@@ -1269,7 +1276,7 @@ export function createActionRunner({
         filesOk = false;
         fileErrors.push({ path: f, message: rf?.message ?? '未知原因', network: rf?.network === true });
         log(`发文件失败（${f}）：${rf?.message ?? '未知原因'}`);
-      } else markOwnSent(rf);
+      } else markOwnSent(rf, sentMeta('file', rf));
     }
 
     /**
@@ -1302,7 +1309,7 @@ export function createActionRunner({
           hasMedia: true,
           dedupeExempt: true,
         });
-        if (rc?.ok) markOwnSent(rc);
+        if (rc?.ok) markOwnSent(rc, sentMeta('card', rc));
         else log(`图文卡片没发出去：${rc?.message ?? '未知原因'}`);
       } catch (e) {
         /** 卡片发失败不能把这一轮带崩，正文已经发出去了 */
@@ -1330,7 +1337,7 @@ export function createActionRunner({
       if (a.type === 'say' && isDry()) {
         log(`试运行：本来要念「${a.value}」，已拦下（不合成、不扣额度）`);
         mediaSent += 1;
-        markOwnSent(null);
+        markOwnSent(null, { seg: 'say', dryRun: true });
         continue;
       }
       try {
@@ -1412,7 +1419,7 @@ export function createActionRunner({
             q?.undo?.();
             log(`${why}，这句改发文字`);
             const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
-            if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(rt); }
+            if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(rt, sentMeta('say', rt)); }
           };
           /** TTS 关闭时连额度都不该扣；status 拿不到时保守当成开着 */
           let enabled = true;
@@ -1462,10 +1469,10 @@ export function createActionRunner({
            */
           log('没有语音合成通道，这句改发文字');
           const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
-          if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(rt); }
+          if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(rt, sentMeta('say', rt)); }
           continue;
         }
-        if (sent?.ok && sent?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(sent); used(a); }
+        if (sent?.ok && sent?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(sent, sentMeta(a.type, sent)); used(a); }
         else if (sent) log(`${a.type} 没发出去：${sent?.message ?? '未知原因'}`);
       } catch (e) {
         /** 语音没开 / 文件不存在 / 上传失败：和旧实现一样不打断这一轮 */
@@ -1553,7 +1560,7 @@ export function createActionRunner({
       id,
       kind: String(rec?.kind || rec?.scene || 'c2c'),
       at: Number(rec?.at) || Date.now(),
-      text: excerpt(rec?.text),
+      text: excerpt(stripAwaitReply(rec?.text)),
       source: String(rec?.source || 'proactive'),
     };
     rememberOwnSent(k, id);
