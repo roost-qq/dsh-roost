@@ -718,3 +718,79 @@ test('023 assertManagedShape 能拒绝悬空缩进/父级缺失的损坏样例',
     assert.ok(res.problems.length > 0);
   }
 });
+
+// ---- 037：CRLF 配置兼容 + 重复 ID 校验/去重 ----
+
+const toCrlf = (s) => s.replace(/\n/g, '\r\n');
+
+test('037 CRLF 配置：重复安装不重复、外来条目保留、卸载无残留且输出统一 LF', (t) => {
+  const profile = tmpProfile(t);
+  const file = join(profile, 'cordis.patch.yml');
+  const userTop = '- insert:\n    - id: user-top\n      name: keep-me\n';
+  const foreignGroup = '- insert:\n    - id: mcp-custom\n      name: my-own\n      config:\n        url: http://127.0.0.1:9999/sse\n';
+  let text = mergeManaged('', renderBlock(['bili', 'demo'], opts));
+  text = injectBeforeEnd(text, `${DSH_ENTRIES}${foreignGroup}\n# 独立注释\n`);
+  fs.writeFileSync(file, toCrlf(userTop + text), 'utf8');
+
+  const p = createExtPatch({ profileDir: profile, dir: opts.dir, apiUrl: opts.apiUrl, roostDir: opts.roostDir });
+  const first = p.render(['bili', 'demo'], { apply: true });
+  assert.equal(first.written, true);
+  const out = fs.readFileSync(file, 'utf8');
+  assert.equal(out.includes('\r'), false, '写回统一 LF，不残留 CR');
+  assert.equal(countOcc(out, '- id: mcp-bili'), 1, '重复安装不产生重复 mcp-bili');
+  assert.equal(countOcc(out, '- id: mcp-demo'), 1);
+  assert.ok(out.includes('- id: mcp-custom'), '用户自建 mcp-* 条目保留');
+  assert.ok(out.includes(DSH_LLM_PI_AI) && out.includes(DSH_DEFAULT_MODEL), 'DSH 外来条目逐字节保留');
+  assert.ok(out.includes('# 独立注释'));
+
+  const again = p.render(['bili', 'demo'], { apply: true });
+  assert.equal(again.changed, false, '规范化后再次渲染幂等');
+  assert.equal(again.written, false);
+
+  const removed = p.render(['bili'], { apply: true });
+  assert.equal(removed.written, true);
+  const after = fs.readFileSync(file, 'utf8');
+  assert.equal(countOcc(after, '- id: mcp-demo'), 0, '卸载后 mcp-demo 无残留');
+  assert.equal(countOcc(after, '- id: mcp-bili'), 1);
+  assert.ok(after.includes('- id: mcp-custom') && after.includes(DSH_DEFAULT_MODEL), '卸载后外来条目仍在');
+  assert.equal(after.includes('\r'), false);
+});
+
+test('037 CRLF 输入下旧受管条目全部被识别并移除，清空后只剩外来内容与占位', () => {
+  let text = mergeManaged('', renderBlock(['bili', 'demo'], opts));
+  text = injectBeforeEnd(text, DSH_ENTRIES);
+  const crlf = toCrlf(text);
+  const emptied = mergeManaged(crlf, renderBlock([], opts));
+  assert.equal(/- id: mcp-/.test(emptied), false, 'CRLF 旧条目全部移除，不得残留');
+  assert.ok(emptied.includes('# (暂无已装扩展)'));
+  assert.ok(emptied.includes(DSH_LLM_PI_AI) && emptied.includes(DSH_DEFAULT_MODEL));
+  assert.equal(emptied.includes('\r'), false);
+  assert.equal(mergeManaged(emptied, renderBlock([], opts)), emptied, '幂等');
+});
+
+test('037 重复受管条目：assertManagedShape 报重复，重绘去重为单份', () => {
+  const entryLines = renderBlock(['bili'], opts).split('\n').slice(2, -1).join('\n');
+  const dupBlock = `${BLOCK_BEGIN}\n- insert:\n${entryLines}\n${entryLines}\n${BLOCK_END}\n`;
+  const shape = assertManagedShape(dupBlock);
+  assert.equal(shape.ok, false, '重复 id 必须校验失败');
+  assert.ok(shape.problems.some((s) => s.includes('重复') && s.includes('mcp-bili')), shape.problems.join('；'));
+  assert.deepEqual(shape.ids, ['bili'], 'ids 去重');
+
+  const merged = mergeManaged(dupBlock, renderBlock(['bili'], opts));
+  assert.equal(countOcc(merged, '- id: mcp-bili'), 1, '重绘后重复条目被清掉');
+  assert.equal(mergeManaged(merged, renderBlock(['bili'], opts)), merged, '幂等');
+  assert.equal(assertManagedShape(merged).ok, true);
+});
+
+test('037 传入重复 id：renderBlock/render 去重，不静默写出重复条目', (t) => {
+  const block = renderBlock(['bili', 'bili', 'demo', 'bili'], opts);
+  assert.equal(countOcc(block, '- id: mcp-bili'), 1);
+  assert.deepEqual(assertManagedShape(block).ids, ['bili', 'demo']);
+
+  const profile = tmpProfile(t);
+  const p = createExtPatch({ profileDir: profile, dir: opts.dir, apiUrl: opts.apiUrl, roostDir: opts.roostDir });
+  const r = p.render(['bili', 'bili'], { apply: true });
+  assert.deepEqual(r.ids, ['bili']);
+  assert.equal(countOcc(fs.readFileSync(p.file, 'utf8'), '- id: mcp-bili'), 1);
+  assert.equal(assertManagedShape(toCrlf(renderBlock(['bili'], opts))).ok, true, 'CRLF 块结构校验同样通过');
+});

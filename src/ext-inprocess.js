@@ -139,6 +139,7 @@ export function setWorkerCrashHandler(fn) {
 export function clearInProcessCache(id, reason = 'unload') {
     if (id) {
         const rec = cache.get(id);
+        releaseRecHooks(rec);
         /** U68：先释放该实例的资源作用域（幂等；dispose 同步置 disposing，后续动作被守卫拒绝） */
         if (rec?.scope) {
             try {
@@ -163,6 +164,7 @@ export function clearInProcessCache(id, reason = 'unload') {
     }
     else {
         for (const rec of cache.values()) {
+            releaseRecHooks(rec);
             if (rec?.scope) {
                 try {
                     void rec.scope.dispose(String(reason ?? 'unload'));
@@ -205,6 +207,91 @@ export function forgetInProcess(id, reason = 'unload') {
  * 只要写 `config.xxx`（而不是在创建时把值抠出来存成局部变量），
  * 读到的就永远是最新值。
  */
+/**
+ * 037：释放该实例已注册的扩展事件钩子（同步、幂等）。
+ * 动作表重建 / 停用 / 卸载 / 重载 / 清缓存时都走这里，避免旧钩子继续否决判定。
+ */
+function releaseRecHooks(rec) {
+    if (!rec?.hookOffs || !rec.hookOffs.size)
+        return;
+    for (const off of [...rec.hookOffs]) {
+        try {
+            off();
+        }
+        catch { /* 反注册失败不阻塞清理 */ }
+    }
+    rec.hookOffs.clear();
+}
+/**
+ * 037：交给扩展的 `hooks` 最小 API（绑定扩展 id，注册即记入该实例的清理集合）。
+ * 只有宿主传入 hookRegistry 的进程内扩展才有；脚本与旧调用方不传，参数与改动前一致。
+ */
+function makeHooksApi(hookRegistry, id, rec) {
+    if (!hookRegistry || typeof hookRegistry.register !== 'function')
+        return null;
+    return {
+        /** 注册事件钩子；同 id 重复注册会替换旧钩子。返回 `{ok,id,off}`。 */
+        on(name, fn) {
+            const r = hookRegistry.register(name, fn, { id, owner: id });
+            if (!r?.ok)
+                return r || { ok: false, reason: '钩子注册失败' };
+            const off = () => {
+                try {
+                    hookRegistry.unregister(name, id, r.token);
+                }
+                catch { /* 旁路 */ }
+                rec.hookOffs?.delete(off);
+            };
+            rec.hookOffs = rec.hookOffs || new Set();
+            rec.hookOffs.add(off);
+            return { ...r, off };
+        },
+    };
+}
+/** 037：动作表工厂的钩子参数（仅进程内扩展、且宿主传了注册表）。 */
+function hookArgsOf(hookRegistry, id, rec, script) {
+    if (!hookRegistry || script === true)
+        return {};
+    return { hooks: makeHooksApi(hookRegistry, id, rec) };
+}
+/** 037：快照当前钩子注销句柄，供动作表重建后结算。 */
+function snapshotHookOffs(rec) {
+    return new Set(rec.hookOffs || []);
+}
+/** 037：逐个执行钩子注销句柄（异常吞掉，不阻塞其余清理）。 */
+function releaseOffs(offs) {
+    for (const off of offs) {
+        try {
+            off();
+        }
+        catch { /* 旁路 */ }
+    }
+}
+/** 037：回滚本次重建中新注册的钩子（不动上一代仍在的句柄）。 */
+function rollbackNewHooks(rec, prevHookOffs) {
+    const fresh = [...(rec.hookOffs || [])].filter((off) => !prevHookOffs.has(off));
+    releaseOffs(fresh);
+}
+/** 037：动作表重建结算——成功释放旧句柄，失败回滚本次新注册的钩子。 */
+function settleBuiltHooks(rec, prevHookOffs, ok) {
+    if (ok) {
+        releaseOffs(prevHookOffs);
+        return;
+    }
+    rollbackNewHooks(rec, prevHookOffs);
+}
+/** 原地更新扩展持有的 config/secrets/env 引用（删掉的键同步消失）。 */
+function syncCtxRefs(ctx, config, secrets, env) {
+    for (const k of Object.keys(ctx.config))
+        delete ctx.config[k];
+    Object.assign(ctx.config, config || {});
+    for (const k of Object.keys(ctx.secrets))
+        delete ctx.secrets[k];
+    Object.assign(ctx.secrets, secrets || {});
+    for (const k of Object.keys(ctx.env))
+        delete ctx.env[k];
+    Object.assign(ctx.env, env || {});
+}
 function ctxOf(id) {
     let c = cache.get(id);
     if (!c) {
@@ -220,6 +307,8 @@ function ctxOf(id) {
             scope: null,
             /** U68：动作表是在哪一代 scope 上建的（代变 → 重建 actions，避免闭包拿着已释放的旧 scope） */
             scopeGen: 0,
+            /** 037：该扩展经 hooks.on 注册的注销句柄（停用/卸载/重载/重建时统一反注册） */
+            hookOffs: new Set(),
         };
         cache.set(id, c);
     }
@@ -538,7 +627,9 @@ script = false, perms = null, dataDir = '', host = {}, cfg = null,
 /** 执行形态（C1b PR1）：默认 'inprocess'；不传时下面的现有路径逐字不变 */
 runtime = 'inprocess', 
 /** B2：仅显式预热 / 重载路径（warmInProcess）比较 worker 入口指纹，普通动作不自动重启 */
-checkStamp = false, }) {
+checkStamp = false,
+/** 037：宿主扩展事件钩子注册表（仅进程内扩展传；不传则工厂参数与旧版完全一致） */
+hookRegistry = null, }) {
     /**
      * 总闸在**最前面**：停用之后连 import 都不做，缓存里已有的也不复用。
      * 只在脚本形态判 —— 存量扩展不受 `scripts.enabled` 影响（那是新功能的开关，
@@ -581,20 +672,9 @@ checkStamp = false, }) {
      * **原地更新**，不是替换引用：工厂可能持有 `config` 这个对象，
      * 换引用等于它手里那个还是旧的。先清空再赋值，删掉的键也能同步消失
      * （否则「取消勾选某个项」之后旧值会一直留着）。
+     * 一小撮宿主侧信息（`env`，如共享依赖路径）同样原地更新。
      */
-    for (const k of Object.keys(rec.ctx.config))
-        delete rec.ctx.config[k];
-    Object.assign(rec.ctx.config, config || {});
-    for (const k of Object.keys(rec.ctx.secrets))
-        delete rec.ctx.secrets[k];
-    Object.assign(rec.ctx.secrets, secrets || {});
-    /**
-     * 一小撮宿主侧信息：模块跑在宿主进程里，拿不到注入给 MCP 子进程的那份
-     * env（`ROOST_DEPS_DIR` 就是典型——共享依赖路径只有宿主自己知道）。
-     */
-    for (const k of Object.keys(rec.ctx.env))
-        delete rec.ctx.env[k];
-    Object.assign(rec.ctx.env, env || {});
+    syncCtxRefs(rec.ctx, config, secrets, env);
     /** actions 也按内容指纹缓存：每次点击都重建 api 客户端会重复握手（U68：scope 换代也重建） */
     const scopeGen = scope ? scope.gen : 0;
     let actions = rec.actionsStamp === stamp && rec.permKey === permKey && rec.scopeGen === scopeGen
@@ -609,6 +689,8 @@ checkStamp = false, }) {
          */
         if (rec.building)
             return rec.building;
+        /** 037：记下上一代注销句柄；新动作表建成后才释放，失败则回滚本次新注册的钩子。 */
+        const prevHookOffs = snapshotHookOffs(rec);
         rec.building = Promise.race([
             /**
              * 先 `.catch` 再参与 race：工厂如果**在超时之后**才抛错，race 已经 settle，
@@ -638,6 +720,8 @@ checkStamp = false, }) {
                     ...(Array.isArray(perms) ? {
                         api: buildScriptApi({ id, perms, dataDir, host, scope }),
                     } : {}),
+                    /** 037：进程内扩展可经 `hooks.on(name, fn)` 注册事件钩子（仅白名单、同步 fail-open） */
+                    ...hookArgsOf(hookRegistry, id, rec, script),
                 });
                 if (!made || typeof made !== 'object')
                     return { ok: false, reason: 'createActions 没返回对象' };
@@ -655,6 +739,7 @@ checkStamp = false, }) {
         ]);
         try {
             const built = await rec.building;
+            settleBuiltHooks(rec, prevHookOffs, built.ok);
             if (!built.ok)
                 return built;
             actions = built.actions;
@@ -917,7 +1002,9 @@ systemTurn = null,
 /** 单文件脚本（任务 032）：见 `ensureActions` 的同名参数 */
 script = false, perms = null, dataDir = '', host = {}, cfg = null, 
 /** 执行形态（C1b PR1）：默认 'inprocess'；不传时下面现有路径逐字不变 */
-runtime = 'inprocess', } = {}) {
+runtime = 'inprocess',
+/** 037：扩展事件钩子注册表（宿主对进程内扩展传入；脚本不传） */
+hookRegistry = null, } = {}) {
     if (!id || !root || !entry)
         return { handled: false, reason: '缺参数' };
     /** 054：停用护栏（与 ensureActions 同口径，返回 handled:false） */
@@ -932,7 +1019,7 @@ runtime = 'inprocess', } = {}) {
     if (runtime === 'worker') {
         const loaded = await ensureActions({
             id, root, entry, config, secrets, env, log, systemTurn,
-            script, perms, dataDir, host, cfg, runtime,
+            script, perms, dataDir, host, cfg, runtime, hookRegistry,
         });
         if (!loaded.ok)
             return { handled: false, reason: loaded.reason };
@@ -955,7 +1042,7 @@ runtime = 'inprocess', } = {}) {
     }
     const loaded = await ensureActions({
         id, root, entry, config, secrets, env, log, systemTurn,
-        script, perms, dataDir, host, cfg,
+        script, perms, dataDir, host, cfg, hookRegistry,
     });
     if (!loaded.ok)
         return { handled: false, reason: loaded.reason };

@@ -75,10 +75,16 @@ export function renderEntry(id, { apiUrl, dir, roostDir = ROOST_DIR, depsDir = n
     return lines.join('\n');
 }
 export function renderBlock(ids, opts = {}) {
-    const body = ids.length
-        ? ['- insert:', ...ids.map((id) => renderEntry(id, opts))].join('\n')
+    /** 重复 id 只写一次：旧块解析失败/调用方传重时不能静默写出重复条目。 */
+    const unique = [...new Set((Array.isArray(ids) ? ids : []).map((id) => String(id)))];
+    const body = unique.length
+        ? ['- insert:', ...unique.map((id) => renderEntry(id, opts))].join('\n')
         : '# (暂无已装扩展)';
     return `${BLOCK_BEGIN}\n${body}\n${BLOCK_END}`;
+}
+/** 统一换行：CRLF / 单独 CR 一律转 LF（Windows 写出的 cordis.patch.yml 常见 CRLF）。 */
+function normalizeEol(text) {
+    return String(text ?? '').replace(/\r\n?/g, '\n');
 }
 /** 拒绝任何表达式 / 标签 / 模板插值；这是方案 L 的硬约束。 */
 export function rejectExpressions(text) {
@@ -288,10 +294,12 @@ function collectEntryLines(lines, start) {
  * 返回解析出的 id 列表，供幂等比对。
  */
 export function assertManagedShape(block) {
-    const problems = rejectExpressions(block);
-    problems.push(...checkBlockStructure(block));
-    const lines = String(block || '').split(/\r?\n/);
+    const text = normalizeEol(block);
+    const problems = rejectExpressions(text);
+    problems.push(...checkBlockStructure(text));
+    const lines = text.split('\n');
     const ids = [];
+    const seen = new Set();
     let sawInsert = false;
     let i = 0;
     while (i < lines.length) {
@@ -310,6 +318,11 @@ export function assertManagedShape(block) {
         i = next;
         if (!isManagedEntryCandidate(entryLines))
             continue;
+        if (seen.has(m[1])) {
+            problems.push(`重复的受管条目 id：mcp-${m[1]}`);
+            continue;
+        }
+        seen.add(m[1]);
         ids.push(m[1]);
         problems.push(...validateManagedEntry(m[1], entryLines));
     }
@@ -458,7 +471,7 @@ function trimOuterBlankLines(lines) {
  *  - 无法判定的形态（异常缩进、非顶层序列项等）直接抛错拒绝改文件。
  */
 function extractForeignContent(inner) {
-    const lines = inner.split('\n');
+    const lines = normalizeEol(inner).split('\n');
     const kept = [];
     let i = 0;
     while (i < lines.length) {
@@ -513,22 +526,25 @@ function assertMergedBlockValid(text) {
  * 无外来内容时输出与旧版整块替换逐字节一致。
  */
 export function mergeManaged(original, block) {
-    const range = managedBlockRange(original);
+    /** 统一按 LF 处理并输出：CRLF 旧块里的 `\r` 会让受管条目匹配失败，导致重复写入/卸载残留。 */
+    const originalText = normalizeEol(original);
+    const blockText = normalizeEol(block);
+    const range = managedBlockRange(originalText);
     if (!range) {
-        const sep = original.endsWith('\n') || !original ? '' : '\n';
-        return `${original}${sep}\n${block}\n`;
+        const sep = originalText.endsWith('\n') || !originalText ? '' : '\n';
+        return `${originalText}${sep}\n${blockText}\n`;
     }
     const { i, j } = range;
-    const head = original.slice(0, i);
+    const head = originalText.slice(0, i);
     // 用户手改把 BEGIN 前面的换行删掉时，直接拼接会把注释粘在 YAML 值后面。
     const sep = head && !head.endsWith('\n') ? '\n' : '';
-    const foreign = extractForeignContent(original.slice(i + BLOCK_BEGIN.length, j));
+    const foreign = extractForeignContent(originalText.slice(i + BLOCK_BEGIN.length, j));
     // block 形如 `${BLOCK_BEGIN}\n<body>\n${BLOCK_END}`：切掉末尾的 BLOCK_END 前缀后接外来内容。
     const nextBlock = foreign
-        ? `${block.slice(0, block.length - BLOCK_END.length)}${foreign}\n${BLOCK_END}`
-        : block;
+        ? `${blockText.slice(0, blockText.length - BLOCK_END.length)}${foreign}\n${BLOCK_END}`
+        : blockText;
     assertMergedBlockValid(nextBlock);
-    return `${head}${sep}${nextBlock}${original.slice(j + BLOCK_END.length)}`;
+    return `${head}${sep}${nextBlock}${originalText.slice(j + BLOCK_END.length)}`;
 }
 export function createExtPatch({ dir = dataDir(), profileDir = findProfileDir(SRC_DIR), apiUrl, port, 
 /** 返回**当前实际监听端口**。运行期求值，不能在创建时算死。 */

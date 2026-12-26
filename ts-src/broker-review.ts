@@ -231,30 +231,75 @@ function cleanSenderLabel(sender: string): string {
   return flat.replace(/\s+/g, ' ').trim().slice(0, 20);
 }
 
-function recentSpeaker(e: any, isBot: boolean, ownerName: string): string {
-  if (isBot) return '你';
+const UNTRUSTED_SPEAKER_LABEL = '对方';
+
+function cleanOwnerName(ownerName: any): string {
+  const s = strOf(ownerName).trim();
+  return s || '主人';
+}
+
+function rowSenderId(e: any): string {
+  return strOf(propOr(e, 'senderId', propOr(e, 'senderOpenid', propOr(e, 'openid', '')))).trim();
+}
+
+/**
+ * 发言来源可信度（只看可信字段，绝不凭昵称猜身份）：
+ *   · `owner`：显式 isOwner/fromOwner，或 senderId 与 ownerId 一致；
+ *   · `external`：fromApi、`api-` 前缀的扩展投递 id，或 senderId 与 ownerId 不符；
+ *   · 空串：普通聊天行，交给昵称清洗与 ownerName 对照。
+ */
+function senderTrustOf(e: any, ownerId: string): string {
+  if (propOr(e, 'isOwner', false) === true || propOr(e, 'fromOwner', false) === true) return 'owner';
+  if (propOr(e, 'fromApi', false) === true || /^api-/i.test(strOf(propOr(e, 'id', '')).trim())) return 'external';
+  const sid = rowSenderId(e);
+  if (!sid) return '';
+  return ownerId && sid === ownerId ? 'owner' : 'external';
+}
+
+/** 外部身份标签：清洗后保留可区分来源；空 / 「你」/ 「主人」/ 与主人同名一律降级成「对方」 */
+function externalSpeakerLabel(e: any, ownerName: string): string {
   const label = cleanSenderLabel(strOf(propOr(e, 'sender', '')).trim());
-  if (!label || label === '你') return ownerName;
-  if (label === ownerName) return ownerName;
+  const ownerLabel = cleanSenderLabel(ownerName);
+  return !label || ['你', '主人', ownerLabel].includes(label) ? UNTRUSTED_SPEAKER_LABEL : label;
+}
+
+/**
+ * 最近聊天行的说话人标签。身份只来自可信来源：
+ *   · bot 行 → 「你」；
+ *   · 外部来源（扩展投递等）→ 清洗后的来源标签，危险/同名昵称降级「对方」，绝不等于主人名；
+ *   · 经核验的主人行（isOwner/fromOwner/senderId===ownerId/无 sender 字段的旧主人行）→ ownerName；
+ *   · 其余普通发言人：同名主人昵称保持主人名；「你」/空串降级「对方」；其它按清洗标签。
+ */
+function recentSpeaker(e: any, isBot: boolean, ownerName: string, ownerId = ''): string {
+  if (isBot) return '你';
+  const owner = cleanOwnerName(ownerName);
+  const rawSender = propOr(e, 'sender', null);
+  const label = cleanSenderLabel(strOf(rawSender).trim());
+  const trust = senderTrustOf(e, ownerId);
+  if (trust === 'external') return externalSpeakerLabel(e, owner);
+  if (trust === 'owner') return owner;
+  if (rawSender === null) return owner;
+  if (label === cleanSenderLabel(owner)) return owner;
+  if (!label || label === '你') return UNTRUSTED_SPEAKER_LABEL;
   return label;
 }
 
-function toRecentRow(e: any, ownerName: string) {
+function toRecentRow(e: any, ownerName: string, ownerId = '') {
   const isBot = propOr(e, 'role', '') === 'bot' || propOr(e, 'who', '') === 'bot';
   const at = Number(propOr(e, 'at', 0));
   return {
     who: isBot ? 'bot' : 'user',
-    label: recentSpeaker(e, isBot, ownerName),
+    label: recentSpeaker(e, isBot, ownerName, ownerId),
     raw: strOf(propOr(e, 'text', '')).trim(),
     at: Number.isFinite(at) ? at : 0,
   };
 }
 
-function prepareRecentRows(rowsIn: any, ownerName: string): any[] {
+function prepareRecentRows(rowsIn: any, ownerName: string, ownerId = ''): any[] {
   if (!Array.isArray(rowsIn)) return [];
   return rowsIn
     .filter((e) => isActiveRow(e) && isChatRowKind(e))
-    .map((e) => toRecentRow(e, ownerName))
+    .map((e) => toRecentRow(e, ownerName, ownerId))
     .filter((r) => isUsableRecentText(r.raw))
     .sort((a, b) => a.at - b.at);
 }
@@ -285,8 +330,9 @@ function recentSection(tail: any[], repeated: any): string {
 }
 
 function buildRecentLine(rowsIn: any, ctxIn: any): string {
-  const ownerName = strOf(propOr(ctxIn, 'ownerName', '主人'));
-  const rows = prepareRecentRows(rowsIn, ownerName);
+  const ownerName = cleanOwnerName(propOr(ctxIn, 'ownerName', '主人'));
+  const ownerId = strOf(propOr(ctxIn, 'ownerId', '')).trim();
+  const rows = prepareRecentRows(rowsIn, ownerName, ownerId);
   const tail = rows.slice(-20);
   if (!tail.length) return '';
   const repeated = findRepeatRow(rows, propOr(ctxIn, 'text', ''));
@@ -382,7 +428,7 @@ function memAndRecentOf(d: any, gate: any, ctxIn: any, memOff: boolean) {
   const memIn = { text: original, target: gate.target, ownerName, aliases: safeAliases(d.aliasesOf, gate.target) };
   const memLine = safeCall(() => buildMemLine(mem, memIn), '');
   const recentRows = typeof d.recentChatOf === 'function' ? safeCall(() => d.recentChatOf(gate.target, 30), null) : null;
-  const recentLine = safeCall(() => buildRecentLine(recentRows, { text: original, ownerName }), '');
+  const recentLine = safeCall(() => buildRecentLine(recentRows, { text: original, ownerName, ownerId: gate.ownerId }), '');
   return { memLine, recentLine };
 }
 

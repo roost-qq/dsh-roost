@@ -275,7 +275,7 @@ test('接线：各切换入口区分 personaKey 与 sessionKey 并走会话重�
   const extBlock = src.slice(extStart, extEnd);
   assert.match(src.slice(src.indexOf('const extPersonaHooks = createExtPersona('), extEnd), /extPersonaPrevCfg = cfg;/, '扩展切换前记录旧配置');
   assert.match(src.slice(src.indexOf('const extPersonaHooks = createExtPersona('), extEnd), /resolveKeys: \(k\) => resolveChatKeys\(k\)/, '扩展 configure 写映射前先做键解析');
-  assert.match(extBlock, /runExtPersonaSwitch\(\{[\s\S]*?resolveKeys: resolveChatKeys, switchEnabled: cfg\.persona\?\.switchNewSession === true,[\s\S]*?resetSession: \(personaKey, sk\) => resetSessionFor\(personaKey, sk\)/, '带 chatId 才由 runExtPersonaSwitch 判定重置；全局/按人保持原行为');
+  assert.match(extBlock, /runExtPersonaSwitch\(\{[\s\S]*?resolveKeys: resolveChatKeys, switchEnabled: cfg\.persona\?\.switchNewSession === true,[\s\S]*?resetSession: \(personaKey, sk, ids\) => resetSessionFor\(personaKey, sk, ids\)/, '带 chatId 才由 runExtPersonaSwitch 判定重置；全局/按人保持原行为');
   assert.match(extBlock, /if \(senderId\)[\s\S]*?return;/, 'senderId 分支不重置');
 
   const cmdAt = src.indexOf('const cmd = parseSwitchCommand(text, cfg.persona.command.prefix, names);');
@@ -294,7 +294,7 @@ test('接线：各切换入口区分 personaKey 与 sessionKey 并走会话重�
   assert.match(resetFn, /const pA = resolveChatKeys\(chatId\);[\s\S]*?const pS = resolveChatKeys\(sessionKey\);/, 'resetSessionFor 同时解析尝试 sessionKey 与 chatId');
   assert.match(resetFn, /modelApplied\.delete\(sid\)/, '清模型套用标记，下一轮重新套用');
   assert.match(resetFn, /modelFailed\.delete\(sid\)/);
-  assert.match(src, /const target = personaSwitchResetTarget\(\{[\s\S]*?enabled: cfg\.persona\?\.switchNewSession === true[\s\S]*?if \(!target\) return '';[\s\S]*?resetSessionFor\(personaKey, target\)/);
+  assert.match(src, /const target = personaSwitchResetTarget\(\{[\s\S]*?enabled: cfg\.persona\?\.switchNewSession === true[\s\S]*?if \(!target\) return '';[\s\S]*?resetSessionFor\(personaKey, target, \[prevPersona, nextPersona\]\)/);
 
   const built = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
   assert.ok(built.includes('function personaSwitchResetTarget'), '产物同步');

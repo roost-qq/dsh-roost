@@ -281,13 +281,17 @@ test('027-4 hint 注入：仅 forced 轮注入 TASK_TURN_HINT；默认非强制�
     assert.equal(run(true), `${TASK_TURN_HINT}\n\n原话`, `${label}: 强制轮仍按原样注入 hint`);
   }
   assert.ok(TASK_TURN_HINT.includes('roost_task') && TASK_TURN_HINT.includes('结束本轮'));
-  assert.equal(/一律派活|都要派活|必须派活/.test(TASK_TURN_HINT), false, '提示语言不得是「一律派活」');
+  assert.match(TASK_TURN_HINT, /主会话已无本机\/联网\/MCP 工具/, '034：强制轮提示明确主会话已无本机/联网/MCP 工具');
+  assert.match(TASK_TURN_HINT, /一律用 roost_task/, '034：强制轮要求脚本/文件/长命令/多步任务一律派活');
+  assert.equal(/直接自己做/.test(TASK_TURN_HINT), false, '034：强制轮提示不得再说短任务直接自己做');
 });
 
 test('027-4 工具描述 / 功能项 / 面板 / 文档同步为长任务按需语义', () => {
   assert.match(TASK_TOOL_DESCRIPTION, /后台长任务工具/);
   assert.match(TASK_TOOL_DESCRIPTION, /耗时较长/);
   assert.match(TASK_TOOL_DESCRIPTION, /直接自己做/);
+  assert.match(TASK_TOOL_DESCRIPTION, /强制委派生效时主会话已无本机\/联网\/MCP 工具/, '034：描述同时给出强制委派语义，避免强制轮被旧文案误导');
+  assert.match(TASK_TOOL_DESCRIPTION, /一律用 roost_task 派给后台子会话/);
   for (const a of ['start', 'status', 'steer', 'cancel', 'resume', 'retry', 'accept', 'rework']) {
     assert.ok(TASK_TOOL_DESCRIPTION.includes(a), `描述保留 action ${a}`);
   }

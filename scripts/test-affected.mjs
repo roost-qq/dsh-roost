@@ -467,6 +467,142 @@ function analyzeOneToken(t, pos, ctx, out) {
   if (!matchDynamicRef(head, last, ctx, out.hits) && !nonPath) out.unresolvable.push('模板 ' + head + '${…}（含插值）');
 }
 
+/** 跳过空白与注释，返回下一个有效字符下标。 */
+function skipTrivia(text, start) {
+  let pos = start;
+  while (pos < text.length) {
+    if (/\s/.test(text[pos])) { pos++; continue; }
+    if (isCommentStart(text, pos)) { pos = skipComment(text, pos); continue; }
+    break;
+  }
+  return pos;
+}
+
+/** 跳过字符串/模板/正则字面量（不跳空白与注释）；不是这些返回 -1。 */
+function skipLiteral(text, i, prev) {
+  const ch = text[i];
+  if (ch === "'" || ch === '"') return readSimpleString(text, i).end;
+  if (ch === '`') return readTemplateToken(text, i).end;
+  if (ch === '/' && REGEX_PRECEDERS.has(prev)) {
+    const end = skipRegexLiteral(text, i);
+    if (end > i + 1) return end;
+  }
+  return -1;
+}
+
+/** 读一个标识符（字母/_/$ 开头）；不是标识符返回 null。 */
+function readIdent(text, i) {
+  if (!/[A-Za-z_$]/.test(text[i] || '')) return null;
+  let j = i + 1;
+  while (j < text.length && /[\w$]/.test(text[j])) j++;
+  return { text: text.slice(i, j), end: j };
+}
+
+const OPEN_BRACKETS = new Set(['(', '[', '{']);
+const CLOSE_BRACKETS = new Set([')', ']', '}']);
+
+/** 括号闭合处理：depth 归零返回闭合位置，否则继续扫描。 */
+function stepArgClose(ch, i, st) {
+  if (st.depth === 1) return { next: i + 1, close: i };
+  st.depth--;
+  st.prev = ch;
+  return { next: i + 1, close: -1 };
+}
+
+/** 推进一个参数扫描字符：返回下一位置与（若已闭合）闭合位置。 */
+function stepArgScan(text, i, st) {
+  if (isCommentStart(text, i)) return { next: skipComment(text, i), close: -1 };
+  const skipped = skipLiteral(text, i, st.prev);
+  if (skipped >= 0) { st.prev = 'x'; return { next: skipped, close: -1 }; }
+  const ch = text[i];
+  if (OPEN_BRACKETS.has(ch)) { st.depth++; st.prev = ch; return { next: i + 1, close: -1 }; }
+  if (CLOSE_BRACKETS.has(ch)) return stepArgClose(ch, i, st);
+  if (ch === ',' && st.depth === 1) st.argEnd = st.argEnd < 0 ? i : st.argEnd;
+  if (!/\s/.test(ch)) st.prev = ch;
+  return { next: i + 1, close: -1 };
+}
+
+/** 取动态 import(...) 的第一个参数区间（顶层逗号前；括号/字符串/模板/注释都跳过）。 */
+function readImportArgRange(text, openParen) {
+  const st = { depth: 0, argEnd: -1, prev: '(' };
+  let i = openParen;
+  while (i < text.length) {
+    const step = stepArgScan(text, i, st);
+    if (step.close >= 0) {
+      return { start: openParen + 1, end: st.argEnd < 0 ? step.close : st.argEnd, close: step.close + 1 };
+    }
+    i = step.next;
+  }
+  return { start: openParen + 1, end: st.argEnd < 0 ? text.length : st.argEnd, close: text.length };
+}
+
+/** 识别 import(...) 调用：返回参数原文与调用后的下标；不是调用返回 null。 */
+function readImportCall(src, afterWord) {
+  const open = skipTrivia(src, afterWord);
+  if (src[open] !== '(') return null;
+  const range = readImportArgRange(src, open);
+  return { arg: src.slice(range.start, range.end), next: range.close };
+}
+
+/** 词法扫描源码里真正的 `import(...)` 调用（跳过字符串/注释/模板/正则，排除 import.meta 与 obj.import）。 */
+function findDynamicImportArgs(src) {
+  const args = [];
+  let i = 0;
+  let prev = '';
+  while (i < src.length) {
+    if (isCommentStart(src, i)) { i = skipComment(src, i); continue; }
+    const skipped = skipLiteral(src, i, prev);
+    if (skipped >= 0) { prev = 'x'; i = skipped; continue; }
+    if (/\s/.test(src[i])) { i++; continue; }
+    const ident = readIdent(src, i);
+    if (!ident) { prev = src[i]; i++; continue; }
+    const call = ident.text === 'import' && prev !== '.' ? readImportCall(src, ident.end) : null;
+    if (call) { args.push(call.arg); prev = 'x'; i = call.next; continue; }
+    prev = 'x';
+    i = ident.end;
+  }
+  return args;
+}
+
+function clipArg(arg) {
+  return String(arg ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+function analyzeStringImportArg(arg, ctx, out) {
+  const lit = readSimpleString(arg, 0);
+  const restRaw = arg.slice(lit.end);
+  const rest = restRaw.slice(skipTrivia(restRaw, 0)).trim();
+  if (!rest || rest.startsWith(',')) { matchStaticString(lit.value, ctx, out.hits); return; }
+  if (rest.startsWith('+') && looksPathLike(lit.value)) return;
+  out.unresolvable.push(`动态 import 参数无法静态确定：${clipArg(arg)}`);
+}
+
+function analyzeTemplateImportArg(arg, ctx, out) {
+  const tpl = readTemplateToken(arg, 0);
+  if (tpl.quasis.length === 1) { matchStaticString(tpl.quasis[0], ctx, out.hits); return; }
+  const head = tpl.quasis[0];
+  const last = tpl.quasis[tpl.quasis.length - 1];
+  if (!matchDynamicRef(head, last, ctx, out.hits)) {
+    out.unresolvable.push(`动态 import 模板插值无法静态确定：${clipArg(head)}\${…}`);
+  }
+}
+
+/**
+ * 分析一个动态 import 参数：
+ *  - 可静态解析的字符串字面量（含转义）→ 按静态路径规则计入依赖；
+ *  - 模板插值 / 拼接 / 变量 / 动态表达式：能保守界定范围（目录前缀或完整文件名）沿用既有超集匹配，
+ *    否则记入 unresolvable，由 selectTests 回退全量并写明原因。
+ */
+function analyzeImportArg(rawArg, ctx, out) {
+  const raw = String(rawArg ?? '');
+  const arg = raw.slice(skipTrivia(raw, 0)).trim();
+  if (!arg) { out.unresolvable.push('动态 import 缺参数'); return; }
+  const first = arg[0];
+  if (first === "'" || first === '"') return analyzeStringImportArg(arg, ctx, out);
+  if (first === '`') return analyzeTemplateImportArg(arg, ctx, out);
+  out.unresolvable.push(`动态 import 参数无法静态确定：${clipArg(arg)}`);
+}
+
 /** 分析测试文本对变更源码的引用：返回命中集合与无法界定范围的动态路径引用。 */
 export function analyzeTestRefs(testFile, text, pathIndex, basenameIndex) {
   const src = String(text || '');
@@ -480,6 +616,7 @@ export function analyzeTestRefs(testFile, text, pathIndex, basenameIndex) {
     analyzeOneToken(t, pos, ctx, out);
   });
   for (const s of collectSegmentStrings(tokens, src)) matchStaticString(s, ctx, out.hits);
+  for (const arg of findDynamicImportArgs(src)) analyzeImportArg(arg, ctx, out);
   return out;
 }
 

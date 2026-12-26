@@ -46,6 +46,7 @@ import { stripFaceMarks } from './face-table.js';
 import { guardOutgoing } from './outbound-guard.js';
 import { cleanOutbound } from './outbound-clean.js';
 import { createOutboundDedupe } from './outbound-dup.js';
+import { stripAwaitReply } from './roost-decide.js';
 /** 框架协议认可的四种会话类型（与 bot/src/host/dispatch.js 的 CHAT_KINDS 一致） */
 const SEND_KINDS = new Set(['group', 'c2c', 'guild', 'dm']);
 export const QQ_CAPABILITIES = Object.freeze({
@@ -294,6 +295,8 @@ dedupeConfigOf = null, } = {}) {
          */
         allowImageStrip = false, } = {}) {
             const raw = String(text ?? '').trim();
+            /** `<await-reply …/>` 是内部控制标记：判污染/去重/外发前先剥离，日志也不落原文/ID */
+            const guardText = stripAwaitReply(raw);
             /**
              * **出站污染闸**（2026-11-26）。
              *
@@ -305,9 +308,9 @@ dedupeConfigOf = null, } = {}) {
              * 返回 `ok:false`，主回复据此不写日记、主动轮据此记失败。不自造新的
              * 返回形状，免得每个调用方都要多学一种失败。
              */
-            const guard = guardOutgoing(raw);
+            const guard = guardOutgoing(guardText);
             if (!guard.ok && guard.reason !== 'empty') {
-                log(`出站拦下（${guard.reason}）：${raw.replace(/\s+/g, ' ').slice(0, 40)}`);
+                log(`出站拦下（${guard.reason}）：${guardText.replace(/\s+/g, ' ').slice(0, 40)}`);
             }
             /**
              * 注入块 / 消息头回显 / 显式思考块，四条出站路统一剥一遍。
@@ -370,7 +373,7 @@ dedupeConfigOf = null, } = {}) {
             const dup = dedupe.check(String(target), t, {
                 hasCard,
                 hasMedia: hasMedia === true,
-                rawText: rawText ? String(rawText) : raw,
+                rawText: rawText ? String(rawText) : guardText,
                 requestId,
                 dedupeExempt: dedupeExempt === true,
             });

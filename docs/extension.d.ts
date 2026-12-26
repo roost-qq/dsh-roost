@@ -268,3 +268,59 @@ export interface WhoAmI {
   /** 扩展令牌才有；面板发放的客户端为 `null`。 */
   extId: string | null;
 }
+
+/**
+ * 扩展事件钩子名（白名单，来自源码 `EXT_EVENT_HOOKS`）。
+ *
+ * 仅 `runtime: 'inprocess'` 且宿主传入注册表时，`createActions()` 的参数里才有
+ * `hooks?: ExtHooksApi`；MCP/stdio、worker、脚本形态不注入，旧宿主也不传，
+ * 扩展写法必须守卫：`hooks?.on?.('group/decide', …)`。
+ */
+export type ExtEventHookName =
+  | 'group/decide';
+
+export interface GroupDecideDecision {
+  reply: boolean;
+  mode: string;
+  reason: string;
+  [key: string]: any;
+}
+
+export interface GroupDecideInfo {
+  chatId: string;
+  kind: string;
+  tier: string;
+  chance: number;
+  policy: any;
+  scene: any;
+  evt?: any;
+  now?: number;
+}
+
+/**
+ * `group/decide` 钩子回调：**必须同步**执行（写 `async` 返回 Promise 不会被等待，
+ * fail-open 忽略并保持原判定）；返回对象会合并进判定，`{ reply: false }` 否决本轮回复，
+ * 返回 `undefined` 不改判定。单钩子执行超过 300ms 丢弃本次改写。
+ */
+export type GroupDecideHook = (
+  decision: GroupDecideDecision,
+  info: GroupDecideInfo,
+) => Partial<GroupDecideDecision> | GroupDecideDecision | void;
+
+export interface ExtHooksOnResult {
+  ok: boolean;
+  id?: string;
+  token?: number;
+  reason?: string;
+  /** 只撤本次那一次注册（按 token），不会误删同 id 的较新注册。 */
+  off?: () => void;
+}
+
+/**
+ * `createActions({ hooks })` 的最小钩子 API（仅 inprocess 且宿主传注册表时注入）。
+ * 同扩展 id 重复注册同名钩子 = 替换；`off` 只撤本次注册；随停用 / 卸载 / 重载
+ * / 动作表重建由宿主自动反注册。
+ */
+export interface ExtHooksApi {
+  on(name: ExtEventHookName, fn: GroupDecideHook): ExtHooksOnResult;
+}

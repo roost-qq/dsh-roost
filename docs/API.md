@@ -260,3 +260,26 @@
   - **绝不返回**目标（goal）、结果（result）、补充指令、子会话工作目录 / 路径、
     正文、完整 chatId 或用户 openid、群号。需要详情请在聊天里用 `roost_task status`（限本人本会话）。
   - 委派运行时未启用 / 不可用时返回 `{ ok:true, active:0, rows:[] }`，不报错、不建目录。
+
+## 12. 扩展事件钩子（inprocess，非 HTTP）
+
+`runtime: "inprocess"` 的扩展可以在 `createActions({ config, secrets, env, log, id, hooks })`
+的参数里拿到 `hooks`，注册**同步**事件钩子参与宿主判定。它不是 HTTP 端点、不经过 `/v1`；
+**MCP/stdio、worker、脚本形态不注入** `hooks`（拿不到同步回调）。旧宿主不会传 `hooks`，
+扩展写法必须守卫：`hooks?.on?.('group/decide', …)`。
+
+- **白名单**（当前仅）：`group/decide`。未知名字返回
+  `{ ok:false, reason }`，非函数被拒；错误不抛异常。
+- **注册**：`hooks.on(name, fn)` 返回 `{ ok, id, token, off }`。同一扩展（同 id）重复注册
+  同名钩子 = **替换**，不叠加执行；`off()` 只撤本次那一次注册（按 token），不会误删同 id 的
+  较新注册。停用 / 卸载 / 重载 / 动作表重建时，宿主自动反注册该扩展名下全部钩子
+  （另有 `unregisterOwner` 兜底），扩展不用手动清理，但可以主动 `off()`。
+- **回调**：`fn(decision, info)` **同步**执行（**不要写 `async`**）：`decision = { reply, mode, reason, ... }`，
+  `info = { chatId, kind, tier, chance, policy, scene, evt?, now? }`。返回对象会合并进判定：
+  `{ reply: false }` 否决本轮回复；`reply` 不为 `false` 归一为 `true`；返回 `undefined` 不改判定。
+  多个钩子按注册顺序依次执行，后一个能看到前一个的改写。
+- **fail-open**：钩子抛错只回滚本次并记日志；返回 Promise 不等待、保持原判定并记日志；
+  单个钩子执行超过 **300ms** 则丢弃本次改写并记日志。不要在钩子里做 I/O
+  或发消息（只做纯判断 / 改写）。
+- 扩展钩子是判定链的最后一道改写 / 否决，**不负责真正发消息**；详细教程见
+  `写一个扩展.md` §3.7（随包投放时同目录可读）。

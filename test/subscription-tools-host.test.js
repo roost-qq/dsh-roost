@@ -98,7 +98,11 @@ test('H2 按轮加载：extraAllow 默认 []、默认把三工具收走；命中
     /restrictTurnTools\(agent, \{ mode, bucket, chatId: chat\.chatId, personaTools, extraAllow: subExtraAllow \}\)/,
     '普通回合必须把 extraAllow 传给 restrictTurnTools',
   );
-  assert.match(host, /subToolsRegistered/, '旧路 mode=all 也要在三工具已注册时走 restrict（默认收走）');
+  assert.equal(
+    /else if \(capStore\.enabled\(\) \|\| mode === 'chat'/.test(host),
+    false,
+    '034：默认主人私聊不再跳过 restrict（无条件走非强制分支，三工具默认收走）',
+  );
 });
 
 test('H3 hub send 的 ok 含 pending 判定（待审核不算已投递）', () => {

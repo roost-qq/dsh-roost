@@ -703,7 +703,7 @@ export const FEATURES = [
          */
         id: 'chatSubagent',
         label: '后台任务委派（默认开）',
-        desc: '把长任务/耗时多步交给后台子会话执行，主会话默认直接处理；强制委派（高级）会收走主会话本机/联网工具',
+        desc: '把长任务/耗时多步交给后台子会话执行（本机文件/命令工具交给后台子会话；联网/MCP 等取决于子预设，默认 roost-subagent 未挂），主会话默认直接处理；强制委派（高级）会收走主会话本机/联网工具',
         source: 'config',
         path: ['chat', 'subagent', 'enabled'],
         default: true,

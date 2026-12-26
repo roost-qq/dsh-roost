@@ -239,8 +239,8 @@ test('接线：dChat 三段式、来源过滤、全字段扫描、人格仓库�
 test('接线：guard 拦危险命令、确认在 QQ 里回、出站 URL 有校验', () => {
   const host = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   const market = readFileSync(new URL('../ts-src/ext-market.ts', import.meta.url), 'utf8');
-  assert.ok(host.includes('confirmGate.consume(dChat, danger.key, danger.fingerprint)'), '放行前消费确认票要复核');
-  assert.ok(host.includes('confirmGate.ask(dOwner, danger)'), 'guard 要问确认（固定发主人私聊）');
+  assert.ok(host.includes("confirmGate.consume(dChat, danger.key, danger.fingerprint, { kind: 'danger', sourceChatId: dChat })"), '放行前消费确认票要复核并按来源会话/类型匹配');
+  assert.ok(host.includes("confirmGate.ask(dOwner, { ...danger, kind: 'danger', sourceChatId: dChat })"), 'guard 要问确认（固定发主人私聊，票据绑定来源会话）');
   assert.ok(host.includes('confirmGate.onMessageDetailed(chat.chatId, said, {'), '要处理确认回复（带 c2c/owner 上下文，支持多条编号）');
   assert.ok(host.includes('危险命令确认只在主人私聊'), '非主人私聊/群聊触发直接拒');
   assert.ok(host.includes("op: 'approval.deny'"), '复核失败要写审计');

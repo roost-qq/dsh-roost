@@ -18105,6 +18105,36 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    /** 静默时段整点夹取（0–23）；起止相同照原样保留（判定层按「不启用」处理）。 */
+    function clampQuietHour(v, fallback) {
+      const n = Number(v)
+      if (!Number.isFinite(n)) return fallback
+      return Math.min(23, Math.max(0, Math.round(n)))
+    }
+
+    /**
+     * 静默起止小时（040 / #237 M2）：本地草稿逐项编辑、保留另一项，点保存成对提交。
+     * 逐项 onBlur 直接写盘会拿渲染闭包里的旧值覆盖另一项，保存回读重挂输入框，
+     * 连续填两项就互相清空；草稿失败保留可重试，成功清空跟随已保存值。
+     */
+    function QuietHoursRow({ value, disabled, onSave }) {
+      const [draft, setDraft] = useState(null)
+      const saved = Array.isArray(value) && value.length === 2 ? [clampQuietHour(value[0], 1), clampQuietHour(value[1], 8)] : [1, 8]
+      const pair = draft !== null ? draft : saved
+      const dirty = draft !== null && (draft[0] !== saved[0] || draft[1] !== saved[1])
+      const setHour = (idx, v) => setDraft(pair.map((n, i) => (i === idx ? clampQuietHour(v, n) : n)))
+      const save = async () => {
+        if (!dirty || disabled) return
+        const r = await onSave(pair)
+        if (r && r.ok !== false) setDraft(null)
+      }
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+        h(GNum, { value: pair[0], min: 0, max: 23, unit: '点', disabled, onSave: (v) => setHour(0, v) }),
+        h('span', { className: 'roost-g-unit' }, '到'),
+        h(GNum, { value: pair[1], min: 0, max: 23, unit: '点', disabled, onSave: (v) => setHour(1, v) }),
+        dirty ? h('button', { type: 'button', className: 'roost-btn', disabled, onClick: save }, '保存静默时段') : null)
+    }
+
     /**
      * @param {object} props `decisions` / `loadDecisions` 由 `RoostPage` 预拉后传入。
      *   给默认值是为了 `exports.GroupChatTab` 被单独渲染时不炸（点「刷新」会调它）。
@@ -18258,19 +18288,11 @@ window.__ModuleLoader__.load({
         : (Array.isArray(decide.wakeWords) ? decide.wakeWords.join('\n') : '')
       const numOr = (v, d) => (v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : d)
       const interjectPct = Math.round(Math.min(1, Math.max(0, numOr(policy.interjectChance, 0.22))) * 100)
-      const quietPair = Array.isArray(policy.quietHours) && policy.quietHours.length === 2
-        ? [numOr(policy.quietHours[0], 1), numOr(policy.quietHours[1], 8)]
-        : [1, 8]
       const responseMode = decide.responseMode || 'chat'
       const migratedCleared = Array.isArray(decide._migrated?.cleared) ? decide._migrated.cleared : []
       const dismissMigration = () => put({
         roostHost: { decide: { _migrated: { ...(decide._migrated || {}), cleared: [] } } },
       })
-      const setQuietHour = (idx, v) => {
-        const next = [...quietPair]
-        next[idx] = v
-        setPolicy('quietHours', next)
-      }
 
       return h('div', null,
         /** 迁移一次性提示：不弹窗打断，点「知道了」清空 cleared 后不再出现 */
@@ -18376,12 +18398,10 @@ window.__ModuleLoader__.load({
             h(GNum, { value: numOr(policy.mustMaxPerHour, 100), min: 0, max: 1000, unit: '条', disabled: busy,
               onSave: (v) => setPolicy('mustMaxPerHour', v) })),
           h(GRow, { label: '静默时段', hint: '这段内不主动接话，但被叫到还是会回；两值相同 = 不启用' },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
-              h(GNum, { value: quietPair[0], min: 0, max: 23, unit: '点', disabled: busy,
-                onSave: (v) => setQuietHour(0, v) }),
-              h('span', { className: 'roost-g-unit' }, '到'),
-              h(GNum, { value: quietPair[1], min: 0, max: 23, unit: '点', disabled: busy,
-                onSave: (v) => setQuietHour(1, v) }))),
+            h(QuietHoursRow, {
+              value: policy.quietHours, disabled: busy,
+              onSave: (pair) => setPolicy('quietHours', pair),
+            })),
           h(GRow, { label: '对外静默', hint: '这段内只有主人叫得醒；两个都填才生效，留空 = 不启用' },
             h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
               h('input', {
@@ -18678,7 +18698,7 @@ window.__ModuleLoader__.load({
           n: '12', title: '后台任务',
           desc: '长任务才派子会话：仅耗时较长、需要多步/后台执行的任务交给后台子会话，主会话默认直接处理；宿主不支持时自动降级并提示一次。总开关（后台任务委派）在能力页；这里调的是它打开后的执行细节。',
         },
-          h(GRow, { label: '强制委派（高级：开启后收走主会话本机/联网工具，默认关）', hint: '高级开关，默认关。开启后委派可用时主会话只留 QQ / 记忆 / 任务工具，本机/联网/MCP 工具交给后台子会话；关掉则主会话保留本机/联网工具，仍可按需把长任务派给后台子会话' },
+          h(GRow, { label: '强制委派（高级：开启后收走主会话本机/联网工具，默认关）', hint: '高级开关，默认关。开启后委派可用时主会话只留 QQ / 记忆 / 任务工具，本机文件/命令工具交给后台子会话；联网/MCP 等取决于子预设（默认 roost-subagent 未挂）；关掉则主会话保留本机/联网工具，仍可按需把长任务派给后台子会话' },
             h(Switch, {
               on: chat.subagent?.forceDelegate === true, label: '强制委派', disabled: busy,
               onToggle: (v) => setSubagent('forceDelegate', v),
@@ -19137,11 +19157,12 @@ window.__ModuleLoader__.load({
       if (!config) return h('div', { className: 'roost-note' }, '读取配置…')
 
       const put = async (patch, full) => {
-        if (busy) return
+        if (busy) return { ok: false }
         setBusy(true)
         try {
           const r = full ? await saveAll(patch) : await saveCfg(patch)
           toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一轮生效')
+          return r
         } finally { setBusy(false) }
       }
 
@@ -19157,8 +19178,13 @@ window.__ModuleLoader__.load({
         const next = { ...overrides }
         if (Object.keys(ov).length) next[key] = ov
         else delete next[key]
-        await put({ guild: { overrides: next } }, true)
-        setDraft(null)
+        /**
+         * 040（#237 M1）：整份保存必须提交**完整配置**（`saveAll` 另带 `__revision`）。
+         * 只发 `{ guild: { overrides } }` 时提交体里没有 `roostHost.decide._schema`，
+         * 服务端归一按旧 schema 把 `interjectChance` 丢掉，其它段也会回落默认值。
+         */
+        const r = await put({ ...config, guild: { ...(config.guild || {}), overrides: next } }, true)
+        if (r.ok !== false && r.httpStatus !== 409) setDraft(null)
       }
 
       return h('div', null,
@@ -38023,6 +38049,7 @@ window.__ModuleLoader__.load({
     /** 忽略词输入 → 配置数组（清空 = 恢复默认 `/`），onBlur 分支太深，单独测 */
     exports.parseGlobalIgnoreWords = parseGlobalIgnoreWords
     exports.parseWakeWords = parseWakeWords
+    exports.QuietHoursRow = QuietHoursRow
     /** 决策链枚举中文映射（kind / tier / decision），纯函数导出给单测 */
     exports.decideEnumLabel = decideEnumLabel
     exports.DECISION_LABELS = DECISION_LABELS

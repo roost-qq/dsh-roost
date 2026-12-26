@@ -1010,17 +1010,19 @@ export function dangerScanArgs(exec) {
 /**
  * 一次性确认闸门（多请求并发安全版）。
  *
- * 每个聊天槽位（slot = `ask` 传入的 chatId）内部维护「待确认队列」与
- * 「已批准队列」，每条请求带短编号（如 `#A3F2`）：
- *   · `ask` 记录发起时的 owner / botId / key / 指纹 / kind，并返回 `{ id }`；
- *     同槽位里同 key+指纹 的待确认去重并复用编号，重试不会刷屏；
+ * 每个聊天槽位（slot = `ask` 传入的确认窗口 chatId，如主人私聊）内部维护
+ * 「待确认队列」与「已批准队列」，每条请求带短编号（如 `#A3F2`）：
+ *   · `ask` 记录发起时的 owner / botId / key / 指纹 / kind / sourceChatId
+ *     （发起写入/动作的原始会话 chatId，不是确认窗口），并返回 `{ id }`；
+ *     同槽位里 key+指纹+kind+来源会话 全同的待确认才去重复用编号，跨群/
+ *     跨类型绝不合并；来源会话缺省按槽位兼容旧调用；
  *   · `onMessage` 必须带 `{ senderId, kind, fromApi, ownerNow }`，只认
  *     `kind === 'c2c'`、`senderId === ownerNow`、非 `api-` 来源；槽位里只有
  *     一条待确认时回「确认」即可，有多条时必须回「确认 #编号」——只回「确认」
  *     不会盲批任何一条，而是提示编号；
- *   · `consume` 先按 key / 指纹找到对应批准票并完成 `recheckConfirm` 复核，
- *     通过后才删除**这一张**票；找不到匹配票只拒绝本次，不清其它合法票或
- *     pending；匹配票复核失败才作废该票（防重放）。
+ *   · `consume` 先按 key / 指纹 / kind / 来源会话找到对应批准票并完成
+ *     `recheckConfirm` 复核，通过后才删除**这一张**票；找不到匹配票只拒绝本次，
+ *     不清其它合法票或 pending；匹配票复核失败才作废该票（防重放）。
  *
  * `ownerOf` / `readCfg` / `botIdOf` 是可选注入：老夹具不传时保持旧的
  * 「无 owner 策略 + 默认开关开」行为；host 接线三样都传，走严格口径。
@@ -1046,12 +1048,17 @@ function confirmRequesterOk(ctx, ownerAt) {
     const senderId = String(ctx.senderId ?? '').trim();
     return Boolean(ownerNow) && Boolean(senderId) && senderId === ownerNow;
 }
+function cleanText(v) {
+    return String(v ?? '').trim();
+}
 function normalizeAskInput(danger) {
+    const d = danger || {};
     return {
-        key: String(danger?.key || 'unknown'),
-        fp: String(danger?.fingerprint || ''),
-        kind: String(danger?.kind || 'danger'),
-        reason: String(danger?.reason || '危险操作'),
+        key: String(d.key || 'unknown'),
+        fp: String(d.fingerprint || ''),
+        kind: String(d.kind || 'danger'),
+        reason: String(d.reason || '危险操作'),
+        sourceChatId: cleanText(d.sourceChatId),
     };
 }
 function askPromptText(reason, id) {
@@ -1061,8 +1068,25 @@ function ticketFpMatches(ticket, wantFp) {
     const tf = String(ticket?.fp ?? '');
     return !tf || !wantFp || tf === wantFp;
 }
-function ticketKindOf(ctx, ticket) {
-    return String(ctx?.kind || ticket?.kind || 'danger');
+/** 票据绑定维度：来源会话（发起写入/动作的 chatId）与票据类型，缺省按槽位/危险命令兼容旧调用 */
+function ticketSourceOf(ticket, slot) {
+    return cleanText(ticket?.sourceChatId) || slot;
+}
+function ticketKindOf(ticket) {
+    return cleanText(ticket?.kind) || 'danger';
+}
+/** 待确认去重键：key + 指纹 + 类型 + 来源会话 全同才算同一请求 */
+function pendingMatches(x, want) {
+    return x.key === want.key && x.fp === want.fp && x.kind === want.kind && x.sourceChatId === want.source;
+}
+/** consume 的匹配维度：缺省 kind=danger、来源=槽位（兼容旧调用，显式传入时严格绑定） */
+function consumeTargetOf(ctx, slot) {
+    const kind = cleanText(ctx?.kind) || 'danger';
+    const source = cleanText(ctx?.sourceChatId) || slot;
+    return { kind, source };
+}
+function ticketConsumeMatch(ticket, slot, want) {
+    return ticketKindOf(ticket) === want.kind && ticketSourceOf(ticket, slot) === want.source;
 }
 function recheckCfgOf(ctx, hasReader, readCfg) {
     if (ctx && Object.prototype.hasOwnProperty.call(ctx, 'nowCfg'))
@@ -1140,9 +1164,12 @@ export function createConfirmGate({ send = () => { }, now = () => Date.now(), tt
     }
     function ask(chatId, danger) {
         const slot = String(chatId);
-        const { key, fp, kind, reason } = normalizeAskInput(danger);
+        const { key, fp, kind, reason, sourceChatId } = normalizeAskInput(danger);
+        /** 来源会话缺省按槽位兼容旧调用；跨群/跨类型各自独立，绝不合并去重 */
+        const source = sourceChatId || slot;
         const list = prune(pending, slot);
-        let rec = list.find((x) => x.key === key && x.fp === fp && x.kind === kind);
+        const want = { key, fp, kind, source };
+        let rec = list.find((x) => pendingMatches(x, want));
         if (rec) {
             rec.at = now();
             rec.ownerAtAsk = ownerAt();
@@ -1155,6 +1182,7 @@ export function createConfirmGate({ send = () => { }, now = () => Date.now(), tt
                 at: now(),
                 fp,
                 kind,
+                sourceChatId: source,
                 ownerAtAsk: ownerAt(),
                 botId: botAt(),
             };
@@ -1187,10 +1215,14 @@ export function createConfirmGate({ send = () => { }, now = () => Date.now(), tt
         const slot = String(chatId);
         const wantKey = String(key ?? '');
         const wantFp = String(fingerprint ?? '');
+        /** 来源会话缺省按槽位兼容旧调用；显式传入时只消费同一来源会话/类型的票 */
+        const want = consumeTargetOf(ctx, slot);
         const list = listOf(approved, slot);
         if (!list.length)
             return { ok: false, code: 'E_SETTLED' };
-        const idx = list.findIndex((t) => String(t.key) === wantKey && ticketFpMatches(t, wantFp));
+        const idx = list.findIndex((t) => String(t.key) === wantKey
+            && ticketFpMatches(t, wantFp)
+            && ticketConsumeMatch(t, slot, want));
         /** 有票但都不是给这次调用的：只拒绝本次，绝不删别的请求的合法票或 pending */
         if (idx < 0) {
             prune(approved, slot);
@@ -1208,7 +1240,8 @@ export function createConfirmGate({ send = () => { }, now = () => Date.now(), tt
             now: now(),
             ttlMs,
             requireOwner: hasOwner,
-            kind: ticketKindOf(ctx, a),
+            kind: want.kind,
+            sourceChatId: want.source,
         });
         /** 先复核再删除：通过则消费这一张；复核失败也只作废这一张 */
         saveSlot(approved, slot, prune(approved, slot).filter((t) => t !== a));
@@ -1221,7 +1254,9 @@ export function createConfirmGate({ send = () => { }, now = () => Date.now(), tt
         consume,
         hasPending: (chatId) => prune(pending, String(chatId)).length > 0,
         /** 当前槽位待确认请求摘要（调试/测试用，不含指纹原文） */
-        listPending: (chatId) => prune(pending, String(chatId)).map((x) => ({ id: x.id, key: x.key, kind: x.kind, at: x.at })),
+        listPending: (chatId) => prune(pending, String(chatId)).map((x) => ({
+            id: x.id, key: x.key, kind: x.kind, sourceChatId: x.sourceChatId, at: x.at,
+        })),
         get size() {
             let n = 0;
             for (const slot of [...pending.keys()])
@@ -1406,7 +1441,7 @@ export function adminFileConfirmApplies({ cfg, name, bucket, ours } = {}) {
  * 文案与审计只带工具名与路径 basename（脱敏/截断），绝不带文件内容原文或完整敏感路径。
  */
 /** 发管理员文件确认提示并返回给模型的待确认文案（失败也返回拒绝文案） */
-function askAdminFileConfirm({ gate, owner, key, label, fingerprint, warn, audit }) {
+function askAdminFileConfirm({ gate, owner, sourceChatId, key, label, fingerprint, warn, audit }) {
     let ticket;
     try {
         ticket = gate.ask(owner, {
@@ -1414,6 +1449,7 @@ function askAdminFileConfirm({ gate, owner, key, label, fingerprint, warn, audit
             reason: `管理员请求修改文件（${label}）：这是管理员发起的文件写操作，回复「确认」才执行`,
             fingerprint,
             kind: 'adminFile',
+            sourceChatId,
         });
     }
     catch (e) {
@@ -1430,20 +1466,25 @@ function askAdminFileConfirm({ gate, owner, key, label, fingerprint, warn, audit
     const idNote = ticket?.id ? `（编号 #${ticket.id}）` : '';
     return `需要确认：管理员请求修改文件（${label}）${idNote}。已在主人私聊里问你，回复「确认」后这条操作才执行。`;
 }
-export function decideAdminFileWrite({ name, args, tools = [], ownerId = '', askable = false, gate, audit = () => { }, warn = () => { }, } = {}) {
+/** 管理员文件写入的来源会话：发起写入的会话 chatId（可能是群）；缺省回落 owner 兼容旧直接调用 */
+function adminFileSourceOf(chatId, owner) {
+    return cleanText(chatId) || owner;
+}
+export function decideAdminFileWrite({ name, args, tools = [], ownerId = '', chatId = '', askable = false, gate, audit = () => { }, warn = () => { }, } = {}) {
     const tool = String(name ?? '').trim().toLowerCase();
     if (!isFileWriteTool(tool, tools))
         return undefined;
     const key = `admin-file:${tool}`;
     const fingerprint = fileWriteFingerprint(tool, args);
     const owner = String(ownerId ?? '').trim();
+    const sourceChatId = adminFileSourceOf(chatId, owner);
     const fullPath = adminFilePathOf(args);
     const base = fullPath ? String(fullPath.split('/').pop() || '') : '';
     const safeBase = base.replace(/[\r\n\t]+/g, ' ').slice(0, 80);
     const label = safeBase ? `${tool} ${safeBase}` : tool;
     let verdict;
     try {
-        verdict = gate?.consume?.(owner, key, fingerprint, { kind: 'adminFile' });
+        verdict = gate?.consume?.(owner, key, fingerprint, { kind: 'adminFile', sourceChatId });
     }
     catch (e) {
         try {
@@ -1481,7 +1522,7 @@ export function decideAdminFileWrite({ name, args, tools = [], ownerId = '', ask
         catch { }
         return `已拒绝：管理员请求修改文件（${label}），但当前会话没有可回确认的主人私聊窗口。`;
     }
-    return askAdminFileConfirm({ gate, owner, key, label, fingerprint, warn, audit });
+    return askAdminFileConfirm({ gate, owner, sourceChatId, key, label, fingerprint, warn, audit });
 }
 /**
  * 宿主 guard 分支的完整入口（纯逻辑，`gate` 注入）：条件不满足返回
@@ -1499,6 +1540,7 @@ export function runAdminFileConfirmGuard({ cfg, name, args, bucket, ours, chatId
         args,
         tools: cfg?.security?.adminFileConfirm?.tools,
         ownerId: owner,
+        chatId: cid,
         askable,
         gate,
         audit,
