@@ -808,7 +808,7 @@ export async function transcribeChatImages({
       sel: vm,
       /** 每张图带上聊天里的原始编号：被超限滤掉时后面的图也不会被模型重新编号 */
       images: seen.map((c: any) => ({
-        data: c.x.data, mediaType: c.x.mediaType || 'image/jpeg', label: `【图${c.no}】`,
+        data: c.x.data, mediaType: c.x.mediaType || 'image/jpeg', label: '【图' + c.no + '】',
       })),
       prompt: CHAT_VISION_PROMPT,
       /** 800：推理型模型会先把预算花在思考上，600 容易「思考完正文是空的」 */
@@ -843,7 +843,7 @@ export async function transcribeChatImages({
       }
     }
     const restNote = dropped.total > 0
-      ? `\n（另有 ${dropped.total} 张未看：${noteParts.join('；')}；未看的原始序号：${dropped.indices.map((n) => `【图${n}】`).join('、')}${unseenImages.length ? '；已原样交给聊天模型' : ''}）`
+      ? `\n（另有 ${dropped.total} 张未看：${noteParts.join('；')}；未看的原始序号：${dropped.indices.map((n) => '【图' + n + '】').join('、')}${unseenImages.length ? '；已原样交给聊天模型' : ''}）`
       : '';
     return {
       handled: true,

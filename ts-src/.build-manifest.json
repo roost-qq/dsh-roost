@@ -138,7 +138,7 @@
     "group-list.ts": "e8d8c96efedf8ee0bae6509a211787342b6530aab5dfc48e71d4b0117d77e272",
     "group-tools.ts": "d881916c101eddd0686491500b8c57e23aa55dd50382c143df61b9f5223d2322",
     "history-ring.ts": "fc93de6d0c67b11a882ab82c813ed6ab96c7a3f55afe5bf9337e273155664f20",
-    "host.ts": "2e7fdc87375554f246350862cd5cc520f7c3cf33d43186385a858234c57f9272",
+    "host.ts": "558a2e13bd20d14b87e09172accdc6bc23a9265a1ddfbe8b3bb9cff1273cae76",
     "http-body.ts": "0c0156d70937e24f4ed940b1c2f897f12f7838ed258e7d3a7ae6c27a04285847",
     "image-compress.ts": "1d55bd9b718508acdd8c912e3c3b0cb5cd45d75f0d082f6c0af7434cdcfa2ebe",
     "image-local-fallback.ts": "a1340cc30d4d3ecbe1b9564135ee40164c318c8c1ca50fadb9799f14b4338864",
