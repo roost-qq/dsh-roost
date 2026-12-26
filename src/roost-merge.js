@@ -161,6 +161,10 @@ function lineOf(evt) {
  * @param {(chatId:string, batch:object)=>Promise<boolean>|boolean} [o.onSteer]
  *   私聊插话：返回 true 表示这条已被当前轮接走；false/没有就攒着等 release
  * @param {(chatId:string, batch:object)=>void} o.onFlush
+ * @param {(text:string)=>Promise<{incomplete?:boolean, source?:string}>|{incomplete?:boolean, source?:string}} [o.judgeFragment]
+ *   031：去抖小模型判定注入（可选）。只在 force 分支的普通文本上调用；
+ *   `incomplete === true` 且 `source` 不是 `unavailable` / `rule` 时延长等待，
+ *   其余（完整 / 回退 / 抛错 / 超时）一律按完整立即 flush。不传时行为与旧版一致。
  * @param {()=>number} [o.now]
  * @param {(msg:string)=>void} [o.log]
  */
@@ -168,7 +172,7 @@ export function createMerger({ waitSec = 1.5, maxSec = 10, groupWaitSec = null, 
 /** 028：自适应等待开关（decide.merge.adaptive）；true 且无场景 waitMs 时回落 waitSec；false 退回固定窗口（旧值 5/15 秒） */
 adaptive = true,
 /** 去抖：明显没说完的话头/碎片，force 也多等一小会儿（默认关，老调用方行为不变） */
-checkCompleteness = false, incompleteWaitSec = 0.8, supplementWaitMs = SUPPLEMENT_WAIT_MS, supplementMaxMs = SUPPLEMENT_MAX_MS, retypeMs = RETYPE_MS, supplementMode = false, trackBusy = false, steerInGroup = false, steerMaxPerTurn = 8, steerMaxMs = 60_000, busyMaxMs = 210_000, busyOf = () => false, onSteer = null, onFlush = () => { }, now = () => Date.now(), log = () => { }, } = {}) {
+checkCompleteness = false, incompleteWaitSec = 0.8, supplementWaitMs = SUPPLEMENT_WAIT_MS, supplementMaxMs = SUPPLEMENT_MAX_MS, retypeMs = RETYPE_MS, supplementMode = false, trackBusy = false, steerInGroup = false, steerMaxPerTurn = 8, steerMaxMs = 60_000, busyMaxMs = 210_000, busyOf = () => false, onSteer = null, onFlush = () => { }, judgeFragment = null, now = () => Date.now(), log = () => { }, } = {}) {
     /** chatId → { items, waitTimer, maxTimer, firstAt, notBefore, waiting } */
     const pending = new Map();
     /** chatId → { at, timer, steers }：flush 置上、release 清掉的一轮锁 */
@@ -297,6 +301,8 @@ checkCompleteness = false, incompleteWaitSec = 0.8, supplementWaitMs = SUPPLEMEN
         const b = pending.get(chatId);
         if (!b)
             return false;
+        /** 031：已有 flush 发生 → 作废在飞的模型判定 */
+        bumpJudgeToken(b);
         const items = b.items.slice();
         if (!items.length) {
             pending.delete(chatId);
@@ -396,6 +402,87 @@ checkCompleteness = false, incompleteWaitSec = 0.8, supplementWaitMs = SUPPLEMEN
         b.maxTimer = null;
         return false;
     }
+    /** 031：递增判定序号，作废在飞的模型判定（新消息 / flush / 移除消息时调用） */
+    function bumpJudgeToken(b) {
+        b.judgeToken = (b.judgeToken || 0) + 1;
+        return b.judgeToken;
+    }
+    /** 031：模型结论才算数；unavailable / rule（回退规则）按完整处理 */
+    function isIncompleteVerdict(r) {
+        if (!r || r.incomplete !== true)
+            return false;
+        return r.source !== 'unavailable' && r.source !== 'rule';
+    }
+    /**
+     * 031：判定「没说完」后延长等待。`extra` 与 `maxSec` 剩余时间取小，
+     * 并给 maxTimer 补硬上限（原 force 分支不设 maxTimer，延长后必须补上）。
+     * 两个定时器都校验批次身份：期间已 flush / 被新批替换时旧回调不得误伤新批。
+     */
+    function extendIncomplete(chatId, b, isGroup, extraMs) {
+        const leftMax = Math.max(0, maxMs(isGroup) - (now() - b.firstAt));
+        const extra = Math.min(Math.max(0, Number(extraMs) || 0), leftMax);
+        clearTimeout(b.waitTimer);
+        b.waitTimer = setTimeout(() => {
+            if (pending.get(chatId) !== b)
+                return;
+            flush(chatId);
+        }, extra);
+        b.waitTimer.unref?.();
+        if (!b.maxTimer) {
+            b.maxTimer = setTimeout(() => {
+                if (pending.get(chatId) !== b)
+                    return;
+                flush(chatId);
+            }, leftMax);
+            b.maxTimer.unref?.();
+        }
+        log(`${chatId.slice(0, 8)}：判定还没说完，多等 ${Math.round(extra)}ms`);
+    }
+    /**
+     * 031：模型去抖判定（异步、竞态安全）。
+     *
+     * · 软超时 = min(incompleteWaitSec, maxSec 剩余)：模型卡住也不无限等，按完整放行；
+     * · 判定期间 `b.judgeToken` 记录本次序号；新消息进入 / flush / 释放都会递增或换批，
+     *   回来时身份或序号对不上就丢弃旧结果（不重复 flush、不冲掉新批、不越过 maxMs）；
+     * · 任何抛错 / 拒绝 / 非模型结论（unavailable / rule）都按完整处理，不卡人。
+     */
+    function scheduleModelJudge(chatId, b, lastText, isGroup) {
+        const extra = secOf(incompleteWaitSec, 0.8) * 1000;
+        const leftMax = Math.max(0, maxMs(isGroup) - (now() - b.firstAt));
+        if (leftMax <= 0) {
+            flush(chatId);
+            return;
+        }
+        /** 判定期间由软超时兜底，旧的 waitTimer 不再抢跑 */
+        clearTimeout(b.waitTimer);
+        b.waitTimer = null;
+        const token = bumpJudgeToken(b);
+        let settled = false;
+        let timer = null;
+        const finish = (incomplete) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            if (pending.get(chatId) !== b || b.judgeToken !== token)
+                return;
+            if (incomplete)
+                extendIncomplete(chatId, b, isGroup, extra);
+            else
+                flush(chatId);
+        };
+        timer = setTimeout(() => finish(false), Math.min(extra, leftMax));
+        timer.unref?.();
+        let result;
+        try {
+            result = Promise.resolve(judgeFragment(lastText));
+        }
+        catch {
+            finish(false);
+            return;
+        }
+        result.then((r) => finish(isIncompleteVerdict(r)), () => finish(false));
+    }
     return {
         /**
          * 放一条进窗口。
@@ -419,6 +506,8 @@ checkCompleteness = false, incompleteWaitSec = 0.8, supplementWaitMs = SUPPLEMEN
                 pending.set(chatId, b);
             }
             b.items.push(evt);
+            /** 031：新消息进入同一批 → 作废在飞的模型判定（旧结果不得再延长/提前 flush） */
+            bumpJudgeToken(b);
             /**
              * 已经在等这一轮结束的攒批：只往里加消息，不重设窗口。
              * 窗口定时器早就在第一次撞上 busy 时清掉了，重设反而会在忙时
@@ -474,19 +563,18 @@ checkCompleteness = false, incompleteWaitSec = 0.8, supplementWaitMs = SUPPLEMEN
                     ? checkCompleteness() === true
                     : checkCompleteness === true;
                 const lastText = String(b.items[b.items.length - 1]?.content ?? b.items[b.items.length - 1]?.text ?? '');
-                if (checkOn && (judgeIncomplete(lastText) || looksComplete(b.items).complete === false)) {
-                    const extra = secOf(incompleteWaitSec, 0.8) * 1000;
-                    clearTimeout(b.waitTimer);
-                    b.waitTimer = setTimeout(() => flush(chatId), Math.max(0, extra));
-                    b.waitTimer.unref?.();
-                    if (!b.maxTimer) {
-                        /** maxSec 是硬上限：即使 extra 比它长，也按硬上限截断，不能无限等 */
-                        const left = Math.max(0, maxMs(isGroup) - (now() - b.firstAt));
-                        b.maxTimer = setTimeout(() => flush(chatId), left);
-                        b.maxTimer.unref?.();
+                const commandOrBlank = !lastText.trim() || /^\s*[/\\]/.test(lastText);
+                if (checkOn && !commandOrBlank) {
+                    /** 同步规则优先：明显话头 / 未完整直接延长，不先 await 模型（保持即时性） */
+                    if (judgeIncomplete(lastText) || looksComplete(b.items).complete === false) {
+                        extendIncomplete(chatId, b, isGroup, secOf(incompleteWaitSec, 0.8) * 1000);
+                        return;
                     }
-                    log(`${chatId.slice(0, 8)}：判定还没说完，多等 ${Math.round(extra)}ms`);
-                    return;
+                    /** 普通文本：交给注入的模型判定（模型优先、规则兜底）；未注入时保持旧行为 */
+                    if (typeof judgeFragment === 'function') {
+                        scheduleModelJudge(chatId, b, lastText, isGroup);
+                        return;
+                    }
                 }
                 flush(chatId);
                 return;
@@ -575,6 +663,7 @@ checkCompleteness = false, incompleteWaitSec = 0.8, supplementWaitMs = SUPPLEMEN
                 return removed;
             }
             b.items = kept;
+            bumpJudgeToken(b);
             return removed;
         },
         /** 卸载时用：**只清定时器，不触发发送**——插件都卸了，不该再往外说话 */

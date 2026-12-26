@@ -441,6 +441,7 @@ import { createOnnxInstaller, RERANK_FILES, RERANK_MODEL_ID } from './onnx-insta
 import { createModelInstaller } from './onnx-model-install.js';
 import { createLocalEmbedder } from './local-embed.js';
 import { createLocalReranker } from './local-rerank.js';
+import { createDebouncer } from './debouncer-small.js';
 import { parseTemporal } from './temporal.js';
 import { createTurnScenes, sceneClock } from './turn-scene.js';
 import { turnVolatileContext, qqToolsStablePrompt } from './turn-context.js';
@@ -9475,6 +9476,28 @@ export function apply(ctx) {
   }
 
   /**
+   * 031：去抖小模型（debouncer-small）。按需自动准备——首次需要判定时后台
+   * `install()`（启动时不联网）；已安装 / 离线 / 无数据目录时安静跳过；
+   * 失败只记一次日志、不重复刷屏；模型不可用时 debouncer 内部回退规则。
+   */
+  const debouncer = createDebouncer({
+    dataDir: () => dataDir(),
+    log,
+  });
+  let debouncerInstallStarted = false;
+  const judgeFragment = (text) => {
+    if (!debouncerInstallStarted) {
+      debouncerInstallStarted = true;
+      try {
+        void debouncer.install().catch((e) => log.debug(`去抖小模型准备异常：${e?.message ?? e}`));
+      } catch (e) {
+        log.debug(`去抖小模型准备异常：${e?.message ?? e}`);
+      }
+    }
+    return debouncer.judge(text);
+  };
+
+  /**
    * 合并窗口：连着发的几句话攒成一段再回。
    *
    * 私聊 / 被 @ / 命令**不等待**（`force`）——那是在明确叫你，再等 1.5 秒
@@ -9490,9 +9513,10 @@ export function apply(ctx) {
     supplementMaxMs: 10_000,
     retypeMs: RETYPE_MS,
     supplementMode: () => !isOff(cfg.chat?.interrupt?.enabled),
-    /** 028：规则式去抖判定点保留（`judgeIncomplete` 单函数，030/031 换模型体） */
+    /** 031：模型优先、规则兜底的去抖判定（首次用到时后台按需准备模型） */
     checkCompleteness: () => true,
     incompleteWaitSec: 0.8,
+    judgeFragment,
     /**
      * 照 aurabot：她正忙时不再逐条回「上一条还在想」，而是攒着等这一轮
      * 结束（handleTurn 的 finally 调 release）；私聊 steer 插话，群聊
@@ -18039,6 +18063,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       roost.stop();
       /** 只清定时器不发送：插件都卸了，不该再往外说话 */
       roostMerger.dispose();
+      /** 031：释放去抖小模型会话（可重复调用） */
+      try { debouncer.dispose(); } catch {}
       server?.close();
       server = null;
       /**
@@ -20226,6 +20252,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
                   install: rerankModelInstaller.status(),
                   usage: rerankModelInstaller.usage(),
                 },
+                /** 031：去抖小模型（debouncer-small）只读状态，无面板入口 */
+                debouncer: debouncer.status(),
               });
             }
             case 'onnx.install': {
@@ -30531,6 +30559,8 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
       try { bgRunner.clear(); } catch {}
       /** 206：DSH 作业镜像桥接停机（取消订阅在 mountOffs；这里防在飞回调落盘/通知） */
       try { dshJobsMirror.dispose(); } catch {}
+      /** 031：释放去抖小模型会话（可重复调用） */
+      try { debouncer.dispose(); } catch {}
       timers.clearAll();
       /** U68：宿主 teardown 释放全部扩展资源作用域（计时器 / 请求 / 订阅） */
       try { void getScopeRegistry().disposeAll('teardown'); } catch { /* 旁路 */ }

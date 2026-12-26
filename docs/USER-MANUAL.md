@@ -1410,6 +1410,7 @@ stickers/
   排队中的 interject 计入冷却与配额 → 扩展钩子 `group/decide`（异常/超时 fail-open）→ verdict。
 - **自适应等待**：群聊按场景引擎 P80 间隔（clamp 3.5–15 秒）决定攒批窗口；无历史/私聊回落
   `decide.merge.waitSec`（1.5s），`decide.merge.maxSec`（10s）是硬上限；`adaptive: false` 退回固定窗口。
+  去抖由本地小模型（debouncer-small，不可用时回退规则）判断，模型首次使用时自动准备。
 - **`<await-reply user="…" kind="image|message"/>`**：模型在回复末尾写它，表示在等某位参与者回图/回话，
   下一条该参与者的回应会归到同一场景（continue）。
 - **扩展钩子 `group/decide`**：宿主在最终放行前同步调用，可 veto（`{ reply: false }`）或改写判定。
