@@ -323,7 +323,7 @@ import { classifyIncoming } from './interrupt-policy.js';
 import { createRecalledStore, normalizeRecallNotice, buildRecallSteerPrompt } from './recalled-store.js';
 import { buildSentContextBlock, clampSentWindowSec } from './sent-context.js';
 import { createInboundDedupe } from './inbound-dedupe.js';
-import { createDecider, guestQuietSkip, resolvePolicy as resolveDecidePolicy, responseModeOf } from './roost-decide.js';
+import { createDecider, guestQuietSkip, resolvePolicy as resolveDecidePolicy, responseModeOf, stripAwaitReply } from './roost-decide.js';
 import { createMutes } from './roost-mutes.js';
 import { HOST_COMMANDS, createChatCommands, hostCommandGate, extCommandGate, noteCommandCooldown } from './chat-commands.js';
 import { COMMAND_LIMITS, RESERVED_COMMAND_NAMES, authorityLevelsForGate, getOverride, isBadKey, isReservedName, isValidOverrideKey, mergeAliases, normalizeCommandOverride, normalizeName, normalizeOverrides, parseOverrideKey, } from './command-overrides.js';
@@ -10436,6 +10436,10 @@ export function apply(ctx) {
             const batchMode = String(batch?.mode ?? '').trim();
             let replyNoted = false;
             const send = async (text, extra) => {
+                /** 原始模型文本（未剥离 `<await-reply>`）只用于成功发送后解析等待状态 */
+                const rawText = String(extra?.rawText ?? text ?? '');
+                const strippedText = stripAwaitReply(String(text ?? ''));
+                const bodyOk = Boolean(strippedText.trim());
                 /**
                  * 只有「本轮第一条**文字**消息」带引用。
                  *
@@ -10477,12 +10481,16 @@ export function apply(ctx) {
                      * 拿不到就是空串 → 走默认额度，不会误给高配额。
                      */
                     bucket: turnBucket.get(chatId) || '',
-                    /** 真的发出去了才记：没发出去也记的话，冷却会把下一句白吃掉；按本轮真实模式只结算一次 */
-                    onSent: () => {
+                    /** 真的发出去了才记：按本轮真实模式只结算一次；等待状态只认真实正文发送 */
+                    onSent: (meta) => {
                         if (replyNoted)
                             return;
                         replyNoted = true;
-                        roostDecider.noteReplied(chatId, { text: String(text ?? ''), mode: batchMode });
+                        roostDecider.noteReplied(chatId, {
+                            text: strippedText,
+                            mode: batchMode,
+                            rawText: meta?.seg === 'body' && meta?.dryRun !== true && bodyOk ? rawText : '',
+                        });
                     },
                     /** `<<quote:>>` 留空时的兜底索引；不写标记时完全用不到 */
                     replyTo: String(last?.replyTo ?? ''),
@@ -11737,7 +11745,11 @@ export function apply(ctx) {
          * 而漏的那一处正好就是「她以为说过了」的来源。这里统一：
          * 通道回 `pending` 就登记进投递跟踪，其余原样返回。
          */
-        const sendOut = async (payload) => {
+        const sendOut = async (rawPayload) => {
+            /** 主动/代发同样先剥离 `<await-reply>`：后续记账、日记、投递都不落标记与 user ID */
+            const payload = rawPayload && typeof rawPayload === 'object' && typeof rawPayload.text === 'string'
+                ? { ...rawPayload, text: stripAwaitReply(rawPayload.text) }
+                : rawPayload;
             /**
              * 总开关：关着时**一条都不发**，连通道都不碰。
              *
@@ -16280,6 +16292,8 @@ export function apply(ctx) {
                             log.info(`@ 没挂上：${at.note}`);
                         const sent = await postReply(c.payload, at.prefix ? at.prefix + text : text, false, {
                             requestId: opts.requestId,
+                            /** 工具参数原始文本（含 `<await-reply>`）留给发送成功后的等待状态解析 */
+                            rawText: String(opts.rawText ?? raw ?? ''),
                         });
                         /**
                          * **没发出去就不算发过**。
@@ -18195,7 +18209,7 @@ export function apply(ctx) {
                  *
                  * 注意这里只是**取**，不是**记**——记要等发出去之后（见下面）。
                  */
-                const spoken = used?.texts?.length ? used.texts.join('\n') : reply;
+                const spoken = used?.texts?.length ? used.texts.join('\n') : stripAwaitReply(reply);
                 /**
                  * 这一轮发了什么文件（一轮最多一个，所以这是个 0/1 的痕迹）。
                  * 只发文件不说话时，全靠它让日记有内容可写。

@@ -45,6 +45,7 @@ import { parseCardValue, tuwenProblem } from './tuwen.js';
 import { MAX_REF_IDX } from './quote-auto.js';
 import { encodeButtonData } from './roost-interaction.js';
 import { dimsOfPath } from './image-size.js';
+import { stripAwaitReply } from './roost-decide.js';
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)(?:[?#].*)?$/i;
 const VOICE_EXT = /\.(silk|amr|mp3|wav|ogg|m4a)(?:[?#].*)?$/i;
 const SOURCE_PREFIX = /^(?:[a-z][a-z0-9+.-]*:\/\/|\\\\|\/|[a-z]:[\\/]|\.{1,2}[\\/])/i;
@@ -345,7 +346,8 @@ export function buildPickKeyboard(picks, nonce, { max = 4, perRow = 2 } = {}) {
  */
 export function parseOutboundActions(raw, opts = {}) {
     const actions = [];
-    let out = String(raw ?? '');
+    /** `<await-reply …/>` 是内部控制标记：解析动作前先剥离，正文与语音都不外泄 */
+    let out = stripAwaitReply(String(raw ?? ''));
     const resolveImage = typeof opts?.resolveImage === 'function' ? opts.resolveImage : null;
     /**
      * skip 先摘：它影响「这条要不要发」，不是动作。
@@ -566,6 +568,10 @@ export function parseOutboundActions(raw, opts = {}) {
     }
     out = out.replace(/\n{3,}/g, '\n\n').trim();
     return { text: out, actions, wantSkip };
+}
+/** 通知宿主「这一段真的发出去了」：带上分段类型与是否试运行，供等待状态只认正文成功 */
+function sentMeta(seg, res) {
+    return { seg, dryRun: res?.dryRun === true };
 }
 /**
  * 执行器。持有「每个会话自己发的最后一条」与媒体去重表，跨轮有效。
@@ -792,10 +798,10 @@ ensureQuota = null, } = {}) {
         if (unknownKeys.length) {
             log(`出站参数没接住：${unknownKeys.join(' / ')}——传了等于没传，去查 createActionRunner 的解构`);
         }
-        /** 发送成功统一出口：有真实 msgId 就登记归属（引用识别用），再通知 onSent */
-        const markOwnSent = (res) => {
+        /** 发送成功统一出口：有真实 msgId 就登记归属（引用识别用），再带分段元信息通知 onSent */
+        const markOwnSent = (res, meta = sentMeta('body', res)) => {
             rememberOwnSent(target, res?.id);
-            onSent();
+            onSent(meta);
         };
         const { text: body0, actions, wantSkip } = parseOutboundActions(text, { resolveImage });
         let body = body0;
@@ -1253,7 +1259,7 @@ ensureQuota = null, } = {}) {
                     lastSent.set(target, rec);
                     rememberSent(target, rec);
                 }
-                markOwnSent(r);
+                markOwnSent(r, sentMeta('body', r));
             }
         }
         else if (skipOnly) {
@@ -1296,7 +1302,7 @@ ensureQuota = null, } = {}) {
                 log(`发文件失败（${f}）：${rf?.message ?? '未知原因'}`);
             }
             else
-                markOwnSent(rf);
+                markOwnSent(rf, sentMeta('file', rf));
         }
         /**
          * 4.5 官方图文卡片：正文之后独占一条。
@@ -1334,7 +1340,7 @@ ensureQuota = null, } = {}) {
                     dedupeExempt: true,
                 });
                 if (rc?.ok)
-                    markOwnSent(rc);
+                    markOwnSent(rc, sentMeta('card', rc));
                 else
                     log(`图文卡片没发出去：${rc?.message ?? '未知原因'}`);
             }
@@ -1367,7 +1373,7 @@ ensureQuota = null, } = {}) {
             if (a.type === 'say' && isDry()) {
                 log(`试运行：本来要念「${a.value}」，已拦下（不合成、不扣额度）`);
                 mediaSent += 1;
-                markOwnSent(null);
+                markOwnSent(null, { seg: 'say', dryRun: true });
                 continue;
             }
             try {
@@ -1456,7 +1462,7 @@ ensureQuota = null, } = {}) {
                         const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
                         if (rt?.ok && rt?.skipped !== 'duplicate') {
                             mediaSent += 1;
-                            markOwnSent(rt);
+                            markOwnSent(rt, sentMeta('say', rt));
                         }
                     };
                     /** TTS 关闭时连额度都不该扣；status 拿不到时保守当成开着 */
@@ -1520,13 +1526,13 @@ ensureQuota = null, } = {}) {
                     const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
                     if (rt?.ok && rt?.skipped !== 'duplicate') {
                         mediaSent += 1;
-                        markOwnSent(rt);
+                        markOwnSent(rt, sentMeta('say', rt));
                     }
                     continue;
                 }
                 if (sent?.ok && sent?.skipped !== 'duplicate') {
                     mediaSent += 1;
-                    markOwnSent(sent);
+                    markOwnSent(sent, sentMeta(a.type, sent));
                     used(a);
                 }
                 else if (sent)
@@ -1616,7 +1622,7 @@ ensureQuota = null, } = {}) {
             id,
             kind: String(rec?.kind || rec?.scene || 'c2c'),
             at: Number(rec?.at) || Date.now(),
-            text: excerpt(rec?.text),
+            text: excerpt(stripAwaitReply(rec?.text)),
             source: String(rec?.source || 'proactive'),
         };
         rememberOwnSent(k, id);

@@ -244,7 +244,7 @@ test('038-4：宿主发送侧接线（onSent 只结算一次 / skip 释放 / 真
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
   assert.match(src, /if \(replyNoted\) return;/, 'onSent 多次回调只结算一次');
-  assert.match(src, /roostDecider\.noteReplied\(chatId, \{ text: String\(text \?\? ''\), mode: batchMode \}\)/);
+  assert.match(src, /roostDecider\.noteReplied\(chatId, \{\s*text: strippedText,\s*mode: batchMode,\s*rawText:/, 'onSent 带真实模式与原始文本（剥离后正文用于场景，rawText 供 expect 解析）');
   assert.match(src, /roostDecider\.noteSkipped\(chatId, \{ mode: batchMode \}\)/);
   assert.match(src, /if \(r\?\.sent !== true && !replyNoted\)/);
   assert.match(src, /outActions\.isOwnSent\(String\(chatId \?\? ''\), id\)/);

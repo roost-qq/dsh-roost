@@ -214,15 +214,45 @@ export function parseAwaitReply(raw, participants = []) {
     const text = String(raw ?? '');
     const end = text.toLowerCase().lastIndexOf('</message>');
     const trailer = end >= 0 ? text.slice(end + '</message>'.length) : text;
-    const tag = trailer.match(/<await-reply\b[^<>]*\/>/i)?.[0];
+    const tag = trailer.match(/<\s*await-reply\b[^<>]*\/>/i)?.[0];
     if (!tag)
         return undefined;
-    const uid = tag.match(/\buser=["']([^"'<>]+)["']/i)?.[1];
-    const kind = tag.match(/\bkind=["'](image|message)["']/i)?.[1];
+    const uid = tag.match(/\buser\s*=\s*["']([^"'<>]+)["']/i)?.[1];
+    const kind = String(tag.match(/\bkind\s*=\s*["'](image|message)["']/i)?.[1]).toLowerCase();
     if (!uid || !participants.map(String).includes(uid) || (kind !== 'image' && kind !== 'message')) {
         return undefined;
     }
     return { uid: String(uid), kind };
+}
+/** 成对写的 `<await-reply …>…</await-reply>`（非协议形态，保守整块移除） */
+const AWAIT_REPLY_BLOCK_RE = /<\s*await-reply\b[^>]*>[\s\S]*?<\s*\/\s*await-reply\s*>/gi;
+/**
+ * 单个标记：大小写不敏感、属性顺序/空白任意、允许 `< await-reply … />`；
+ * 未闭合（截断或漏写 `/>`）时保守删到下一个 `>` 或全文末尾，绝不把标记外发。
+ */
+const AWAIT_REPLY_TAG_RE = /<\s*\/?\s*await-reply\b[^>]*?(?:\/?>|$)/gi;
+/**
+ * 从待外发文本里彻底移除 `<await-reply .../>` 内部控制标记。
+ *
+ * 只给宿主解析期望状态用，任何对 QQ 的文本发送（主回复 / 主动 / `qq_send` /
+ * Markdown / 扩展代发）都必须先过这一步。正文其它内容保持不变，仅整理移除
+ * 标记后留下的尾随空格与多余空行；剥离后可能为空串，由调用方按无正文处理。
+ */
+export function stripAwaitReply(raw) {
+    const text = String(raw ?? '');
+    if (!/await-reply/i.test(text))
+        return text;
+    const t = text
+        .replace(AWAIT_REPLY_BLOCK_RE, '')
+        .replace(AWAIT_REPLY_TAG_RE, '')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    return t;
+}
+/** noteReplied 的 expect 来源：优先原始模型文本 rawText，缺省回退入参正文 */
+function rawExpectText(info, fallback) {
+    return String(info?.rawText ?? fallback);
 }
 /** 主动插话的每小时上限与冷却预算（0 值上限 / 冷却视为不限） */
 function interjectOverBudget(policy, times, now) {
@@ -395,7 +425,10 @@ function deliverReplyBatch(s, id, pending, ctx) {
     s.pending = s.pending.filter((p) => p.at > t);
     const scope = id || 'group';
     const participants = pending.uid ? [pending.uid] : [];
-    const text = String(info?.text ?? '');
+    /** 入场景的正文用剥离后的文本；expect 必须从原始模型文本（rawText）解析 */
+    const rawSource = String(info?.text ?? '');
+    const text = stripAwaitReply(rawSource);
+    const rawText = rawExpectText(info, rawSource);
     return {
         at: t,
         text,
@@ -403,7 +436,7 @@ function deliverReplyBatch(s, id, pending, ctx) {
         sceneId: info?.sceneId || pending.sceneId,
         sourceIds: pending.mid ? [pending.mid] : [],
         mode,
-        expect: info?.expect ?? parseAwaitReply(text, participants),
+        expect: info?.expect ?? parseAwaitReply(rawText, participants),
     };
 }
 /** 结算时挑 pending：优先本轮 sceneId / 真实 mode，其次最早的未结算项，最后兜底末项 */
