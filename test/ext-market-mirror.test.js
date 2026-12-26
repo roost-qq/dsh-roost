@@ -111,14 +111,19 @@ test('T3 全失败：聚合错误含每个 URL 与各自原因', async () => {
       [MIRROR]: () => { throw new Error('HTTP 502'); },
     },
   });
-  await assert.rejects(market.list(), (e) => {
-    assert.match(e.message, /市场索引取不回来/);
-    assert.ok(e.message.includes(PRIMARY), `错误里要有主源地址：${e.message}`);
-    assert.ok(e.message.includes(MIRROR), `错误里要有镜像地址：${e.message}`);
-    assert.match(e.message, /连接被重置/);
-    assert.match(e.message, /HTTP 502/);
-    return true;
-  });
+  /**
+   * 025 契约变更：`list()` 索引失败不再 throw（宿主会回 500、前端把失败响应当列表覆盖），
+   * 改为结构化 `{ok:false, reason:'index_failed', message, rows:[]}`；聚合错误仍在 message 里。
+   */
+  const out = await market.list();
+  assert.equal(out.ok, false);
+  assert.equal(out.reason, 'index_failed');
+  assert.deepEqual(out.rows, []);
+  assert.match(out.message, /市场索引取不回来/);
+  assert.ok(out.message.includes(PRIMARY), `错误里要有主源地址：${out.message}`);
+  assert.ok(out.message.includes(MIRROR), `错误里要有镜像地址：${out.message}`);
+  assert.match(out.message, /连接被重置/);
+  assert.match(out.message, /HTTP 502/);
 });
 
 test('T4 配 custom 源：custom 在前，github / gitee 作为后备', () => {
@@ -177,12 +182,13 @@ test('T7 主源验签失败：不换源，镜像一次都没被请求', async ()
     },
   });
 
-  await assert.rejects(market.list(), (e) => {
-    assert.equal(e.code, 'VERIFY_FAILED', `要按「内容不可信」原样上报，实际 code=${e.code}`);
-    assert.match(e.message, /索引验签未通过/);
-    assert.match(e.message, /签名不匹配/, '验签原因要带给用户，别降级成笼统的「取不回来」');
-    return true;
-  });
+  /** 025 契约变更：list 改为结构化失败，但「内容不可信」的 code 与原因必须原样透出 */
+  const out = await market.list();
+  assert.equal(out.ok, false);
+  assert.equal(out.reason, 'index_failed');
+  assert.equal(out.code, 'VERIFY_FAILED', `要按「内容不可信」原样上报，实际 code=${out.code}`);
+  assert.match(out.message, /索引验签未通过/);
+  assert.match(out.message, /签名不匹配/, '验签原因要带给用户，别降级成笼统的「取不回来」');
 
   assert.deepEqual(calls, [PRIMARY], '验签失败不换源：镜像一次都不许请求');
   assert.deepEqual(verified, [PRIMARY], '只验了主源那一份');
