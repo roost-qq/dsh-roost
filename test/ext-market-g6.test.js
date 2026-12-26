@@ -16,7 +16,7 @@ import { join } from 'node:path';
 
 import { createExtRegistry, createClientStore, SOURCE_FILE, MANIFEST_FILE } from '../src/ext-registry.js';
 import { createExtGroups } from '../src/ext-groups.js';
-import { createExtPatch, BLOCK_BEGIN, BLOCK_END } from '../src/ext-patch.js';
+import { createExtPatch, renderBlock, BLOCK_BEGIN, BLOCK_END } from '../src/ext-patch.js';
 import { createCapabilityStore } from '../src/capability-store.js';
 import { createExtMarket } from '../src/ext-market.js';
 import { createExtPanel } from '../src/ext-panel.js';
@@ -273,4 +273,49 @@ test('G6-G revoked 条目拒装，且不留下暂存目录', async () => {
   assert.equal(fs.existsSync(r.registry.pathOf('bili')), false);
   assert.equal(fs.existsSync(join(r.dir, '.market-tmp', 'bili')), false);
   assert.equal(readYml(r).includes(BLOCK_BEGIN), false, '拒装不能留下受管块条目');
+});
+
+test('G6-037 CRLF 配置：安装/同步不重复、已装列表唯一、卸载无残留且保留外来条目', async () => {
+  const shaB = await shaFor('bili');
+  const shaD = await shaFor('demo');
+  const r = await rig([
+    { id: 'bili', kind: 'dsh-extension', path: 'plugins/bili', sha256: shaB },
+    { id: 'demo', kind: 'dsh-extension', path: 'plugins/demo', sha256: shaD },
+  ]);
+  const entryLines = renderBlock(['bili'], { apiUrl: 'http://127.0.0.1:17321/v1', dir: r.dir })
+    .split('\n').slice(2, -1).join('\n');
+  const foreign = '- id: llm-pi-ai\n  name: "@deepseek-ai/dsh-llm-pi-ai"\n';
+  const seeded = [
+    '- insert:',
+    '    - id: user-top',
+    '      name: keep-me',
+    `${BLOCK_BEGIN}`,
+    '- insert:',
+    entryLines,
+    entryLines,
+    foreign.trimEnd(),
+    `${BLOCK_END}`,
+    '',
+  ].join('\r\n');
+  fs.writeFileSync(join(r.profileDir, 'cordis.patch.yml'), seeded, 'utf8');
+
+  assert.equal((await r.market.install('bili')).ok, true);
+  let yml = readYml(r);
+  assert.equal(yml.includes('\r'), false, '写回统一 LF');
+  assert.equal(yml.split('- id: mcp-bili').length - 1, 1, '重复受管条目被去重为单份');
+  assert.ok(yml.includes('llm-pi-ai') && yml.includes('user-top'), '外来条目保留');
+  assert.deepEqual(r.registry.list().map((x) => x.id), ['bili'], '已装列表唯一');
+
+  assert.equal((await r.market.install('demo')).ok, true);
+  yml = readYml(r);
+  assert.equal(yml.split('- id: mcp-bili').length - 1, 1);
+  assert.equal(yml.split('- id: mcp-demo').length - 1, 1);
+  assert.deepEqual(r.registry.list().map((x) => x.id).sort(), ['bili', 'demo']);
+
+  assert.equal(r.market.remove('demo').ok, true);
+  yml = readYml(r);
+  assert.equal(yml.includes('mcp-demo'), false, '卸载后无残留');
+  assert.equal(yml.split('- id: mcp-bili').length - 1, 1);
+  assert.ok(yml.includes('llm-pi-ai') && yml.includes('user-top'));
+  assert.deepEqual(r.registry.list().map((x) => x.id), ['bili']);
 });

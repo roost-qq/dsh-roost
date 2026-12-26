@@ -571,3 +571,84 @@ test('TA-22 分段路径 join 命中黑名单通用名；文件名控制字符�
   const listed = formatList({ reason: 'x\ny', selected: ['test/a.test.js'], total: 1, mode: 'affected', changed: ['src/a\nb.js'] }, { base: 'main' });
   assert.equal(listed.split('\n').length, 2, '--list 输出应为摘要一行 + 选中文件一行');
 });
+
+/* ------------------------------------------------------------------ */
+/* 037 动态 import 选测回归                                              */
+/* ------------------------------------------------------------------ */
+
+test('TA-23 动态 import：字面量命中，变量/模板插值/拼接无法界定范围时回退全量', () => {
+  const { pathIndex, basenameIndex } = makeIndexes(['ts-src/x.ts']);
+  const hitsOf = (code) => matchTestText('test/sample.test.js', code, pathIndex, basenameIndex);
+  assert.ok(hitsOf("await import('../src/x.js');").has('ts-src/x.ts'));
+  assert.ok(hitsOf('await import(`../src/x.js`);').has('ts-src/x.ts'));
+  assert.ok(hitsOf("await import(/* chunk */ '../src/x.js');").has('ts-src/x.ts'));
+  assert.ok(hitsOf("await import('../src/x.js', { with: { type: 'json' } });").has('ts-src/x.ts'));
+
+  const dynCases = [
+    ['变量参数', 'const p = getPath(); await import(p);', /动态 import 参数无法静态确定/],
+    ['纯插值模板', 'const n = pick(); await import(`${n}`);', /动态 import 模板插值无法静态确定/],
+    ['非路径拼接', "await import('x' + suffix);", /动态 import 参数无法静态确定/],
+    ['表达式参数', "await import(path.join('src', 'x.js'));", /动态 import 参数无法静态确定/],
+  ];
+  for (const [label, code, re] of dynCases) {
+    const r = selectTests({
+      changedFiles: ['ts-src/x.ts'],
+      tests: [...DEFAULT_SMOKE, 'test/dyn.test.js'],
+      readText: (t) => (t === 'test/dyn.test.js' ? code : ''),
+    });
+    assert.equal(r.mode, 'full', `${label} 应回退全量`);
+    assert.equal(r.full, true);
+    assert.match(r.reason, /full fallback: unresolvable dynamic path ref/);
+    assert.match(r.reason, re, `${label} 原因应可 grep：${r.reason}`);
+    const list = formatList(r, { base: '(files)' });
+    assert.match(list.split('\n')[0], /mode=full/);
+    assert.match(list.split('\n')[0], /unresolvable dynamic path ref/);
+  }
+
+  // import.meta、obj.import(...)、fooImport(...)、注释/字符串里的 import(...) 都不是动态导入
+  const nonImport = [
+    "const u = import.meta.url;\n",
+    'const r = obj.import(dynamicArg);\n',
+    'const q = fooImport(dynamicArg);\n',
+    "// import(dynamicArg)\n/* import(dynamicArg) */\nconst s = 'import(dynamicArg)';\n",
+  ];
+  for (const code of nonImport) {
+    const r = selectTests({
+      changedFiles: ['ts-src/x.ts'],
+      tests: [...DEFAULT_SMOKE, 'test/not-dyn.test.js'],
+      readText: (t) => (t === 'test/not-dyn.test.js' ? code : ''),
+    });
+    assert.equal(r.mode, 'affected', `不应误报动态导入：${JSON.stringify(code)}`);
+    assert.ok(!r.selected.includes('test/not-dyn.test.js'));
+  }
+
+  // 变量动态 import 与字面量命中同时存在时，仍以全量回退为准
+  const mixed = selectTests({
+    changedFiles: ['ts-src/x.ts'],
+    tests: [...DEFAULT_SMOKE, 'test/dyn-lit.test.js', 'test/dyn-var.test.js'],
+    readText: (t) => (t === 'test/dyn-lit.test.js' ? "await import('../src/x.js');\n" : 'const m = await import(dynamicVar);\n'),
+  });
+  assert.equal(mixed.mode, 'full');
+});
+
+test('TA-24 CLI --list --files：动态 import 变量参数回退全量且摘要写明原因', () => {
+  const dir = makeIsolatedRepo('ta-dyn-');
+  try {
+    fs.mkdirSync(path.join(dir, 'ts-src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ts-src/x.ts'), 'export const x = 1;\n');
+    fs.writeFileSync(path.join(dir, 'src/x.js'), 'export const x = 1;\n');
+    fs.writeFileSync(path.join(dir, 'test/dyn-var.test.js'), 'const p = process.env.P; await import(p);\n');
+    writeMinimalTests(dir);
+    const res = runScriptCli(dir, ['--list', '--files', 'ts-src/x.ts']);
+    assert.equal(res.status, 0, `stderr=${res.stderr}`);
+    const lines = res.stdout.split(/\r?\n/).filter(Boolean);
+    assert.match(lines[0], /^\[test:affected\] base=\(files\) changed=1 selected=\d+\/\d+ mode=full reason=full fallback: unresolvable dynamic path ref/);
+    assert.match(lines[0], /动态 import 参数无法静态确定/);
+    assert.ok(lines.includes('test/dyn-var.test.js'), '--list 回退全量应列出该测试');
+    assert.ok(lines.includes('test/config.test.js'), '--list 回退全量应列出 smoke 之外的测试');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

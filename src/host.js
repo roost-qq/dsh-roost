@@ -11352,6 +11352,8 @@ export function apply(ctx) {
                     env: { ROOST_DEPS_DIR: sharedDeps.depsDir(), ...inprocessApiEnv(extId) },
                     systemTurn,
                     runtime: 'inprocess',
+                    /** 037：懒建动作表时同样交出钩子注册表（与预热同一份） */
+                    hookRegistry: extHookRegistry,
                     log: (m) => log.warn(`[ext:${extId}] ${m}`),
                 });
                 if (!run?.handled)
@@ -11619,6 +11621,8 @@ export function apply(ctx) {
                     env: { ROOST_DEPS_DIR: sharedDeps.depsDir(), ...inprocessApiEnv(extId) },
                     systemTurn,
                     runtime: 'inprocess',
+                    /** 037：懒建动作表时同样交出钩子注册表（与预热同一份） */
+                    hookRegistry: extHookRegistry,
                     log: (m) => log.warn(`[ext:${extId}] ${m}`),
                 });
                 if (!run?.handled)
@@ -14791,6 +14795,8 @@ export function apply(ctx) {
                 env,
                 /** U68：资源作用域按当前配置（开关 / 超时）建 */
                 cfg,
+                /** 037：扩展激活预热时把钩子注册表交给工厂，扩展可经 hooks.on 注册 group/decide */
+                hookRegistry: extHookRegistry,
                 log: (m) => log.debug(`扩展 ${id} 预热：${m}`),
             })
                 .then((r) => {
@@ -21140,6 +21146,8 @@ export function apply(ctx) {
                                             /** aurabot 式系统会话：扩展点「现在刷一轮」直接跑宿主内部一轮 */
                                             systemTurn,
                                             runtime: 'inprocess',
+                                            /** 037：面板动作懒建动作表时同样交出钩子注册表（与预热同一份） */
+                                            hookRegistry: extHookRegistry,
                                             /** 扩展侧按函数用；宿主内部是对象，这一层必须换掉 */
                                             log: (m) => log.warn?.(m),
                                         });

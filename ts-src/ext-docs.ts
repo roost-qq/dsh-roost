@@ -25,6 +25,7 @@ import { ALLOWED_ENV_KEYS } from './ext-patch.js';
 import { USAGE_CHAR_LIMIT, USAGE_TOTAL_BYTE_LIMIT } from './ext-usage.js';
 import { DEFAULT_EXT_ACL } from './ext-memory.js';
 import { MAX_DEPTH as MAX_CONFIG_DEPTH, MAX_FIELDS as MAX_CONFIG_FIELDS } from './ext-config.js';
+import { EXT_EVENT_HOOKS, EXT_HOOK_TIMEOUT_MS } from './ext-api-hooks.js';
 /**
  * `ui` 段的枚举与上限**从真实校验代码取**，不在这里重抄一遍：
  * 抄一遍就是第二份事实来源，`UI_KINDS` 加一个值而文档没跟上，
@@ -149,6 +150,33 @@ function routeRows() {
     });
   }
   return rows.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));
+}
+
+/** 事件钩子章节（§12）：白名单与超时都引用源码常量，避免第二份事实来源。 */
+function extHooksSection() {
+  const names = EXT_EVENT_HOOKS.map((h) => `\`${h}\``).join(' / ');
+  return `\n\n## 12. 扩展事件钩子（inprocess，非 HTTP）
+
+\`runtime: "inprocess"\` 的扩展可以在 \`createActions({ config, secrets, env, log, id, hooks })\`
+的参数里拿到 \`hooks\`，注册**同步**事件钩子参与宿主判定。它不是 HTTP 端点、不经过 \`/v1\`；
+**MCP/stdio、worker、脚本形态不注入** \`hooks\`（拿不到同步回调）。旧宿主不会传 \`hooks\`，
+扩展写法必须守卫：\`hooks?.on?.('group/decide', …)\`。
+
+- **白名单**（当前仅）：${names}。未知名字返回
+  \`{ ok:false, reason }\`，非函数被拒；错误不抛异常。
+- **注册**：\`hooks.on(name, fn)\` 返回 \`{ ok, id, token, off }\`。同一扩展（同 id）重复注册
+  同名钩子 = **替换**，不叠加执行；\`off()\` 只撤本次那一次注册（按 token），不会误删同 id 的
+  较新注册。停用 / 卸载 / 重载 / 动作表重建时，宿主自动反注册该扩展名下全部钩子
+  （另有 \`unregisterOwner\` 兜底），扩展不用手动清理，但可以主动 \`off()\`。
+- **回调**：\`fn(decision, info)\` **同步**执行（**不要写 \`async\`**）：\`decision = { reply, mode, reason, ... }\`，
+  \`info = { chatId, kind, tier, chance, policy, scene, evt?, now? }\`。返回对象会合并进判定：
+  \`{ reply: false }\` 否决本轮回复；\`reply\` 不为 \`false\` 归一为 \`true\`；返回 \`undefined\` 不改判定。
+  多个钩子按注册顺序依次执行，后一个能看到前一个的改写。
+- **fail-open**：钩子抛错只回滚本次并记日志；返回 Promise 不等待、保持原判定并记日志；
+  单个钩子执行超过 **${EXT_HOOK_TIMEOUT_MS}ms** 则丢弃本次改写并记日志。不要在钩子里做 I/O
+  或发消息（只做纯判断 / 改写）。
+- 扩展钩子是判定链的最后一道改写 / 否决，**不负责真正发消息**；详细教程见
+  \`写一个扩展.md\` §3.7（随包投放时同目录可读）。`;
 }
 
 export function renderApiMd({ version = '' }: any = {}) {
@@ -332,7 +360,7 @@ ${Object.entries<any>(REJECTION_LAYERS).map(([id, label], i) => `${i + 1}. \`${i
     活跃优先、最多 20 条。
   - **绝不返回**目标（goal）、结果（result）、补充指令、子会话工作目录 / 路径、
     正文、完整 chatId 或用户 openid、群号。需要详情请在聊天里用 \`roost_task status\`（限本人本会话）。
-  - 委派运行时未启用 / 不可用时返回 \`{ ok:true, active:0, rows:[] }\`，不报错、不建目录。
+  - 委派运行时未启用 / 不可用时返回 \`{ ok:true, active:0, rows:[] }\`，不报错、不建目录。${extHooksSection()}
 `;
 }
 
@@ -558,8 +586,67 @@ export interface WhoAmI {
   scopes: V1Scope[];
   /** 扩展令牌才有；面板发放的客户端为 \`null\`。 */
   extId: string | null;
-}
+}${extHooksDts()}
 `;
+}
+
+/** 事件钩子类型（extension.d.ts 末尾）：白名单与超时引用源码常量，字段对齐 ext-api-hooks.ts。 */
+function extHooksDts() {
+  return `\n\n/**
+ * 扩展事件钩子名（白名单，来自源码 \`EXT_EVENT_HOOKS\`）。
+ *
+ * 仅 \`runtime: 'inprocess'\` 且宿主传入注册表时，\`createActions()\` 的参数里才有
+ * \`hooks?: ExtHooksApi\`；MCP/stdio、worker、脚本形态不注入，旧宿主也不传，
+ * 扩展写法必须守卫：\`hooks?.on?.('group/decide', …)\`。
+ */
+export type ExtEventHookName =
+${EXT_EVENT_HOOKS.map((h) => `  | '${h}'`).join('\n')};
+
+export interface GroupDecideDecision {
+  reply: boolean;
+  mode: string;
+  reason: string;
+  [key: string]: any;
+}
+
+export interface GroupDecideInfo {
+  chatId: string;
+  kind: string;
+  tier: string;
+  chance: number;
+  policy: any;
+  scene: any;
+  evt?: any;
+  now?: number;
+}
+
+/**
+ * \`group/decide\` 钩子回调：**必须同步**执行（写 \`async\` 返回 Promise 不会被等待，
+ * fail-open 忽略并保持原判定）；返回对象会合并进判定，\`{ reply: false }\` 否决本轮回复，
+ * 返回 \`undefined\` 不改判定。单钩子执行超过 ${EXT_HOOK_TIMEOUT_MS}ms 丢弃本次改写。
+ */
+export type GroupDecideHook = (
+  decision: GroupDecideDecision,
+  info: GroupDecideInfo,
+) => Partial<GroupDecideDecision> | GroupDecideDecision | void;
+
+export interface ExtHooksOnResult {
+  ok: boolean;
+  id?: string;
+  token?: number;
+  reason?: string;
+  /** 只撤本次那一次注册（按 token），不会误删同 id 的较新注册。 */
+  off?: () => void;
+}
+
+/**
+ * \`createActions({ hooks })\` 的最小钩子 API（仅 inprocess 且宿主传注册表时注入）。
+ * 同扩展 id 重复注册同名钩子 = 替换；\`off\` 只撤本次注册；随停用 / 卸载 / 重载
+ * / 动作表重建由宿主自动反注册。
+ */
+export interface ExtHooksApi {
+  on(name: ExtEventHookName, fn: GroupDecideHook): ExtHooksOnResult;
+}`;
 }
 
 /**

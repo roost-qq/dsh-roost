@@ -2862,6 +2862,11 @@ export function createExtMarket({
         message: '能力页未启用：旧规则下扩展工具本来就不给非 owner，启用后会自动拦',
       };
     }
+    /**
+     * 037：停用（撤回）同步回收进程内模块与它注册的扩展事件钩子，
+     * 避免面板显示已停用、group/decide 仍被它否决；重新启用/重装会重新预热注册。
+     */
+    try { forgetInProcess(key, 'revoke'); } catch { /* 清缓存失败不影响撤回 */ }
     const cur = capStore.get();
     const before = Array.isArray(cur?.forceDeny) ? cur.forceDeny : [];
     const rule = `mcp__${key}__*`;

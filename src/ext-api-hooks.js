@@ -43,12 +43,14 @@ export { tuwenProblem };
  * 异常 / 超时 / 返回 Promise（同步判定链无法等待）一律 fail-open：不改变原判定并记日志。
  */
 export const EXT_EVENT_HOOKS = Object.freeze(['group/decide']);
+/** 单个事件钩子的默认同步执行超时（毫秒）：超过就丢弃本次改写并记日志。导出供文档与测试复用。 */
+export const EXT_HOOK_TIMEOUT_MS = 300;
 /**
  * 创建扩展事件钩子注册表（宿主一份）。
  *
  * @param {{ log?: (m:string)=>void, timeoutMs?: number }} [opt]
  */
-export function createExtHookRegistry({ log = () => { }, timeoutMs = 300 } = {}) {
+export function createExtHookRegistry({ log = () => { }, timeoutMs = EXT_HOOK_TIMEOUT_MS } = {}) {
     const hooks = new Map();
     let seq = 0;
     function register(name, fn, meta = {}) {
@@ -57,23 +59,49 @@ export function createExtHookRegistry({ log = () => { }, timeoutMs = 300 } = {})
             return { ok: false, reason: `未知钩子：${hookName}` };
         if (typeof fn !== 'function')
             return { ok: false, reason: '钩子必须是函数' };
-        const id = String(meta?.id ?? `hook-${++seq}`);
+        const token = ++seq;
+        const id = String(meta?.id ?? `hook-${token}`);
+        const owner = String(meta?.owner ?? id);
         const list = hooks.get(hookName) || [];
+        /** 同 id（同一扩展）重复注册 = 替换，不叠加执行。 */
         const kept = list.filter((h) => h.id !== id);
-        kept.push({ id, fn });
+        kept.push({ id, owner, fn, token });
         hooks.set(hookName, kept);
-        return { ok: true, id };
+        return { ok: true, id, token };
     }
-    function unregister(name, id) {
+    /**
+     * 注销钩子：不给 id 清空该事件全部钩子；给 id 清该 id 的全部条目（兼容旧调用）；
+     * 同时给 token 时只清那一次注册（避免旧注销句柄误删同 id 的新注册）。
+     */
+    function unregister(name, id, token) {
         const hookName = String(name ?? '');
         const list = hooks.get(hookName) || [];
         if (!id) {
             hooks.delete(hookName);
             return list.length;
         }
-        const kept = list.filter((h) => h.id !== id);
-        hooks.set(hookName, kept);
+        const kept = list.filter((h) => !(h.id === id && (token === undefined || h.token === token)));
+        if (kept.length)
+            hooks.set(hookName, kept);
+        else
+            hooks.delete(hookName);
         return list.length - kept.length;
+    }
+    /** 按归属（扩展 id）反注册名下全部钩子：停用 / 卸载 / 重载时兜底清理。 */
+    function unregisterOwner(owner) {
+        const who = String(owner ?? '');
+        if (!who)
+            return 0;
+        let removed = 0;
+        for (const [name, list] of [...hooks.entries()]) {
+            const kept = list.filter((h) => h.owner !== who);
+            removed += list.length - kept.length;
+            if (kept.length)
+                hooks.set(name, kept);
+            else
+                hooks.delete(name);
+        }
+        return removed;
     }
     function runGroupDecide(decision, info) {
         const list = hooks.get('group/decide') || [];
@@ -108,6 +136,7 @@ export function createExtHookRegistry({ log = () => { }, timeoutMs = 300 } = {})
     return {
         register,
         unregister,
+        unregisterOwner,
         runGroupDecide,
         list() {
             const out = {};
