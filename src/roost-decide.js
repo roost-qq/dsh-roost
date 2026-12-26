@@ -151,18 +151,35 @@ export function guestQuietActive(ts, from, to) {
     const cur = d.getHours() * 60 + d.getMinutes();
     return a < b ? cur >= a && cur < b : cur >= a || cur < b;
 }
+/** 第四参兼容：旧调用传 kind 字符串；需要解析后的主人身份时传 `{ kind, owner, ownerIds, senderId }` */
+function ownerExtraOf(opts) {
+    const o = opts || {};
+    if (o.owner === true || o.isOwner === true)
+        return true;
+    const who = String(o.senderId ?? '').trim();
+    if (!who)
+        return false;
+    const ids = Array.isArray(o.ownerIds) ? o.ownerIds : [];
+    return ids.some((x) => String(x ?? '').trim() === who);
+}
+function quietOptsOf(kindOrOpts) {
+    return kindOrOpts && typeof kindOrOpts === 'object' ? kindOrOpts : { kind: kindOrOpts };
+}
 /**
  * 这条消息要不要因为「对外静默」被拦下（不起轮次）。
- * 放在宿主拿到 payload（roles.resolve 之后）调用：同步判定拿不到 bucket。
+ * 放在宿主拿到 payload（roles.resolve / ownerAliases 提升之后）调用：同步判定拿不到 bucket。
+ * 第四参可传 `{ kind, owner, ownerIds, senderId }`（解析好的主人身份，含 ownerAliases / ownerId）；
+ * 旧的 4 参字符串 kind 调用保持不变。
  */
-export function guestQuietSkip(now, decide, bucket, kind = 'group') {
-    if (kind === 'c2c' || kind === 'dm')
+export function guestQuietSkip(now, decide, bucket, kindOrOpts = 'group') {
+    const opts = quietOptsOf(kindOrOpts);
+    if (opts.kind === 'c2c' || opts.kind === 'dm')
         return { skip: false, reason: '' };
     const from = decide?.guestQuietFrom;
     const to = decide?.guestQuietTo;
     if (!guestQuietActive(now, from, to))
         return { skip: false, reason: '' };
-    if (bucket === 'owner')
+    if (bucket === 'owner' || ownerExtraOf(opts))
         return { skip: false, reason: '' };
     return { skip: true, reason: `对外静默（${from}–${to}），只有主人叫得醒她` };
 }
@@ -207,22 +224,199 @@ export function parseAwaitReply(raw, participants = []) {
     }
     return { uid: String(uid), kind };
 }
-/** 必回每小时上限（主人豁免） / 主动插话的每小时与冷却预算 */
+/** 主动插话的每小时上限与冷却预算（0 值上限 / 冷却视为不限） */
+function interjectOverBudget(policy, times, now) {
+    if (policy.maxPerHour > 0 && times.length >= policy.maxPerHour)
+        return true;
+    if (!(policy.cooldownSec > 0))
+        return false;
+    return times.some((at) => now - at < policy.cooldownSec * 1000);
+}
+/** 必回每小时上限（主人豁免） / 主动插话的每小时与冷却预算；0 值上限视为不限 */
 export function groupBudgetReason(mode, policy, times, now, exempt = false) {
     if (mode === 'must') {
         return !exempt && policy.mustMaxPerHour > 0 && times.length >= policy.mustMaxPerHour
             ? '本小时被叫次数已达上限'
             : '';
     }
-    if (mode === 'interject' &&
-        (times.length >= policy.maxPerHour
-            || times.some((at) => now - at < policy.cooldownSec * 1000)))
+    if (mode === 'interject' && interjectOverBudget(policy, times, now))
         return '旁听预算或间隔';
     return '';
 }
-/** 短时间发言上限（burstWindowSec 内达到 burstMax 次） */
+/** 短时间发言上限（burstWindowSec 内达到 burstMax 次）；burstMax <= 0 视为不限 */
 export function groupBurstReached(policy, times, now) {
+    if (!(policy.burstMax > 0))
+        return false;
     return times.filter((at) => now - at < policy.burstWindowSec * 1000).length >= policy.burstMax;
+}
+const MENTION_CQ_RE = /\[CQ:at,(?:[^\]]*?)qq=([^,\]]+)/gi;
+const MENTION_AT_RE = /<@!?([^>\s]+)>/g;
+const MENTION_ALL_IDS = new Set(['all', 'everyone', '全体', '全体成员']);
+function mentionIdOf(m) {
+    if (m === null || m === undefined)
+        return '';
+    if (typeof m === 'string' || typeof m === 'number')
+        return String(m).trim();
+    if (typeof m !== 'object')
+        return '';
+    return String(m.id ?? m.member_openid ?? m.user_openid ?? m.openid ?? m.userId ?? m.qq ?? '').trim();
+}
+function isAllMentionOf(m, id) {
+    if (MENTION_ALL_IDS.has(String(id).toLowerCase()))
+        return true;
+    if (!m || typeof m !== 'object')
+        return false;
+    if (m.scope === 'all')
+        return true;
+    if (m.type === 'all')
+        return true;
+    if (m.atAll === true)
+        return true;
+    return m.isAll === true;
+}
+function isSelfMentionOf(m, id, selfIds) {
+    if (id && selfIds.has(String(id)))
+        return true;
+    if (!m || typeof m !== 'object')
+        return false;
+    if (m.is_you === true)
+        return true;
+    if (m.isSelf === true)
+        return true;
+    if (m.is_me === true)
+        return true;
+    return m.self === true;
+}
+function addSelfId(out, v) {
+    const s = String(v ?? '').trim();
+    if (s)
+        out.add(s);
+}
+function selfIdsOf(evt) {
+    const out = new Set();
+    const list = [
+        evt?.selfId, evt?.botId, evt?.selfOpenid,
+        evt?.self?.id, evt?.self?.openid, evt?.bot?.id,
+    ];
+    list.forEach((v) => addSelfId(out, v));
+    return out;
+}
+function addMention(state, selfIds, raw, id) {
+    const all = isAllMentionOf(raw, id);
+    if (!id && !all)
+        return;
+    if (isSelfMentionOf(raw, id, selfIds)) {
+        state.mentioned = true;
+        return;
+    }
+    state.atOthers = true;
+    const norm = all ? 'other' : String(id);
+    if (state.seen.has(norm))
+        return;
+    state.seen.add(norm);
+    state.atIds.push(norm);
+}
+function scanMentionList(list, selfIds, state) {
+    if (!Array.isArray(list))
+        return;
+    for (const item of list) {
+        const id = mentionIdOf(item);
+        if (id || isAllMentionOf(item, id))
+            addMention(state, selfIds, item, id);
+    }
+}
+function mentionTextsOf(evt, text) {
+    return [
+        String(evt?.content ?? ''),
+        typeof evt?.raw === 'string' ? evt.raw : '',
+        typeof evt?.rawContent === 'string' ? evt.rawContent : '',
+        String(text ?? ''),
+    ];
+}
+function scanMentionText(txt, selfIds, state) {
+    if (!txt)
+        return;
+    for (const m of txt.matchAll(MENTION_CQ_RE))
+        addMention(state, selfIds, null, String(m[1] ?? '').trim());
+    for (const m of txt.matchAll(MENTION_AT_RE))
+        addMention(state, selfIds, null, String(m[1] ?? '').trim());
+    if (txt.includes('@全体成员') || txt.includes('@所有人'))
+        addMention(state, selfIds, null, 'all');
+}
+function collectMentionEntries(evt, text, selfIds, state) {
+    for (const list of [evt?.mentions, evt?.allMentions, evt?.atTargets]) {
+        scanMentionList(list, selfIds, state);
+    }
+    for (const txt of mentionTextsOf(evt, text))
+        scanMentionText(txt, selfIds, state);
+}
+/**
+ * 统一解析实际 mentions：结构化列表（`mentions` / `allMentions` / `atTargets`）为准，
+ * 再规范化文本里的 CQ / `<@id>`；排除机器人自己，`@全体` 按他人处理。
+ * 用同一结果计算 `mentioned` 与 `atOthers`，避免两套口径互相打架。
+ */
+export function parseMentions(evt, text = '') {
+    const selfIds = selfIdsOf(evt);
+    const state = {
+        mentioned: evt?.mentioned === true,
+        atOthers: false,
+        atIds: [],
+        seen: new Set(),
+    };
+    collectMentionEntries(evt, text, selfIds, state);
+    if (evt?.atOthers === true && !state.atOthers) {
+        state.atOthers = true;
+        addMention(state, selfIds, null, 'other');
+    }
+    return { mentioned: state.mentioned, atOthers: state.atOthers, atIds: state.atIds };
+}
+function normalizeModeOf(v) {
+    const m = String(v ?? '').trim();
+    return m === 'must' || m === 'engaged' || m === 'interject' ? m : '';
+}
+/** 按真实触发模式结算限额（must/interject 计次并清零连聊；engaged 累加连聊） */
+function recordReplyMode(s, mode, t, oneHourAgo) {
+    s.botReplyTimes = [...(s.botReplyTimes || []), t].filter((x) => x >= oneHourAgo);
+    if (mode === 'must') {
+        s.mustTimes = [...(s.mustTimes || []), t].filter((x) => x >= oneHourAgo);
+        s.engagedRun = 0;
+        return;
+    }
+    if (mode === 'interject') {
+        s.interjectTimes = [...(s.interjectTimes || []), t].filter((x) => x >= oneHourAgo);
+        s.engagedRun = 0;
+        return;
+    }
+    s.engagedRun = mode === 'engaged' ? (s.engagedRun || 0) + 1 : 0;
+}
+/** 这一批攒着的多条消息合成一次回复：所有 ≤ 当前时刻的 pending 一并消费，并回填场景引擎 */
+function deliverReplyBatch(s, id, pending, ctx) {
+    const { mode, info, t } = ctx;
+    s.pending = s.pending.filter((p) => p.at > t);
+    const scope = id || 'group';
+    const participants = pending.uid ? [pending.uid] : [];
+    const text = String(info?.text ?? '');
+    return {
+        at: t,
+        text,
+        participants,
+        sceneId: info?.sceneId || pending.sceneId,
+        sourceIds: pending.mid ? [pending.mid] : [],
+        mode,
+        expect: info?.expect ?? parseAwaitReply(text, participants),
+    };
+}
+/** 结算时挑 pending：优先本轮 sceneId / 真实 mode，其次最早的未结算项，最后兜底末项 */
+function pickPending(due, all, mode, sceneId) {
+    const inScene = sceneId ? due.filter((p) => p.sceneId === sceneId) : [];
+    if (inScene.length)
+        return (mode && inScene.find((p) => p.mode === mode)) || inScene[0];
+    if (mode) {
+        const hit = due.find((p) => p.mode === mode);
+        if (hit)
+            return hit;
+    }
+    return due[0] || all[all.length - 1];
 }
 /**
  * 策略裁决（照 V2 `decideGroupReply` 的顺序与分支）。
@@ -413,7 +607,9 @@ export function createDecider({ cfg, now = () => Date.now(), random = Math.rando
             const chance = Math.min(1, Math.max(0, Number(basePolicy.interjectChance) || 0));
             return finish({ go: true, force: true, reason: '私聊', mode: 'must' }, 'direct', 'direct', chance);
         }
-        const mentioned = evt?.mentioned === true;
+        const parsedMentions = parseMentions(evt, text);
+        const mentioned = parsedMentions.mentioned;
+        const atOthers = parsedMentions.atOthers;
         const replyTo = String(evt?.replyTo ?? '').trim();
         let quotedBot = false;
         if (!isPoke && replyTo && typeof isOwnMessage === 'function') {
@@ -427,8 +623,6 @@ export function createDecider({ cfg, now = () => Date.now(), random = Math.rando
         const personaWake = typeof wakeWordsOf === 'function' ? wakeWordsOf(evt) : [];
         const wakeList = Array.isArray(personaWake) && personaWake.length ? personaWake : decideCfg.wakeWords;
         const wakeWord = wakeHitOf(text, wakeList);
-        const atOthers = evt?.atOthers === true
-            || (Array.isArray(evt?.atTargets) && evt.atTargets.length > 0);
         const wake = Boolean(wakeWord) && !(basePolicy.ignoreAtOthers && atOthers && !mentioned);
         const called = mentioned || quotedBot || wake;
         const enabledCall = (mentioned && triggers.mention !== false)
@@ -468,9 +662,7 @@ export function createDecider({ cfg, now = () => Date.now(), random = Math.rando
         const hasImage = atts.some((a) => a?.type === 'image' || String(a?.contentType ?? '').startsWith('image/'));
         const uid = String(evt?.sender?.openid ?? evt?.sender?.id ?? '');
         const mid = String(evt?.msgId ?? evt?.messageId ?? evt?.id ?? evt?.eventId ?? '');
-        const atIds = Array.isArray(evt?.atTargets)
-            ? evt.atTargets.map((x) => String(x?.id ?? x ?? '')).filter(Boolean)
-            : (evt?.atOthers === true ? ['other'] : []);
+        const atIds = parsedMentions.atIds;
         const scope = chatId || 'group';
         const pendingSceneIds = s.pending.map((p) => p.sceneId).filter(Boolean);
         const scene = scenes.observe(scope, {
@@ -608,46 +800,36 @@ export function createDecider({ cfg, now = () => Date.now(), random = Math.rando
         /**
          * 真的发出去了才记（`onSent` 回调）——没发出去就记，冷却/配额会白白吃掉下一句。
          * 同时回填场景引擎（deliver）与 `<await-reply>` 期望标记。
+         * `info.mode` 是本轮真实触发模式（合批取触发条），优先于 stale pending 的 mode；
+         * 未传时保留旧的「从 pending 推断」口径（老调用方 / 单测兼容）。
          */
         noteReplied(chatId, info = {}) {
             const id = String(chatId ?? '');
             const s = stOf(id);
             const t = now();
             const oneHourAgo = t - 3_600_000;
-            s.botReplyTimes = [...(s.botReplyTimes || []), t].filter((x) => x >= oneHourAgo);
-            const pending = s.pending.find((p) => p.at <= t && (!info?.sceneId || p.sceneId === info.sceneId))
-                || s.pending[s.pending.length - 1];
-            const mode = String(info?.mode ?? pending?.mode ?? '');
-            if (mode === 'must') {
-                s.mustTimes = [...(s.mustTimes || []), t].filter((x) => x >= oneHourAgo);
-                s.engagedRun = 0;
-            }
-            else if (mode === 'interject') {
-                s.interjectTimes = [...(s.interjectTimes || []), t].filter((x) => x >= oneHourAgo);
-                s.engagedRun = 0;
-            }
-            else if (mode === 'engaged') {
-                s.engagedRun = (s.engagedRun || 0) + 1;
-            }
-            else {
-                s.engagedRun = 0;
-            }
-            if (pending) {
-                /** 这一批攒着的多条消息合成一次回复：所有 ≤ 当前时刻的 pending 一并消费 */
-                s.pending = s.pending.filter((p) => p.at > t);
-                const scope = id || 'group';
-                const participants = pending.uid ? [pending.uid] : [];
-                const text = String(info?.text ?? '');
-                scenes.deliver(scope, {
-                    at: t,
-                    text,
-                    participants,
-                    sceneId: info?.sceneId || pending.sceneId,
-                    sourceIds: pending.mid ? [pending.mid] : [],
-                    mode,
-                    expect: info?.expect ?? parseAwaitReply(text, participants),
-                });
-            }
+            const explicitMode = normalizeModeOf(info?.mode);
+            const due = s.pending.filter((p) => p.at <= t);
+            const sceneId = String(info?.sceneId ?? '');
+            const pending = pickPending(due, s.pending, explicitMode, sceneId);
+            const mode = explicitMode || String(pending?.mode ?? '');
+            recordReplyMode(s, mode, t, oneHourAgo);
+            if (pending)
+                scenes.deliver(id || 'group', deliverReplyBatch(s, id, pending, { mode, info, t }));
+        },
+        /**
+         * 本轮跳过 / 未实际发送：释放这一批未发送的 pending，**不消费成已回**
+         * （不动 mustTimes / interjectTimes / botReplyTimes / engagedRun），
+         * 避免下一轮被当成连聊、也避免未发出的 pending interject 占着小时配额。
+         */
+        noteSkipped(chatId, info = {}) {
+            const id = String(chatId ?? '');
+            const s = stOf(id);
+            const t = now();
+            const sceneId = String(info?.sceneId ?? '');
+            const before = s.pending.length;
+            s.pending = s.pending.filter((p) => p.at > t || (sceneId && p.sceneId !== sceneId));
+            return before - s.pending.length;
         },
         /** 面板/测试用：当前状态快照 */
         snapshot() {

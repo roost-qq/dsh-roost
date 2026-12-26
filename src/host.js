@@ -9918,13 +9918,17 @@ export function apply(ctx) {
             ownerIds: () => [ownerId(), ...(Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [])],
             /**
              * 引用判定：这条被引用的消息是不是她自己发的（V2 `quotedBot` 直接判，不再有「最近 8 条」开关）。
-             * 数据源仍是出站动作层的 `recentSentOf`（`qq_retract` 也在用）。
+             * 数据源是出站动作层的独立归属记录 `isOwnSent`（有界、长于展示用 recent 8 环；
+             * `qq_retract` 仍用 `recentSentOf` 的 8 条）。
              */
             isOwnMessage: (chatId, msgId) => {
                 const id = String(msgId ?? '');
                 if (!id)
                     return false;
                 try {
+                    if (typeof outActions.isOwnSent === 'function') {
+                        return outActions.isOwnSent(String(chatId ?? ''), id) === true;
+                    }
                     return outActions.recentSentOf(String(chatId ?? '')).some((x) => x.id === id);
                 }
                 catch {
@@ -10425,6 +10429,12 @@ export function apply(ctx) {
              * （2026-11-13 09:26 实机），而 `qq_send` / `/v1/message` 那两条路正常——
              * 因为它们用的是别的调用点。
              */
+            /**
+             * 本轮真实触发模式（合批取触发条；空串时由 decider 回退 pending 推断）。
+             * 一次回复可能分段/带卡片/带媒体多次触发 onSent，限额只按这一轮结算一次。
+             */
+            const batchMode = String(batch?.mode ?? '').trim();
+            let replyNoted = false;
             const send = async (text, extra) => {
                 /**
                  * 只有「本轮第一条**文字**消息」带引用。
@@ -10467,8 +10477,13 @@ export function apply(ctx) {
                      * 拿不到就是空串 → 走默认额度，不会误给高配额。
                      */
                     bucket: turnBucket.get(chatId) || '',
-                    /** 真的发出去了才记：没发出去也记的话，冷却会把下一句白吃掉 */
-                    onSent: () => roostDecider.noteReplied(chatId, { text: String(text ?? '') }),
+                    /** 真的发出去了才记：没发出去也记的话，冷却会把下一句白吃掉；按本轮真实模式只结算一次 */
+                    onSent: () => {
+                        if (replyNoted)
+                            return;
+                        replyNoted = true;
+                        roostDecider.noteReplied(chatId, { text: String(text ?? ''), mode: batchMode });
+                    },
                     /** `<<quote:>>` 留空时的兜底索引；不写标记时完全用不到 */
                     replyTo: String(last?.replyTo ?? ''),
                     /** 自动引用的目标；显式 `<<quote:>>` 优先，出站层自己判 */
@@ -10487,6 +10502,13 @@ export function apply(ctx) {
                  */
                 if (wantQuote && !r?.sent)
                     quoteSpent = false;
+                /** 跳过 / 空回复 / 发送失败：本轮没真发出去，释放未发送 pending，不扣额度也不进连聊 */
+                if (r?.sent !== true && !replyNoted) {
+                    try {
+                        roostDecider.noteSkipped(chatId, { mode: batchMode });
+                    }
+                    catch { }
+                }
                 return r;
             };
             /**
@@ -10605,7 +10627,14 @@ export function apply(ctx) {
              * `sender.openid`，档位要 `roles.resolve` 异步查，硬判等于「把主人也关在门外」；
              * (c) 必须在 `ownerAliases` 提升之后——否则登记过的主人别名会被误拦。
              */
-            const quiet = guestQuietSkip(Date.now(), resolveDecidePolicy(cfg, chatId), bucketOf(payload), chatKind);
+            const quietBucket = bucketOf(payload);
+            const quietSenderId = String(payload?.sender?.id ?? '').trim();
+            const quietOwnerIds = [ownerId(), ...aliases]
+                .map((x) => String(x ?? '').trim())
+                .filter(Boolean);
+            const quietIsOwner = quietBucket === 'owner'
+                || (quietSenderId !== '' && quietOwnerIds.includes(quietSenderId));
+            const quiet = guestQuietSkip(Date.now(), resolveDecidePolicy(cfg, chatId), quietBucket, { kind: chatKind, owner: quietIsOwner, ownerIds: quietOwnerIds, senderId: quietSenderId });
             if (quiet.skip) {
                 log.info(`外接消息不接（${quiet.reason}）：${String(payload?.text ?? '').slice(0, 30)}`);
                 return;

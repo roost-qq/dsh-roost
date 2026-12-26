@@ -665,6 +665,35 @@ export function createActionRunner({
    */
   const recentSent = new Map();
   const RECENT_KEEP = 8;
+  /**
+   * 已发消息归属（`isOwnMessage` 引用识别用）：独立于展示/撤回用的 recent 8 环。
+   * 按会话记自身发出的 msgId，容量 256 / 会话、TTL 24h、最多 512 个会话，防止无限增长。
+   */
+  const ownSent = new Map();
+  const OWN_SENT_KEEP = 256;
+  const OWN_SENT_TTL_MS = 24 * 60 * 60 * 1000;
+  const OWN_SENT_MAX_CHATS = 512;
+  const pruneOwnSent = (m, now) => {
+    for (const [key, at] of m) {
+      if (m.size <= OWN_SENT_KEEP && now - at <= OWN_SENT_TTL_MS) break;
+      m.delete(key);
+    }
+  };
+  const rememberOwnSent = (chatId, id) => {
+    const k = String(chatId ?? '').trim();
+    const mid = String(id ?? '').trim();
+    if (!k || !mid) return;
+    const now = Date.now();
+    let m = ownSent.get(k);
+    if (!m) {
+      m = new Map();
+      ownSent.set(k, m);
+    }
+    m.delete(mid);
+    m.set(mid, now);
+    pruneOwnSent(m, now);
+    while (ownSent.size > OWN_SENT_MAX_CHATS) ownSent.delete(ownSent.keys().next().value!);
+  };
   const excerpt = (v: any) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
   const rememberSent = (chatId, rec) => {
     const k = String(chatId);
@@ -765,6 +794,11 @@ export function createActionRunner({
     if (unknownKeys.length) {
       log(`出站参数没接住：${unknownKeys.join(' / ')}——传了等于没传，去查 createActionRunner 的解构`);
     }
+    /** 发送成功统一出口：有真实 msgId 就登记归属（引用识别用），再通知 onSent */
+    const markOwnSent = (res) => {
+      rememberOwnSent(target, res?.id);
+      onSent();
+    };
     const { text: body0, actions, wantSkip } = parseOutboundActions(text, { resolveImage });
     let body = body0;
 
@@ -1196,7 +1230,7 @@ export function createActionRunner({
           lastSent.set(target, rec);
           rememberSent(target, rec);
         }
-        onSent();
+        markOwnSent(r);
       }
     } else if (skipOnly) {
       log('这一轮是 <skip>：不发消息');
@@ -1235,7 +1269,7 @@ export function createActionRunner({
         filesOk = false;
         fileErrors.push({ path: f, message: rf?.message ?? '未知原因', network: rf?.network === true });
         log(`发文件失败（${f}）：${rf?.message ?? '未知原因'}`);
-      } else onSent();
+      } else markOwnSent(rf);
     }
 
     /**
@@ -1268,7 +1302,7 @@ export function createActionRunner({
           hasMedia: true,
           dedupeExempt: true,
         });
-        if (rc?.ok) onSent();
+        if (rc?.ok) markOwnSent(rc);
         else log(`图文卡片没发出去：${rc?.message ?? '未知原因'}`);
       } catch (e) {
         /** 卡片发失败不能把这一轮带崩，正文已经发出去了 */
@@ -1296,7 +1330,7 @@ export function createActionRunner({
       if (a.type === 'say' && isDry()) {
         log(`试运行：本来要念「${a.value}」，已拦下（不合成、不扣额度）`);
         mediaSent += 1;
-        onSent();
+        markOwnSent(null);
         continue;
       }
       try {
@@ -1378,7 +1412,7 @@ export function createActionRunner({
             q?.undo?.();
             log(`${why}，这句改发文字`);
             const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
-            if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; onSent(); }
+            if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(rt); }
           };
           /** TTS 关闭时连额度都不该扣；status 拿不到时保守当成开着 */
           let enabled = true;
@@ -1428,10 +1462,10 @@ export function createActionRunner({
            */
           log('没有语音合成通道，这句改发文字');
           const rt = await ch.send({ scene, kind, target, text: a.value, msgId, receivedAt, eventId, isWakeup, rawText: String(a.value ?? '') });
-          if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; onSent(); }
+          if (rt?.ok && rt?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(rt); }
           continue;
         }
-        if (sent?.ok && sent?.skipped !== 'duplicate') { mediaSent += 1; onSent(); used(a); }
+        if (sent?.ok && sent?.skipped !== 'duplicate') { mediaSent += 1; markOwnSent(sent); used(a); }
         else if (sent) log(`${a.type} 没发出去：${sent?.message ?? '未知原因'}`);
       } catch (e) {
         /** 语音没开 / 文件不存在 / 上传失败：和旧实现一样不打断这一轮 */
@@ -1492,6 +1526,21 @@ export function createActionRunner({
       }));
   };
 
+  run.isOwnSent = (chatId, id) => {
+    const k = String(chatId ?? '').trim();
+    const mid = String(id ?? '').trim();
+    if (!k || !mid) return false;
+    const m = ownSent.get(k);
+    if (!m) return false;
+    const at = m.get(mid);
+    if (at === undefined) return false;
+    if (Date.now() - at > OWN_SENT_TTL_MS) {
+      m.delete(mid);
+      return false;
+    }
+    return true;
+  };
+
   /**
    * B3a：统一记录一条成功发出的消息（`sendOut` 主动消息 / 扩展代发等不走 `run` 的路径）。
    * 没有消息 id（试运行 / 审核待定）不记。
@@ -1507,6 +1556,7 @@ export function createActionRunner({
       text: excerpt(rec?.text),
       source: String(rec?.source || 'proactive'),
     };
+    rememberOwnSent(k, id);
     rememberSent(k, item);
     return true;
   };
