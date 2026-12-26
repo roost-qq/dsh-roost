@@ -67,6 +67,7 @@ function cfgOf(over = {}) {
     chat: {
       tools: true,
       subagent: {
+        _schema: 2,
         enabled: true,
         forceDelegate: false,
         taskTimeoutMin: 30,

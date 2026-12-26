@@ -93,10 +93,10 @@ test('T1 错误码常量齐全，fail 统一形状且不丢 0 毫秒', () => {
 
 /* ---------------- 配置默认 / 归一化 ---------------- */
 
-test('T2 DEFAULTS.chat.subagent 16 键默认块齐全且默认开（B3b 翻正）', () => {
+test('T2 DEFAULTS.chat.subagent 17 键默认块齐全（027：enabled 开、forceDelegate 关 + _schema:2）', () => {
   assert.deepEqual(DEFAULTS.chat.subagent, {
     enabled: true,
-    forceDelegate: true,
+    forceDelegate: false,
     agentPreset: 'roost-subagent',
     workspacePreset: 'roost-subagent-workspace',
     taskTimeoutMin: 30,
@@ -111,6 +111,7 @@ test('T2 DEFAULTS.chat.subagent 16 键默认块齐全且默认开（B3b 翻正�
     noticeRetries: 3,
     keepReadOnly: false,
     sentContextWindowSec: 180,
+    _schema: 2,
   });
   assert.deepEqual(DEFAULT_SUBAGENT_CFG, DEFAULTS.chat.subagent);
   assert.equal(cfgNormalizeSubagent, normalizeChatSubagent, 'config 应复用同一归一化函数');
@@ -118,7 +119,40 @@ test('T2 DEFAULTS.chat.subagent 16 键默认块齐全且默认开（B3b 翻正�
   assert.equal('maxPerTurn' in DEFAULTS.chat.subagent, false, 'maxPerTurn 已弃用');
 });
 
-test('T3 normalizeChatSubagent：16 键缺省/非法回落、越界夹紧、新键优先、旧键迁移、不改入参', () => {
+const T3_HIGH_INPUT = {
+  enabled: 'true', forceDelegate: 'true', agentPreset: '  my-agent_1.2  ', workspacePreset: '  ws_agent-2  ',
+  taskTimeoutMin: 9999, maxActive: 0, maxActivePerUser: 99, resultMaxChars: 1, maxTaskChars: 99999,
+  reviewTimeoutSec: 9999, allowInGroup: 'false', allowAdmin: 1, dedupeWindowSec: 9999,
+  noticeRetries: 99, keepReadOnly: 'true', sentContextWindowSec: -5, timeoutSec: 300, maxPerTurn: 2, extra: 'drop-me',
+};
+const T3_HIGH_EXPECTED = {
+  enabled: true, forceDelegate: false, agentPreset: 'my-agent_1.2', workspacePreset: 'ws_agent-2',
+  taskTimeoutMin: 180, maxActive: 1, maxActivePerUser: 4, resultMaxChars: 200, maxTaskChars: 16000,
+  reviewTimeoutSec: 600, allowInGroup: false, allowAdmin: false, dedupeWindowSec: 600,
+  noticeRetries: 10, keepReadOnly: true, sentContextWindowSec: 0, _schema: 2,
+};
+const T3_LOW_INPUT = {
+  enabled: 'false', forceDelegate: 'nope', agentPreset: '../evil', workspacePreset: 'a b c',
+  taskTimeoutMin: -1, maxActive: -5, maxActivePerUser: 0, resultMaxChars: -100, maxTaskChars: 1,
+  timeoutSec: 5, dedupeWindowSec: -1, noticeRetries: -1, keepReadOnly: 1,
+  sentContextWindowSec: -1, allowInGroup: 'true',
+};
+const T3_LOW_EXPECTED = {
+  enabled: false,
+  forceDelegate: false, // 027：'nope' 非法回落默认 false；显式 enabled:'false' 仍保持 false
+  agentPreset: 'roost-subagent', workspacePreset: 'roost-subagent-workspace',
+  taskTimeoutMin: 1, maxActive: 1, maxActivePerUser: 1, resultMaxChars: 200, maxTaskChars: 500,
+  reviewTimeoutSec: 10, allowInGroup: true, allowAdmin: false, dedupeWindowSec: 0,
+  noticeRetries: 0, keepReadOnly: false, sentContextWindowSec: 0, _schema: 2,
+};
+const T4_ON_DISK_EXPECTED = {
+  enabled: true, forceDelegate: false, agentPreset: 'roost-subagent', workspacePreset: 'roost-subagent-workspace',
+  taskTimeoutMin: 180, maxActive: 12, maxActivePerUser: 2, resultMaxChars: 200, maxTaskChars: 16000,
+  reviewTimeoutSec: 600, allowInGroup: false, allowAdmin: false, dedupeWindowSec: 60,
+  noticeRetries: 10, keepReadOnly: true, sentContextWindowSec: 0, _schema: 2,
+};
+
+test('T3 normalizeChatSubagent：17 键缺省/非法回落、越界夹紧、新键优先、旧键迁移、迁移标记、不改入参', () => {
   assert.deepEqual(normalizeChatSubagent(undefined), DEFAULT_SUBAGENT_CFG);
   assert.deepEqual(normalizeChatSubagent(null), DEFAULT_SUBAGENT_CFG);
   assert.deepEqual(normalizeChatSubagent([]), DEFAULT_SUBAGENT_CFG);
@@ -130,76 +164,15 @@ test('T3 normalizeChatSubagent：16 键缺省/非法回落、越界夹紧、新�
     noticeRetries: {}, keepReadOnly: null, sentContextWindowSec: [],
   }), DEFAULT_SUBAGENT_CFG);
 
-  const input = {
-    enabled: 'true',
-    forceDelegate: 'true',
-    agentPreset: '  my-agent_1.2  ',
-    workspacePreset: '  ws_agent-2  ',
-    taskTimeoutMin: 9999,
-    maxActive: 0,
-    maxActivePerUser: 99,
-    resultMaxChars: 1,
-    maxTaskChars: 99999,
-    reviewTimeoutSec: 9999,
-    allowInGroup: 'false',
-    allowAdmin: 1,
-    dedupeWindowSec: 9999,
-    noticeRetries: 99,
-    keepReadOnly: 'true',
-    sentContextWindowSec: -5,
-    timeoutSec: 300,
-    maxPerTurn: 2,
-    extra: 'drop-me',
-  };
-  const before = structuredClone(input);
-  const out = normalizeChatSubagent(input);
-  assert.deepEqual(input, before, '不得修改入参');
-  assert.deepEqual(out, {
-    enabled: true,
-    forceDelegate: true,
-    agentPreset: 'my-agent_1.2',
-    workspacePreset: 'ws_agent-2',
-    taskTimeoutMin: 180,
-    maxActive: 1,
-    maxActivePerUser: 4,
-    resultMaxChars: 200,
-    maxTaskChars: 16000,
-    reviewTimeoutSec: 600,
-    allowInGroup: false,
-    allowAdmin: false,
-    dedupeWindowSec: 600,
-    noticeRetries: 10,
-    keepReadOnly: true,
-    sentContextWindowSec: 0,
-  });
+  const before = structuredClone(T3_HIGH_INPUT);
+  const out = normalizeChatSubagent(T3_HIGH_INPUT);
+  assert.deepEqual(T3_HIGH_INPUT, before, '不得修改入参');
+  assert.deepEqual(out, T3_HIGH_EXPECTED);
   assert.equal('extra' in out, false);
   assert.equal('timeoutSec' in out, false, '旧 timeoutSec 不出现在新对象');
   assert.equal('maxPerTurn' in out, false, 'maxPerTurn 读入忽略');
 
-  const low = normalizeChatSubagent({
-    enabled: 'false', forceDelegate: 'nope', agentPreset: '../evil', workspacePreset: 'a b c',
-    taskTimeoutMin: -1, maxActive: -5, maxActivePerUser: 0, resultMaxChars: -100, maxTaskChars: 1,
-    timeoutSec: 5, dedupeWindowSec: -1, noticeRetries: -1, keepReadOnly: 1,
-    sentContextWindowSec: -1, allowInGroup: 'true',
-  });
-  assert.deepEqual(low, {
-    enabled: false,
-    forceDelegate: true, // B3b：'nope' 非法回落新默认 true；显式 enabled:'false' 仍保持 false
-    agentPreset: 'roost-subagent',
-    workspacePreset: 'roost-subagent-workspace',
-    taskTimeoutMin: 1,
-    maxActive: 1,
-    maxActivePerUser: 1,
-    resultMaxChars: 200,
-    maxTaskChars: 500,
-    reviewTimeoutSec: 10,
-    allowInGroup: true,
-    allowAdmin: false,
-    dedupeWindowSec: 0,
-    noticeRetries: 0,
-    keepReadOnly: false,
-    sentContextWindowSec: 0,
-  });
+  assert.deepEqual(normalizeChatSubagent(T3_LOW_INPUT), T3_LOW_EXPECTED);
   assert.equal(normalizeChatSubagent({ agentPreset: 'a b' }).agentPreset, 'roost-subagent');
   assert.equal(normalizeChatSubagent({ agentPreset: 'x'.repeat(65) }).agentPreset, 'roost-subagent');
   assert.equal(normalizeChatSubagent({ workspacePreset: 'x'.repeat(65) }).workspacePreset, 'roost-subagent-workspace');
@@ -268,24 +241,7 @@ test('T4 旧配置迁移：缺键读归一出默认且不写盘；timeoutSec→r
     },
   });
   const onDisk = JSON.parse(readFileSync(join(dir2, 'config.json'), 'utf8'));
-  assert.deepEqual(onDisk.chat.subagent, {
-    enabled: true,
-    forceDelegate: true,
-    agentPreset: 'roost-subagent',
-    workspacePreset: 'roost-subagent-workspace',
-    taskTimeoutMin: 180,
-    maxActive: 12,
-    maxActivePerUser: 2,
-    resultMaxChars: 200,
-    maxTaskChars: 16000,
-    reviewTimeoutSec: 600,
-    allowInGroup: false,
-    allowAdmin: false,
-    dedupeWindowSec: 60,
-    noticeRetries: 10,
-    keepReadOnly: true,
-    sentContextWindowSec: 0,
-  });
+  assert.deepEqual(onDisk.chat.subagent, T4_ON_DISK_EXPECTED);
   assert.equal('timeoutSec' in onDisk.chat.subagent, false, '旧键不落盘');
   assert.equal('maxPerTurn' in onDisk.chat.subagent, false, '弃用键不落盘');
   assert.deepEqual(loadConfig().chat.subagent, onDisk.chat.subagent, 'load/save 往返一致');

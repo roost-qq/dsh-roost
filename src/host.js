@@ -14698,7 +14698,7 @@ export function apply(ctx) {
             taskToolMounts.set(agent, p);
             return p;
         }
-        /** 每轮委派策略（默认关零副作用；enabled 才初始化/探测） */
+        /** 每轮委派策略（enabled 才初始化/探测；027 起 forceDelegate 默认 false，仅显式 true 才 forced） */
         function delegationTurnPolicy(agent, payload, chat, bucket, sid) {
             const base = { forced: false, keepReadOnly: false, supported: false, degraded: false, actor: null };
             if (cfg.chat?.subagent?.enabled !== true) {
@@ -17611,7 +17611,10 @@ export function apply(ctx) {
                 const sentCtx = sentContextBlock(chat.chatId, { excludeIds: batchIds, historyText: dynText });
                 if (sentCtx)
                     text = `${sentCtx}\n\n${text}`;
-                /** 170：强制委派主轮短提示（仅 forced 时注入，不常驻 system，避免缓存抖动） */
+                /**
+                 * 170 / 027：强制委派主轮短提示（仅显式 forceDelegate:true 的 forced 轮注入；
+                 * 默认非强制轮不注入，避免缓存抖动与「啥都派」，靠 roost_task 工具描述按需引导）
+                 */
                 if (delegationTurn.forced)
                     text = `${TASK_TURN_HINT}\n\n${text}`;
                 /**

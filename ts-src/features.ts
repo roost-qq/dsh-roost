@@ -709,13 +709,13 @@ export const FEATURES = [
      */
     id: 'chatSubagent',
     label: '后台任务委派（默认开）',
-    desc: '把多步/本机任务交给后台子会话执行，主会话只聊天、派活与验收',
+    desc: '把长任务/耗时多步交给后台子会话执行，主会话默认直接处理；强制委派（高级）会收走主会话本机/联网工具',
     source: 'config',
     path: ['chat', 'subagent', 'enabled'],
     default: true,
     requires: NONE,
     affects: ['roost_task'],
-    offHint: '关闭后主会话恢复本机工具，不能再使用后台任务；已运行的任务会完成并按通知回报。',
+    offHint: '关闭后主会话不再注册 roost_task（本机/联网工具照常直接可用），已运行的任务会完成并按通知回报。',
     advanced: true,
   },
 ];

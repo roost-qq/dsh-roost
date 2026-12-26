@@ -466,7 +466,7 @@ test('W9 主会话收窄：keepReadOnly 与硬边界，不覆盖更严格 deny�
 
 test('W10 强制委派判定矩阵 & 档位解析', () => {
   const owner = { bucket: 'owner', kind: 'c2c', user: 'owner1', fromVerifiedTextMessage: true };
-  const cfgOn = (o = {}) => ({ chat: { tools: true, subagent: { enabled: true, forceDelegate: true, allowInGroup: false, allowAdmin: false, ...o } } });
+  const cfgOn = (o = {}) => ({ chat: { tools: true, subagent: { _schema: 2, enabled: true, forceDelegate: true, allowInGroup: false, allowAdmin: false, ...o } } });
   assert.equal(isForcedDelegationActive({ cfg: cfgOn(), actor: owner, supported: true }), true);
   assert.equal(isForcedDelegationActive({ cfg: cfgOn({ forceDelegate: false }), actor: owner, supported: true }), false);
   assert.equal(isForcedDelegationActive({ cfg: cfgOn({ enabled: false }), actor: owner, supported: true }), false);
