@@ -9917,6 +9917,8 @@ export function apply(ctx) {
         const debouncer = createDebouncer({
             dataDir: () => dataDir(),
             log,
+            /** 沙箱运行器要求零外呼：不自动下载去抖模型，判定始终回退规则 */
+            offline: process.env.DSH_ROOST_DEBOUNCER_OFFLINE === '1',
         });
         let debouncerInstallStarted = false;
         const judgeFragment = (text) => {
