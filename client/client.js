@@ -12237,13 +12237,13 @@ window.__ModuleLoader__.load({
              */
             h(AtRow, { label: '安静时段', hint: '起止相同 = 不设；填 0–23 点' }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 } }, '从', h('input', {
                 className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                value: c[['quiet', 'Start', 'Hour'].join('')] ?? 0,
-                onChange: (e) => patch({ [['quiet', 'Start', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静起始小时') }),
+                value: c.quietStartHour ?? 0,
+                onChange: (e) => patch({ quietStartHour: clampNum(e.target.value, 0, 23, '安静起始小时') }),
             }), '点'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 } }, '到', h('input', {
                 className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                value: c[['quiet', 'End', 'Hour'].join('')] ?? 0,
-                onChange: (e) => patch({ [['quiet', 'End', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静结束小时') }),
-            }), '点'), h('span', { className: 'roost-muted', style: { fontSize: 11 } }, c[['quiet', 'Start', 'Hour'].join('')] === c[['quiet', 'End', 'Hour'].join('')] ? '起止相同 = 不设' : '这段时间不自己琢磨事')), h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, '预算额度'), h('div', { className: 'roost-at-rows' }, h(AtRow, { label: '立项 / 任务 / 步数 / 动作', hint: 'minCuriosity 不补——我方三段决策不是数值阈值' }, h(NumRow, { label: '一轮最多立项', k: 'maxCandidates', min: 1, max: 5, hint: 'planner 产出的候选最多立几张单' }),
+                value: c.quietEndHour ?? 0,
+                onChange: (e) => patch({ quietEndHour: clampNum(e.target.value, 0, 23, '安静结束小时') }),
+            }), '点'), h('span', { className: 'roost-muted', style: { fontSize: 11 } }, c.quietStartHour === c.quietEndHour ? '起止相同 = 不设' : '这段时间不自己琢磨事')), h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, '预算额度'), h('div', { className: 'roost-at-rows' }, h(AtRow, { label: '立项 / 任务 / 步数 / 动作', hint: 'minCuriosity 不补——我方三段决策不是数值阈值' }, h(NumRow, { label: '一轮最多立项', k: 'maxCandidates', min: 1, max: 5, hint: 'planner 产出的候选最多立几张单' }),
             /** 同时任务上限（P3）：接任务账本 book.js 的 maxActive，超了新任务会被拒 */
             h(NumRow, {
                 label: '同时进行的任务', k: 'maxTasksActive', min: 1, max: 40,

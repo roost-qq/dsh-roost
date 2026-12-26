@@ -268,6 +268,35 @@ test('/silent /quiet /chatty /normal /active：responseMode / pace / 解除静�
   assert.equal(calls.filter((c) => c[0] === 'clearMute').length, 2, '/normal 与 /active 都要解除静音');
 });
 
+test('/active（032）：清掉覆盖后若有效模式仍非 chat（全局 off/modules）→ 显式写回会话级 chat', async () => {
+  for (const globalMode of ['off', 'modules']) {
+    const modes = [];
+    const { cmds } = mk({
+      api: {
+        setResponseMode: (chatId, mode) => {
+          modes.push([chatId, mode]);
+          return mode === null ? globalMode : mode;
+        },
+      },
+    });
+    const out = await cmds.run({ name: 'active', msg: msgOf([], '!active') });
+    assert.deepEqual(modes, [['group-1', null], ['group-1', 'chat']], `${globalMode} 下应写回 chat`);
+    assert.match(out, /恢复正常/);
+  }
+  const modes = [];
+  const { cmds } = mk({
+    api: {
+      setResponseMode: (chatId, mode) => {
+        modes.push([chatId, mode]);
+        return mode === null ? 'chat' : mode;
+      },
+    },
+  });
+  const out = await cmds.run({ name: 'active', msg: msgOf([], '!active') });
+  assert.deepEqual(modes, [['group-1', null]], '全局 chat 时只清覆盖，不残留 override');
+  assert.equal(out, '好，恢复正常了。');
+});
+
 test('/silent N：时长静音落盘（上限 7 天）；/silent 0 解除；写盘失败不得报成功', async () => {
   const { cmds, calls } = mk();
   const r = await cmds.run({ name: 'silent', msg: msgOf(['30'], '!silent 30') });

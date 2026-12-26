@@ -71,12 +71,10 @@ function encodeBody(
   const ids: number[] = [];
   for (const token of tokens) {
     if (!token) continue;
-    for (const id of piecesOf(token, vocab, unk)) {
-      if (ids.length >= maxTokens) return ids;
-      ids.push(id);
-    }
+    ids.push(...piecesOf(token, vocab, unk));
+    if (ids.length >= maxTokens) break;
   }
-  return ids;
+  return ids.slice(0, maxTokens);
 }
 
 /**

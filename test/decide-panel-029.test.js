@@ -94,6 +94,29 @@ test('029 面板源码含新契约全部键名', () => {
     '触发开关要写到 roostHost.decide.triggers')
 })
 
+/**
+ * 截取 decide / 群聊策略相关区段（源码与产物共用同一组锚点）：
+ *   1. 群聊策略常量与卡片：RESPONSE_MODE_OPTIONS → CH_SECTIONS（含 OV_FIELDS、GroupChatTab、ChannelPolicyTab）；
+ *   2. 配置说明：roostHost 帮助条 → chat 帮助条（含 decide / responseMode / group 说明）。
+ * 不再对整份文件做无差别 includes——autotelic 卡的 quietStartHour/quietEndHour 是独立功能的合法键，
+ * 由下面的字面量断言单独盯住。
+ */
+function decideRegions(text, file) {
+  const cut = (from, to, label, minLen) => {
+    const s = text.indexOf(from)
+    assert.ok(s >= 0, `${file} 缺区段起点「${from}」（${label}）`)
+    const e = text.indexOf(to, s)
+    assert.ok(e > s, `${file} 缺区段终点「${to}」（${label}）`)
+    const region = text.slice(s, e)
+    assert.ok(region.length > minLen, `${file} 的${label}区段异常偏短（${region.length} 字符）`)
+    return region
+  }
+  return [
+    ['群聊策略面板', cut('const RESPONSE_MODE_OPTIONS', 'const CH_SECTIONS = [', '群聊策略面板', 5000)],
+    ['配置说明', cut("['roostHost', '直连 roost'", "['chat', '会话'", '配置说明', 300)],
+  ]
+}
+
 test('029 面板源码不再出现已下架的旧键名', () => {
   for (const gone of [
     'interruptChance', 'minRelevance', 'minRecentMessages', 'activeWindowSec',
@@ -101,14 +124,31 @@ test('029 面板源码不再出现已下架的旧键名', () => {
     'windowMin', 'memberFilter', 'responseModes', 'responseDefault',
     'engageMin', 'engagedMaxTurns', 'interests',
   ]) {
-    assert.ok(!clientTs.includes(gone), `client-src/client.ts 仍含旧键「${gone}」`)
-    assert.ok(!clientJs.includes(gone), `client/client.js 仍含旧键「${gone}」`)
+    for (const [file, text] of [['client-src/client.ts', clientTs], ['client/client.js', clientJs]]) {
+      for (const [label, region] of decideRegions(text, file)) {
+        assert.ok(!region.includes(gone), `${file} 的${label}区段仍含旧键「${gone}」`)
+      }
+    }
   }
   const rmBlock = clientTs.slice(clientTs.indexOf('const RESPONSE_MODE_OPTIONS'), clientTs.indexOf('const RESPONSE_MODE_OPTIONS') + 400)
   assert.ok(!rmBlock.includes('observe'), '响应模式选项里不该再有 observe')
   assert.ok(!clientTs.includes('只旁听'), '旧响应模式文案「只旁听」已下架')
   assert.ok(!clientTs.includes("['observe'"), "响应模式选项不再出现 ['observe'")
   assert.ok(!clientTs.includes("n: '01', title: '话题与群活跃度'"), '旧话题卡已下架')
+})
+
+test('029 autotelic 安静时段键保持字面量（不再为旧键扫描做拼接）', () => {
+  assert.ok(clientTs.includes('c.quietStartHour'), 'autotelic 卡要直接读 c.quietStartHour')
+  assert.ok(clientTs.includes('c.quietEndHour'), 'autotelic 卡要直接读 c.quietEndHour')
+  assert.ok(clientTs.includes('patch({ quietStartHour:'), 'autotelic 卡要直接写 quietStartHour')
+  assert.ok(clientTs.includes('patch({ quietEndHour:'), 'autotelic 卡要直接写 quietEndHour')
+  assert.ok(clientTs.includes('c.quietStartHour === c.quietEndHour'), '起止相同提示要直接比较两个字面量键')
+  assert.ok(!clientTs.includes("['quiet', 'Start', 'Hour']"), 'client-src/client.ts 不该再用 join 拼接 quietStartHour')
+  assert.ok(!clientTs.includes("['quiet', 'End', 'Hour']"), 'client-src/client.ts 不该再用 join 拼接 quietEndHour')
+  assert.ok(clientJs.includes('quietStartHour') && clientJs.includes('quietEndHour'),
+    '产物 client/client.js 要含 autotelic 安静时段字面量键')
+  assert.ok(!clientJs.includes("['quiet', 'Start', 'Hour']") && !clientJs.includes("['quiet', 'End', 'Hour']"),
+    '产物 client/client.js 不该再有安静时段键的拼接写法')
 })
 
 test('029 覆写只保留 4 个键，群/频道共用同一份字段表', () => {

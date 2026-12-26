@@ -396,6 +396,7 @@ import { createOnnxInstaller, RERANK_FILES, RERANK_MODEL_ID } from './onnx-insta
 import { createModelInstaller } from './onnx-model-install.js';
 import { createLocalEmbedder } from './local-embed.js';
 import { createLocalReranker } from './local-rerank.js';
+import { createDebouncer } from './debouncer-small.js';
 import { parseTemporal } from './temporal.js';
 import { createTurnScenes, sceneClock } from './turn-scene.js';
 import { turnVolatileContext, qqToolsStablePrompt } from './turn-context.js';
@@ -9909,6 +9910,30 @@ export function apply(ctx) {
             return direct;
         }
         /**
+         * 031：去抖小模型（debouncer-small）。按需自动准备——首次需要判定时后台
+         * `install()`（启动时不联网）；已安装 / 离线 / 无数据目录时安静跳过；
+         * 失败只记一次日志、不重复刷屏；模型不可用时 debouncer 内部回退规则。
+         */
+        const debouncer = createDebouncer({
+            dataDir: () => dataDir(),
+            log,
+            /** 沙箱运行器要求零外呼：不自动下载去抖模型，判定始终回退规则 */
+            offline: process.env.DSH_ROOST_DEBOUNCER_OFFLINE === '1',
+        });
+        let debouncerInstallStarted = false;
+        const judgeFragment = (text) => {
+            if (!debouncerInstallStarted) {
+                debouncerInstallStarted = true;
+                try {
+                    void debouncer.install().catch((e) => log.debug(`去抖小模型准备异常：${e?.message ?? e}`));
+                }
+                catch (e) {
+                    log.debug(`去抖小模型准备异常：${e?.message ?? e}`);
+                }
+            }
+            return debouncer.judge(text);
+        };
+        /**
          * 合并窗口：连着发的几句话攒成一段再回。
          *
          * 私聊 / 被 @ / 命令**不等待**（`force`）——那是在明确叫你，再等 1.5 秒
@@ -9924,9 +9949,10 @@ export function apply(ctx) {
             supplementMaxMs: 10_000,
             retypeMs: RETYPE_MS,
             supplementMode: () => !isOff(cfg.chat?.interrupt?.enabled),
-            /** 028：规则式去抖判定点保留（`judgeIncomplete` 单函数，030/031 换模型体） */
+            /** 031：模型优先、规则兜底的去抖判定（首次用到时后台按需准备模型） */
             checkCompleteness: () => true,
             incompleteWaitSec: 0.8,
+            judgeFragment,
             /**
              * 照 aurabot：她正忙时不再逐条回「上一条还在想」，而是攒着等这一轮
              * 结束（handleTurn 的 finally 调 release）；私聊 steer 插话，群聊
@@ -10632,7 +10658,17 @@ export function apply(ctx) {
          * 028 起走 `roostHost.decide.overrides[chatId].responseMode`（与面板同一份数据，
          * 白名单 4 键之一）。深合并会保留旧键，但这里删键必须写整份，所以用 `saveConfig`。
          */
-        function setResponseModeFor(chatId = '', mode = null) {
+        /** 032：`/silent` 不带参写 `off` 等同 V2 `leaveTopic`（退出话题并清场景） */
+        function applyResponseModeTopic(id = '', mode = null, kind = 'group') {
+            if (mode === 'off')
+                roostDecider.leaveTopic(id, kind);
+        }
+        /** 032：`/silent N`（n > 0）对齐 V2 `leaveTopic`（退出话题并清场景） */
+        function applyMuteTopic(chatId = '', minutes = 0, kind = 'group') {
+            if (minutes > 0)
+                roostDecider.leaveTopic(chatId, kind);
+        }
+        function setResponseModeFor(chatId = '', mode = null, kind = 'group') {
             const id = String(chatId ?? '');
             if (!id)
                 return null;
@@ -10653,6 +10689,7 @@ export function apply(ctx) {
             rh.decide = decide;
             cur.roostHost = rh;
             cfg = saveConfig(cur);
+            applyResponseModeTopic(id, mode, kind);
             return mode || responseModeOf(cfg, id);
         }
         /**
@@ -10752,20 +10789,24 @@ export function apply(ctx) {
                 /** 改成会抛 Error；命令表统一兜成一句人话 */
                 setModel: (o) => setModelFor(o),
                 setEffort: (_chatId, effort) => setModelFor({ effort }),
-                setResponseMode: (chatId, mode) => setResponseModeFor(chatId, mode),
+                setResponseMode: (chatId, mode, kind) => setResponseModeFor(chatId, mode, kind),
                 /** 028：/silent N（分钟，上限 7 天；0 = 解除）落盘 mutes.json；写盘失败不得报成功 */
-                setMuteMinutes: (chatId, minutes) => {
+                setMuteMinutes: (chatId, minutes, kind = 'group') => {
                     try {
                         const n = roostMutes.set(chatId, minutes);
+                        applyMuteTopic(chatId, n, kind);
                         return { ok: true, minutes: n };
                     }
                     catch (e) {
                         return { ok: false, message: `写盘失败：${e?.message ?? e}` };
                     }
                 },
-                clearMute: (chatId) => {
+                clearMute: (chatId, kind = 'group', joinTopic = false) => {
                     try {
                         roostMutes.clear(chatId);
+                        /** 032：`/active`（及 `/silent 0`）解除静音后对齐 V2 `joinTopic`（3 分钟内 joined）；`/normal` 不传 */
+                        if (joinTopic)
+                            roostDecider.joinTopic(chatId, kind);
                         return { ok: true };
                     }
                     catch (e) {
@@ -12119,9 +12160,8 @@ export function apply(ctx) {
                     const cid = String(it.chatId || it.target || '');
                     if (!cid)
                         continue;
-                    journalAdd({ id: `delivery:${it.requestId}` }, { chatId: cid, aliases: aliasesOf(cid) },
                     /** 用全文：`text` 只有 60 字（面板预览用），写进日记等于记半句话 */
-                    it.full || it.text, 'bot', { kind: 'proactive' });
+                    journalAdd({ id: `delivery:${it.requestId}` }, { chatId: cid, aliases: aliasesOf(cid) }, it.full || it.text, 'bot', { kind: 'proactive' });
                 }
             })
                 .catch((e) => log.warn(`投递回查失败：${e?.message ?? e}`));
@@ -18848,6 +18888,11 @@ export function apply(ctx) {
                 roost.stop();
                 /** 只清定时器不发送：插件都卸了，不该再往外说话 */
                 roostMerger.dispose();
+                /** 031：释放去抖小模型会话（可重复调用） */
+                try {
+                    debouncer.dispose();
+                }
+                catch { }
                 server?.close();
                 server = null;
                 /**
@@ -21124,6 +21169,8 @@ export function apply(ctx) {
                                         install: rerankModelInstaller.status(),
                                         usage: rerankModelInstaller.usage(),
                                     },
+                                    /** 031：去抖小模型（debouncer-small）只读状态，无面板入口 */
+                                    debouncer: debouncer.status(),
                                 });
                             }
                             case 'onnx.install': {
@@ -25190,11 +25237,10 @@ export function apply(ctx) {
                     if (body.tier !== undefined)
                         patch.tier = String(body.tier);
                     // 面板上手动记的，等于人明确要求记住 → 高权重，别被后来的杂事挤掉
-                    const ok = memory.add(String(body.chatId ?? lastScene?.chatId ?? ''), fact, body.scope === 'chat' ? 'chat' : 'global',
                     // 手记没有消息来源，但要能和「她自己在聊天里记的」区分开——
                     // 以后想清理「模型自作主张记的」时，这就是唯一的分界线
                     // `status:'fact'`：人手写的就是本人确认过的事，也能把一条「听说的」升上来
-                    { w: W_EXPLICIT, src: { manual: true, by: 'owner', at: Date.now() }, status: 'fact', ...patch });
+                    const ok = memory.add(String(body.chatId ?? lastScene?.chatId ?? ''), fact, body.scope === 'chat' ? 'chat' : 'global', { w: W_EXPLICIT, src: { manual: true, by: 'owner', at: Date.now() }, status: 'fact', ...patch });
                     send(res, 200, { ok: Boolean(ok), text: fact });
                 }),
                 /**
@@ -31800,6 +31846,11 @@ export function apply(ctx) {
                     dshJobsMirror.dispose();
                 }
                 catch { }
+                /** 031：释放去抖小模型会话（可重复调用） */
+                try {
+                    debouncer.dispose();
+                }
+                catch { }
                 timers.clearAll();
                 /** U68：宿主 teardown 释放全部扩展资源作用域（计时器 / 请求 / 订阅） */
                 try {
@@ -31894,7 +31945,7 @@ export function apply(ctx) {
          * 注意 `apply` 的返回形状保持原样（不返回对象，避免调用方把返回值当卸载函数）。
          */
         try {
-            ctx.__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice, poke: (evt) => deliverFromRoost({ ...(evt || {}), trigger: 'poke' }) };
+            ctx.__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice, poke: (evt) => deliverFromRoost({ ...(evt || {}), trigger: 'poke' }), decide: () => roostDecider.snapshot(), runCommand: (name, msg) => chatCommands.run({ name, msg }) };
         }
         catch { }
     }

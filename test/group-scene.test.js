@@ -58,6 +58,46 @@ test('场景归属：她发出期望标记后同一人回应 → continue', () =
   assert.match(b.reason, /回应/);
 });
 
+test('032 对拍：固定消息序列的场景归属 / 上下文与重构前记录一致', () => {
+  const scenes = createGroupScenes();
+  const obs = (extra) => scenes.observe('G', input(extra));
+  const a = obs({ mid: 'a', uid: 'U1', called: true, at: T0 });
+  assert.equal(a.kind, 'direct');
+  assert.equal(a.sceneId, 's1');
+  assert.equal(
+    scenes.deliver('G', {
+      at: T0 + 1000, text: '在的', participants: ['U1'], sceneId: 's1', mode: 'must',
+    }),
+    's1',
+  );
+  const b = obs({ mid: 'b', uid: 'U1', text: '我问个事', at: T0 + 2000 });
+  assert.equal(b.kind, 'continue');
+  assert.equal(b.reason, '接续同一人的对话');
+  assert.equal(b.sceneId, 's1');
+  assert.equal(b.directFollowup, true);
+  const c = obs({ mid: 'c', uid: 'U2', text: '大家好', at: T0 + 3000 });
+  assert.equal(c.kind, 'candidate');
+  assert.equal(c.reason, '群内公开发言，等待查看机会');
+  assert.equal(c.sceneId, 's2');
+  const d = obs({ mid: 'd', uid: 'U2', text: '问你个事', atIds: ['U3'], at: T0 + 4000 });
+  assert.equal(d.kind, 'background');
+  assert.equal(d.reason, '群友有明确的其他收件人');
+  assert.equal(d.sceneId, 's3');
+  const dup = obs({ mid: 'a', uid: 'U1', called: true, at: T0 + 5000 });
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.reason, '消息已观察');
+  const media = obs({ mid: 'e', uid: 'U1', text: '', hasImage: true, mediaOnly: true, at: T0 + 6000 });
+  assert.equal(media.kind, 'background');
+  assert.equal(media.reason, '没有指向小绘的独立媒体');
+  const quoted = obs({ mid: 'f', uid: 'U3', quotedBot: true, replyId: 'x', at: T0 + 7000 });
+  assert.equal(quoted.kind, 'direct');
+  assert.equal(quoted.sceneId, 's5');
+  const ctxRows = scenes.context('G', 's1');
+  assert.ok(ctxRows.length > 0);
+  assert.equal(ctxRows.every((r) => typeof r.relation === 'string'), true);
+  assert.equal(ctxRows.some((r) => r.relation === '本段'), true);
+});
+
 /* ------------------------------------------------------------------ */
 /* quietPeriod：P80 + clamp [3500, 15000]；无历史 0（回落 merge.waitSec） */
 /* ------------------------------------------------------------------ */

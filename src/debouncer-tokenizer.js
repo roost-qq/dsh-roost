@@ -71,13 +71,11 @@ function encodeBody(tokens, vocab, unk, maxTokens) {
     for (const token of tokens) {
         if (!token)
             continue;
-        for (const id of piecesOf(token, vocab, unk)) {
-            if (ids.length >= maxTokens)
-                return ids;
-            ids.push(id);
-        }
+        ids.push(...piecesOf(token, vocab, unk));
+        if (ids.length >= maxTokens)
+            break;
     }
-    return ids;
+    return ids.slice(0, maxTokens);
 }
 /**
  * 把文本编码成 WordPiece id 序列。

@@ -252,7 +252,7 @@ export async function runSandboxDsh(options = {}) {
   mkdirSync(fakeHome, { recursive: true });
   const configFile = join(dataDir, 'config.json');
 
-  const envKeys = ['DSH_ROOST_DATA', 'DSH_ROOST_BOT', 'DSH_ROOST_SKIP_MIGRATE', 'DSH_ROOST_HOME', 'HOME', 'USERPROFILE'];
+  const envKeys = ['DSH_ROOST_DATA', 'DSH_ROOST_BOT', 'DSH_ROOST_SKIP_MIGRATE', 'DSH_ROOST_DEBOUNCER_OFFLINE', 'DSH_ROOST_HOME', 'HOME', 'USERPROFILE'];
   const savedEnv = {};
   for (const k of envKeys) savedEnv[k] = process.env[k];
   const oldFetch = globalThis.fetch;
@@ -333,6 +333,8 @@ export async function runSandboxDsh(options = {}) {
     process.env.DSH_ROOST_DATA = tempRoot;
     process.env.DSH_ROOST_BOT = SANDBOX_BOT_ID;
     process.env.DSH_ROOST_SKIP_MIGRATE = '1';
+    // 零外呼：去抖模型不自动下载，判定回退规则
+    process.env.DSH_ROOST_DEBOUNCER_OFFLINE = '1';
     process.env.DSH_ROOST_HOME = fakeHome;
     process.env.HOME = fakeHome;
     process.env.USERPROFILE = fakeHome;

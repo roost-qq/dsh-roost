@@ -245,7 +245,7 @@ export function createChatCommands({ prefix = () => '/', api, log = () => { } } 
         if (kindOf(msg) !== 'group') {
             return '这个命令只在群里有用：私聊直接不找我说话就行；频道请在面板里改。';
         }
-        await api.setResponseMode(chatOf(msg), mode);
+        await api.setResponseMode(chatOf(msg), mode, kindOf(msg));
         return label;
     }
     async function setPace(msg, mode, label) {
@@ -256,22 +256,22 @@ export function createChatCommands({ prefix = () => '/', api, log = () => { } } 
         await api.setPace(chatOf(msg), mode);
         return label;
     }
-    const clearMuteOf = async (msg) => {
+    const clearMuteOf = async (msg, joinTopic = false) => {
         if (typeof api.clearMute !== 'function')
             return null;
-        const r = await api.clearMute(chatOf(msg));
+        const r = await api.clearMute(chatOf(msg), kindOf(msg), joinTopic);
         return r && r.ok === false ? r.message || '写盘失败' : null;
     };
     async function silentClear(msg) {
         if (typeof api.clearMute !== 'function')
             return '这个版本不支持时长静音。';
-        const err = await clearMuteOf(msg);
+        const err = await clearMuteOf(msg, true);
         return err ? `没解除成：${err}` : '好，静音解除了。';
     }
     async function silentFor(msg, n) {
         if (typeof api.setMuteMinutes !== 'function')
             return '这个版本不支持时长静音。';
-        const r = await api.setMuteMinutes(chatOf(msg), n);
+        const r = await api.setMuteMinutes(chatOf(msg), n, kindOf(msg));
         if (!r || r.ok === false)
             return `静音没设上：${r?.message || '写盘失败'}`;
         return `好，这个会话安静 ${r.minutes} 分钟（到点自动恢复，也可以发 ${P()}active 解除）。`;
@@ -293,10 +293,20 @@ export function createChatCommands({ prefix = () => '/', api, log = () => { } } 
         if (kindOf(msg) !== 'group') {
             return '这个命令只在群里有用：私聊直接不找我说话就行；频道请在面板里改。';
         }
-        const err = await clearMuteOf(msg);
+        const chatId = chatOf(msg);
+        const err = await clearMuteOf(msg, true);
         if (err)
             return `静音没解除成：${err}`;
-        await api.setResponseMode(chatOf(msg), null);
+        const eff = await api.setResponseMode(chatId, null, kindOf(msg));
+        /**
+         * 032：清掉会话级 override 后，若全局响应模式不是可接话的 `chat`
+         * （如全局 `off` / `modules`），回落仍是关着——显式写会话级 `chat`，
+         * 否则回「恢复正常了」但实际不接话。
+         */
+        if (eff === 'off' || eff === 'modules') {
+            await api.setResponseMode(chatId, 'chat', kindOf(msg));
+            return '好，恢复正常了。（全局接话不是正常模式，我把这个群单独设为接话）';
+        }
         return '好，恢复正常了。';
     }
     async function cmdNormal(msg) {
