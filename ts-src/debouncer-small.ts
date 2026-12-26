@@ -146,6 +146,15 @@ async function defaultLoadRuntime(baseDir: string): Promise<any> {
   throw new Error('ONNX 运行时不可用（未安装 onnxruntime-node）');
 }
 
+/** 把自定义可迭代响应体收成 Buffer（`readResponseBytes` 的流式分支） */
+async function readStreamBody(body: any): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of body) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
 /** 读取 fetch 响应字节：优先 Response.arrayBuffer()，兼容自定义可迭代 body */
 async function readResponseBytes(res: any): Promise<Buffer> {
   if (res && typeof res.arrayBuffer === 'function') {
@@ -155,11 +164,19 @@ async function readResponseBytes(res: any): Promise<Buffer> {
   if (res instanceof Uint8Array) return Buffer.from(res);
   const body = res?.body;
   if (!body) throw new Error('下载响应没有内容');
-  const chunks: Buffer[] = [];
-  for await (const chunk of body) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  return readStreamBody(body);
+}
+
+/** 下载字节校验：非空 → 大小上限 → sha256 逐字节比对（顺序与错误文案保持原样） */
+function verifyDownloadedBytes(file: DebouncerFileSpec, bytes: Buffer): void {
+  if (!bytes.length) throw new Error(`${file.name} 下载为空`);
+  if (file.maxBytes && bytes.length > file.maxBytes) {
+    throw new Error(`${file.name} 超出大小上限（${bytes.length} > ${file.maxBytes}）`);
   }
-  return Buffer.concat(chunks);
+  const got = sha256Hex(bytes);
+  if (got !== file.sha256) {
+    throw new Error(`${file.name} sha256 校验失败（期望 ${file.sha256}，实际 ${got}）`);
+  }
 }
 
 export function createDebouncer(
@@ -273,14 +290,7 @@ export function createDebouncer(
     const res = await fetchImpl(url, { redirect: 'follow' });
     if (!res?.ok) throw new Error(`下载失败（HTTP ${Number(res?.status) || 0}）`);
     const bytes = await readResponseBytes(res);
-    if (!bytes.length) throw new Error(`${file.name} 下载为空`);
-    if (file.maxBytes && bytes.length > file.maxBytes) {
-      throw new Error(`${file.name} 超出大小上限（${bytes.length} > ${file.maxBytes}）`);
-    }
-    const got = sha256Hex(bytes);
-    if (got !== file.sha256) {
-      throw new Error(`${file.name} sha256 校验失败（期望 ${file.sha256}，实际 ${got}）`);
-    }
+    verifyDownloadedBytes(file, bytes);
     return bytes;
   }
 
@@ -419,10 +429,16 @@ export function createDebouncer(
     return new runtime.Tensor('int64', data, [1, values.length]);
   }
 
-  function readLogits(output: any): [number, number] {
+  /** 取模型输出里的 logits 数据（缺省取第一个输出），维度不足抛原错误文案 */
+  function logitsDataOf(output: any): any {
     const logits = output?.logits ?? output?.[Object.keys(output || {})[0]];
     const data = logits?.data;
     if (!data || data.length < 2) throw new Error('模型输出维度不对（需要 2 个 logits）');
+    return data;
+  }
+
+  function readLogits(output: any): [number, number] {
+    const data = logitsDataOf(output);
     const wait = Number(data[0]);
     const send = Number(data[1]);
     if (!Number.isFinite(wait) || !Number.isFinite(send)) throw new Error('模型输出不是有限数');

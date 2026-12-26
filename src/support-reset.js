@@ -82,6 +82,8 @@ export const DSH_CLEAR_NAMES = Object.freeze([
     'review-log.json', 'autotelic-state.json', 'autotelic-ledger.jsonl', 'waiting-observations.json',
     // 批25 · 1B：纯缓存/诊断/运行态租约，可重建；纳入清数据（仍只挪进 backups 不删除）
     'media-cache', 'activate-error.log', 'autotelic-env.json', 'ports.json',
+    // 032：028 新增的时长静音状态（`<dataDir>/mutes.json`）；清数据时一并挪进 backups
+    'mutes.json',
 ]);
 /** 这些**绝不能**挪走：config=设置、secrets/凭证、personas/extensions=装的东西、onnx=运行依赖 */
 export const DSH_KEEP_NAMES = Object.freeze([

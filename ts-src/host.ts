@@ -10191,7 +10191,17 @@ export function apply(ctx) {
    * 028 起走 `roostHost.decide.overrides[chatId].responseMode`（与面板同一份数据，
    * 白名单 4 键之一）。深合并会保留旧键，但这里删键必须写整份，所以用 `saveConfig`。
    */
-  function setResponseModeFor(chatId = '', mode = null) {
+  /** 032：`/silent` 不带参写 `off` 等同 V2 `leaveTopic`（退出话题并清场景） */
+  function applyResponseModeTopic(id = '', mode: any = null, kind = 'group') {
+    if (mode === 'off') roostDecider.leaveTopic(id, kind);
+  }
+
+  /** 032：`/silent N`（n > 0）对齐 V2 `leaveTopic`（退出话题并清场景） */
+  function applyMuteTopic(chatId = '', minutes = 0, kind = 'group') {
+    if (minutes > 0) roostDecider.leaveTopic(chatId, kind);
+  }
+
+  function setResponseModeFor(chatId = '', mode = null, kind = 'group') {
     const id = String(chatId ?? '');
     if (!id) return null;
     const cur = loadConfig();
@@ -10207,6 +10217,7 @@ export function apply(ctx) {
     rh.decide = decide;
     cur.roostHost = rh;
     cfg = saveConfig(cur);
+    applyResponseModeTopic(id, mode, kind);
     return mode || responseModeOf(cfg, id);
   }
 
@@ -10304,19 +10315,22 @@ export function apply(ctx) {
       /** 改成会抛 Error；命令表统一兜成一句人话 */
       setModel: (o) => setModelFor(o),
       setEffort: (_chatId, effort) => setModelFor({ effort }),
-      setResponseMode: (chatId, mode) => setResponseModeFor(chatId, mode),
+      setResponseMode: (chatId, mode, kind) => setResponseModeFor(chatId, mode, kind),
       /** 028：/silent N（分钟，上限 7 天；0 = 解除）落盘 mutes.json；写盘失败不得报成功 */
-      setMuteMinutes: (chatId, minutes) => {
+      setMuteMinutes: (chatId, minutes, kind = 'group') => {
         try {
           const n = roostMutes.set(chatId, minutes);
+          applyMuteTopic(chatId, n, kind);
           return { ok: true, minutes: n };
         } catch (e: any) {
           return { ok: false, message: `写盘失败：${e?.message ?? e}` };
         }
       },
-      clearMute: (chatId) => {
+      clearMute: (chatId, kind = 'group', joinTopic = false) => {
         try {
           roostMutes.clear(chatId);
+          /** 032：`/active`（及 `/silent 0`）解除静音后对齐 V2 `joinTopic`（3 分钟内 joined）；`/normal` 不传 */
+          if (joinTopic) roostDecider.joinTopic(chatId, kind);
           return { ok: true };
         } catch (e: any) {
           return { ok: false, message: `写盘失败：${e?.message ?? e}` };
@@ -11625,10 +11639,10 @@ export function apply(ctx) {
           if (it.cleared) continue;
           const cid = String(it.chatId || it.target || '');
           if (!cid) continue;
+          /** 用全文：`text` 只有 60 字（面板预览用），写进日记等于记半句话 */
           journalAdd(
             { id: `delivery:${it.requestId}` },
             { chatId: cid, aliases: aliasesOf(cid) },
-            /** 用全文：`text` 只有 60 字（面板预览用），写进日记等于记半句话 */
             it.full || it.text,
             'bot',
             { kind: 'proactive' },
@@ -24151,13 +24165,13 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         }
         if (body.tier !== undefined) patch.tier = String(body.tier);
         // 面板上手动记的，等于人明确要求记住 → 高权重，别被后来的杂事挤掉
+        // 手记没有消息来源，但要能和「她自己在聊天里记的」区分开——
+        // 以后想清理「模型自作主张记的」时，这就是唯一的分界线
+        // `status:'fact'`：人手写的就是本人确认过的事，也能把一条「听说的」升上来
         const ok = memory.add(
           String(body.chatId ?? lastScene?.chatId ?? ''),
           fact,
           body.scope === 'chat' ? 'chat' : 'global',
-          // 手记没有消息来源，但要能和「她自己在聊天里记的」区分开——
-          // 以后想清理「模型自作主张记的」时，这就是唯一的分界线
-          // `status:'fact'`：人手写的就是本人确认过的事，也能把一条「听说的」升上来
           { w: W_EXPLICIT, src: { manual: true, by: 'owner', at: Date.now() }, status: 'fact', ...patch },
         );
         send(res, 200, { ok: Boolean(ok), text: fact });
@@ -30630,7 +30644,7 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
    * 进入（当前框架无好友/群撤回事件时 dormant）；单测经 `ctx.__roostTest` 直接调。
    * 注意 `apply` 的返回形状保持原样（不返回对象，避免调用方把返回值当卸载函数）。
    */
-  try { (ctx as any).__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice, poke: (evt) => deliverFromRoost({ ...(evt || {}), trigger: 'poke' }) }; } catch {}
+  try { (ctx as any).__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice, poke: (evt) => deliverFromRoost({ ...(evt || {}), trigger: 'poke' }), decide: () => roostDecider.snapshot(), runCommand: (name, msg) => chatCommands.run({ name, msg }) }; } catch {}
   } catch (e) {
     try {
       /**

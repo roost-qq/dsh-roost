@@ -22,6 +22,13 @@ import { isOff } from './features.js';
 import { createGroupScenes } from './group-scene.js';
 /** 默认忽略词：别的插件靠这些前缀干活，别抢（我方保留项，V2 无） */
 export const DEFAULT_IGNORE = ['/'];
+/**
+ * `/active` 加入话题后的有效期：3 分钟。
+ * 对齐 aurabot V2 `packages/modules/chat/hub.ts:1160-1185` 的 `ENGAGE_MS = 3 * 60_000`
+ * （`joinTopic` 写 `groupEngaged.set(room, now + ENGAGE_MS)`，`leaveTopic` 删掉它并
+ * `scenes.forgetRoom(room)`；`events/message.ts:439` 用 `now < groupEngaged` 判 `joined`）。
+ */
+export const ENGAGE_MS = 3 * 60_000;
 /** 按会话覆写只接受这 4 个键（与 config.ts `DECIDE_OVERRIDE_KEYS`、029 面板共用） */
 export const OVERRIDE_KEYS = Object.freeze([
     'proactiveEnabled', 'engagedEnabled', 'interjectChance', 'responseMode',
@@ -561,6 +568,37 @@ export function createDecider({ cfg, now = () => Date.now(), random = Math.rando
     }
     return {
         check,
+        /**
+         * V2 `joinTopic(room)`：加入话题，3 分钟内 `joined = true`（普通群消息按 engaged 接话）。
+         * 仅群聊生效：`kind` 显式传入且不是 `group` 时为空操作（默认按群聊调用）。
+         * `/active` 成功后由宿主调用。
+         */
+        joinTopic(chatId, kind = 'group') {
+            const id = String(chatId ?? '');
+            if (!id)
+                return;
+            if (kind && kind !== 'group')
+                return;
+            stOf(id).engagedUntil = now() + ENGAGE_MS;
+        },
+        /**
+         * V2 `leaveTopic(room)`：退出话题（清 `engagedUntil`、`scenes.forgetRoom(id)`，
+         * 并清掉该会话的最近判定记录，场景状态不残留）。非群聊为空操作。
+         * `/silent` 成功后由宿主调用。
+         */
+        leaveTopic(chatId, kind = 'group') {
+            const id = String(chatId ?? '');
+            if (!id)
+                return;
+            if (kind && kind !== 'group')
+                return;
+            stOf(id).engagedUntil = 0;
+            scenes.forgetRoom(id);
+            for (let i = recent.length - 1; i >= 0; i -= 1) {
+                if (recent[i].chatId === id)
+                    recent.splice(i, 1);
+            }
+        },
         /** 最近判定（决策链可视化）：新的在前，只在内存里，不落盘 */
         recent(limit = 20) {
             const n = Number(limit);

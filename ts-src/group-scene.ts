@@ -175,6 +175,441 @@ function decision(
   return { kind, reason, sceneId: scene?.id || '', candidates, waitMs: 0, duplicate: false }
 }
 
+/** `observe` 的前置读取结果（纯读取，不写 room） */
+interface ObserveContext {
+  targets: string[]
+  addressed: boolean
+  quotedScene?: Scene
+  recent: SceneRow[]
+  own?: SceneRow
+  previous?: Scene
+  botTurn?: SceneRow
+  botScene?: Scene
+  expectations: Scene[]
+  competing?: SceneRow
+  collecting: boolean
+  direct: boolean
+  last?: SceneRow
+  batch?: Scene
+  nearbyCalls: boolean
+}
+
+function expectationFor(scene: Scene, input: SceneInput): boolean {
+  return (
+    scene.expect?.uid === input.uid &&
+    input.at >= (scene.lastBotAt as number) &&
+    input.at - (scene.lastBotAt as number) <= SCENE_LIFETIME &&
+    (scene.expect?.kind === 'message' || Boolean(input.hasImage))
+  )
+}
+
+function competingRowOf(
+  room: Room,
+  input: SceneInput,
+  recent: SceneRow[],
+  expectations: Scene[],
+): SceneRow | undefined {
+  if (expectations.length !== 1) return undefined
+  const expected = expectations[0]
+  return recent.findLast(
+    (row) =>
+      row.at > (expected.lastBotAt as number) &&
+      !row.bot &&
+      row.targets.includes(input.uid) &&
+      row.scene !== expected.id &&
+      room.scenes.has(row.scene),
+  )
+}
+
+function canCollect(
+  input: SceneInput,
+  targets: string[],
+  previous: Scene,
+  own: SceneRow,
+): boolean {
+  if (input.replyId || targets.length) return false
+  if (previous.closed) return false
+  const inScene =
+    input.pendingSceneIds?.includes(previous.id) || input.activeSceneId === previous.id
+  if (!inScene) return false
+  return input.at - own.at <= PACE_HORIZON
+}
+
+function hasCollectBlocker(
+  recent: SceneRow[],
+  input: SceneInput,
+  previous: Scene,
+  own: SceneRow,
+): boolean {
+  return recent.some(
+    (row) =>
+      row.at >= own.at &&
+      row !== own &&
+      (row.targets.includes(input.uid) || (row.scene === previous.id && row.bot)),
+  )
+}
+
+function isCollecting(opts: {
+  input: SceneInput
+  targets: string[]
+  previous: Scene | undefined
+  own: SceneRow | undefined
+  recent: SceneRow[]
+}): boolean {
+  const { input, targets, previous, own, recent } = opts
+  if (!previous || !own) return false
+  return canCollect(input, targets, previous, own) && !hasCollectBlocker(recent, input, previous, own)
+}
+
+function isDirectBatchRow(last: SceneRow | undefined): boolean {
+  return last?.kind === 'direct' || Boolean(last?.batchContext)
+}
+
+function nearbyCallCandidate(
+  input: SceneInput,
+  targets: string[],
+  last: SceneRow | undefined,
+): boolean {
+  return !input.replyId && !targets.length && !last?.bot
+}
+
+function hasNearbyCalls(opts: {
+  input: SceneInput
+  targets: string[]
+  last: SceneRow | undefined
+  batch: Scene | undefined
+}): boolean {
+  const { input, targets, last, batch } = opts
+  if (!nearbyCallCandidate(input, targets, last)) return false
+  if (!isDirectBatchRow(last)) return false
+  if (batch?.directBatchAt === undefined) return false
+  if (input.at - batch.directBatchAt > SHARED_CALL_WINDOW) return false
+  return Boolean(input.pendingSceneIds?.includes(batch.id))
+}
+
+function recentRowsOf(room: Room, input: SceneInput): SceneRow[] {
+  return room.rows.filter((row) => row.at <= input.at && input.at - row.at <= ACTIVE_EXCHANGE)
+}
+
+function quoteSceneOf(room: Room, input: SceneInput): Scene | undefined {
+  const quoted = rowById(room, input.replyId)
+  return room.scenes.get(quoted?.scene || '')
+}
+
+function ownContextOf(room: Room, recent: SceneRow[], input: SceneInput) {
+  const own = recent.findLast((row) => row.uid === input.uid && !row.bot)
+  return { own, previous: room.scenes.get(own?.scene || '') }
+}
+
+function botContextOf(room: Room, input: SceneInput) {
+  const botTurn = room.rows.findLast((row) => row.bot && row.at <= input.at)
+  return { botTurn, botScene: room.scenes.get(botTurn?.scene || '') }
+}
+
+function expectationsOf(room: Room, input: SceneInput): Scene[] {
+  return [...room.scenes.values()].filter((scene) => expectationFor(scene, input))
+}
+
+function latestContextOf(
+  room: Room,
+  input: SceneInput,
+  targets: string[],
+  recent: SceneRow[],
+): { last: SceneRow | undefined; batch: Scene | undefined; nearbyCalls: boolean } {
+  const last = recent.at(-1)
+  const batch = room.scenes.get(last?.scene || '')
+  return { last, batch, nearbyCalls: hasNearbyCalls({ input, targets, last, batch }) }
+}
+
+function observeContextOf(room: Room, input: SceneInput): ObserveContext {
+  const targets = validIds(input.atIds).filter((id) => id !== 'all')
+  const addressed = targets.length > 0 || Boolean(input.replyId)
+  const quotedScene = quoteSceneOf(room, input)
+  const recent = recentRowsOf(room, input)
+  const { own, previous } = ownContextOf(room, recent, input)
+  const { botTurn, botScene } = botContextOf(room, input)
+  const expectations = expectationsOf(room, input)
+  const competing = competingRowOf(room, input, recent, expectations)
+  const collecting = isCollecting({ input, targets, previous, own, recent })
+  const direct = Boolean(input.called || input.quotedBot)
+  const { last, batch, nearbyCalls } = latestContextOf(room, input, targets, recent)
+  return {
+    targets,
+    addressed,
+    quotedScene,
+    recent,
+    own,
+    previous,
+    botTurn,
+    botScene,
+    expectations,
+    competing,
+    collecting,
+    direct,
+    last,
+    batch,
+    nearbyCalls,
+  }
+}
+
+function hasInterveningTurn(
+  recent: SceneRow[],
+  own: SceneRow,
+  scene: Scene | undefined,
+  input: SceneInput,
+): boolean {
+  return recent.some(
+    (row) =>
+      row !== own &&
+      row.at >= own.at &&
+      row.scene === scene?.id &&
+      (row.bot || row.uid !== input.uid),
+  )
+}
+
+function canAdvancePosition(opts: {
+  input: SceneInput
+  ctx: ObserveContext
+  scene: Scene | undefined
+  own: SceneRow
+  interveningTurn: boolean
+}): boolean {
+  const { input, ctx, scene, own, interveningTurn } = opts
+  if (!scene || ctx.previous !== scene || interveningTurn) return false
+  return input.at - own.at <= PACE_HORIZON
+}
+
+function advancePosition(
+  input: SceneInput,
+  ctx: ObserveContext,
+  scene: Scene | undefined,
+): { position: number; interveningTurn: boolean } {
+  const own = ctx.own
+  const interveningTurn = own ? hasInterveningTurn(ctx.recent, own, scene, input) : false
+  const canAdvance = own
+    ? canAdvancePosition({ input, ctx, scene, own, interveningTurn })
+    : false
+  const position = canAdvance && own ? Math.min(3, own.position + 1) : 1
+  return { position, interveningTurn }
+}
+
+function duePendingSample(
+  pending: PendingTrial,
+  strong: boolean,
+  scene: Scene | undefined,
+  interveningTurn: boolean,
+): boolean {
+  if (!strong || interveningTurn) return false
+  return pending.scene === scene?.id
+}
+
+function clearResolvedPending(room: Room, input: SceneInput, result: SceneDecision): void {
+  for (const [uid, trial] of room.pending) {
+    if (trial.at > input.at) continue
+    if (trial.scene === result.sceneId || result.candidates.includes(trial.scene)) {
+      room.pending.delete(uid)
+    }
+  }
+}
+
+function clearPendingForObserve(opts: {
+  room: Room
+  input: SceneInput
+  targets: string[]
+  result: SceneDecision
+  strong: boolean
+  scene: Scene | undefined
+  interveningTurn: boolean
+}): void {
+  const { room, input, targets, result, strong, scene, interveningTurn } = opts
+  const pending = room.pending.get(input.uid)
+  if (pending) {
+    if (pending.at <= input.at) {
+      if (duePendingSample(pending, strong, scene, interveningTurn)) {
+        sample(room, input.uid, pending, input.at - pending.at)
+      }
+      room.pending.delete(input.uid)
+    }
+  }
+  for (const uid of targets) room.pending.delete(uid)
+  clearResolvedPending(room, input, result)
+}
+
+function isDirectFollowup(
+  input: SceneInput,
+  ctx: ObserveContext,
+  scene: Scene,
+  result: SceneDecision,
+): boolean {
+  const last = ctx.last
+  if (result.kind !== 'continue' || !last?.bot) return false
+  if (last.scene !== scene.id || !last.targets.includes(input.uid)) return false
+  if (input.at - last.at > PACE_HORIZON || scene.lastMode !== 'must') return false
+  return true
+}
+
+function resetDirectSceneState(scene: Scene): void {
+  scene.engagedRun = 0
+  scene.closed = false
+}
+
+function rememberPending(opts: {
+  room: Room
+  input: SceneInput
+  scene: Scene
+  strong: boolean
+  position: number
+}): void {
+  const { room, input, scene, strong, position } = opts
+  if (!strong || room.pending.has(input.uid)) return
+  room.pending.set(input.uid, { at: input.at, position, scene: scene.id })
+  if (room.pending.size > MAX_ROWS) room.pending.delete(room.pending.keys().next().value!)
+}
+
+function updateSceneWait(
+  room: Room,
+  input: SceneInput,
+  result: SceneDecision,
+  position: number,
+): void {
+  if (result.kind === 'background') return
+  result.waitMs = quietPeriod(room, input.uid, position, result.kind === 'continue')
+}
+
+function applySceneUpdate(opts: {
+  room: Room
+  input: SceneInput
+  ctx: ObserveContext
+  result: SceneDecision
+  scene: Scene | undefined
+  strong: boolean
+  position: number
+}): void {
+  const { room, input, ctx, result, scene, strong, position } = opts
+  if (!scene) return
+  scene.at = Math.max(scene.at, input.at)
+  addPeople(scene, [input.uid, ...ctx.targets])
+  if (ctx.direct) resetDirectSceneState(scene)
+  if (isDirectFollowup(input, ctx, scene, result)) result.directFollowup = true
+  result.engagedRun = scene.engagedRun
+  if (ctx.expectations.includes(scene) && result.kind !== 'background') delete scene.expect
+  rememberPending({ room, input, scene, strong, position })
+  updateSceneWait(room, input, result, position)
+}
+
+function continuesAnchor(
+  input: SceneInput,
+  ctx: ObserveContext,
+  anchorScene: Scene | undefined,
+  lastBotForUser: SceneRow | undefined,
+): boolean {
+  if (!anchorScene || anchorScene.closed) return false
+  return (
+    lastBotForUser?.scene === anchorScene.id ||
+    input.activeSceneId === anchorScene.id ||
+    Boolean(input.pendingSceneIds?.includes(anchorScene.id))
+  )
+}
+
+function botJustSpoke(room: Room, input: SceneInput, ctx: ObserveContext): boolean {
+  const botTurn = ctx.botTurn
+  if (!ctx.botScene || !botTurn || ctx.botScene.closed) return false
+  return botTurn === room.rows.at(-1) && input.at - botTurn.at <= QUIET_COMMENT
+}
+
+function deliveryTargetsOf(sent: Delivery): string[] {
+  return validIds(sent.participants).slice(-MAX_PEOPLE)
+}
+
+function deliveryExpectOf(sent: Delivery, targets: string[]): SceneExpectation | undefined {
+  if (!sent.expect?.uid || !targets.includes(sent.expect.uid)) return undefined
+  return { ...sent.expect }
+}
+
+function clearDeliveredPending(room: Room, scene: Scene, targets: string[]): void {
+  for (const [uid, pending] of room.pending) {
+    if (pending.scene === scene.id || targets.includes(uid)) room.pending.delete(uid)
+  }
+}
+
+function deliveryRowOf(
+  sent: Delivery,
+  scene: Scene,
+  targets: string[],
+  ids: string[],
+): SceneRow {
+  return {
+    receipts: sent.receipts
+      ?.slice(-12)
+      .map(({ mid, text }) => ({ mid, text: text.slice(0, 600) })),
+    mid: ids[0] || '',
+    ids,
+    at: sent.at,
+    uid: '',
+    text: sent.text.slice(0, 600),
+    bot: true,
+    targets,
+    scene: scene.id,
+    candidates: [],
+    kind: 'direct',
+    position: 1,
+  }
+}
+
+function applyDelivery(room: Room, sent: Delivery, scene: Scene, ids: string[]): void {
+  scene.lastBotAt = sent.at
+  scene.lastMode = sent.mode
+  delete scene.directBatchAt
+  if (sent.mode === 'engaged') scene.engagedRun++
+  if (sent.mode === 'must') scene.engagedRun = 0
+  scene.at = Math.max(scene.at, sent.at)
+  const targets = deliveryTargetsOf(sent)
+  addPeople(scene, targets)
+  scene.expect = deliveryExpectOf(sent, targets)
+  clearDeliveredPending(room, scene, targets)
+  pushRow(room, deliveryRowOf(sent, scene, targets, ids))
+}
+
+function precedingRows(room: Room, sceneId: string): SceneRow[] {
+  const preceding = room.scenes.get(sceneId)?.preceding
+  if (!preceding) return []
+  return room.rows
+    .filter((row) => row.scene === preceding.scene && row.at <= preceding.until)
+    .slice(-4)
+}
+
+function relatedScenesOf(room: Room, sceneId: string): Set<string> {
+  const related = new Set([sceneId])
+  for (const row of room.rows) {
+    if (row.candidates.includes(sceneId)) for (const id of row.candidates) related.add(id)
+  }
+  return related
+}
+
+function relationOf(row: SceneRow, sceneId: string, before: SceneRow[]): string {
+  if (row.scene === sceneId) return '本段'
+  if (before.includes(row)) return '前一段，是否承接待判断'
+  return row.scene ? '并行对话' : '指向待定'
+}
+
+function forgetPersonInRoom(room: Room, uid: string): void {
+  const involved = new Set(
+    [...room.scenes.values()].filter((s) => s.people.has(uid)).map((s) => s.id),
+  )
+  for (const id of involved) room.scenes.delete(id)
+  room.rows = room.rows.filter(
+    (row) =>
+      row.uid !== uid &&
+      !row.targets.includes(uid) &&
+      !involved.has(row.scene) &&
+      !row.candidates.some((id) => involved.has(id)),
+  )
+  room.trials = room.trials.filter((trial) => trial.uid !== uid)
+  for (const [user, trial] of room.pending) {
+    if (user === uid || involved.has(trial.scene)) room.pending.delete(user)
+  }
+}
+
 export function createGroupScenes() {
   const rooms = new Map<string, Room>()
   let serial = 0
@@ -207,247 +642,299 @@ export function createGroupScenes() {
     return scene
   }
 
+  function isSimultaneousCall(ctx: ObserveContext, input: SceneInput): boolean {
+    return ctx.nearbyCalls && ctx.last?.uid !== input.uid
+  }
+
+  function expectedImageOf(input: SceneInput, ctx: ObserveContext): Scene | undefined {
+    if (input.replyId || !input.hasImage) return undefined
+    return ctx.expectations.length === 1 ? ctx.expectations[0] : undefined
+  }
+
+  function retrySceneOf(room: Room, input: SceneInput, ctx: ObserveContext): Scene | undefined {
+    if (input.replyId || ctx.targets.length || !input.retrySceneId) return undefined
+    return room.scenes.get(input.retrySceneId)
+  }
+
+  function resumesRetry(room: Room, input: SceneInput, retry: Scene | undefined): boolean {
+    if (!retry || retry.closed) return false
+    const previousCaller = room.rows.findLast((row) => row.uid === input.uid)
+    if (previousCaller?.scene !== retry.id) return false
+    return !room.rows.some(
+      (row) =>
+        row.at > previousCaller.at && row.scene !== retry.id && row.targets.includes(input.uid),
+    )
+  }
+
+  function connectedDirectScene(opts: {
+    ctx: ObserveContext
+    simultaneous: boolean
+    expectedImage: Scene | undefined
+    retry: Scene | undefined
+    resumes: boolean
+  }): Scene | undefined {
+    const { ctx, simultaneous, expectedImage, retry, resumes } = opts
+    if (ctx.quotedScene) return ctx.quotedScene
+    if (expectedImage) return expectedImage
+    return directFallbackScene(ctx, simultaneous, retry, resumes)
+  }
+
+  function directFallbackScene(
+    ctx: ObserveContext,
+    simultaneous: boolean,
+    retry: Scene | undefined,
+    resumes: boolean,
+  ): Scene | undefined {
+    if (resumes && retry) return retry
+    if (ctx.collecting && ctx.previous) return ctx.previous
+    if (simultaneous && ctx.batch) return ctx.batch
+    return undefined
+  }
+
+  function markDirectScene(opts: {
+    room: Room
+    input: SceneInput
+    ctx: ObserveContext
+    scene: Scene
+    connected: boolean
+  }): void {
+    const { room, input, ctx, scene, connected } = opts
+    if (shouldMarkDirectBatch(input, ctx, connected)) scene.directBatchAt = input.at
+    if (ctx.targets.length || input.replyId) delete scene.directBatchAt
+    if (shouldMarkPreceding(room, input, ctx, connected)) {
+      scene.preceding = { scene: (ctx.botScene as Scene).id, until: input.at }
+    }
+  }
+
+  function shouldMarkDirectBatch(
+    input: SceneInput,
+    ctx: ObserveContext,
+    connected: boolean,
+  ): boolean {
+    return !connected && !input.replyId && !ctx.targets.length
+  }
+
+  function hasRecentBotTurn(room: Room, ctx: ObserveContext): boolean {
+    return room.rows.indexOf(ctx.botTurn as SceneRow) >= room.rows.length - 5
+  }
+
+  function shouldMarkPreceding(
+    room: Room,
+    input: SceneInput,
+    ctx: ObserveContext,
+    connected: boolean,
+  ): boolean {
+    if (connected || input.replyId || !ctx.botScene) return false
+    return hasRecentBotTurn(room, ctx)
+  }
+
+  function directOutcome(room: Room, input: SceneInput, ctx: ObserveContext) {
+    const simultaneous = isSimultaneousCall(ctx, input)
+    const expectedImage = expectedImageOf(input, ctx)
+    const retry = retrySceneOf(room, input, ctx)
+    const resumes = resumesRetry(room, input, retry)
+    const connected = connectedDirectScene({ ctx, simultaneous, expectedImage, retry, resumes })
+    const scene = connected || newScene(room, input.at)
+    markDirectScene({ room, input, ctx, scene, connected: Boolean(connected) })
+    return { result: decision('direct', '被直接叫到', scene), strong: !simultaneous }
+  }
+
+  function isKnownTargetRow(row: SceneRow, input: SceneInput, ctx: ObserveContext): boolean {
+    if (row.kind !== 'background' || row.uid !== input.uid) return false
+    if (!ctx.targets.length) return false
+    return ctx.targets.every((id) => row.targets.includes(id))
+  }
+
+  function addressedOutcome(room: Room, input: SceneInput, ctx: ObserveContext) {
+    const knownTarget = ctx.recent.findLast((row) => isKnownTargetRow(row, input, ctx))
+    const scene =
+      ctx.quotedScene || room.scenes.get(knownTarget?.scene || '') || newScene(room, input.at)
+    return {
+      result: decision('background', '群友有明确的其他收件人', scene),
+      strong: Boolean(ctx.quotedScene || ctx.targets.length),
+    }
+  }
+
+  function anchorOf(input: SceneInput, ctx: ObserveContext) {
+    const lastBotForUser = ctx.recent.findLast((row) => row.bot && row.targets.includes(input.uid))
+    const anchor =
+      ctx.own && (!lastBotForUser || ctx.own.at > lastBotForUser.at) ? ctx.own : lastBotForUser
+    return { anchor, lastBotForUser }
+  }
+
+  function incomingSceneOf(
+    room: Room,
+    input: SceneInput,
+    ctx: ObserveContext,
+    anchor: SceneRow | undefined,
+  ): Scene | undefined {
+    const calledBy = ctx.recent.findLast(
+      (row) => !row.bot && row.uid !== input.uid && row.targets.includes(input.uid),
+    )
+    if (!calledBy || (anchor && calledBy.at < anchor.at)) return undefined
+    return room.scenes.get(calledBy.scene)
+  }
+
+  function ambiguousAnchorOutcome(
+    room: Room,
+    anchor: SceneRow | undefined,
+    incoming: Scene | undefined,
+  ): SceneDecision | undefined {
+    if (anchor?.kind !== 'ambiguous') return undefined
+    const ids = anchor.candidates.filter((id) => room.scenes.has(id))
+    if (incoming && !ids.includes(incoming.id)) ids.push(incoming.id)
+    return decision('ambiguous', '继续保留尚未确定的归属', undefined, ids)
+  }
+
+  function isParallelIncoming(incoming: Scene | undefined, anchorScene: Scene | undefined): boolean {
+    return Boolean(incoming && anchorScene && incoming !== anchorScene)
+  }
+
+  function isBackgroundAnchor(anchor: SceneRow | undefined, anchorScene: Scene | undefined): boolean {
+    return Boolean(anchorScene && !anchorScene.closed && anchor?.kind === 'background')
+  }
+
+  function anchorRelatedOutcome(opts: {
+    input: SceneInput
+    ctx: ObserveContext
+    anchor: SceneRow | undefined
+    anchorScene: Scene | undefined
+    incoming: Scene | undefined
+    lastBotForUser: SceneRow | undefined
+  }): SceneDecision | undefined {
+    const { input, ctx, anchor, anchorScene, incoming, lastBotForUser } = opts
+    if (isParallelIncoming(incoming, anchorScene)) {
+      return decision('ambiguous', '同时有人向此人接话，保留两种归属', undefined, [
+        (anchorScene as Scene).id,
+        (incoming as Scene).id,
+      ])
+    }
+    if (incoming) return decision('background', '对方正在接另一位群友的话', incoming)
+    if (isBackgroundAnchor(anchor, anchorScene)) {
+      return decision('background', '延续群友之间的对话', anchorScene)
+    }
+    if (continuesAnchor(input, ctx, anchorScene, lastBotForUser)) {
+      return decision('continue', '接续同一人的对话', anchorScene as Scene)
+    }
+    return undefined
+  }
+
+  function passiveOutcome(room: Room, input: SceneInput, ctx: ObserveContext) {
+    if (ctx.nearbyCalls) {
+      return {
+        result: decision('background', '同时呼叫期间的旁听原话', ctx.batch),
+        batchContext: true,
+      }
+    }
+    if (botJustSpoke(room, input, ctx)) {
+      const result = decision('candidate', '小绘说完后未转场，可能在评价她', ctx.botScene)
+      result.anchored = true
+      return { result, batchContext: false }
+    }
+    const publicScene = ctx.last?.kind === 'candidate' ? room.scenes.get(ctx.last.scene) : undefined
+    const scene = publicScene && !publicScene.closed ? publicScene : newScene(room, input.at)
+    return {
+      result: decision('candidate', '群内公开发言，等待查看机会', scene),
+      batchContext: false,
+    }
+  }
+
+  function freeTalkOutcome(room: Room, input: SceneInput, ctx: ObserveContext) {
+    const { anchor, lastBotForUser } = anchorOf(input, ctx)
+    const anchorScene = room.scenes.get(anchor?.scene || '')
+    const incoming = incomingSceneOf(room, input, ctx, anchor)
+    const ambiguous = ambiguousAnchorOutcome(room, anchor, incoming)
+    if (ambiguous) return { result: ambiguous, batchContext: false }
+    const related = anchorRelatedOutcome({ input, ctx, anchor, anchorScene, incoming, lastBotForUser })
+    if (related) return { result: related, batchContext: false }
+    return passiveOutcome(room, input, ctx)
+  }
+
+  function isMediaOnlyMessage(input: SceneInput): boolean {
+    if (input.mediaOnly) return true
+    return !input.text.trim() && Boolean(input.hasImage)
+  }
+
+  function isCollectingSpeakerKind(ctx: ObserveContext): boolean {
+    return ctx.own?.kind === 'direct' || ctx.own?.kind === 'continue'
+  }
+
+  function collectingMediaScene(room: Room, input: SceneInput, ctx: ObserveContext): SceneDecision {
+    if (ctx.collecting && isCollectingSpeakerKind(ctx)) {
+      return decision('continue', '同一人给正在收集的发言补充媒体', ctx.previous)
+    }
+    return decision('background', '没有指向小绘的独立媒体', newScene(room, input.at))
+  }
+
+  function uncalledOutcome(room: Room, input: SceneInput, ctx: ObserveContext) {
+    if (ctx.competing) {
+      return {
+        result: decision('ambiguous', '对方也收到了另一段对话的请求', undefined, [
+          ctx.expectations[0].id,
+          ctx.competing.scene,
+        ]),
+        batchContext: false,
+        strong: false,
+      }
+    }
+    if (ctx.expectations.length === 1) {
+      return {
+        result: decision('continue', '对方回应了小绘正在等的消息', ctx.expectations[0]),
+        batchContext: false,
+        strong: true,
+      }
+    }
+    if (ctx.expectations.length > 1) {
+      return {
+        result: decision(
+          'ambiguous',
+          '同一人有多个未完成的回应',
+          undefined,
+          ctx.expectations.map((s) => s.id),
+        ),
+        batchContext: false,
+        strong: false,
+      }
+    }
+    if (isMediaOnlyMessage(input)) {
+      return { result: collectingMediaScene(room, input, ctx), batchContext: false, strong: false }
+    }
+    return { ...freeTalkOutcome(room, input, ctx), strong: false }
+  }
+
   function observe(scope: string, input: SceneInput): SceneDecision {
     const room = roomAt(scope, input.at)
-    const duplicate = rowById(room, input.mid)
-    if (duplicate) return { ...decision('background', '消息已观察'), duplicate: true }
-    const targets = validIds(input.atIds).filter((id) => id !== 'all')
-    const addressed = targets.length > 0 || Boolean(input.replyId)
-    const quoted = rowById(room, input.replyId)
-    const quotedScene = room.scenes.get(quoted?.scene || '')
-    const recent = room.rows.filter(
-      (row) => row.at <= input.at && input.at - row.at <= ACTIVE_EXCHANGE,
-    )
-    const own = recent.findLast((row) => row.uid === input.uid && !row.bot)
-    const previous = room.scenes.get(own?.scene || '')
-    const botTurn = room.rows.findLast((row) => row.bot && row.at <= input.at)
-    const botScene = room.scenes.get(botTurn?.scene || '')
-    const expectations = [...room.scenes.values()].filter(
-      (scene) =>
-        scene.expect?.uid === input.uid &&
-        input.at >= scene.lastBotAt &&
-        input.at - scene.lastBotAt <= SCENE_LIFETIME &&
-        (scene.expect.kind === 'message' || input.hasImage),
-    )
-    const competing =
-      expectations.length === 1 &&
-      recent.findLast(
-        (row) =>
-          row.at > expectations[0].lastBotAt &&
-          !row.bot &&
-          row.targets.includes(input.uid) &&
-          row.scene !== expectations[0].id &&
-          room.scenes.has(row.scene),
-      )
-    const collecting =
-      !input.replyId &&
-      !targets.length &&
-      previous &&
-      !previous.closed &&
-      (input.pendingSceneIds?.includes(previous.id) || input.activeSceneId === previous.id) &&
-      input.at - own.at <= PACE_HORIZON &&
-      !recent.some(
-        (row) =>
-          row.at >= own.at &&
-          row !== own &&
-          (row.targets.includes(input.uid) || (row.scene === previous.id && row.bot)),
-      )
-    const direct = Boolean(input.called || input.quotedBot)
-    const last = recent.at(-1)
-    const batch = room.scenes.get(last?.scene || '')
-    const nearbyCalls =
-      !input.replyId &&
-      !targets.length &&
-      !last?.bot &&
-      (last?.kind === 'direct' || last?.batchContext) &&
-      batch?.directBatchAt !== undefined &&
-      input.at - batch.directBatchAt <= SHARED_CALL_WINDOW &&
-      input.pendingSceneIds?.includes(batch.id)
-    let batchContext = false
+    if (rowById(room, input.mid)) return { ...decision('background', '消息已观察'), duplicate: true }
+    const ctx = observeContextOf(room, input)
     let strong = false
+    let batchContext = false
     let result: SceneDecision
-    if (direct) {
-      const simultaneous = nearbyCalls && last.uid !== input.uid
-      const expectedImage =
-        !input.replyId && input.hasImage && expectations.length === 1 ? expectations[0] : undefined
-
-      const retry =
-        !input.replyId && !targets.length && input.retrySceneId
-          ? room.scenes.get(input.retrySceneId)
-          : undefined
-      const previousCaller = retry && room.rows.findLast((row) => row.uid === input.uid)
-      const resumes =
-        retry &&
-        !retry.closed &&
-        previousCaller?.scene === retry.id &&
-        !room.rows.some(
-          (row) =>
-            row.at > previousCaller.at && row.scene !== retry.id && row.targets.includes(input.uid),
-        )
-      const connected =
-        quotedScene ||
-        expectedImage ||
-        (resumes && retry) ||
-        (collecting && previous) ||
-        (simultaneous && batch)
-      const scene = connected || newScene(room, input.at)
-      if (!connected && !input.replyId && !targets.length) scene.directBatchAt = input.at
-      if (targets.length || input.replyId) delete scene.directBatchAt
-      if (
-        !connected &&
-        !input.replyId &&
-        botScene &&
-        room.rows.indexOf(botTurn) >= room.rows.length - 5
-      )
-        scene.preceding = { scene: botScene.id, until: input.at }
-      result = decision('direct', '被直接叫到', scene)
-      strong = !simultaneous
-    } else if (addressed) {
-      const knownTarget = recent.findLast(
-        (row) =>
-          row.kind === 'background' &&
-          row.uid === input.uid &&
-          targets.length > 0 &&
-          targets.every((id) => row.targets.includes(id)),
-      )
-      const scene =
-        quotedScene || room.scenes.get(knownTarget?.scene || '') || newScene(room, input.at)
-      result = decision('background', '群友有明确的其他收件人', scene)
-      strong = Boolean(quotedScene || targets.length)
-    } else if (competing) {
-      result = decision('ambiguous', '对方也收到了另一段对话的请求', undefined, [
-        expectations[0].id,
-        competing.scene,
-      ])
-    } else if (expectations.length === 1) {
-      result = decision('continue', '对方回应了小绘正在等的消息', expectations[0])
-      strong = true
-    } else if (expectations.length > 1) {
-      result = decision(
-        'ambiguous',
-        '同一人有多个未完成的回应',
-        undefined,
-        expectations.map((s) => s.id),
-      )
-    } else if (input.mediaOnly || (!input.text.trim() && input.hasImage)) {
-      result =
-        collecting && (own.kind === 'direct' || own.kind === 'continue')
-          ? decision('continue', '同一人给正在收集的发言补充媒体', previous)
-          : decision('background', '没有指向小绘的独立媒体', newScene(room, input.at))
+    if (ctx.direct) {
+      const out = directOutcome(room, input, ctx)
+      result = out.result
+      strong = out.strong
+    } else if (ctx.addressed) {
+      const out = addressedOutcome(room, input, ctx)
+      result = out.result
+      strong = out.strong
     } else {
-      const lastBotForUser = recent.findLast((row) => row.bot && row.targets.includes(input.uid))
-      const anchor = own && (!lastBotForUser || own.at > lastBotForUser.at) ? own : lastBotForUser
-      const anchorScene = room.scenes.get(anchor?.scene || '')
-      const calledBy = recent.findLast(
-        (row) => !row.bot && row.uid !== input.uid && row.targets.includes(input.uid),
-      )
-      const incoming =
-        calledBy && (!anchor || calledBy.at >= anchor.at)
-          ? room.scenes.get(calledBy.scene)
-          : undefined
-      if (anchor?.kind === 'ambiguous') {
-        const ids = anchor.candidates.filter((id) => room.scenes.has(id))
-        if (incoming && !ids.includes(incoming.id)) ids.push(incoming.id)
-        result = decision('ambiguous', '继续保留尚未确定的归属', undefined, ids)
-      } else if (incoming && anchorScene && incoming !== anchorScene) {
-        result = decision('ambiguous', '同时有人向此人接话，保留两种归属', undefined, [
-          anchorScene.id,
-          incoming.id,
-        ])
-      } else if (incoming) {
-        result = decision('background', '对方正在接另一位群友的话', incoming)
-      } else if (anchorScene && !anchorScene.closed && anchor?.kind === 'background') {
-        result = decision('background', '延续群友之间的对话', anchorScene)
-      } else if (
-        anchorScene &&
-        !anchorScene.closed &&
-        (lastBotForUser?.scene === anchorScene.id ||
-          input.activeSceneId === anchorScene.id ||
-          input.pendingSceneIds?.includes(anchorScene.id))
-      ) {
-        result = decision('continue', '接续同一人的对话', anchorScene)
-      } else if (nearbyCalls) {
-        result = decision('background', '同时呼叫期间的旁听原话', batch)
-        batchContext = true
-      } else if (
-        botScene &&
-        !botScene.closed &&
-        botTurn === room.rows.at(-1) &&
-        input.at - botTurn.at <= QUIET_COMMENT
-      ) {
-        result = decision('candidate', '小绘说完后未转场，可能在评价她', botScene)
-        result.anchored = true
-      } else {
-        const publicScene = last?.kind === 'candidate' ? room.scenes.get(last.scene) : undefined
-        result = decision(
-          'candidate',
-          '群内公开发言，等待查看机会',
-          publicScene && !publicScene.closed ? publicScene : newScene(room, input.at),
-        )
-      }
+      const out = uncalledOutcome(room, input, ctx)
+      result = out.result
+      batchContext = out.batchContext
+      strong = out.strong
     }
-
     const scene = room.scenes.get(result.sceneId)
-    let position = 1
-    const interveningTurn =
-      own &&
-      recent.some(
-        (row) =>
-          row !== own &&
-          row.at >= own.at &&
-          row.scene === scene?.id &&
-          (row.bot || row.uid !== input.uid),
-      )
-    if (
-      scene &&
-      own &&
-      previous === scene &&
-      !interveningTurn &&
-      input.at - own.at <= PACE_HORIZON
-    ) {
-      position = Math.min(3, own.position + 1)
-    }
-    const pending = room.pending.get(input.uid)
-    if (pending && pending.at <= input.at) {
-      if (strong && !interveningTurn && pending.scene === scene?.id) {
-        sample(room, input.uid, pending, input.at - pending.at)
-      }
-      room.pending.delete(input.uid)
-    }
-    for (const uid of targets) room.pending.delete(uid)
-    for (const [uid, trial] of room.pending) {
-      if (
-        trial.at <= input.at &&
-        (trial.scene === result.sceneId || result.candidates.includes(trial.scene))
-      )
-        room.pending.delete(uid)
-    }
-    if (scene) {
-      scene.at = Math.max(scene.at, input.at)
-      addPeople(scene, [input.uid, ...targets])
-      if (direct) {
-        scene.engagedRun = 0
-        scene.closed = false
-      }
-      if (
-        result.kind === 'continue' &&
-        last?.bot &&
-        last.scene === scene.id &&
-        last.targets.includes(input.uid) &&
-        input.at - last.at <= PACE_HORIZON &&
-        scene.lastMode === 'must'
-      )
-        result.directFollowup = true
-      result.engagedRun = scene.engagedRun
-      if (expectations.includes(scene) && result.kind !== 'background') delete scene.expect
-      if (strong && !room.pending.has(input.uid)) {
-        room.pending.set(input.uid, { at: input.at, position, scene: scene.id })
-        if (room.pending.size > MAX_ROWS) room.pending.delete(room.pending.keys().next().value!)
-      }
-      if (result.kind !== 'background') {
-        result.waitMs = quietPeriod(room, input.uid, position, result.kind === 'continue')
-      }
-    }
+    const { position, interveningTurn } = advancePosition(input, ctx, scene)
+    clearPendingForObserve({
+      room,
+      input,
+      targets: ctx.targets,
+      result,
+      strong,
+      scene,
+      interveningTurn,
+    })
+    applySceneUpdate({ room, input, ctx, result, scene, strong, position })
     pushRow(room, {
       mid: input.mid,
       ids: validIds([input.mid]),
@@ -455,7 +942,7 @@ export function createGroupScenes() {
       text: input.text.slice(0, 600),
       at: input.at,
       bot: false,
-      targets,
+      targets: ctx.targets,
       scene: result.sceneId,
       candidates: result.candidates,
       kind: result.kind,
@@ -465,63 +952,32 @@ export function createGroupScenes() {
     return result
   }
 
+  function deliverySceneOf(room: Room, sent: Delivery): Scene {
+    const source = validIds(sent.sourceIds)
+      .map((id) => rowById(room, id))
+      .findLast((row) => row && room.scenes.has(row.scene))
+    return (
+      room.scenes.get(sent.sceneId || '') ||
+      room.scenes.get(source?.scene || '') ||
+      newScene(room, sent.at)
+    )
+  }
+
   function deliver(scope: string, sent: Delivery): string {
     const room = roomAt(scope, sent.at)
     const ids = validIds(sent.messageIds)
     const repeated = ids.map((id) => rowById(room, id)).find((row) => row?.bot)
     if (repeated) return repeated.scene
-    const source = validIds(sent.sourceIds)
-      .map((id) => rowById(room, id))
-      .findLast((row) => row && room.scenes.has(row.scene))
-    const scene =
-      room.scenes.get(sent.sceneId || '') ||
-      room.scenes.get(source?.scene || '') ||
-      newScene(room, sent.at)
-    scene.lastBotAt = sent.at
-    scene.lastMode = sent.mode
-    delete scene.directBatchAt
-    if (sent.mode === 'engaged') scene.engagedRun++
-    if (sent.mode === 'must') scene.engagedRun = 0
-    scene.at = Math.max(scene.at, sent.at)
-    const targets = validIds(sent.participants).slice(-MAX_PEOPLE)
-    addPeople(scene, targets)
-    scene.expect =
-      sent.expect?.uid && targets.includes(sent.expect.uid) ? { ...sent.expect } : undefined
-    for (const [uid, pending] of room.pending) {
-      if (pending.scene === scene.id || targets.includes(uid)) room.pending.delete(uid)
-    }
-    pushRow(room, {
-      receipts: sent.receipts
-        ?.slice(-12)
-        .map(({ mid, text }) => ({ mid, text: text.slice(0, 600) })),
-      mid: ids[0] || '',
-      ids,
-      at: sent.at,
-      uid: '',
-      text: sent.text.slice(0, 600),
-      bot: true,
-      targets,
-      scene: scene.id,
-      candidates: [],
-      kind: 'direct',
-      position: 1,
-    })
+    const scene = deliverySceneOf(room, sent)
+    applyDelivery(room, sent, scene, ids)
     return scene.id
   }
 
   function context(scope: string, sceneId: string) {
     const room = rooms.get(scope)
     if (!sceneId || !room?.scenes.has(sceneId)) return []
-    const preceding = room.scenes.get(sceneId)?.preceding
-    const before = preceding
-      ? room.rows
-          .filter((row) => row.scene === preceding.scene && row.at <= preceding.until)
-          .slice(-4)
-      : []
-    const related = new Set([sceneId])
-    for (const row of room.rows) {
-      if (row.candidates.includes(sceneId)) for (const id of row.candidates) related.add(id)
-    }
+    const before = precedingRows(room, sceneId)
+    const related = relatedScenesOf(room, sceneId)
     return room.rows
       .filter(
         (row) => before.includes(row) || related.has(row.scene) || row.candidates.includes(sceneId),
@@ -535,14 +991,7 @@ export function createGroupScenes() {
         at: row.at,
         bot: row.bot,
         targets: [...row.targets],
-        relation:
-          row.scene === sceneId
-            ? '本段'
-            : before.includes(row)
-              ? '前一段，是否承接待判断'
-              : row.scene
-                ? '并行对话'
-                : '指向待定',
+        relation: relationOf(row, sceneId, before),
       }))
   }
 
@@ -581,21 +1030,7 @@ export function createGroupScenes() {
     },
     forgetPerson(uid: string) {
       for (const [key, room] of rooms) {
-        const involved = new Set(
-          [...room.scenes.values()].filter((s) => s.people.has(uid)).map((s) => s.id),
-        )
-        for (const id of involved) room.scenes.delete(id)
-        room.rows = room.rows.filter(
-          (row) =>
-            row.uid !== uid &&
-            !row.targets.includes(uid) &&
-            !involved.has(row.scene) &&
-            !row.candidates.some((id) => involved.has(id)),
-        )
-        room.trials = room.trials.filter((trial) => trial.uid !== uid)
-        for (const [user, trial] of room.pending) {
-          if (user === uid || involved.has(trial.scene)) room.pending.delete(user)
-        }
+        forgetPersonInRoom(room, uid)
         if (!room.rows.length && !room.trials.length) rooms.delete(key)
       }
     },

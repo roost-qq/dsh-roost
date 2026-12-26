@@ -62,9 +62,25 @@ const INDIRECT_NAMES = [
 const EXEMPT = new Set([
   'ext-pins.json', 'memory-review.lock', 'modules',
   'rewrite-backups', 'roost', 'scripts', 'tts-edge', 'tts-models', 'tts-runtime', 'workspace',
-  /** 028 新增：时长静音状态 mutes.json（运行态；清数据白名单归属由后续单处理，本任务不改 support-reset.ts） */
-  'mutes.json',
 ]);
+
+/** 032：028 新增的时长静音状态 mutes.json 归属定为 CLEAR（清数据时挪进 backups） */
+const MUST_ADD_032 = ['mutes.json'];
+
+/** 断言某个名字已归入 CLEAR（不在 KEEP / EXEMPT，且 clearDataPlan 会挪进 backups/<stamp>/） */
+function assertClearJob(name, stamp) {
+  assert.ok(DSH_CLEAR_NAMES.includes(name), `CLEAR 缺 ${name}`);
+  assert.equal(DSH_KEEP_NAMES.includes(name), false, `${name} 不应进 KEEP`);
+  assert.equal(EXEMPT.has(name), false, `${name} 已纳入 CLEAR，不应再留在豁免表`);
+  const plan = clearDataPlan({ side: 'dsh', dshDir: join(process.cwd(), 'fixture-data'), stamp });
+  assert.equal(plan.ok, true);
+  const job = plan.jobs.find((j) => basename(j.from) === name);
+  assert.ok(job, `计划缺 ${name}`);
+  assert.equal(job.side, 'dsh');
+  assert.ok(job.to.includes(join('backups', stamp)), `${name} 目标应在 backups/${stamp} 下`);
+  assert.equal(basename(job.to), name);
+  assert.equal(plan.kept.includes(name), false, `${name} 不应在 kept`);
+}
 
 test('CLEAR 名单含全部必补项；无重复；与 KEEP 不交集', () => {
   for (const name of MUST_ADD) assert.ok(DSH_CLEAR_NAMES.includes(name), `CLEAR 缺 ${name}`);
@@ -93,23 +109,13 @@ test('批23 B-02：CLEAR 含 4 个间接落盘名，clearDataPlan 会清它们',
 });
 
 test('批25 1B：CLEAR 含 4 个原豁免缓存/诊断/租约项，不在 KEEP、不再豁免，clearDataPlan 会挪进 backups', () => {
-  for (const name of MUST_ADD_B25) {
-    assert.ok(DSH_CLEAR_NAMES.includes(name), `CLEAR 缺 ${name}`);
-    assert.equal(DSH_KEEP_NAMES.includes(name), false, `${name} 不应进 KEEP`);
-    assert.equal(EXEMPT.has(name), false, `${name} 已纳入 CLEAR，不应再留在豁免表`);
-  }
+  for (const name of MUST_ADD_B25) assertClearJob(name, 'clear-b25');
   assert.equal(new Set(DSH_CLEAR_NAMES).size, DSH_CLEAR_NAMES.length, 'CLEAR 名单有重复');
-  const plan = clearDataPlan({ side: 'dsh', dshDir: join(process.cwd(), 'fixture-data'), stamp: 'clear-b25' });
-  assert.equal(plan.ok, true);
-  const byFrom = new Map(plan.jobs.map((j) => [basename(j.from), j]));
-  for (const name of MUST_ADD_B25) {
-    const job = byFrom.get(name);
-    assert.ok(job, `计划缺 ${name}`);
-    assert.equal(job.side, 'dsh');
-    assert.ok(job.to.includes(join('backups', 'clear-b25')), `${name} 目标应在 backups/clear-b25 下`);
-    assert.equal(basename(job.to), name);
-    assert.equal(plan.kept.includes(name), false, `${name} 不应在 kept`);
-  }
+});
+
+test('032：mutes.json 归入 CLEAR，不在 KEEP、不再豁免，clearDataPlan 会把它挪进 backups', () => {
+  for (const name of MUST_ADD_032) assertClearJob(name, 'clear-032');
+  assert.equal(new Set(DSH_CLEAR_NAMES).size, DSH_CLEAR_NAMES.length, 'CLEAR 名单有重复');
 });
 
 test('clearDataPlan(dsh)：jobs 含四必有项，目标都在 backups/<stamp>/ 下', () => {

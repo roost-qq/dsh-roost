@@ -224,6 +224,49 @@ test('wordPieceTokenize：词表缺 [CLS]/[SEP]/[UNK] 时用 101/102/100 默认�
   assert.deepEqual(wordPieceTokenize('', vocab), [101, 102]);
 });
 
+test('032 对拍：tokenize / ruleIncomplete / 假运行时 score 与重构前记录的固定期望值一致', async (t) => {
+  const vocab = parseVocab(VOCAB_LINES.join('\n'));
+  const fixedTokens = [
+    ['你好，play', [2, 4, 5, 20, 16, 3]],
+    ['playing', [2, 16, 17, 3]],
+    ['我爱中国', [2, 6, 7, 8, 9, 3]],
+    ['说你完', [2, 13, 4, 14, 3]],
+    ['hello world', [2, 1, 1, 3]],
+    ['???', [2, 1, 1, 1, 3]],
+    ['', [2, 3]],
+  ];
+  for (const [text, expected] of fixedTokens) {
+    assert.deepEqual(wordPieceTokenize(text, vocab), expected, JSON.stringify(text));
+  }
+  assert.deepEqual(wordPieceTokenize('你好我爱中国', vocab, 5), [2, 4, 5, 6, 3]);
+
+  const fixedRule = [
+    ['对了', true],
+    ['对了，我昨天去了公园。', false],
+    ['然后呢', true],
+    ['嗯，还有一件事……', true],
+    ['随便说说', false],
+    ['', false],
+    ['  ', false],
+    ['比如', true],
+    ['话说', true],
+  ];
+  for (const [text, expected] of fixedRule) {
+    assert.equal(ruleIncomplete(text), expected, JSON.stringify(text));
+  }
+
+  const dir = tempDir(t);
+  const { files } = writeFakeModel(dir);
+  const { runtime } = makeRuntime({ logits: [1, 2] });
+  const d = createDebouncer({
+    dataDir: () => dir, files, loadRuntime: async () => runtime, log: { debug() {} },
+  });
+  const r = await d.judge('你好');
+  assert.equal(r.source, 'model');
+  assert.equal(r.incomplete, true);
+  assert.equal(r.score, 0.7310585786300049);
+});
+
 // ── judge：不可用回退 ──────────────────────────────────────────────────
 
 test('judge：空/纯空白 → incomplete:false、source:rule，不触发加载', async (t) => {
