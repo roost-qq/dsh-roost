@@ -251,14 +251,15 @@ test('B3b-⑥ 卡 10 数值范围（min/max）与 GNum 用法', () => {
 });
 
 test('B3b-⑥ 无新页签、既有卡编号不变', () => {
-  // PAGE_TABS 仍 4 个：single / all / people / decisions
-  for (const t of ["['single'", "['all'", "['people'", "['decisions'"]) {
+  // 029 起旧「不回应的人」页签随旧接话筛选下架，PAGE_TABS 收敛为 3 个：single / all / decisions
+  for (const t of ["['single'", "['all'", "['decisions'"]) {
     assert.ok(clientSrc.includes(t), `页签 ${t} 仍在`);
   }
   const ptBlock = clientSrc.slice(clientSrc.indexOf('const PAGE_TABS'), clientSrc.indexOf('const PAGE_TABS') + 260);
-  assert.equal((ptBlock.match(/\['single',|\['all',|\['people',|\['decisions',/g) || []).length, 4, '页签数不变');
-  // 既有卡 01–09 编号仍在
-  for (let i = 1; i <= 9; i++) {
+  assert.equal((ptBlock.match(/\['single',|\['all',|\['decisions',/g) || []).length, 3, '页签数按新面板为 3');
+  assert.ok(!ptBlock.includes("['people'"), '旧「不回应的人」页签已下架');
+  // 既有卡 01–12 编号仍在
+  for (let i = 1; i <= 12; i++) {
     const n = String(i).padStart(2, '0');
     assert.ok(clientSrc.includes(`n: '${n}'`), `卡 ${n} 仍在`);
   }

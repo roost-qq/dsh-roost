@@ -1400,27 +1400,18 @@ test('拆分后每页分节编号都从 01 起、连续', () => {
     mood: null, reloadMood: () => {}, toast: () => {}, quick: async () => ({}),
   }), rt)), ['01', '02', '03', '04', '05'], '心情页编号应 01–05 连续')
 
-  /* 群聊策略页：2.2a 五张 + 2.2b 三张 + 翻聊天记录（弹窗入口），01 起连续 */
+  /* 群聊策略页：029 按新契约重排，保留 01/02 与既有 06–12 的卡号 */
   rt.reset()
   const gs = sectionsOf(expand(mod.GroupChatTab({
-    config: { roostHost: { decide: { mode: 'ai' }, merge: {} }, chat: {}, group: {} },
+    config: { roostHost: { decide: {}, chat: {} }, chat: {}, group: {} },
     saveCfg: () => {}, toast: () => {}, setTab: () => {},
   }), rt))
   assert.deepEqual(gs.map((s) => s.n), ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'], '群聊策略页编号应 01–12 连续')
-  /**
-   * 顺序按**功能常用程度**排（2026-11-26 主人要求），不是按配置分类：
-   *   01 什么时候接话 → 02 插话概率 → 03 话题与群活跃度 → 04 静默时段与忽略词
-   *   → 05 安全刹车 → 06 连发合并 → 07 翻聊天记录 → 08 一轮与队列
-   * 前 4 张是日常会反复调的；后 4 张配一次就不动。锁住顺序，
-   * 免得以后往中间插卡时又被挤回「按分类排」。
-   *
-   * 09 引用回复与撤回（2026-11-26 加）：「所有群默认」的收尾卡，全局生效、
-   * 私聊也管；10 按群覆写 / 11 最近判定 是另外两个页签，编号接着往下排。
-   */
-  assert.deepEqual(gs.slice(0, 8).map((s) => s.title), [
-    '什么时候接话', '插话概率', '话题与群活跃度', '静默时段与忽略词',
-    '安全刹车', '连发合并', '翻聊天记录', '一轮与队列',
-  ], '「所有群默认」的 8 张卡应按常用程度排')
+  assert.deepEqual(gs.map((s) => s.title), [
+    '什么时候接话', '插话概率', '触发方式', '高级（一般不用动）', '群聊摘要',
+    '连发合并', '翻聊天记录', '一轮与队列', '引用回复与撤回',
+    '按群覆写', '刚才为什么回 / 不回', '后台任务',
+  ], '群聊策略页卡序要稳定')
 })
 
 /**
@@ -1557,7 +1548,7 @@ test('群聊策略 09 卡：引用开关 / 引用概率 / 撤回开关都渲染�
     const walk = (n) => {
       if (hit || !n || typeof n !== 'object') return
       if (Array.isArray(n)) { n.forEach(walk); return }
-      if (typeof n.type === 'function' && pred(n)) { hit = n; return }
+      if (pred(n)) { hit = n; return }
       walk(n.props?.children)
     }
     walk(root)
@@ -1661,29 +1652,40 @@ test('群聊策略页：露的是已有配置键，配色走本项目令牌', ()
   const cfg = {
     roostHost: {
       decide: {
-        mode: 'window', windowMin: 5, engagedMaxTurns: 6, cooldownSec: 20,
-        maxRepliesPerMin: 3, maxPerHour: 0, burstMax: 0,
-        quietStartHour: 22, quietEndHour: 7, shortAskMustReply: false,
-        silent: false, ignoreWords: ['/'],
+        policy: {
+          proactiveEnabled: true, engagedEnabled: null, interjectChance: 0.22,
+          cooldownSec: 60, maxPerHour: 10, quietHours: [1, 8], engagedMax: 4,
+          burstMax: 8, burstWindowSec: 120, mustMaxPerHour: 100, ignoreAtOthers: false,
+          guestQuietFrom: null, guestQuietTo: null,
+        },
+        triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+        responseMode: 'chat', ignoreWords: ['/'], wakeWords: [],
+        overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
       },
-      merge: { waitSec: 1.5, maxSec: 6 },
     },
     chat: { turnTimeoutSec: 150 },
+    group: {},
   }
   const tree = expand(mod.GroupChatTab({
-    config: cfg, saveCfg: () => {}, toast: () => {}, setTab: () => {},
+    config: cfg, saveCfg: () => {}, toast: () => {}, setTab: () => {}, chats: [],
   }), rt)
   const txt = textOf(tree)
   for (const must of [
-    '什么时候接话', '连发合并', '安全刹车', '静默时段与忽略词', '一轮与队列',
-    '接话方式', '最多等多久', '突发上限', '去权限页', '去排障页',
-    /** 2.2b 三张卡；2.2a 的十项一个都不能被顺手删掉 */
-    '插话概率', '按群覆写', '刚才为什么回', '保存这个群的例外', '恢复成全局',
-    /** 2.2c 话题与群活跃度 */
-    '话题与群活跃度', 'ta 感兴趣的话题', '话题相关度门槛', '群冷清时不插话',
-    '空正文时从思考里捞定稿',
+    '什么时候接话', '主动接话', '继续回应', '跟随插话概率', '插话概率', '响应模式',
+    '正常', '仅扩展模块', '不回复（仍旁听）', '触发方式', '被 @ 时', '戳一戳',
+    '高级（一般不用动）', '冷却', '每小时上限', '连聊次数', '突发上限', '必回每小时上限',
+    '静默时段', '对外静默', '忽略 @ 别人时的名字唤醒', '忽略词', '全局唤醒词', '自适应等待',
+    '连发合并', '翻聊天记录', '一轮与队列', '引用回复与撤回', '按群覆写',
+    '刚才为什么回', '保存这个群的例外', '恢复成全局', '去权限页', '去排障页',
+    '空正文时从思考里捞定稿', '群聊摘要回几条',
   ]) {
     assert.ok(txt.includes(must), `群聊策略页缺少「${must}」`)
+  }
+  for (const gone of [
+    '话题与群活跃度', '话题相关度门槛', '群冷清时不插话', 'ta 感兴趣的话题',
+    '接话方式', '连聊开关', '群响应模式默认', '只旁听', '一键静默',
+  ]) {
+    assert.ok(!txt.includes(gone), `旧面板文案「${gone}」不该再出现`)
   }
   /* 形态借 aurabot 的 Card/Row，但类名和配色不能把它的 ab-* 蓝带进来 */
   const cls = []
@@ -1703,19 +1705,24 @@ test('群聊策略页：露的是已有配置键，配色走本项目令牌', ()
     config: null, saveCfg: () => {}, toast: () => {}, setTab: () => {},
   }), rt))
   assert.ok(empty.includes('读取配置'), '配置未到要有占位')
-  assert.ok(!empty.includes('接话方式'), '配置未到不该渲染可点的控件')
+  assert.ok(!empty.includes('主动接话'), '配置未到不该渲染可点的控件')
 })
 
 test('群聊页 v2：按群覆写 / 决策链都在，配色仍走本项目令牌', () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
   const cfg = {
-    roostHost: { decide: { mode: 'ai' }, merge: {} },
-    chat: {},
-    group: {
-      interruptChance: 60, briefMaxItems: 12,
-      overrides: { G_1: { mode: 'mention', maxPerHour: 3 } },
+    roostHost: {
+      decide: {
+        policy: { proactiveEnabled: true, engagedEnabled: null, interjectChance: 0.6 },
+        triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+        responseMode: 'chat', ignoreWords: ['/'], wakeWords: [],
+        overrides: { G_1: { proactiveEnabled: true, responseMode: 'off' } },
+        merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
+      },
     },
+    chat: {},
+    group: { briefMaxItems: 12 },
   }
   const tree = expand(mod.GroupChatTab({
     config: cfg,
@@ -1724,13 +1731,13 @@ test('群聊页 v2：按群覆写 / 决策链都在，配色仍走本项目令�
   }), rt)
   const txt = textOf(tree)
   for (const must of [
-    '插话概率', '群聊摘要回几条', '按群覆写', '给哪个群设', '每小时最多',
+    '插话概率', '群聊摘要回几条', '按群覆写', '给哪个群设', '每小时上限',
     '保存这个群的例外', '恢复成全局', '已经设了例外的群', '刚才为什么回 / 不回',
+    '这个群已覆写 2 项', '60%',
   ]) {
     assert.ok(txt.includes(must), `群聊页 v2 缺少「${must}」`)
   }
   assert.ok(txt.includes('读取中'), '决策链没读到数据时要有加载态')
-  /** 已经设了例外的群要显示群名与项数，别只显示一串 openid */
   assert.ok(txt.includes('斗罗内测'), '覆写列表要用会话名，不是裸 openid')
   assert.ok(txt.includes('2 项'), '覆写项数要跟着配置走')
 
@@ -1746,25 +1753,27 @@ test('群聊页 v2：按群覆写 / 决策链都在，配色仍走本项目令�
   assert.ok(!classTxt.includes('ab-card') && !classTxt.includes('ab-sea'), '不该残留 aurabot 的配色/类名')
 })
 
-test('群聊页四页签：通用设置、响应模式、15 键与恢复默认都在', () => {
+test('群聊页三页签：新契约控件、高级折叠与 4 项覆写都在', () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
   const cfg = {
-    roostHost: { decide: { mode: 'ai' }, merge: {}, chat: {} },
-    chat: {},
-    group: {
-      interruptChance: 60,
-      briefMaxItems: 12,
-      responseDefault: 'chat',
-      responseModes: { G_1: 'observe' },
-      overrides: {
-        G_1: { guestQuietFrom: '', guestQuietTo: '', ignoreWords: [] },
-      },
-      memberFilter: {
-        enabled: true,
-        rules: [{ openid: 'U_1', scope: 'all', groups: [], note: '广告号' }],
+    roostHost: {
+      decide: {
+        policy: {
+          proactiveEnabled: true, engagedEnabled: null, interjectChance: 0.6,
+          cooldownSec: 60, maxPerHour: 10, engagedMax: 4, burstMax: 8, burstWindowSec: 120,
+          mustMaxPerHour: 100, quietHours: [1, 8], ignoreAtOthers: false,
+        },
+        triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+        responseMode: 'chat', ignoreWords: ['/'], wakeWords: ['米饭'],
+        overrides: {
+          G_1: { proactiveEnabled: true, engagedEnabled: false, interjectChance: 0.5, responseMode: 'modules' },
+        },
+        merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
       },
     },
+    chat: {},
+    group: { briefMaxItems: 12 },
   }
   const tree = expand(mod.GroupChatTab({
     config: cfg,
@@ -1773,46 +1782,57 @@ test('群聊页四页签：通用设置、响应模式、15 键与恢复默认�
   }), rt)
   const txt = textOf(tree)
   for (const must of [
-    '群聊通用设置', '所有群默认', '单个群', '不回应的人', '最近判定',
-    '这个群的响应模式', '跟随默认', '正常接话', '只旁听', '不接话',
-    '对外静默（这个群）', '忽略词（这个群）', '响应模式恢复默认',
-    '感兴趣的话题（这个群）',
-    '「恢复成全局」只清 24 项覆写，不清响应模式',
+    '单个群', '所有群默认', '最近判定',
+    '主动接话', '继续回应', '跟随插话概率', '插话概率', '响应模式',
+    '正常', '仅扩展模块', '不回复（仍旁听）', '触发方式', '私聊消息', '被 @ 时',
+    '引用她的消息时', '叫到唤醒词时', '戳一戳',
+    '高级（一般不用动）', '冷却', '每小时上限', '连聊次数', '突发上限', '必回每小时上限',
+    '静默时段', '对外静默', '忽略 @ 别人时的名字唤醒', '忽略词', '全局唤醒词', '自适应等待',
+    '这个群已覆写 4 项', '「恢复成全局」只清这个群的 4 项覆写', '跟随默认',
   ]) {
     assert.ok(txt.includes(must), `群聊页缺少「${must}」`)
   }
-  assert.ok(txt.includes('突发窗口内最多接几次'), '逐群覆写里的 burstMax 要露出来')
-  assert.ok(txt.includes('突发窗口多长'), '逐群覆写里的 burstWindowSec 要露出来')
-  assert.ok(txt.includes('群冷清：最少几条'), '逐群覆写里的 minRecentMessages 要露出来')
-  assert.ok(txt.includes('连聊最多接几次'), '15 键里的 engagedMaxTurns 要露出来')
+  for (const gone of [
+    '不回应的人', '只旁听', '24 项覆写', '突发窗口内最多接几次', '群冷清：最少几条',
+    '连聊最多接几次', '感兴趣的话题（这个群）', '对外静默（这个群）', '忽略词（这个群）',
+    '响应模式恢复默认', '群聊通用设置',
+  ]) {
+    assert.ok(!txt.includes(gone), `旧面板「${gone}」不该再出现`)
+  }
 })
 
-test('群聊页：群响应模式归 01 卡（和「说不说话」同层），最近判定的旁听单独一态', () => {
+test('群聊页：群响应模式归 01 卡，最近判定的旁听单独一态', () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
   const cfg = {
-    roostHost: { decide: { mode: 'ai' }, merge: {}, chat: {} },
+    roostHost: {
+      decide: {
+        policy: { proactiveEnabled: true, engagedEnabled: null, interjectChance: 0.22 },
+        triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+        responseMode: 'chat', ignoreWords: ['/'], wakeWords: [],
+        overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
+      },
+    },
     chat: {},
-    group: { responseDefault: 'observe' },
+    group: {},
   }
   rt.reset()
   const tree = expand(mod.GroupChatTab({
     config: cfg, chats: [],
     decisions: [
-      { at: 1750000000000, kind: 'group', go: false, observe: true, reason: '这个群只旁听', chatId: 'G_1' },
-      { at: 1750000001000, kind: 'group', go: false, reason: '没被叫到', chatId: 'G_1' },
+      { at: 1750000000000, chatId: 'G_1', kind: 'candidate', tier: 'interject', decision: 'observe', reason: '这个群只旁听' },
+      { at: 1750000001000, chatId: 'G_1', kind: 'candidate', tier: 'interject', decision: 'skip', reason: '没被叫到' },
+      { at: 1750000002000, chatId: 'G_1', kind: 'background', tier: 'interject', decision: 'throttled', reason: '被限流' },
     ],
     loadDecisions: () => {},
     saveCfg: () => {}, saveAll: () => {}, toast: () => {}, setTab: () => {},
   }), rt)
 
-  /** 按卡片根节点取正文：`roost-sec` 是卡根，`roost-sec-h/-n/-t/-in/-acts/-fold` 是子块 */
   const cardText = (title) => {
     let out = ''
     ;(function walk(n) {
       if (out || !n || typeof n !== 'object') return
       if (Array.isArray(n)) return n.forEach(walk)
-      /** 按空格分词比对，别用 includes：`roost-sec-h` 也含 `roost-sec` */
       const isCard = String(n.props?.className || '').split(/\s+/).includes('roost-sec')
       if (isCard) {
         const t = textOf(n)
@@ -1823,12 +1843,12 @@ test('群聊页：群响应模式归 01 卡（和「说不说话」同层），�
     return out
   }
 
-  assert.ok(cardText('什么时候接话').includes('群响应模式默认'),
-    '响应模式管的是「让不让她说话」，该在 01')
-  assert.ok(!cardText('插话概率').includes('群响应模式默认'),
-    '02 只讲概率，概率在「不接话」模式下根本没意义，别混在一起')
+  assert.ok(cardText('什么时候接话').includes('响应模式'), '响应模式该在 01 卡')
+  assert.ok(!cardText('群聊摘要').includes('响应模式'), '摘要卡不该混入响应模式')
+  assert.ok(cardText('刚才为什么回').includes('群友在聊'), 'candidate 要映射成「群友在聊」')
+  assert.ok(cardText('刚才为什么回').includes('背景闲聊'), 'background 要映射成「背景闲聊」')
+  assert.ok(cardText('刚才为什么回').includes('被限流'), 'throttled 要映射成「被限流」')
 
-  /** 「旁听」必须单独成态：`go` 同样是 false，但和「不接」不是一回事 */
   const tags = []
   ;(function walk(n) {
     if (!n || typeof n !== 'object') return
@@ -1857,26 +1877,20 @@ test('忽略词清空 = 恢复默认 /，不是「什么都不忽略」', () => 
   assert.ok(src.includes('清空 = 恢复默认'), '全局忽略词的提示要写明「清空 = 恢复默认」')
 })
 
-test('不回应的人：只按 openid、主人豁免、规则能显示和移出', () => {
+test('不回应的人入口已随旧接话筛选下架，权限页说明按新口径', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  assert.ok(!src.includes('不回应的人'), '旧「不回应的人」页签已下架')
+  assert.ok(!src.includes('memberFilter'), '旧不回应名单配置键不再出现在面板源码')
+  assert.ok(src.includes('单个群只调接话开关/继续回应/插话概率/响应模式'),
+    '权限页分群例外说明要按新口径写')
+
   const rt = makeReact()
   const mod = loadClient(rt.React)
-  const cfg = {
-    group: {
-      memberFilter: {
-        enabled: true,
-        rules: [{ openid: 'U_1', scope: 'groups', groups: ['G_1'], note: '广告号' }],
-      },
-    },
-  }
-  const tree = expand(mod.MemberFilterCard({
-    config: cfg,
-    chats: [{ chatId: 'G_1', kind: 'group', title: 'QQ · 斗罗内测' }],
-    saveCfg: () => {}, toast: () => {},
+  const tree = expand(mod.GroupChatTab({
+    config: { roostHost: { decide: {} }, chat: {}, group: {} },
+    saveCfg: () => {}, toast: () => {}, setTab: () => {}, chats: [],
   }), rt)
-  const txt = textOf(tree)
-  for (const must of ['不回应的人', '只按 openid', '主人永久豁免', '广告号', '指定 1 个群', '移出']) {
-    assert.ok(txt.includes(must), `不回应的人缺少「${must}」`)
-  }
+  assert.ok(!textOf(tree).includes('不回应的人'), '群聊策略页不该再有旧名单入口')
 })
 
 test('群聊页接线：进页预拉 /chats，409 不清草稿', () => {
@@ -4647,18 +4661,25 @@ test('群管页：七块齐全，写入都带确认，成员来源要说清', ()
 /* 025 接话分层：01 卡四控件 / 单群三项 / 24 项文案                     */
 /* ------------------------------------------------------------------ */
 
-test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () => {
+test('群聊页 029：首屏旋钮 + 高级折叠 + 4 项覆写', () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
   const cfg = {
     roostHost: {
-      decide: { mode: 'engaged', engageMin: 5, engagedEnabled: null, replyToMe: true, wakeWords: ['米饭'] },
-      merge: {}, chat: {},
+      decide: {
+        policy: {
+          proactiveEnabled: true, engagedEnabled: null, interjectChance: 0.22,
+          cooldownSec: 60, maxPerHour: 10, quietHours: [1, 8], engagedMax: 4,
+          burstMax: 8, burstWindowSec: 120, mustMaxPerHour: 100, ignoreAtOthers: false,
+        },
+        triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+        responseMode: 'chat', ignoreWords: ['/'], wakeWords: ['米饭'],
+        overrides: { G_1: { engagedEnabled: false, interjectChance: 0.4 } },
+        merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
+      },
     },
     chat: {},
-    group: {
-      overrides: { G_1: { engageMin: 4, engagedEnabled: false, replyToMe: true } },
-    },
+    group: {},
   }
   const tree = expand(mod.GroupChatTab({
     config: cfg,
@@ -4666,182 +4687,122 @@ test('群聊页 025：接话分层四控件 + 单群三项 + 24 项文案', () =
     saveCfg: () => {}, saveAll: () => {}, toast: () => {}, setTab: () => {},
   }), rt)
   const txt = textOf(tree)
-
-  /** 01 卡四个新控件（标签就是断言口径，改文案要同步改这里） */
   for (const must of [
-    '连聊开关', '连聊窗口', '引用她的消息就回', '叫这些词就回',
-    /** 既有那行必须留着：连聊上限还在，只是和窗口分开了 */
-    '连聊最多接几次', '@ 之后接着聊多久',
+    '主动接话', '继续回应', '跟随插话概率', '开', '关', '插话概率', '22%',
+    '响应模式', '正常', '仅扩展模块', '不回复（仍旁听）', '触发方式',
+    '戳一戳', '官方通道暂无此事件，开启后待通道支持生效',
+    '高级（一般不用动）', '自适应等待', '默认开',
+    '「恢复成全局」只清这个群的 4 项覆写',
   ]) {
-    assert.ok(txt.includes(must), `01 卡缺少「${must}」`)
+    assert.ok(txt.includes(must), `新面板缺少「${must}」`)
   }
-
-  /**
-   * 老档位 `mode: 'engaged'` 已被归一化：接话方式显示「每条都看」，
-   * 第四档「聊开了就接下去」整个从下拉里删掉了（它等价于 ai + 连聊开关=开）。
-   */
-  assert.ok(txt.includes('每条都看：按概率决定要不要接'), 'engaged 老档位要按 ai 的说明显示')
-  assert.ok(!txt.includes('聊开了就接下去'), '第四档「聊开了就接下去」已删，不该再出现')
-  assert.ok(txt.includes('每条都看（默认）'), '老配置的接话方式下拉要落在「每条都看」上')
-
-  /** 单群覆写三项：连聊窗口 / 连聊开关 / 引用她的消息就回 */
-  assert.ok(txt.includes('跟全局 = 不覆写；开 / 关 = 只改这个群'), '单群连聊开关要是三态')
-
-  /** 覆写项数文案跟着 OVERRIDE_KEYS 走（20 → 24） */
-  assert.ok(txt.includes('「恢复成全局」只清 24 项覆写，不清响应模式'))
-  assert.ok(!txt.includes('只清 20 项覆写'), '文案没同步到 24 项')
-
-  /**
-   * 顶部「群聊通用设置」快捷卡也得跟上：接话方式的说明行 + 连聊窗口。
-   * 快捷卡是独立一块（`roost-quick`），不是 01 卡，所以单独取正文断言。
-   */
-  const quickText = (() => {
-    let out = ''
-    ;(function walk(n) {
-      if (out || !n || typeof n !== 'object') return
-      if (Array.isArray(n)) return n.forEach(walk)
-      /** 按空格分词：`roost-quick-h` 是标题行，别当成整卡 */
-      if (String(n.props?.className || '').split(/\s+/).includes('roost-quick')) {
-        out = textOf(n)
-        return
-      }
-      walk(n.props?.children)
-    })(tree)
-    return out
-  })()
-  assert.ok(quickText.includes('连聊窗口'), '快捷卡要有「连聊窗口」')
-  assert.ok(quickText.includes('连聊最多接几次'), '快捷卡原有的连聊上限别被挤掉')
-  /**
-   * 通用设置要能一眼看全：连聊开关（关着的时候窗口改了也不生效，所以必须露出来）
-   * 和群响应模式（「这个群别说话了」比插话概率更常调）都得上卡。
-   */
-  assert.ok(quickText.includes('连聊开关'), '快捷卡要有「连聊开关」')
-  assert.ok(quickText.includes('群响应模式默认'), '快捷卡要有「群响应模式默认」')
-  assert.ok(
-    quickText.includes('每条都看：按概率决定要不要接'),
-    '快捷卡也要有接话方式说明（和 01 卡同一句）',
-  )
-  assert.ok(!quickText.includes('聊开了就接下去'), '快捷卡也不该再有第四档')
-
-  /**
-   * 026 收口：覆写里存着的老档位 `mode: 'engaged'` 不许被渲染成「跟全局」。
-   * 下拉补一项「旧档：…（建议重选）」，**值本身原样保留**（不迁移、不洗盘）。
-   * 单独一套 React 替身，避免和上面那次渲染共用 hook 槽位。
-   */
-  const rt2 = makeReact()
-  const mod2 = loadClient(rt2.React)
-  const legacyTree = expand(mod2.GroupChatTab({
-    config: {
-      roostHost: { decide: { mode: 'ai' }, merge: {}, chat: {} },
-      chat: {},
-      group: { overrides: { G_1: { mode: 'engaged' } } },
-    },
-    chats: [{ chatId: 'G_1', kind: 'group', title: 'QQ · 斗罗内测' }],
-    saveCfg: () => {}, saveAll: () => {}, toast: () => {}, setTab: () => {},
-  }), rt2)
-  const legacyTxt = textOf(legacyTree)
-  assert.ok(
-    legacyTxt.includes('旧档：聊开了就接下去（建议重选）'),
-    '老档位要显示成「旧档」并提示重选，不能落成「跟全局」',
-  )
-  /** 值原样留在下拉上：Show 出来的正是这一项，说明 `value` 没有被洗成 ai / 空 */
-  const legacyVals = []
-  ;(function walk(n) {
-    if (!n || typeof n !== 'object') return
-    if (Array.isArray(n)) { n.forEach(walk); return }
-    if (n.__sourceProps && 'value' in n.__sourceProps) legacyVals.push(n.__sourceProps.value)
-    walk(n.props?.children)
-  })(legacyTree)
-  assert.ok(legacyVals.includes('engaged'), '老档位的值要原样保留在下拉里（不许洗成 ai 或空）')
+  for (const gone of [
+    '接话方式', '每条都看', '只在被 @ 时回', '@ 之后接着聊一阵', '连聊开关', '连聊窗口',
+    '引用她的消息就回', '叫这些词就回', '话题相关度门槛', '群冷清时不插话',
+    '每分钟最多接几条', '短问必答', '一键静默', '只旁听',
+  ]) {
+    assert.ok(!txt.includes(gone), `旧判据「${gone}」不该再出现`)
+  }
 })
 
 /* ------------------------------------------------------------------ */
 /* 025 用户视角修正：两态开关 / 无效项置灰 / 边界写清 / 决策链标层        */
 /* ------------------------------------------------------------------ */
 
-test('群聊页 025b：连聊开关两态、无效项置灰、边界说明与决策链分层标签', () => {
+test('群聊页 029b：控件写新键、迁移提示可关闭、决策链映射纯函数', async () => {
   const rt = makeReact()
   const mod = loadClient(rt.React)
 
-  /**
-   * 按行标签取该行第一个 input 的 disabled；找不到这一行返回 null。
-   * 快捷卡（`roost-quick`）里有同名行，直接跳过——这里要测的是 01 卡那一份。
-   */
-  const rowDisabled = (tree, label) => {
-    let out = null
-    ;(function walk(n) {
-      if (out !== null || !n || typeof n !== 'object') return
-      if (Array.isArray(n)) return n.forEach(walk)
-      const cls = String(n.props?.className || '').split(/\s+/)
-      if (cls.includes('roost-quick')) return
-      if (cls.includes('roost-g-row')) {
-        /** 第一层是 label 容器，里面第一个子节点才是 `h('b', null, label)` */
-        if (textOf(n.props?.children?.[0]?.props?.children?.[0]) === label) {
-          ;(function inner(m) {
-            if (out !== null || !m || typeof m !== 'object') return
-            if (Array.isArray(m)) return m.forEach(inner)
-            if (m.type === 'input') { out = m.props?.disabled === true; return }
-            inner(m.props?.children)
-          })(n.props?.children)
-          if (out !== null) return
-        }
-      }
+  const findIn = (root, pred) => {
+    let hit = null
+    const walk = (n) => {
+      if (hit || !n || typeof n !== 'object') return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (pred(n)) { hit = n; return }
       walk(n.props?.children)
-    })(tree)
-    return out
+    }
+    walk(root)
+    return hit
+  }
+  const baseCfg = {
+    roostHost: {
+      decide: {
+        policy: { proactiveEnabled: true, engagedEnabled: null, interjectChance: 0.22 },
+        triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+        responseMode: 'chat', ignoreWords: ['/'], wakeWords: [],
+        overrides: {}, merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
+      },
+    },
+    chat: {}, group: {},
+  }
+  const renderRaw = (cfg, saveCfg, extra = {}) => {
+    rt.reset()
+    return mod.GroupChatTab({
+      config: cfg, saveCfg, saveAll: async () => ({ ok: true }), toast: () => {},
+      setTab: () => {}, chats: [], ...extra,
+    })
   }
 
-  const render = (decide) => expand(mod.GroupChatTab({
-    config: { roostHost: { decide, merge: {}, chat: {} }, chat: {}, group: { overrides: {} } },
-    chats: [{ chatId: 'G_1', kind: 'group', title: 'QQ · 斗罗内测' }],
-    saveCfg: () => {}, saveAll: () => {}, toast: () => {}, setTab: () => {},
-  }), rt)
+  /** 插话概率滑杆：显示 0–100，保存 0–1 */
+  const calls1 = []
+  const raw1 = renderRaw(baseCfg, async (p) => { calls1.push(p); return { ok: true } })
+  const range = findIn(raw1, (n) => n.type === 'input' && n.props?.type === 'range')
+  assert.ok(range, '缺插话概率滑杆')
+  assert.equal(range.props.value, 22, '0.22 要显示成 22%')
+  assert.equal(range.props.min, 0)
+  assert.equal(range.props.max, 100)
+  await range.props.onChange({ target: { value: '35' } })
+  assert.deepEqual(calls1, [{ roostHost: { decide: { policy: { interjectChance: 0.35 } } } }],
+    '滑杆保存要落 0–1')
 
-  /**
-   * 全局「连聊开关」已收敛成开 / 关两态：原来的「跟随接话方式」等于
-   * 「ai 时开、其它时候关」，用户看不出自己在选什么，还和接话方式互相打结。
-   */
-  const txtAi = textOf(render({ mode: 'ai' }))
-  assert.ok(!txtAi.includes('跟随接话方式'), '全局连聊开关已收成开 / 关两态，不该再有「跟随接话方式」')
-  assert.ok(
-    txtAi.includes('开 = 不管接话方式都连聊；默认关'),
-    '两态开关的说明要写清「开」的语义与默认值',
-  )
+  /** 继续回应三态：null / true / false 都要原样落盘 */
+  const eng = findIn(raw1, (n) => n.type?.name === 'Dropdown'
+    && textOf(n).includes('跟随插话概率') && textOf(n).includes('开') && textOf(n).includes('关'))
+  assert.ok(eng, '缺继续回应三态下拉')
+  assert.equal(eng.props.value, 'null', '默认落在「跟随插话概率」')
+  const calls2 = []
+  const raw2 = renderRaw(baseCfg, async (p) => { calls2.push(p); return { ok: true } })
+  const eng2 = findIn(raw2, (n) => n.type?.name === 'Dropdown' && textOf(n).includes('跟随插话概率'))
+  await eng2.props.onChange({ target: { value: 'false' } })
+  assert.deepEqual(calls2, [{ roostHost: { decide: { policy: { engagedEnabled: false } } } }],
+    '选「关」要存布尔 false')
 
-  /**
-   * 边界必须写在 hint 里：引用只认最近 8 条（出站环上限），
-   * 唤醒词是「正文包含」而不是「正好等于」——否则用户填个「在」会以为没事。
-   */
-  assert.ok(txtAi.includes('只认她最近 8 条消息'), '引用判定要说明只认最近 8 条')
-  assert.ok(txtAi.includes('正文里包含这个词就回'), '唤醒词要说明是包含匹配')
-  assert.ok(txtAi.includes('填 0 = 关掉连聊'), '连聊上限要说明 0 的语义')
+  /** 戳一戳开关带通道说明，打开写 triggers.poke */
+  const poke = findIn(raw1, (n) => n.type?.name === 'Switch' && n.props?.label === '戳一戳')
+  assert.ok(poke, '缺戳一戳开关')
+  assert.equal(poke.props.on, false, '戳一戳默认关')
+  const calls3 = []
+  const raw3 = renderRaw(baseCfg, async (p) => { calls3.push(p); return { ok: true } })
+  const poke3 = findIn(raw3, (n) => n.type?.name === 'Switch' && n.props?.label === '戳一戳')
+  await poke3.props.onToggle(true)
+  assert.deepEqual(calls3, [{ roostHost: { decide: { triggers: { poke: true } } } }],
+    '戳一戳开关写 triggers.poke')
 
-  /** 连聊关着的时候，连聊窗口 / 上限不该还能点（点了也不生效，纯误导） */
-  const off = render({ mode: 'ai', engagedEnabled: false })
-  assert.strictEqual(rowDisabled(off, '连聊窗口'), true, '连聊关闭时「连聊窗口」要置灰')
-  assert.strictEqual(rowDisabled(off, '连聊最多接几次'), true, '连聊关闭时「连聊上限」要置灰')
-  assert.strictEqual(rowDisabled(off, '@ 之后接着聊多久'), true, '接话方式不是 window 时该项要置灰')
-  assert.strictEqual(rowDisabled(off, '插话概率'), false, '「每条都看」下插话概率是可用的')
+  /** 迁移提示：存在 cleared 就显示，点「知道了」清空 cleared */
+  const migCfg = JSON.parse(JSON.stringify(baseCfg))
+  migCfg.roostHost.decide._migrated = { at: '2026-12-26T00:00:00.000Z', cleared: ['interests', 'minRelevance'] }
+  const calls4 = []
+  const raw4 = renderRaw(migCfg, async (p) => { calls4.push(p); return { ok: true } })
+  assert.ok(textOf(raw4).includes('升级时已停用旧版的接话筛选（话题词/群冷清），这些旧设置不再生效'),
+    '迁移提示文案要在')
+  const ack = findIn(raw4, (n) => n.type === 'button' && textOf(n) === '知道了')
+  assert.ok(ack, '迁移提示要有「知道了」按钮')
+  await ack.props.onClick()
+  assert.deepEqual(calls4, [{
+    roostHost: { decide: { _migrated: { at: '2026-12-26T00:00:00.000Z', cleared: [] } } },
+  }], '点「知道了」要把 cleared 清空')
 
-  /** 打开连聊后同一行要能改回来，别灰死 */
-  const on = render({ mode: 'ai', engagedEnabled: true })
-  assert.strictEqual(rowDisabled(on, '连聊窗口'), false, '连聊打开后「连聊窗口」要能改')
+  /** 决策链枚举中文映射：未知值原样返回 */
+  assert.equal(mod.decideEnumLabel('kind', 'candidate'), '群友在聊')
+  assert.equal(mod.decideEnumLabel('kind', 'background'), '背景闲聊')
+  assert.equal(mod.decideEnumLabel('tier', 'direct'), '必回')
+  assert.equal(mod.decideEnumLabel('decision', 'throttled'), '被限流')
+  assert.equal(mod.decideEnumLabel('decision', 'observe'), '旁听')
+  assert.equal(mod.decideEnumLabel('kind', 'weird'), 'weird')
+  assert.equal(mod.decideEnumLabel('unknownGroup', 'x'), 'x')
 
-  /** 接话方式切到 window：windowMin 生效，插话概率置灰 */
-  const win = render({ mode: 'window', engagedEnabled: false })
-  assert.strictEqual(rowDisabled(win, '@ 之后接着聊多久'), false, 'window 档下窗口时长要能改')
-  assert.strictEqual(rowDisabled(win, '插话概率'), true, 'window 档不掷骰子，插话概率要置灰')
-
-  /**
-   * 决策链每行标出「走了哪一层」。这段是异步取数后渲染的，渲染态测不到，
-   * 所以直接对产物断言常量与使用点都在。
-   */
   const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
-  assert.ok(
-    src.includes("MODE_TAGS = { must: '必回', engaged: '连聊', interject: '插话' }"),
-    '缺接话分层标签常量',
-  )
-  assert.ok(src.includes('MODE_TAGS[d.mode]'), '决策链要标出这一条走的是哪一层')
+  assert.ok(!src.includes('MODE_TAGS'), '旧决策链分层标签常量已下架')
 })
 
 /* ------------------------------------------------------------------ */
@@ -4945,20 +4906,19 @@ function findByText(node, txt) {
   return null
 }
 
-test('频道覆写 027 T8：minRelevance 是按百分数显示的控件，保存回调收到 0–1', async () => {
+test('频道覆写 029 T8：插话概率按百分数显示，保存回调收到 0–1', async () => {
   const calls = []
-  const { rt, mod, props, raw } = channelRender({ minRelevance: 0.5 }, async (p) => {
+  const { rt, mod, props, raw } = channelRender({ interjectChance: 0.5 }, async (p) => {
     calls.push(p)
     return { ok: true }
   })
 
-  const ctl = channelField(raw, '话题相关度门槛')
-  assert.ok(ctl, '频道覆写卡缺「话题相关度门槛」这一行')
-  assert.ok(ctl.props.field, '字段分派要交给 OvField（修前这里直接是数字框，没有 field）')
+  const ctl = channelField(raw, '插话概率')
+  assert.ok(ctl, '频道覆写卡缺「插话概率」这一行')
+  assert.ok(ctl.props.field, '字段分派要交给 OvField')
   assert.equal(ctl.props.field.kind, 'pct')
-  assert.equal(ctl.props.emptyLabel, '跟随全局', '频道页「不覆写」的说法是「跟随全局」')
+  assert.equal(ctl.props.emptyLabel, '跟随默认', '未覆写 = 跟随默认')
 
-  /** 控件本体：配置里 0.5 要显示成 50，且带 % 单位 */
   const ctrl = ovControl(ctl)
   assert.equal(ctrl.type.name, 'GOvNum', 'pct 走数字框')
   assert.equal(ctrl.props.value, 50, '配置存 0–1，面板要显示 50')
@@ -4966,50 +4926,47 @@ test('频道覆写 027 T8：minRelevance 是按百分数显示的控件，保存
   assert.equal(ctrl.props.max, 100)
   assert.equal(ctrl.props.unit, '%')
 
-  /**
-   * 真按一下：填 30（面板语义是 30%）。修前这里把 30 直接存进配置，
-   * 阈值变成 30 倍；现在必须落成 0.3。
-   *
-   * 这里**不走 `expand`**：它开头会 `rt.reset()`（连 hooks 数组一起清空），
-   * 组件的草稿就没了，第二次渲染拿不到「保存覆写」按钮。控件本身没有 hook，
-   * 直接执行一次拿 DOM 元素即可。
-   */
   const span = ctrl.type(ctrl.props)
   const input = findByType(span, 'input')
   assert.ok(input, '拿不到数字框本体')
   assert.equal(input.props.type, 'number')
   input.props.onBlur({ target: { value: '30' } })
 
-  /** 改了字段 → 「保存覆写」出现 → 落盘的是 0–1（rewind 保留草稿） */
   rt.rewind()
   const btn = findByText(mod.ChannelPolicyTab(props), '保存覆写')
   assert.ok(btn, '改了字段之后要能点「保存覆写」')
   await btn.props.onClick()
   assert.deepEqual(calls, [
-    { guild: { overrides: { 'guild:G1': { minRelevance: 0.3 } } } },
+    { guild: { overrides: { 'guild:G1': { interjectChance: 0.3 } } } },
   ], 'pct 只能存 0–1（面板 30 → 配置 0.3）')
 })
 
-test('频道覆写 027 T9：switch 是开关、tri 是三态下拉，存的都是布尔', async () => {
+test('频道覆写 029 T9：主动接话是开关、继续回应三态存布尔、响应模式三档', async () => {
   const { raw } = channelRender({})
 
-  /** `silent` / `shortAskMustReply`：开关，不是数字框 */
-  for (const label of ['这个群一键静默', '短问必答']) {
-    const ctl = channelField(raw, label)
-    assert.ok(ctl, `缺「${label}」这一行`)
-    const out = ovControl(ctl)
-    assert.equal(out.type.name, 'Switch', `「${label}」要渲染成开关（修前是数字框）`)
-  }
+  const swCtl = channelField(raw, '主动接话')
+  assert.ok(swCtl, '缺「主动接话」这一行')
+  const sw = ovControl(swCtl)
+  assert.equal(sw.type.name, 'Switch', '「主动接话」要渲染成开关')
+  assert.equal(sw.props.on, false, '没覆写时开关是关的')
 
-  /** `engagedEnabled`：三态下拉（跟随全局 / 开 / 关） */
-  const tri = channelField(raw, '连聊开关')
-  assert.ok(tri, '缺「连聊开关」这一行')
-  const triOut = ovControl(tri)
-  assert.equal(triOut.type.name, 'Dropdown', '「连聊开关」要渲染成三态下拉')
-  const triTxt = textOf(triOut)
-  assert.ok(triTxt.includes('跟随全局'), '三态的第一项是不覆写')
+  const triCtl = channelField(raw, '继续回应')
+  assert.ok(triCtl, '缺「继续回应」这一行')
+  const tri = ovControl(triCtl)
+  assert.equal(tri.type.name, 'Dropdown', '「继续回应」要渲染成三态下拉')
+  const triTxt = textOf(tri)
+  assert.ok(triTxt.includes('跟随默认'), '三态的第一项是不覆写')
   assert.ok(triTxt.includes('开') && triTxt.includes('关'), '三态要有开 / 关两项')
-  assert.equal(triOut.props.value, '', '没覆写时落在「跟随全局」')
+  assert.equal(tri.props.value, '', '没覆写时落在「跟随默认」')
+
+  const rmCtl = channelField(raw, '响应模式')
+  assert.ok(rmCtl, '缺「响应模式」这一行')
+  const rm = ovControl(rmCtl)
+  assert.equal(rm.type.name, 'Dropdown', '响应模式要渲染成下拉')
+  const rmTxt = textOf(rm)
+  assert.ok(rmTxt.includes('正常') && rmTxt.includes('仅扩展模块') && rmTxt.includes('不回复（仍旁听）'),
+    '响应模式三档都要有')
+  assert.ok(!rmTxt.includes('只旁听'), '旧 observe 档不该再出现在响应模式选项里')
 
   /** 选「关」→ 配置里是布尔 false，不是字符串 'false' */
   const calls = []
@@ -5024,7 +4981,7 @@ test('频道覆写 027 T9：switch 是开关、tri 是三态下拉，存的都�
   }
   rt2.reset()
   const raw2 = mod2.ChannelPolicyTab(props2)
-  const tri2 = ovControl(channelField(raw2, '连聊开关'))
+  const tri2 = ovControl(channelField(raw2, '继续回应'))
   tri2.props.onChange({ target: { value: 'false' } })
 
   rt2.rewind()
@@ -5034,9 +4991,9 @@ test('频道覆写 027 T9：switch 是开关、tri 是三态下拉，存的都�
   const saved = calls[0]?.guild?.overrides?.['guild:G1']
   assert.ok(saved, '没落盘')
   assert.equal(saved.engagedEnabled, false, '「关」要存布尔 false')
-  assert.equal(typeof saved.engagedEnabled, 'boolean', '不许存字符串——后端用 typeof 判显式覆盖')
+  assert.equal(typeof saved.engagedEnabled, 'boolean', '不许存字符串')
 
-  /** 开关「开」→ 布尔 true（`silent` 这一路） */
+  /** 开关「开」→ 布尔 true（proactiveEnabled 这一路） */
   const calls2 = []
   const rt3 = makeReact()
   const mod3 = loadClient(rt3.React)
@@ -5049,67 +5006,87 @@ test('频道覆写 027 T9：switch 是开关、tri 是三态下拉，存的都�
   }
   rt3.reset()
   const raw3 = mod3.ChannelPolicyTab(props3)
-  const sw = ovControl(channelField(raw3, '这个群一键静默'))
-  assert.equal(sw.props.on, false, '没覆写时开关是关的')
-  sw.props.onToggle(true)
+  const sw3 = ovControl(channelField(raw3, '主动接话'))
+  sw3.props.onToggle(true)
 
   rt3.rewind()
   const btn3 = findByText(mod3.ChannelPolicyTab(props3), '保存覆写')
   await btn3.props.onClick()
-  assert.equal(calls2[0]?.guild?.overrides?.['guild:G1']?.silent, true, '开关打开要存布尔 true')
+  assert.equal(calls2[0]?.guild?.overrides?.['guild:G1']?.proactiveEnabled, true, '开关打开要存布尔 true')
+
+  /** 响应模式选「仅扩展模块」→ 存字符串 modules */
+  const calls3 = []
+  const rt4 = makeReact()
+  const mod4 = loadClient(rt4.React)
+  const props4 = {
+    config: { guild: { overrides: { 'guild:G1': {} } }, roostHost: { decide: {} } },
+    saveCfg: async () => ({ ok: true }),
+    saveAll: async (p) => { calls3.push(p); return { ok: true } },
+    toast: () => {}, setTab: () => {},
+    chats: [{ chatId: 'guild:G1', kind: 'guild', title: '频道 A' }],
+  }
+  rt4.reset()
+  const raw4 = mod4.ChannelPolicyTab(props4)
+  const rm4 = ovControl(channelField(raw4, '响应模式'))
+  rm4.props.onChange({ target: { value: 'modules' } })
+  rt4.rewind()
+  const btn4 = findByText(mod4.ChannelPolicyTab(props4), '保存覆写')
+  await btn4.props.onClick()
+  assert.equal(calls3[0]?.guild?.overrides?.['guild:G1']?.responseMode, 'modules', '响应模式要存英文枚举')
 })
 
-test('频道覆写 027 T10：num 的 min / max / unit 跟字段自己走', () => {
-  const { raw } = channelRender({ activeWindowSec: 300, cooldownSec: 20, maxPerHour: 7 })
+test('频道覆写 029 T10：只渲染 4 个键，pct 与三档响应模式跟着字段走', () => {
+  const { raw } = channelRender({ interjectChance: 0.5, cooldownSec: 20, maxPerHour: 7 })
 
-  const win = ovControl(channelField(raw, '群冷清：观察窗口'))
-  assert.equal(win.type.name, 'GOvNum')
-  assert.equal(win.props.value, 300, '配置里的原值要显示出来')
-  assert.equal(win.props.min, 30)
-  assert.equal(win.props.max, 3600, '观察窗口上限是字段自己的 3600（修前被 0–100 顶掉）')
-  assert.equal(win.props.unit, '秒')
+  /** 只渲染 4 项覆写：主动接话 / 继续回应 / 插话概率 / 响应模式 */
+  for (const label of ['主动接话', '继续回应', '插话概率', '响应模式']) {
+    assert.ok(channelField(raw, label), `缺覆写项「${label}」`)
+  }
+  for (const gone of ['冷却', '每小时上限', '连聊次数', '突发上限', '群冷清：观察窗口',
+    '话题相关度门槛', '短问必答', '这个群一键静默']) {
+    assert.equal(channelField(raw, gone), null, `旧覆写项「${gone}」不该再出现`)
+  }
 
-  const cd = ovControl(channelField(raw, '两次至少隔'))
-  assert.equal(cd.props.value, 20)
-  assert.equal(cd.props.max, 600, '冷却上限 600 秒，跟字段走')
+  const pct = ovControl(channelField(raw, '插话概率'))
+  assert.equal(pct.type.name, 'GOvNum')
+  assert.equal(pct.props.value, 50, '0.5 要显示成 50')
+  assert.equal(pct.props.min, 0)
+  assert.equal(pct.props.max, 100)
+  assert.equal(pct.props.unit, '%')
 
-  const perHour = ovControl(channelField(raw, '每小时最多'))
-  assert.equal(perHour.props.max, 500, '每小时上限 500 条，跟字段走')
-  assert.equal(perHour.props.unit, '条')
+  const rm = ovControl(channelField(raw, '响应模式'))
+  assert.equal(rm.type.name, 'Dropdown')
+  const txt = textOf(rm)
+  for (const must of ['跟随默认', '正常', '仅扩展模块', '不回复（仍旁听）']) {
+    assert.ok(txt.includes(must), `响应模式下拉缺「${must}」`)
+  }
 })
 
-test('频道覆写 027 T13：旧值 minRelevance:30 显示 30（不是 3000），保存仍落 0.3', async () => {
-  /**
-   * 027 验收退回的那条：027 之前频道页用 0–100 的数字框，用户填 30 写盘就是
-   * `minRelevance: 30`。判定层读时已折回 0.3，但**面板按 `30 * 100` 会显示
-   * 3000%**——用户看到的就是一个明显坏掉的值，还会以为要重设一遍。
-   */
+test('频道覆写 029 T13：旧值 interjectChance:30 显示 30（不是 3000），保存仍落 0.3', async () => {
   const calls = []
-  const { rt, mod, props, raw } = channelRender({ minRelevance: 30 }, async (p) => {
+  const { rt, mod, props, raw } = channelRender({ interjectChance: 30 }, async (p) => {
     calls.push(p)
     return { ok: true }
   })
 
-  const ctl = channelField(raw, '话题相关度门槛')
-  assert.ok(ctl, '缺「话题相关度门槛」这一行')
+  const ctl = channelField(raw, '插话概率')
+  assert.ok(ctl, '缺「插话概率」这一行')
   const ctrl = ovControl(ctl)
   assert.equal(ctrl.type.name, 'GOvNum')
-  assert.equal(ctrl.props.value, 30, '旧值 30 要显示成 30（修前是 3000）')
+  assert.equal(ctrl.props.value, 30, '旧值 30 要显示成 30（不是 3000）')
   assert.equal(ctrl.props.max, 100, '百分数框的上限还是 100')
 
-  /** 输入框里也是 30，用户看到的是「30%」，不是「3000」 */
   const input = findByType(ctrl.type(ctrl.props), 'input')
   assert.ok(input, '拿不到数字框本体')
   assert.equal(input.props.defaultValue, '30')
 
-  /** 保存路径一个字没改：数字框交出 30 → 配置仍写 0.3 */
   ctrl.props.onSave(30)
   rt.rewind()
   const btn = findByText(mod.ChannelPolicyTab(props), '保存覆写')
   assert.ok(btn, '改了字段之后要能点「保存覆写」')
   await btn.props.onClick()
   assert.deepEqual(calls, [
-    { guild: { overrides: { 'guild:G1': { minRelevance: 0.3 } } } },
+    { guild: { overrides: { 'guild:G1': { interjectChance: 0.3 } } } },
   ], '保存仍按 Math.round(v)/100，旧值改一下也写成 0.3 而不是 30')
 })
 

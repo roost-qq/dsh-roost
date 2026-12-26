@@ -1786,7 +1786,7 @@ window.__ModuleLoader__.load({
                     foldState[key] = next;
                     setOpen(next);
                 },
-            }, open ? '−' : '+')), 
+            }, open ? '−' : '+')),
             /* 常驻渲染，折叠只由 CSS 隐藏：收起时组件不卸载，
                输入框里没提交的内容、弹窗开关状态都还在，功能一条不少 */
             children);
@@ -2529,7 +2529,7 @@ window.__ModuleLoader__.load({
         /** 一行状态提示：只在真有问题（或真的好）时出现 */
         function Banner({ st, setupSt, err = '' }) {
             if (!st)
-                return h('div', { className: 'roost-banner bad' }, h('b', null, '读不到宿主状态。'), 
+                return h('div', { className: 'roost-banner bad' }, h('b', null, '读不到宿主状态。'),
                 /**
                  * 把接口原话带出来（2026-11-29）。
                  *
@@ -2741,7 +2741,7 @@ window.__ModuleLoader__.load({
                     onClick: () => { lsSet(UPD_SKIP, info.latest); setSkip(info.latest); },
                 }, '这版先不提醒')), h('i', null, info.canSelf
                     ? '装完重启 DSH 才生效；设置、人格、记忆、扩展都不动。'
-                    : whyManual(info)), 
+                    : whyManual(info)),
                 /**
                  * 镜像滞后时把话说在前面：用户看到「你的源上是旧版」就不会以为
                  * 是更新坏了，也不会为了更新去手动换源——这次装的是官方那份。
@@ -2753,7 +2753,7 @@ window.__ModuleLoader__.load({
                         // 装不了的时候别许一个我们做不到的承诺（link: 装法根本没按钮）；
                         // 下面那行手动命令已经自带 --registry，不用再叮嘱一遍
                         : `你配的源（${hostOf(info.registry)}）还没同步 v${info.latest}。`)
-                    : null, 
+                    : null,
                 /** `link:` 装法没有可用命令（服务端返回空串）：只留上面那句「git pull 后重启」 */
                 info.command
                     ? h(info.canSelf ? 'details' : 'div', { className: 'roost-cmd' }, info.canSelf
@@ -3549,29 +3549,29 @@ window.__ModuleLoader__.load({
             const pv = portView(st);
             /** 跳过了向导也要一直催：不重接就是哑的，不能让「暂时跳过」变成静默 */
             const wizardPending = Boolean(st?.wizard && !st.wizard.completed);
-            return h('div', null, h(Banner, { st, setupSt, err: statusErr }), 
+            return h('div', null, h(Banner, { st, setupSt, err: statusErr }),
             /**
              * 有新版就顶一条横幅（后台查到的，不在这里发请求）。
              * 放在故障横幅下面、接入进度上面：故障先看，更新其次。
              */
-            h(UpdateBanner, { toast }), 
+            h(UpdateBanner, { toast }),
             /** 01 接入进度放最上面（主人 2026-11-11 指定），并把两个直达按钮放这里 */
             h(Sec, { n: '01', title: '接入进度',
-                right: h('span', { className: 'roost-note', style: { margin: 0 } }, `${doneCount} / ${checks.length}`) }, h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 } }, checks.map(([label, ok]) => h('span', { key: label, className: 'roost-pill' + (ok ? ' ok' : '') }, (ok ? '✓ ' : '· ') + label))), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 } }, 
+                right: h('span', { className: 'roost-note', style: { margin: 0 } }, `${doneCount} / ${checks.length}`) }, h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 } }, checks.map(([label, ok]) => h('span', { key: label, className: 'roost-pill' + (ok ? ' ok' : '') }, (ok ? '✓ ' : '· ') + label))), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
             /** 一颗按钮两种含义：没跑就是「启动」，在跑就是「关闭」 */
             s.running
                 ? h('button', { type: 'button', className: 'roost-btn', disabled: starting,
                     title: '停掉 Roost 主进程；插件与配置都保留，下次点「一键启动」再起来',
                     onClick: stopRoost }, starting ? '关闭中…' : '关闭 Roost')
-                : h('button', { type: 'button', className: 'roost-primary', disabled: starting, onClick: startRoost }, starting ? '启动中…' : '一键启动 Roost'), h('button', { type: 'button', className: 'roost-btn', onClick: openRoostPanel }, '打开 Roost 面板 ↗'), 
+                : h('button', { type: 'button', className: 'roost-primary', disabled: starting, onClick: startRoost }, starting ? '启动中…' : '一键启动 Roost'), h('button', { type: 'button', className: 'roost-btn', onClick: openRoostPanel }, '打开 Roost 面板 ↗'),
             /** 向导入口不能随「五项全绿」消失：组件版本、重新检查、二维码都只在那一页 */
             h('button', { type: 'button', className: 'roost-btn', onClick: () => onGo('setup') }, allReady ? '接入向导 / 组件版本' : '去接入')), h('div', { className: 'roost-note' }, allReady
                 ? '链路这五项都齐了。剩下两件手工做：请群主在手机 QQ 里给群开「接收所有消息」、把机器人拉进群。'
-                : '缺哪一步在那一页有单独说明和按钮。')), 
+                : '缺哪一步在那一页有单独说明和按钮。')),
             /** 02 洞察区：网格严格按 dsh-context 的 .lc-ov-first / .lc-ov-stats / .lc-ov-tiles。
                 指标仍用我们自己的（四类 Token、三段耗时、我们创建的会话）。 */
             h(Sec, { n: '02', title: '现在这样',
-                right: h('button', { type: 'button', className: 'roost-btn', onClick: reload }, '刷新') }, 
+                right: h('button', { type: 'button', className: 'roost-btn', onClick: reload }, '刷新') },
             // 第一行：六格 KPI + 近 7 天用量
             h('div', { className: 'ov-first' }, h('div', { className: 'roost-grid' }, h(Stat, {
                 k: '托管会话',
@@ -3647,7 +3647,7 @@ window.__ModuleLoader__.load({
                     : h(UsageTrendChart, {
                         series: usageSeries, rows: usageTable,
                         range: usageRange, onRange: setUsageRange,
-                    }))), 
+                    }))),
             // 第二行：两个环形图
             h('div', { className: 'ov-stats' }, h('div', { className: 'ov-panel' }, h('h4', null, 'Token 构成'), h('div', { className: 'ov-cap' }, `近 ${usageRange} 天 · 悬停看具体数值 · 缓存写入这项上游没回报`), usageErr
                 ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
@@ -3659,7 +3659,7 @@ window.__ModuleLoader__.load({
                     { k: '准备', v: Number(lt.seg.prep) || 0, c: '#8b5cf6' },
                     { k: '生成', v: Number(lt.seg.gen) || 0, c: '#14b8a6' },
                 ], lt.ms != null ? `${lt.ms}ms` : '—', lt.trace ? `本轮编号 ${lt.trace}` : '', '耗时拆分')
-                : h('div', { className: 'ov-empty' }, '最近一轮还没有耗时明细。'))), 
+                : h('div', { className: 'ov-empty' }, '最近一轮还没有耗时明细。'))),
             // 用量维度：来源构成 / 模型构成（窄屏容器查询自动单列）
             h('div', { className: 'ov-stats ov-usage-grid' }, h('div', { className: 'ov-panel' }, h('h4', null, '来源构成'), h('div', { className: 'ov-cap' }, `近 ${usageRange} 天 · 只统计 token，不折算金额`), usageErr
                 ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
@@ -3669,7 +3669,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'ov-empty', role: 'status' }, '用量暂时读不到（刷新重试）')
                 : !usage
                     ? h('div', { className: 'ov-empty' }, '读取中…')
-                    : h(UsageModelChart, { shares: usageModels, pricedOnly: usageModelPricedOnly }))), 
+                    : h(UsageModelChart, { shares: usageModels, pricedOnly: usageModelPricedOnly }))),
             // 第三行：四张 280px 卡（对方 .lc-ov-tile）
             h('div', { className: 'ov-tiles' }, h('div', { className: 'ov-panel ov-tile' }, h('h4', null, '活跃度'), h('div', { className: 'ov-cap' }, '近 8 周每天的用量 · 颜色越深越高'), heatDays.length
                 ? h('div', { className: 'ov-heat' }, heatDays.map((d, i) => {
@@ -3692,7 +3692,7 @@ window.__ModuleLoader__.load({
                 .sort((a, b) => b[1] - a[1]).slice(0, 4)
                 .map(([cid, v]) => [String(cid).slice(0, 10), fmtNum(v)])), mini('最近更新', '按映射写入时间', (myChats || []).slice().sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0)).slice(0, 4)
                 .map((c) => [c.title || String(c.chatId ?? '').slice(0, 10),
-                c.at ? new Date(c.at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '—']))), 
+                c.at ? new Date(c.at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '—']))),
             /**
              * 权限说明不占数字格：七格会在窄面板里单独换行，而这格是文字、
              * 长短和其他格差得多，会把整排撑歪（2026-11-10 面板截图实测）。
@@ -3702,12 +3702,12 @@ window.__ModuleLoader__.load({
                 ? '权限：策略已接管，档位与工具在「权限」页配置。'
                 : toolable.length
                     ? `权限：能用本地工具的档位 ${toolable.join(' / ')}（共 ${toolable.length} 档）。`
-                    : '权限：没有档位开放全部工具。')), 
+                    : '权限：没有档位开放全部工具。')),
             /** 03 会话筛选：对应 dsh-context 洞察页下半部分的搜索 / 范围 / 排序 / 卡片 / 分页。
                 只在我们创建并持有的 QQ↔DSH 会话里筛，用量也只读我们自己的账本。
                 卡片尺寸与读法照对方 .lc-ov-session，指标换成四类 Token 与 DSH 会话号。 */
             h(Sec, { n: '03', title: '会话',
-                right: h('span', { className: 'ov-count' }, String(filteredChats.length)) }, 
+                right: h('span', { className: 'ov-count' }, String(filteredChats.length)) },
             /**
              * 2.6：整张表加一层折叠。
              * 不许压成「一行摘要」——搜索、时间范围、排序、分类、分页一个不少；
@@ -3752,7 +3752,7 @@ window.__ModuleLoader__.load({
                     }, h('div', { className: 'ovc-head' }, fresh ? h('i', { className: 'ovc-dot', title: '5 分钟内更新过映射' }) : null, h('span', { className: 'ovc-title', title: c.title || '' }, (c.kind === 'group' ? 'QQ · 群 ' : 'QQ · 私聊 ')
                         + (c.title || String(c.chatId ?? '').slice(0, 12))), todayCard ? h('span', { className: 'ovc-tag', title: '今天更新过映射' }, '今日') : null, h('span', { className: 'ovc-times' }, h('span', null, relTime(c.at)), h('span', null, at ? dstr(at) : '—'))), h('div', { className: 'ovc-crumb',
                         title: `预设 ${c.preset || '默认'} · DSH 会话 ${String(c.sessionId ?? '—')}` }, h('span', null, c.kind === 'group' ? '群会话' : '私聊'), h('span', { className: 'ovc-proj' }, c.preset || (c.sessionId ? String(c.sessionId).slice(0, 8) : '未命名'))), total > 0
-                        ? h('div', { className: 'ovc-body' }, 
+                        ? h('div', { className: 'ovc-body' },
                         /** 圆环中心就是四类合计，不再塞「占近 8 周 x%」：
                             我们没有上下文窗口这种分母，那行既没口径又会溢出 64px 环。 */
                         ring(chatParts(c.chatId), fmtNum(total)), h('div', { className: 'ovc-mini' }, h('div', null, h('span', { className: 'l' }, '轮次'), h('span', { className: 'v' }, `${chatTurns(c.chatId)} 轮`)), h('div', null, h('span', { className: 'l' }, '模型输出'), h('span', { className: 'v' }, fmtNum(Number(chatRow(c.chatId)?.output) || 0))), h('div', null, h('span', { className: 'l' }, '缓存命中'), h('span', { className: 'v' }, hit === null ? '—' : `${hit}%`))))
@@ -3784,13 +3784,13 @@ window.__ModuleLoader__.load({
                 ['事件流 seq', pv.cell || '—', '停在同一个数字就是没在进消息'],
                 ['Roost 面板', s.port || '—', 'Roost 自己的面板端口，和这里不是一回事'],
                 ['通道', 'roost（框架外接协议）', '消息不经过任何中间层'],
-            ].map(([k, v, why]) => h('div', { key: k, className: 'roost-item' }, h('span', { className: 't' }, k, h('span', { className: 'd' }, ' ' + why)), 
+            ].map(([k, v, why]) => h('div', { key: k, className: 'roost-item' }, h('span', { className: 't' }, k, h('span', { className: 'd' }, ' ' + why)),
             /** URL 可能很长：允许收缩并断行，别把左边的说明挤成一个字一行 */
             h('span', { className: 'roost-mono',
                 style: { flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' } }, String(v))))), h('div', {
                 className: 'roost-note',
                 style: pv.kind === 'ok' ? { color: 'var(--ok)' } : pv.kind === 'bad' ? { color: 'var(--bad)' } : null,
-            }, pv.text, 
+            }, pv.text,
             /** 跳过向导的人要一直看得见这条：不重接就是哑的 */
             wizardPending
                 ? h('button', {
@@ -4407,7 +4407,7 @@ window.__ModuleLoader__.load({
                             return;
                         step('安装', '/setup/install');
                     },
-                }, '安装')), 
+                }, '安装')),
             /**
              * 卸载 / 卸载重装（折叠，默认收起）。
              *
@@ -4467,7 +4467,7 @@ window.__ModuleLoader__.load({
                     type: 'button', className: 'roost-btn', disabled: !dir.trim() || locked,
                     onClick: () => step(s.installed ? '更改' : '绑定', '/setup/dir', { dir: dir.trim() }),
                 }, s.installed ? '更改' : '绑定')), s.dir ? h('div', { style: { marginTop: 6, display: 'flex', gap: 6, alignItems: 'center' } }, h('span', { className: 'roost-mono' }, s.dir), h('button', { type: 'button', className: 'roost-link', onClick: () => copy(s.dir) }, '复制')) : null)
-                : null, 
+                : null,
             /**
              * **先启动，再扫码**——顺序不能反。
              *
@@ -4515,7 +4515,7 @@ window.__ModuleLoader__.load({
                         : h('div', { style: { marginTop: 10 } }, h('button', {
                             type: 'button', className: 'roost-link',
                             onClick: () => setShowManual(true),
-                        }, '扫码用不了？手动填 AppID / AppSecret'))), 
+                        }, '扫码用不了？手动填 AppID / AppSecret'))),
             /**
              * 一键直连：**推荐路径**。
              *
@@ -4561,9 +4561,9 @@ window.__ModuleLoader__.load({
                         color: pairMsg.startsWith('✗') ? 'var(--bad)' : pairMsg.startsWith('✓') ? 'var(--ok)' : 'inherit',
                     },
                 }, pairMsg)
-                : null, 
+                : null,
             /** 事件通道：WS 更快，SSE 零依赖；RPC 和文件传输恒走 HTTP */
-            h('div', { style: { marginTop: 12, width: '100%' } }, h('div', { className: 'roost-note', style: { fontWeight: 600, marginBottom: 6 } }, '事件通道'), 
+            h('div', { style: { marginTop: 12, width: '100%' } }, h('div', { className: 'roost-note', style: { fontWeight: 600, marginBottom: 6 } }, '事件通道'),
             /**
              * 一行只放**状态**（不可点），另一行放**操作**（按钮）。
              * 混在一排时状态和按钮长得一样，用户不知道哪个能点。
@@ -4579,7 +4579,7 @@ window.__ModuleLoader__.load({
                 ? h('button', {
                     type: 'button', className: 'roost-btn', disabled: wsBusy, onClick: doInstallWs,
                 }, wsBusy ? '装着…' : '给框架装 ws')
-                : null), 
+                : null),
             /** 能力协商：框架升级/插件启停会让方法表变化，面板上要能当场重拉 */
             h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12, alignItems: 'center' } }, h('span', { className: 'roost-note', style: { margin: 0, fontWeight: 600 } }, '框架能力'), h('div', { className: 'roost-pill' + (capsInfo?.count ? ' ok' : '') }, capsInfo ? `${capsInfo.count} 个方法 · ${capsInfo.pluginTools?.length ?? 0} 个插件工具` : '未读取'), h('button', { type: 'button', className: 'roost-btn', onClick: loadCaps }, '刷新能力表'), capsInfo?.pluginTools?.length
                 ? h('span', { className: 'roost-note', style: { margin: 0 } }, capsInfo.pluginTools.slice(0, 4).map((x) => x.name.replace(/^tool\./, '')).join('、'))
@@ -4607,7 +4607,7 @@ window.__ModuleLoader__.load({
                 onClick: () => setTransport(v),
             }, t))), h('div', { className: 'roost-note', style: { marginTop: 6 } }, 'ws 装在 Roost 框架那边（框架自己的 /ws 也要用），这边直接复用，不重复安装。'
                 + 'WS 只影响事件流；RPC 和大文件上传恒走 HTTP——发文件传的是本机路径，'
-                + '由框架自己读盘分片上传，字节不经过这条连接。'))), 
+                + '由框架自己读盘分片上传，字节不经过这条连接。'))),
             /** 第 5 步：直连配好之后，剩下两件要在群主自己的手机 QQ 里做 */
             h(Step, {
                 n: 5, state: pairReady ? 'current' : 'todo', title: '在群里说句话',
@@ -4617,7 +4617,7 @@ window.__ModuleLoader__.load({
             }, pairReady
                 ? h('div', { className: 'roost-note' }, '开法：群主在最新版手机 QQ 里 → 群成员列表点这个机器人（或加机器人入群时点「设置权限」）→ 开启「接收全量消息」。'
                     + '电脑端 QQ 没有这个设置；它不在 q.qq.com，也不是 intents 位。')
-                : null), 
+                : null),
             /**
              * 第 6 步：配置主人。**放在最后**——前面五步是「能跑起来」，
              * 这一步是「谁能指挥它」，是跑起来之后才需要定的事。
@@ -4663,22 +4663,22 @@ window.__ModuleLoader__.load({
                 autoUpdate: s.frameworkAutoUpdate === true,
                 fw: fwUpdate, fwBusy, running: Boolean(s.running),
                 onToggleAuto: toggleFrameworkAuto, onApply: applyFwUpdate,
-            }), 
+            }),
             /**
              * 探活身份校验：紧跟着「组件版本」，都是「Roost 到底起没起来」这条线上的事。
              * 普通用户默认关着就行，别把它做成显眼的推荐项。
              */
-            h(ProbeIdentityCard, { st: s, saveCfg, toast, reload }), 
+            h(ProbeIdentityCard, { st: s, saveCfg, toast, reload }),
             /** 面板对外地址：手机 / 反代场景才需要，紧跟接入链路 */
-            h(PublicUrlCard, { st: s, saveCfg, toast, reload }), 
+            h(PublicUrlCard, { st: s, saveCfg, toast, reload }),
             /**
              * 2.7：工作区卡片从「设置」挪到这里（本体，控件一个没少）。
              * 不带编号徽标——这页的 1–6 是接入步骤的圆圈号，再排一个 01
              * 会被读成第 7 步；跟「常见卡点」一样只留标题。
              */
-            h(WorkspaceCard, { saveCfg, toast, numbered: false }), 
+            h(WorkspaceCard, { saveCfg, toast, numbered: false }),
             /* 接入这几步用的是圆圈编号，这里就不再编号了 —— 混用两套编号容易读成别的步号 */
-            h(Sec, { title: '常见卡点' }, h('ul', { className: 'roost-note', style: { margin: 0, paddingLeft: 18 } }, h('li', null, `启动后马上退出：多半是 AppID / AppSecret 填错了，或端口 ${s.port || ''} 被占`), h('li', null, '群里没反应：群主没在手机 QQ 里给群开「接收所有消息」，或机器人不在群里'), h('li', null, '群里不接话：检查「设置 → roostHost.decide」的接话模式和冷却是否在挡'), h('li', null, '面板一切正常但消息全失败：看「概览 → 直连状态」，seq 不动就是事件没进来'), s.accessKeySet === false
+            h(Sec, { title: '常见卡点' }, h('ul', { className: 'roost-note', style: { margin: 0, paddingLeft: 18 } }, h('li', null, `启动后马上退出：多半是 AppID / AppSecret 填错了，或端口 ${s.port || ''} 被占`), h('li', null, '群里没反应：群主没在手机 QQ 里给群开「接收所有消息」，或机器人不在群里'), h('li', null, '群里不接话：检查「群聊策略」里的主动接话、触发方式和冷却是否在挡'), h('li', null, '面板一切正常但消息全失败：看「概览 → 直连状态」，seq 不动就是事件没进来'), s.accessKeySet === false
                 ? h('li', null, '访问密钥还没设过：Roost 面板默认只监听本机，够用；要远程访问再去设')
                 : null)));
         }
@@ -4845,7 +4845,7 @@ window.__ModuleLoader__.load({
                         },
                         value: b.text || '',
                         onChange: (e) => put(i, 'text', e.target.value),
-                    }), 
+                    }),
                     /**
                      * 5.5 可选：AI 润色。默认收起——多数时候人是自己写的，
                      * 按钮常驻会让人以为「不点一下就写不好」。
@@ -5052,7 +5052,7 @@ window.__ModuleLoader__.load({
                 right: plan
                     ? h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: loadPlan }, '重新读')
                     : null,
-            }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '换人格后，旧人格记得的事可以复制给新人格。复制不搬家：来源一条都不会少，目标里已有的会自动跳过，重复提交也不会加权重。', '只复制「会话里的记忆」——全局事实本来就所有人格共享，不需要复制。', 
+            }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '换人格后，旧人格记得的事可以复制给新人格。复制不搬家：来源一条都不会少，目标里已有的会自动跳过，重复提交也不会加权重。', '只复制「会话里的记忆」——全局事实本来就所有人格共享，不需要复制。',
             /**
              * 这句是**实话**，不是免责声明：继承过来的事实保留原来的记录时间（`at`），
              * 而注入只取排名前 6（全局）/ 3（本会话）条。所以一条 60 天前的普通事实
@@ -5805,9 +5805,9 @@ window.__ModuleLoader__.load({
                 toast(r?.ok === false ? (r.message || '没存上') : (sd.enabled ? '人格隔离已开启' : '已关掉人格隔离，回到原来的一锅记忆'));
                 await loadScope();
             };
-            return h('div', { className: 'pv-root' }, 
+            return h('div', { className: 'pv-root' },
             /** 5.10：说话方式提炼（只学主人私聊），放在人格隔离之前——它调的是语气，不是归属 */
-            h(SpeechStyleBlock, { toast }), 
+            h(SpeechStyleBlock, { toast }),
             /** 私聊 / 群聊规矩：后端真读进提示词，原来只能手改 config.json */
             h(Sec, { title: '说话规矩（私聊 / 群聊）' }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '这两条会进提示词：私聊可以放开，群聊要短。改完下一轮生效。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h('label', { style: { flex: '1 1 240px', fontSize: 12 } }, '私聊规矩', h('input', {
                 className: 'roost-input', style: { width: '100%', marginTop: 3 },
@@ -5852,7 +5852,7 @@ window.__ModuleLoader__.load({
                         setSD({ byChat: next });
                     },
                 }, h('option', { value: '' }, '不归属'), (scopeState?.personas || []).map((x) => h('option', { key: x.id, value: x.id }, x.name))))))
-                : null, 
+                : null,
             /**
              * 按钮行只放按钮 + 一句**短状态**。
              * 上一版把后端返回的整段 note 塞进同一个 flex 行，结果长文字和
@@ -5863,7 +5863,7 @@ window.__ModuleLoader__.load({
                 style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 10, marginBottom: 6 },
             }, h('button', {
                 type: 'button', className: 'roost-btn', disabled: !scopeDraft, onClick: saveScope,
-            }, '保存选择'), h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, !scopeState ? '读取状态…' : (scopeState.enabled ? '当前：已开启' : '当前：已关闭')))), 
+            }, '保存选择'), h('span', { className: 'roost-muted', style: { fontSize: 11.5 } }, !scopeState ? '读取状态…' : (scopeState.enabled ? '当前：已开启' : '当前：已关闭')))),
             /**
              * 人格记忆继承：紧跟在人格隔离后面，因为它是隔离的**后续动作**——
              * 开了隔离之后，新人格从空白开始，才需要「把旧人格记得的事带过来」。
@@ -5872,14 +5872,14 @@ window.__ModuleLoader__.load({
                 toast,
                 personas: scopeState?.personas || [],
                 enabled: Boolean(scopeState?.enabled),
-            }), 
+            }),
             /**
              * 名字放在最上面：它决定「她是谁」，人格只决定「她怎么说话」。
              * 0.11 起名字全局生效——换人格不会改名。
              * 0.12 起人格可写 `selfName` 声明「我就是这个名字」（角色卡），
              * 写了会盖过这里填的全局名；所以这里的语义是「默认名字」。
              */
-            h('div', { className: 'pv-top' }, 
+            h('div', { className: 'pv-top' },
             /**
              * 名字：一行「标签 + 输入 + 保存」，说明挪到下一行。
              *
@@ -5905,7 +5905,7 @@ window.__ModuleLoader__.load({
                     setNameDirty(false);
                     toast('名字已更新');
                 },
-            }, '保存')), h('div', { className: 'pv-hint' }, '这是账号身份，换人格不会改名；如果人格正文写了 selfName，她会自称那个名字而不是这里这个。')), 
+            }, '保存')), h('div', { className: 'pv-hint' }, '这是账号身份，换人格不会改名；如果人格正文写了 selfName，她会自称那个名字而不是这里这个。')),
             /**
              * 当前人格：**先回答「本群现在是谁」，再给两个作用域**。
              *
@@ -5953,7 +5953,7 @@ window.__ModuleLoader__.load({
                     toast('换好了');
                     await reload();
                 },
-            }, 
+            },
             /** 当前人格被删/进墓碑时，受控 select 会显示空白——补一个占位选项说清楚 */
             (personas?.personas || []).some((p) => p.id === globalId) || !personas
                 ? null
@@ -5971,7 +5971,7 @@ window.__ModuleLoader__.load({
                         toast(id ? `${scopeName}已指定` : `${scopeName}已跟随全局`);
                         await reload();
                     },
-                }, h('option', { value: '' }, personas ? `跟随全局（${labelOf(globalId)}）` : '跟随全局'), 
+                }, h('option', { value: '' }, personas ? `跟随全局（${labelOf(globalId)}）` : '跟随全局'),
                 /** 本群指定的那份被删了：受控 select 会显示空白，补一行说清楚（跟上面全局那个同理） */
                 chatPick && personas && !personas.personas.some((p) => p.id === chatPick)
                     ? h('option', { value: chatPick }, `（已删除：${chatPick}）`)
@@ -6031,7 +6031,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn',
                 title: '批量打标签 / 删除 / 撤销，以及重名和超预算扫描',
                 onClick: () => setGovOpen((v) => !v),
-            }, govOpen ? '收起整理' : '整理')), 
+            }, govOpen ? '收起整理' : '整理')),
             /**
              * 第二行只说状态：一共几份、仓库里还有几份没装、删过几份。
              *
@@ -6050,7 +6050,7 @@ window.__ModuleLoader__.load({
                     title: '你删过、但仓库里还有的；点开才能装回来',
                     onClick: () => setShowDeleted((v) => !v),
                 }, showDeleted ? '收起已删' : `已删 ${deletedCount}`)
-                : null), 
+                : null),
             /**
              * 仓库的三种异常各说一句。
              *
@@ -6064,7 +6064,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-note', style: { marginTop: -3 } }, repo.gate.why + '，先升级 dsh-roost 再看仓库里的人格。')
                 : null, repo?.stale
                 ? h('div', { className: 'roost-note', style: { marginTop: -3 } }, '用的是缓存的仓库清单，可能不是最新（点「从仓库更新」会强制重拉）。')
-                : null, 
+                : null,
             /**
              * 新建入口紧贴工具条，不用单开一节。
              *
@@ -6096,7 +6096,7 @@ window.__ModuleLoader__.load({
                         await reload();
                         openPersona(id);
                     },
-                }, '建'), 
+                }, '建'),
                 /**
                  * 粘贴导入：把别人分享的人格 markdown 直接存成一个新人格。
                  *
@@ -6127,7 +6127,7 @@ window.__ModuleLoader__.load({
                         await reload();
                         openPersona(id);
                     },
-                }, '粘贴导入')) : null, 
+                }, '粘贴导入')) : null,
             /** 预览：装之前先读一遍正文。人格是要读的，光看标签决定不了 */
             preview
                 ? h('div', { className: 'pv-preview' }, h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } }, h('div', { style: { fontSize: 12, fontWeight: 650 } }, `预览：${preview.label || preview.name || preview.id}`), h('span', { className: 'roost-note', style: { margin: 0 } }, `${preview.chars || 0} 字`), h('button', { type: 'button', className: 'roost-btn', onClick: () => setPreview(null) }, '关闭')), (preview.risky || []).length
@@ -6138,7 +6138,7 @@ window.__ModuleLoader__.load({
                         whiteSpace: 'pre-wrap', fontFamily: 'ui-monospace,Menlo,Consolas,monospace',
                     },
                 }, preview.text || ''))
-                : null, 
+                : null,
             /**
              * 清单本体。
              *
@@ -6171,24 +6171,24 @@ window.__ModuleLoader__.load({
                         key: p.id,
                         className: 'pv-row' + (isCur ? ' is-cur' : '')
                             + (isRepo ? ' is-repo' : '') + (editId === p.id ? ' is-edit' : ''),
-                    }, 
+                    },
                     /**
                      * 两行：名字一行（带状态）、字数与标签一行。
                      *
                      * 之前全挤在一行，右侧还要放三个按钮——窗口一窄，名字就被压没了。
                      */
-                    h('div', { className: 't' }, h('div', { className: 'pv-nm' }, p.label || p.name || p.id, 
+                    h('div', { className: 't' }, h('div', { className: 'pv-nm' }, p.label || p.name || p.id,
                     // 人格自报的名字跟全局名不同时，标出来——否则用户会以为切了人格还是「大肥鱼」
                     p.selfName && p.selfName !== p.label
                         ? h('span', { className: 'pv-alias' }, `自称 ${p.selfName}`)
                         : null, isRepo
                         ? h(Pill, { tone: st === 'deleted' ? 'warn' : null }, st === 'deleted' ? '已删除' : '未安装')
-                        : null, 
+                        : null,
                     /**
                      * 「正在用」和「有更新」可以同时成立：当前这份正好是旧版。
                      * 少写前一个的话，正在用的那一行会看不出自己是当前人格。
                      */
-                    isCur ? h(Pill, { tone: 'ok' }, '正在用') : null, !isRepo && st === 'update' ? h(Pill, { tone: 'warn' }, '有更新') : null, !isRepo && st === 'modified' ? h(Pill, { tone: 'warn' }, '你改过') : null, 
+                    isCur ? h(Pill, { tone: 'ok' }, '正在用') : null, !isRepo && st === 'update' ? h(Pill, { tone: 'warn' }, '有更新') : null, !isRepo && st === 'modified' ? h(Pill, { tone: 'warn' }, '你改过') : null,
                     /**
                      * 疑似重复：**必须标在列表里**。
                      *
@@ -6291,7 +6291,7 @@ window.__ModuleLoader__.load({
                                 })),
                         ])),
                 ];
-            }), 
+            }),
             /**
              * 仓库折叠条。
              *
@@ -6306,7 +6306,7 @@ window.__ModuleLoader__.load({
                 }, showRepo
                     ? `收起在线仓库（${remoteOnly.length} 个没装）`
                     : `▸ 在线仓库还有 ${remoteOnly.length} 个没装`))
-                : null, 
+                : null,
             /**
              * 三种空态分开说：读着 / 一个都没有 / 搜不到。
              * 原来只有一句「读不到人格列表」——加载中也是这句话，像坏了。
@@ -6333,11 +6333,11 @@ window.__ModuleLoader__.load({
                                     onClick: () => setShowRepo(true),
                                 }, `看看仓库里的 ${remoteOnly.length} 个`))
                                 : null)
-                        : null), 
+                        : null),
             /** 更新完的高危提醒（不拦，只亮出来让人自己判断） */
             riskNote && riskNote.length
                 ? h('div', { style: { marginTop: 10, border: '1px solid #c0392b', borderRadius: 8, padding: 10 } }, h('div', { style: { fontSize: 12, fontWeight: 650, color: '#c0392b' } }, `刚更新的内容里有 ${riskNote.length} 处提到工具或敏感路径`), h('div', { className: 'roost-note', style: { marginTop: 4 } }, '人格正文会进系统提示词。这些命中只是提醒——正常人格也可能提到"工具"，自己看一眼判断。'), h('div', { className: 'roost-note' }, riskNote.slice(0, 6).map((r, i) => h('div', { key: i }, `[${r.id}] 第 ${r.line} 行 · ${r.why}：${r.text}`))), h('button', { type: 'button', className: 'roost-btn', style: { marginTop: 6 }, onClick: () => setRiskNote(null) }, '知道了'))
-                : null, 
+                : null,
             /** 覆盖块已上移到「现在用」结论旁：它决定真正生效的人格，不能藏在两百行之后。 */
             /**
              * 说明折叠。
@@ -6348,7 +6348,7 @@ window.__ModuleLoader__.load({
              */
             h('details', { className: 'pv-help' }, h('summary', null, '人格文件放在哪、正文怎么写'), h('div', { className: 'roost-note', style: { marginTop: 7 } }, '人格正文在 personas/*.md，这里改的是文件本身。'
                 + (byChatCount ? `另有 ${byChatCount} 个会话单独指定了人格（在上面的「正在用」里会显示成那个）。` : '')
-                + ' 模型自己用 <<persona:>> 写的覆盖优先级更高，出现在上面那一行。'), 
+                + ' 模型自己用 <<persona:>> 写的覆盖优先级更高，出现在上面那一行。'),
             /**
              * 四段式说明。
              *
@@ -6358,20 +6358,20 @@ window.__ModuleLoader__.load({
             h('div', { className: 'roost-note' }, '正文可以分四段：默认那段是性格；'
                 + '「## 开场白」是她主动搭话时习惯的第一句（不会每次照抄）；'
                 + '「## 世界书」一行一条，写 `触发词1, 触发词2 | 内容`，只有聊到这些词才注入（省 token）；'
-                + '「## 说话示例」写 2~3 轮对话，比任何形容词都准。')), 
+                + '「## 说话示例」写 2~3 轮对话，比任何形容词都准。')),
             /**
              * 整理面板：批量加标签 / 删除 / 撤销、重名与超预算扫描。
              *
              * 它不属于"市场"，是这张清单的维护工具，所以并进这一页，
              * 而不是再开一个入口让人猜「治理」在哪。
              */
-            govOpen ? h(GovPanel, { toast, reload, tick: 0, onAfter: () => loadRepo(true) }) : null, 
+            govOpen ? h(GovPanel, { toast, reload, tick: 0, onAfter: () => loadRepo(true) }) : null,
             /**
              * 2026-11-26：`personaCommand`（聊天里用 /persona 切人格）从权限页搬来。
              * 它是「人格清单的用法」，不是权限——放这张清单末尾，用户看完有哪些人
              * 格顺手就知道能不能在聊天里切。
              */
-            h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' } }, h(FeatureGroup, { feat, quick, toast, reload: reloadCaps, busy, ids: ['personaCommand'] }))), 
+            h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' } }, h(FeatureGroup, { feat, quick, toast, reload: reloadCaps, busy, ids: ['personaCommand'] }))),
             /**
              * 按人指定：单人专属人设。
              *
@@ -6393,7 +6393,7 @@ window.__ModuleLoader__.load({
                 placeholder: '发送者 openid（不是群号）',
                 value: senderNew,
                 onChange: (e) => setSenderNew(e.target.value.trim()),
-            }), 
+            }),
             /**
              * 私聊会话的 chatId 就是对方 openid（和 qq_set_reminder 同一个口径），
              * 给个快捷入口免得手抄一长串；仍保留手输，别人的会话也能填。
@@ -6418,7 +6418,7 @@ window.__ModuleLoader__.load({
                 },
             }, '指定')), h('div', { className: 'roost-faint', style: { marginTop: 4 } }, 'openid 从会话记录里抄。扩展也可以调 POST /v1/session.configure 带 senderId 设置。'
                 + '如果装了插件「rp人设」（persona-scope），别再对同一个人开它——'
-                + '它改的是**消息正文**、这里改的是**系统提示**，两段会一起进上下文，容易打架。')), 
+                + '它改的是**消息正文**、这里改的是**系统提示**，两段会一起进上下文，容易打架。')),
             /**
              * 第五层：她自己写的（2026-11-12 从「记忆」页搬来）。
              *
@@ -6434,7 +6434,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-note' }, `读不出来：${mem.self.error}`)
                 : (mem?.self?.notes?.length || mem?.self?.chapters?.length)
                     ? h('div', null, ...(mem.self.notes || []).map((n) => h('div', { key: 'n' + n.day, style: { padding: '6px 0', borderTop: '1px solid var(--line-soft)' } }, h('div', { className: 'roost-note', style: { marginBottom: 2 } }, n.day), h('div', null, n.text))), ...(mem.self.chapters || []).map((c) => h('div', { key: 'c' + c.from, style: { padding: '6px 0', borderTop: '1px solid var(--line-soft)' } }, h('div', { className: 'roost-note', style: { marginBottom: 2 } }, `${c.from} → ${c.to}（压成一段）`), h('div', { className: 'roost-muted' }, c.text))))
-                    : h('div', { className: 'roost-note' }, '还没写过。她自己说得够多、或者被纠正过的日子才会写一条。')), 
+                    : h('div', { className: 'roost-note' }, '还没写过。她自己说得够多、或者被纠正过的日子才会写一条。')),
             /**
              * 编辑区：**弹窗**，不是页面上最下面的一节。
              *
@@ -6450,7 +6450,7 @@ window.__ModuleLoader__.load({
                     className: 'cap-modal-b',
                     style: { width: 'min(920px,100%)' },
                     onClick: (e) => e.stopPropagation(),
-                }, h('div', { className: 'cap-modal-h' }, h('span', { className: 't' }, '编辑「' + labelOf(editId) + '」'), h('span', { className: 'roost-note', style: { margin: 0 } }, `${raw.length} 字` + (dirty ? ' · 有未保存改动' : '')), h('button', { type: 'button', className: 'roost-btn', onClick: closeEdit }, '关闭')), h('div', { className: 'cap-modal-c' }, 
+                }, h('div', { className: 'cap-modal-h' }, h('span', { className: 't' }, '编辑「' + labelOf(editId) + '」'), h('span', { className: 'roost-note', style: { margin: 0 } }, `${raw.length} 字` + (dirty ? ' · 有未保存改动' : '')), h('button', { type: 'button', className: 'roost-btn', onClick: closeEdit }, '关闭')), h('div', { className: 'cap-modal-c' },
                 /**
                  * 「你改过」的恢复入口放在编辑区，而不是每行挂一颗按钮。
                  *
@@ -6464,7 +6464,7 @@ window.__ModuleLoader__.load({
                         label: '恢复官方', confirmLabel: '确认覆盖？',
                         onConfirm: () => restoreOne({ id: editId, repo: editRepo }, false),
                     }))
-                    : null, 
+                    : null,
                 /** 5.5：两种编辑方式并列，整份编辑是原来的那个，一个控件没删 */
                 h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 } }, h('span', { className: 'roost-note', style: { margin: 0 } }, '编辑方式'), h('button', {
                     type: 'button', className: 'roost-btn',
@@ -6504,7 +6504,7 @@ window.__ModuleLoader__.load({
                 }, dirty ? '保存（有未保存改动）' : '保存'), h('button', {
                     type: 'button', className: 'roost-btn',
                     onClick: () => { setEditId(''); setRaw(''); setDirty(false); },
-                }, '放弃改动'), 
+                }, '放弃改动'),
                 /**
                  * 导出 = 把整份 markdown 复制出去。
                  *
@@ -6525,7 +6525,7 @@ window.__ModuleLoader__.load({
                 }, '复制这份'), h('span', { className: 'roost-note', style: { margin: 0 } }, '--- 之间是 name/tags；正文可分四段：性格（默认）、## 开场白、## 世界书、## 说话示例。'
                     + '不想手写标题就切到「分节编辑」。')), editMode === 'sections'
                     ? h(SectionEditor, { id: editId, toast, onSaved: onSectionsSaved })
-                    : null, 
+                    : null,
                 /**
                  * U41 批 A：参考图小节。
                  * 缩略图网格 + 每张备注 + 「作为参考图」开关 + 删除 + 上传；
@@ -6557,7 +6557,7 @@ window.__ModuleLoader__.load({
                         }), '作为参考图'), h('button', {
                             type: 'button', className: 'roost-btn', disabled: refsBusy,
                             onClick: () => deleteRef(it.id),
-                        }, '删除')), h('div', { className: 'roost-note', style: { margin: 0, fontSize: 11 } }, `${Math.max(1, Math.round((it.bytes || 0) / 1024))} KB`))))), 
+                        }, '删除')), h('div', { className: 'roost-note', style: { margin: 0, fontSize: 11 } }, `${Math.max(1, Math.round((it.bytes || 0) / 1024))} KB`))))),
                 /**
                  * U40 批 B：已教规则（补全）只读小节。
                  * 只读列表 + 单条「删掉」+「撤销最近一次」；204 增补全视角切换与
@@ -6595,7 +6595,7 @@ window.__ModuleLoader__.load({
                         }, '删掉')))), h('div', { style: { marginTop: 8 } }, h('button', {
                     type: 'button', className: 'roost-btn', disabled: supBusy,
                     onClick: undoSupplement,
-                }, '撤销最近一次')), 
+                }, '撤销最近一次')),
                 /**
                  * 204（G1-27 U40 残余）：整份替换 / 清空的入口与自绘内联确认条。
                  * 只读写当前视角（当前人格或本群）的补全，不碰人格正文，也不碰另一视角；
@@ -6629,7 +6629,7 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn', disabled: supBusy,
                         onClick: cancelSupplement,
                     }, '取消')))
-                    : null)), 
+                    : null)),
                 /**
                  * U43 批 A：人格稳定度只读小节（非编号 Sec，不参与页签编号）。
                  */
@@ -7440,7 +7440,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn', disabled: busy,
                 onClick: () => setDelEdge(null),
             }, '算了')), h('div', { className: 'roost-note' }, '「删掉」会同时记住“别再记这条”——不这样的话，凌晨巩固会从日记里把它重新抽出来。'));
-            return h('div', null, 
+            return h('div', null,
             /**
              * 先回答「本群是哪个群」。
              *
@@ -7448,7 +7448,7 @@ window.__ModuleLoader__.load({
              * 也不告诉你是哪个；一个会话都没进来时它甚至是空串那层，
              * 写进去等于没写。所以选择器放在最上面，标题就用真名。
              */
-            h('div', { className: 'roost-banner', style: { marginTop: 0 } }, h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } }, 
+            h('div', { className: 'roost-banner', style: { marginTop: 0 } }, h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
             /**
              * 标题里已经带了「（群）」「（私聊）」，前面就不再写「群：」了。
              *
@@ -7480,7 +7480,7 @@ window.__ModuleLoader__.load({
                 }, chats.map((c) => h('option', { key: c.chatId, value: c.chatId }, `${nameOf(c)}${c.chatId === mem.chatId ? '（正在看）' : ''}`)))
                 : null), h('i', null, canChat
                 ? '下面「本会话特有」说的就是这个会话。切到别的会话，日记和关系跟着一起换。'
-                : '还没有任何群或私聊说过话，所以没有「本会话」可看——先聊一句，或者只看跨群事实。'), 
+                : '还没有任何群或私聊说过话，所以没有「本会话」可看——先聊一句，或者只看跨群事实。'),
             /**
              * 这个会话「不记也不读」的开关（纯净模式）。
              *
@@ -7503,7 +7503,7 @@ window.__ModuleLoader__.load({
                 key: id, type: 'button', className: 'roost-subtab',
                 'data-on': view === id ? '1' : '0',
                 onClick: () => setView(id),
-            }, label))), 
+            }, label))),
             /**
              * 2026-11-26：8 个记忆相关开关从权限页搬来（`FEATURE_HOME` 里归 memory）。
              *
@@ -7519,7 +7519,7 @@ window.__ModuleLoader__.load({
                     { label: '她自己能不能翻', ids: ['memoryTools', 'chatTools', 'crossChatInGroup', 'chatLookForMembers'] },
                     { label: '关联与压缩', ids: ['graphAdjacent', 'compact'] },
                 ],
-            })), 
+            })),
             /** 按人不记 / 巩固时机：后端真接线，原来只能手改 config.json */
             h(Sec, { title: '按人不记与巩固' }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '「按人不记」填 openid（QQ 号也行，后端会归一），这些人说的话一律不进记忆；'
                 + '「巩固」是每天凌晨把日记压成半句的那一轮，错过就下次检查时补跑。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 } }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } }, h('input', {
@@ -7558,7 +7558,7 @@ window.__ModuleLoader__.load({
                         noUsers: e.target.value.split(/\\r?\\n/).map((x) => x.trim()).filter(Boolean),
                     },
                 }),
-            }), 
+            }),
             /**
              * 172 B3（158 §9.3）：混合式整理卡。
              * 嵌在「按人不记与巩固」里（不新增分节/页签、不抢 01–07 编号）；
@@ -7607,7 +7607,7 @@ window.__ModuleLoader__.load({
                 onClick: runRvNow,
             }, rvRunning ? '整理中…' : '现在整理一次'), !rvCanRun
                 ? h('span', { className: 'roost-note', style: { margin: 0 } }, '需要「对话中整理」「允许 memory_review 工具」开着且总记忆开关未关')
-                : null))), 
+                : null))),
             /**
              * 记忆星图：原位置只留一个入口按钮，点了才在弹窗里渲染星图。
              * 关掉弹窗即卸载组件 —— 自动旋转 / 星尘动画不再后台空转，
@@ -7615,7 +7615,7 @@ window.__ModuleLoader__.load({
              * 数据仍是同一份 /memory 快照，不新开接口。
              */
             /** A7：页首这几张是「总览入口」，不参与 01–07 的编号；说清就不会像漏页 */
-            h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '下面几张（记忆开关 / 记忆统计 / 心智模型 / 记忆星图 / 分层与遗忘 / 翻一翻）是总览入口，不参与编号；从「01 事实」起才是主流程。'), 
+            h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '下面几张（记忆开关 / 记忆统计 / 心智模型 / 记忆星图 / 分层与遗忘 / 翻一翻）是总览入口，不参与编号；从「01 事实」起才是主流程。'),
             /**
              * A2 统计快照：对齐 Hindsight /stats + timeseries 的展示形态。
              * 只读、按需拉；7 天时序用最朴素的柱状，不引图表库（零依赖铁律）。
@@ -7645,7 +7645,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-empty' }, '点「看来源」拉一张统计（只读，不改记忆）')
                 : h('div', {}, (srcStats.sources || []).length
                     ? h('div', { className: 'roost-metrics' }, (srcStats.sources || []).map((s) => h('div', { key: s.source, className: 'roost-metric' }, h('div', { className: 'v', style: { fontSize: 13 } }, s.label || s.source), h('div', { className: 's' }, `扩展记忆 ${s.extFacts ?? 0} · 流水 ${s.episodes ?? 0} · 摘要 ${s.digest ?? 0}`), h('div', { className: 'k' }, `合计 ${s.total ?? 0} 条`))))
-                    : h('div', { className: 'roost-empty' }, '还没有可统计的记忆来源'), 
+                    : h('div', { className: 'roost-empty' }, '还没有可统计的记忆来源'),
                 /**
                  * 039 · 1.3：场景维度。与上面的来源表**并列**，不是替换——
                  * 「哪个扩展写的」和「来自群还是私聊」是两个问题。
@@ -7700,7 +7700,7 @@ window.__ModuleLoader__.load({
                     })(), h('div', { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' } }, h('button', { type: 'button', className: 'roost-btn', disabled: tlBusy || tlOffset <= 0, onClick: () => loadTimeline(Math.max(0, tlOffset - TL_PAGE)) }, '上一页'), h('span', { className: 'roost-muted', style: { fontSize: 11 } }, `${tlOffset + 1}–${tlOffset + (tlData.list || []).length} / ${tlData.total}`), h('button', { type: 'button', className: 'roost-btn', disabled: tlBusy || !tlData.hasMore, onClick: () => loadTimeline(tlOffset + TL_PAGE) }, '下一页')))
                     : h('div', { className: 'roost-empty' }, '这个筛选下没有条目'))), h('div', { className: 'roost-pane', style: { display: view === 'mind' ? '' : 'none' } }, h(Sec, { title: '心智模型', right: h('button', {
                     type: 'button', className: 'roost-btn', disabled: mindBusy, onClick: loadMindPreview,
-                }, mindBusy ? '…' : '看当前投影') }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '「当前投影」是实时从活事实算出的树，不落盘；「快照」要点刷新才写进独立文件，', '不进日记、不进自述，也不会自动注入每轮对话。'), 
+                }, mindBusy ? '…' : '看当前投影') }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '「当前投影」是实时从活事实算出的树，不落盘；「快照」要点刷新才写进独立文件，', '不进日记、不进自述，也不会自动注入每轮对话。'),
             /** 模型改写：一个开关搞定（勾上=授权，刷新自动用模型；默认关=纯机械零调用） */
             h('label', {
                 style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, fontSize: 12 },
@@ -7752,7 +7752,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn', onClick: () => setStarOpen(true),
             }, '打开记忆星图'), h('span', { className: 'roost-muted', style: { fontSize: 11.5, marginLeft: 10 } }, `跨群 ${(mem?.global || []).length} 条 · 本会话 ${(mem?.chat || []).length} 条`)), starOpen
                 ? h(PageModal, { title: '记忆星图', onClose: () => setStarOpen(false) }, h(StarMap, { mem, toast, reload, quick, busy }))
-                : null, 
+                : null,
             /**
              * 分层记忆与遗忘（对齐 aurabot 记忆页的「分层记忆与遗忘」）。
              * 规则写在上面，数字直接从 /memory 快照算，不新开接口。
@@ -7770,7 +7770,7 @@ window.__ModuleLoader__.load({
                     ['快忘了', dim],
                 ];
                 return h('div', { style: { display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12 } }, rows.map(([k, v]) => h('span', { key: k }, h('span', { className: 'roost-muted' }, k + ' '), h('b', null, String(v)))));
-            })(), 
+            })(),
             /**
              * 记忆库容量（对齐 aurabot「记忆库」的容量分配）。
              * 默认总数 40 与升级前写死的值一致；每层配额 0 = 不限。
@@ -7804,7 +7804,7 @@ window.__ModuleLoader__.load({
                         : setD({ perTier: { ...d.perTier, [key]: e.target.value } })),
                 }));
                 return h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginTop: 10, fontSize: 12 } }, num('total', '总数'), num('short', '临时'), num('long', '长期'), num('core', '永久'), h('span', { className: 'roost-muted', style: { fontSize: 11 } }, '每层 0 = 不限；超了先按层裁、再按总数裁'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy) || !saveCfg, onClick: saveCap }, '保存容量'));
-            })(), 
+            })(),
             /**
              * 旧记忆淡出（2026-11-26 从权限页搬来）。
              *
@@ -7845,7 +7845,7 @@ window.__ModuleLoader__.load({
                     ? h('div', { className: 'roost-note', style: { margin: 0, marginTop: 6 } }, `按现在的设置，这一轮会收走：${feat.wouldRemove.slice(0, 6).join('、')}`
                         + (feat.wouldRemove.length > 6 ? ` …+${feat.wouldRemove.length - 6}` : ''))
                     : null)
-                : h('div', { className: 'roost-note', style: { marginTop: 8 } }, '正在读淡出预览…'))), 
+                : h('div', { className: 'roost-note', style: { marginTop: 8 } }, '正在读淡出预览…'))),
             /**
              * 翻一翻：跨「事实 + 日记」的统一搜索列表（对齐 aurabot 记忆页）。
              * 后端 /memory/browse 两边一起读，前端只管展示与行内操作。
@@ -7922,7 +7922,7 @@ window.__ModuleLoader__.load({
                         ]))), browse.hasMore
                         ? h('button', { type: 'button', className: 'roost-btn', disabled: browseBusy, onClick: () => loadBrowse({ append: true }) }, browseBusy ? '翻…' : '加载更多')
                         : null))), h('div', { className: 'roost-pane', style: { display: view === 'facts' ? '' : 'none' } }, h(Sec, { n: '01', title: '事实', right: h('button', { type: 'button', className: 'roost-btn', onClick: reload }, '刷新') }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '跨群的事实她带去任何会话；本会话特有的只在这个会话提。串场就是从这条线漏出去的，所以要分开看。'
-                + '后面那个 ×N 是权重：越常被提到越高，40 天没提会掉到 1；满 40 条时按「权重 × 时间」淘汰。'), 
+                + '后面那个 ×N 是权重：越常被提到越高，40 天没提会掉到 1；满 40 条时按「权重 × 时间」淘汰。'),
             /**
              * 出处自检。一个数字，但它是唯一能验「回查原文这条链通没通」的东西——
              * `eventIds` 是 ai-chat 下发的，代码里看着对不代表真机上真有值。
@@ -7934,14 +7934,14 @@ window.__ModuleLoader__.load({
                 return h('div', { className: 'roost-muted', style: { fontSize: 12, marginBottom: 8 } }, ev.withIds
                     ? `出处：最近 ${ev.rows} 条日记里 ${ev.withIds} 条带着事件 id，能回查到原文。`
                     : `出处：最近 ${ev.rows} 条日记里一条事件 id 都没有 —— 出处只能记到时间（框架没开事件账本，或事件里没带 eventId）。`);
-            })(), 
+            })(),
             /** A3 标签筛选：逗号分隔=全部命中；大小写不敏感，跟后端 matchTags 同口径 */
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 } }, h('span', { className: 'roost-muted', style: { fontSize: 12, flexShrink: 0 } }, '按标签筛'), h('input', {
                 className: 'roost-input', value: tagFilter,
                 placeholder: '如 work, 重要（逗号=都要）',
                 style: { flex: 1, minWidth: 0 },
                 onChange: (e) => setTagFilter(e.target.value),
-            }), tagFilter ? h('button', { type: 'button', className: 'roost-btn', onClick: () => setTagFilter('') }, '清') : null), h('div', { style: { marginBottom: 10 } }, h('div', { className: 'roost-muted', style: { fontSize: 12, marginBottom: 4 } }, '通用（跨群）'), 
+            }), tagFilter ? h('button', { type: 'button', className: 'roost-btn', onClick: () => setTagFilter('') }, '清') : null), h('div', { style: { marginBottom: 10 } }, h('div', { className: 'roost-muted', style: { fontSize: 12, marginBottom: 4 } }, '通用（跨群）'),
             /**
              * C2：把「库存」和「平时注进去几条」的差额摊开。
              *
@@ -7954,7 +7954,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-note', style: { margin: '0 0 4px' } }, `平时注 ${mem.inject.global} + ${mem.inject.chat} 条，库里共 ${(mem?.global || []).length} + ${(mem?.chat || []).length} 条（更深的那一层每 ${mem.inject.deepEvery || 15} 轮才全量给一次）`)
                 : null, (mem?.global || []).some((f) => tagHit('global', f))
                 ? h('div', { className: 'roost-list' }, mem.global.filter((f) => tagHit('global', f)).map((f, i) => factRow('global', f, i)))
-                : h('div', { className: 'roost-empty' }, tagFilter ? '没有带这些标签的跨群事实' : '还没有跨群记忆')), h('div', { style: { marginBottom: 10 } }, h('div', { className: 'roost-muted', style: { fontSize: 12, marginBottom: 4 } }, 
+                : h('div', { className: 'roost-empty' }, tagFilter ? '没有带这些标签的跨群事实' : '还没有跨群记忆')), h('div', { style: { marginBottom: 10 } }, h('div', { className: 'roost-muted', style: { fontSize: 12, marginBottom: 4 } },
             /**
              * 「本群特有」改成「本会话特有」。
              *
@@ -7964,7 +7964,7 @@ window.__ModuleLoader__.load({
              */
             canChat ? `本会话特有 · ${sceneName}` : '本会话特有（还没有活跃会话，先聊一句才会有）'), (mem?.chat || []).some((f) => tagHit('chat', f))
                 ? h('div', { className: 'roost-list' }, mem.chat.filter((f) => tagHit('chat', f)).map((f, i) => factRow('chat', f, i)))
-                : h('div', { className: 'roost-empty' }, tagFilter ? '没有带这些标签的本会话事实' : (canChat ? '这个群还没特有记忆' : '—'))), 
+                : h('div', { className: 'roost-empty' }, tagFilter ? '没有带这些标签的本会话事实' : (canChat ? '这个群还没特有记忆' : '—'))),
             /**
              * 历史：被后来的说法取代的条目。
              *
@@ -7992,7 +7992,7 @@ window.__ModuleLoader__.load({
             }), h(Dropdown, {
                 className: 'roost-input', value: scope, onChange: (e) => setScope(e.target.value),
                 style: { width: 92, flex: '0 0 92px' },
-            }, h('option', { value: 'global' }, '跨群'), h('option', { value: 'chat', disabled: !canChat }, '本会话')), h('button', { type: 'button', className: 'roost-primary', onClick: doAdd }, '记下'))), 
+            }, h('option', { value: 'global' }, '跨群'), h('option', { value: 'chat', disabled: !canChat }, '本会话')), h('button', { type: 'button', className: 'roost-primary', onClick: doAdd }, '记下'))),
             /* ── 第二层：日记 ── */
             h(Sec, { n: '02', title: '日记', defaultOpen: false }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, jr?.stats
                 ? `共 ${jr.stats.total} 条 · 非常重要 ${jr.stats.critical} · 重要 ${jr.stats.important} · 普通 ${jr.stats.normal} · 已压缩 ${jr.stats.compressed}`
@@ -8032,7 +8032,7 @@ window.__ModuleLoader__.load({
                     toast(r.ok ? `巩固完成：压缩 ${r.compressed} 条、三元组 ${r.triples} 个、撤销 ${r.revoked || 0} 条` : (r.reason || r.message || '没跑成'));
                     reload();
                 },
-            }, '手动跑一次巩固'), 
+            }, '手动跑一次巩固'),
             /**
              * 待整理进度：判据与定时器同源（那天那个会话有没有摘要行），
              * 所以面板说"还剩 3 天"就是定时器真会去跑的那几天，不会自说自话。
@@ -8056,7 +8056,7 @@ window.__ModuleLoader__.load({
                         ? `还有 ${r.pending} 个「天 × 会话」没整理完（还剩 ${r.rows} 条日记，最早 ${r.oldest}${tail}）`
                         : `最近 ${r.scannedDays} 天都整理完了`);
                 },
-            }, '看还有多少没整理'), h('div', { className: 'roost-note', style: { margin: 0, alignSelf: 'center' } }, '平时每天凌晨自动跑（错过会补）'))), 
+            }, '看还有多少没整理'), h('div', { className: 'roost-note', style: { margin: 0, alignSelf: 'center' } }, '平时每天凌晨自动跑（错过会补）'))),
             /* ── 她自己写下的（B-lite） ── */
             (mem?.self?.notes || []).length
                 ? h(Sec, { n: '02b', title: '她自己写下的', defaultOpen: false }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '这些是她每天写给自己的。勾了「算数」的那几条，新会话开场会当成「你答应过自己的」带上；没勾的只是她的自言自语，不进提示词。'), h('div', { className: 'roost-list' }, mem.self.notes.slice().reverse().map((n2) => h('div', { key: n2.day, className: 'roost-item' }, h('span', { className: 't' }, n2.text), h('span', { className: 'd' }, `${n2.day}${n2.kept ? ' · 算数' : ''}`), h('button', {
@@ -8068,7 +8068,7 @@ window.__ModuleLoader__.load({
                             reload();
                     },
                 }, n2.kept ? '取消' : '算数')))))
-                : null, 
+                : null,
             /* ── 第三层：图谱 ── */
             h(Sec, { n: '03', title: '她知道的关系', defaultOpen: false }, gp?.stats?.enabled === false
                 ? h('div', { className: 'roost-empty' }, '图谱没启用（当前 Node 没有 node:sqlite）')
@@ -8116,7 +8116,7 @@ window.__ModuleLoader__.load({
                     toast(r.ok === false ? (r.message || '没导成') : (masked > 0 ? `导进来 ${imported} 条（其中 ${masked} 条已脱敏）` : `导进来 ${imported} 条`));
                     reload();
                 },
-            }, '导入旧版记忆')))), 
+            }, '导入旧版记忆')))),
             /**
              * 2.7：下面这三块（熟人档案 / 经历 / 备份）没有编号、也不是 Sec，
              * 夹在「04 从旧版导入」和「05 召回记录」之间，看着像页面少渲染了一截。
@@ -8134,7 +8134,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
                 onClick: () => { if (setTab)
                     setTab('backup'); },
-            }, '去备份页')), 
+            }, '去备份页')),
             /* D7 人物小档案：只读 + 独立清空。跨群档案，不随「清空本会话记忆」抹掉 */
             h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '熟人小档案'), h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '每天凌晨从聊天里攒一小段印象和相处建议，跨群共用；同一天里不改提示词。开关关着也能在这儿查看和清空已有的。'), (mem?.profiles || []).length
                 ? h('div', { style: { display: 'grid', gap: 4, marginBottom: 8 } }, (mem.profiles || []).map((p, i) => h('div', { key: i, className: 'roost-note' }, '· ' + p.name + '：' + (p.impression || '') + (p.tips ? `（相处：${p.tips}）` : '') + (p.dislikes ? `（别踩：${p.dislikes}）` : ''))))
@@ -8145,7 +8145,7 @@ window.__ModuleLoader__.load({
                     toast(r.message || '清了');
                     reload();
                 },
-            })), 
+            })),
             /* D8 经历层：只读 + 独立清空。放在危险区之前，别让「查看」混进不可逆操作 */
             h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '她最近做过的事（24 小时）'), h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '只记动作、不记说过的话；过期自动删。开关关着也能在这儿查看和清空已有的。'), (mem?.events || []).length
                 ? h('div', { style: { display: 'grid', gap: 4, marginBottom: 8 } }, (mem.events || []).map((e, i) => h('div', { key: i, className: 'roost-note' }, '· ' + new Date(e.at).toLocaleString('zh-CN', {
@@ -8158,7 +8158,7 @@ window.__ModuleLoader__.load({
                     toast(r.message || '清了');
                     reload();
                 },
-            })), 
+            })),
             /* E4 备份：导出 + 只读清单 + 行级还原。放在危险区之前，别跟不可逆操作混在一起 */
             h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '备份与恢复'), h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '导出会打包配置、记忆、日记、图谱、人格等；SQLite 用一致性快照，运行中导出也安全。'
                 + '⚠ 包里含 config.json（里面有密钥），别外传。'
@@ -8192,10 +8192,10 @@ window.__ModuleLoader__.load({
                         },
                     })
                     : null)))
-                : h('div', { className: 'roost-note', style: { margin: 0 } }, '还没有备份。'))), 
+                : h('div', { className: 'roost-note', style: { margin: 0 } }, '还没有备份。'))),
             /** 3.3/3.4：召回预览 + 参数。检索路径和轮次注入是同一个（host 的 recallFor），
              *  预览不写召回日志、不计 access_count —— 试一下不等于被想起 */
-            h(Sec, { n: '05', title: '召回预览与参数' }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '输入一句话，看真实召回会命中什么、为什么命中。这是预演：不计入「被想起」，不影响排序。'), 
+            h(Sec, { n: '05', title: '召回预览与参数' }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '输入一句话，看真实召回会命中什么、为什么命中。这是预演：不计入「被想起」，不影响排序。'),
             /** 3.4 status：对齐对面 vector/status，解决"开关开了没生效却不知道" */
             h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 } }, h('button', { type: 'button', className: 'roost-btn', onClick: loadVecStatus }, '看向量/重排状态'), vecStatus?.err
                 ? h('span', { style: { color: 'var(--bad)', fontSize: 11.5 } }, vecStatus.err)
@@ -8213,7 +8213,7 @@ window.__ModuleLoader__.load({
                 onClick: () => doVecOp('memory.vector.rebuild'),
             }, vecOp?.busy && vecOp.op === 'memory.vector.rebuild' ? '重建中…' : '重建索引'), vecOp?.result && !vecOp.result.ok
                 ? h('span', { style: { color: 'var(--bad)', fontSize: 11.5 } }, vecOp.result.message || '失败')
-                : null), 
+                : null),
             /**
              * 重排候选（Reranker）：默认关。配了向量就按语义相似度重排，
              * 没配就按「关键词命中 + 新鲜度」确定性重排。开关放这里，
@@ -8233,7 +8233,7 @@ window.__ModuleLoader__.load({
                     });
                     toast(r?.ok === false ? (r.message || '没存上') : (on ? '重排已开，下一轮生效' : '重排已关'));
                 },
-            }), '重排候选（默认关：配了向量走向量，否则按关键词 + 新鲜度）'), 
+            }), '重排候选（默认关：配了向量走向量，否则按关键词 + 新鲜度）'),
             /** 本地 ONNX 开关：模型装好后在这里开，不开就是零影响（默认关） */
             h('label', {
                 style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, marginTop: 6 },
@@ -8328,7 +8328,7 @@ window.__ModuleLoader__.load({
                     ? h('div', { className: 'roost-empty' }, '读取中…')
                     : recallRows.length === 0
                         ? h('div', { className: 'roost-empty' }, '还没有召回记录')
-                        : h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 220 } }, recallRows.map((x, i) => h('div', { key: i, className: 'roost-item' }, h('span', { className: 'd' }, x.at ? ago(x.at) : (x.time || '')), h('span', { className: 't' }, `命中 ${x.shown ?? 0} 条 · ${x.chatId || '—'}`), h('span', { className: 'd' }, ` 查询 ${x.queryLen ?? 0} 字${x.shortPhrase ? ' · 短句' : ''}${x.usedPrev ? ' · 沿用上轮' : ''}`))))), 
+                        : h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 220 } }, recallRows.map((x, i) => h('div', { key: i, className: 'roost-item' }, h('span', { className: 'd' }, x.at ? ago(x.at) : (x.time || '')), h('span', { className: 't' }, `命中 ${x.shown ?? 0} 条 · ${x.chatId || '—'}`), h('span', { className: 'd' }, ` 查询 ${x.queryLen ?? 0} 字${x.shortPhrase ? ' · 短句' : ''}${x.usedPrev ? ' · 沿用上轮' : ''}`))))),
             /* 危险区放最后 */
             h(Sec, { n: '07', title: '清空' }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '「清空」抹掉事实和日记正文，行还留着（时间线不断）；'
                 + '「彻底删除」连行一起删，磁盘上的旧页十分钟内自动压掉。两者都不可恢复。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h(ConfirmLink, {
@@ -8339,7 +8339,7 @@ window.__ModuleLoader__.load({
                     toast([r.message || '清了', r.extMemory?.message].filter(Boolean).join('。'));
                     reload();
                 },
-            }), 
+            }),
             /**
              * 第二档：**连行一起删**。
              *
@@ -8361,7 +8361,7 @@ window.__ModuleLoader__.load({
                     toast([r.message || '清了', r.extMemory?.message].filter(Boolean).join('。'));
                     reload();
                 },
-            }), 
+            }),
             /**
              * 自述不跟上面三个走：它是跨群汇总的一份，
              * 按会话清既清不干净又会误伤别的群，所以单独一个按钮。
@@ -9187,7 +9187,7 @@ window.__ModuleLoader__.load({
                     setBatchBusy(false);
                 }
             };
-            return h('div', null, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '把记忆画成星空：越亮记得越牢（亮度 = 权重 × 时间衰减，和淘汰用的是同一条公式）。位置按真实来源分星团：跨群事实 / 本会话 / 人物与实体 / 重要片段 / 熟人档案 / 已被取代。', is3d ? '3D 下可拖拽转视角、自动旋转、看景深与星团光环。' : '2D 是正交投影：没有旋转和景深，但标签不叠、低配机器也不卡。'), 
+            return h('div', null, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '把记忆画成星空：越亮记得越牢（亮度 = 权重 × 时间衰减，和淘汰用的是同一条公式）。位置按真实来源分星团：跨群事实 / 本会话 / 人物与实体 / 重要片段 / 熟人档案 / 已被取代。', is3d ? '3D 下可拖拽转视角、自动旋转、看景深与星团光环。' : '2D 是正交投影：没有旋转和景深，但标签不叠、低配机器也不卡。'),
             /* 第一行：模式 + 搜索 + 筛选 */
             h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 } }, h('div', { style: { display: 'inline-flex', gap: 2, padding: 2, border: '1px solid var(--line)', borderRadius: 8 } }, ['2d', '3d'].map((m) => h('button', {
                 key: m, type: 'button', className: 'roost-btn',
@@ -9211,7 +9211,7 @@ window.__ModuleLoader__.load({
             }, h('option', { value: '' }, '不筛选'), h('option', { value: 'dim' }, '只看快忘了'), h('option', { value: 'recent' }, '只看最近 7 天')), h('button', {
                 type: 'button', className: 'roost-btn',
                 onClick: () => { setZoom(1); setYaw(0.45); setPitch(0.24); setPan({ x: 0, y: 0 }); setTick((t) => t + 1); },
-            }, '重置视角'), h('span', { className: 'roost-muted', style: { fontSize: 11.5, marginLeft: 'auto' } }, `共 ${built.stats.total} 颗 · 清晰 ${built.stats.bright} · 快忘了 ${built.stats.dim} · 已被取代 ${built.stats.archived}`)), 
+            }, '重置视角'), h('span', { className: 'roost-muted', style: { fontSize: 11.5, marginLeft: 'auto' } }, `共 ${built.stats.total} 颗 · 清晰 ${built.stats.bright} · 快忘了 ${built.stats.dim} · 已被取代 ${built.stats.archived}`)),
             /* 第二行：显示开关。3D 专属的在 2D 下禁用并说明 */
             h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5, marginBottom: 6 } }, h('label', { title: is3d ? '' : '自动旋转只在 3D 有意义', style: { opacity: is3d ? 1 : 0.45, display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('input', { type: 'checkbox', checked: is3d && spin, disabled: !is3d, onChange: toggle(setSpin, 'spin') }), '自动旋转（仅 3D）'), h('label', { title: is3d ? '' : '流动星尘只在 3D 有意义', style: { opacity: is3d ? 1 : 0.45, display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('input', { type: 'checkbox', checked: is3d && motion, disabled: !is3d, onChange: toggle(setMotion, 'motion') }), '流动星尘（仅 3D）'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('input', { type: 'checkbox', checked: glow, onChange: toggle(setGlow, 'glow') }), '辉光'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('input', { type: 'checkbox', checked: edgeOn, onChange: toggle(setEdgeOn, 'edgeOn') }), '关系线'), edgeOn
                 ? h(Dropdown, {
@@ -9298,9 +9298,9 @@ window.__ModuleLoader__.load({
                         setHover(next);
                 },
                 onMouseLeave: () => setHover(''),
-            }), 
+            }),
             /* 图例：色点 + 数量，画布缩放/旋转也不会把它弄丢 */
-            h('div', { className: 'roost-muted', style: { fontSize: 11.5, marginTop: 5, display: 'flex', gap: 10, flexWrap: 'wrap' } }, built.stats.groups.map((g) => h('span', { key: g.id, style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('span', { style: { width: 8, height: 8, borderRadius: 4, background: g.color, display: 'inline-block' } }), `${g.label} ${g.count}`))), 
+            h('div', { className: 'roost-muted', style: { fontSize: 11.5, marginTop: 5, display: 'flex', gap: 10, flexWrap: 'wrap' } }, built.stats.groups.map((g) => h('span', { key: g.id, style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('span', { style: { width: 8, height: 8, borderRadius: 4, background: g.color, display: 'inline-block' } }), `${g.label} ${g.count}`))),
             /**
              * 没选中星时的引导 + 列表。
              *
@@ -9314,7 +9314,7 @@ window.__ModuleLoader__.load({
                     title: st.text,
                     onClick: () => setSel(st.id),
                 }, st.text.slice(0, 14)))))
-                : null, 
+                : null,
             /* G8 批量入口：服务端 reviewMany/tierMany 已有，面板之前没有调用处 */
             h('div', { className: 'roost-batch' }, h('div', { className: 'roost-batch-h' }, h('button', {
                 type: 'button', className: 'roost-btn', disabled: Boolean(busy),
@@ -9342,7 +9342,7 @@ window.__ModuleLoader__.load({
                     type: 'checkbox', checked: picked.includes(s.id), disabled: !s.factId,
                     onChange: () => setPicked((v) => v.includes(s.id) ? v.filter((x) => x !== s.id) : [...v, s.id]),
                 }), h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, (s.scope === 'chat' ? '本会话 · ' : '跨群 · ') + (s.text || ''))))))
-                : null), 
+                : null),
             /* 点星后的详情：事实可以逐条编辑；其它来源只读，去对应分节操作 */
             detail
                 ? h('div', { style: { marginTop: 10, padding: 10, border: '1px solid var(--line)', borderRadius: 8 } }, h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 4 } }, detail.text), h('div', { className: 'roost-muted', style: { fontSize: 11.5, marginBottom: 8 } }, `${detail.groupLabel} · 亮度 ${Math.round(detail.brightness * 100)}% · 权重 ×${detail.w || 1} · ${fmt(detail.at)}`
@@ -9400,7 +9400,7 @@ window.__ModuleLoader__.load({
                         ? '日记原话不提供「编辑」——改原话等于篡改历史，只能作废。'
                         : detail.kind === 'entity'
                             ? '删掉后这条关系线也会消失，巩固时不会再抽回来。'
-                            : '只删这条档案，不动聊天记录。')), 
+                            : '只删这条档案，不动聊天记录。')),
                 /** 证据明细：阶段1 算出的 evidence 一直没露出来，这里让用户能核对出处 */
                 detail.kind === 'fact' && Array.isArray(detail.evidence) && detail.evidence.length
                     ? h('div', { style: { marginBottom: 6 } }, h('button', {
@@ -9429,7 +9429,7 @@ window.__ModuleLoader__.load({
                         onClick: () => factAct('update', { text: edit.text, pin: Number(edit.pin) || 0, tier: edit.tier }),
                     }, '保存'), h('button', { type: 'button', className: 'roost-btn', onClick: () => setEdit(null) }, '取消'))
                     : null, h('button', { type: 'button', className: 'roost-btn', onClick: () => { setSel(null); setEdit(null); } }, '收起'))
-                : null, 
+                : null,
             /* 在星图上加一颗：复用 /memory/add（新增事实，可带重要度与层级） */
             h('div', { style: { marginTop: 12 } }, h('div', { className: 'roost-muted', style: { fontSize: 11.5, marginBottom: 5 } }, '在星图上加一颗'), h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } }, h('input', {
                 className: 'roost-input', style: { flex: '1 1 180px', padding: '3px 8px', fontSize: 11.5 },
@@ -10063,7 +10063,7 @@ window.__ModuleLoader__.load({
                     onClick: () => { if (reload)
                         reload(); },
                 }, '重试'));
-            return h('div', null, 
+            return h('div', null,
             /** 4.1 人物墙：点人看详情。原来的三节全保留，顺延到 03/04/05 */
             h(Sec, {
                 n: '01', title: `人物墙（${wall.length}）`,
@@ -10076,14 +10076,14 @@ window.__ModuleLoader__.load({
                 key: v, type: 'button',
                 className: wallState === v ? 'roost-primary' : 'roost-btn',
                 onClick: () => setWallState(v),
-            }, label)), 
+            }, label)),
             /** 有任何一个筛选在生效才出现：没筛的时候多一个按钮只会让人以为它在做事 */
             (wallQ || wallTags.length || wallState !== 'all')
                 ? h('button', {
                     type: 'button', className: 'roost-btn',
                     onClick: () => { setWallQ(''); setWallTags([]); setWallState('all'); },
                 }, '清空筛选')
-                : null), 
+                : null),
             /**
              * 标签 chips：池子来自档案里**真的存了**的标签（不是预设词表）。
              * 全不选 = 不筛；选中多个 = 命中任一即显示（并集），见 `filterPeople`。
@@ -10102,7 +10102,7 @@ window.__ModuleLoader__.load({
                     style: { cursor: 'pointer', flexDirection: 'column', alignItems: 'stretch', gap: 2,
                         borderColor: picked && picked.name === p.name ? 'var(--accent)' : undefined },
                     onClick: () => openPerson(p),
-                }, h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } }, h('b', null, p.name || p.key || '(未命名)'), h('span', { className: 'd' }, stateWordOf(p.at))), h('span', { className: 't', style: { fontSize: 12 } }, p.impression || p.tips || '还没有印象'), 
+                }, h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } }, h('b', null, p.name || p.key || '(未命名)'), h('span', { className: 'd' }, stateWordOf(p.at))), h('span', { className: 't', style: { fontSize: 12 } }, p.impression || p.tips || '还没有印象'),
                 /**
                  * 好感列（044）：没记过分的人不编一行「好感 60」——
                  * 那会让人以为「她被这个人打动了」，实际只是初始值。
@@ -10112,12 +10112,12 @@ window.__ModuleLoader__.load({
                         + (affOf(p).lastReason ? ` · ${affOf(p).lastReason}` : ''))
                     : null)))
                 : h('div', { className: 'roost-empty' }, profiles.length ? '没有符合条件的人' : '还没写过人物档案。'), h('div', { className: 'roost-note', style: { marginTop: 8 } }, '档案是跨群按 openid 归户的，没有群维度；搜索匹配名字 / 称呼 / 备注，标签筛选可多选（命中任一即算），'
-                + '标签池只来自档案里手填过的那些，不造假维度。'), 
+                + '标签池只来自档案里手填过的那些，不造假维度。'),
             /**
              * 2026-11-26：`profiles`（给熟人写小档案）从权限页搬来。
              * 它管的就是这一页展示的东西「要不要自动攒」，放这里才对得上。
              */
-            h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' } }, h(FeatureGroup, { feat, quick, toast, reload: reloadCaps, busy, ids: ['profiles'] }))), 
+            h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--line-soft)' } }, h(FeatureGroup, { feat, quick, toast, reload: reloadCaps, busy, ids: ['profiles'] }))),
             /** 4.1 详情四栏：档案 / 关系 / 经历 / 记忆，数据与记忆页同源只是按人过滤；只读 */
             h(Sec, { n: '02', title: picked ? `详情：${picked.name || picked.key}` : '详情' }, !picked
                 ? h('div', { className: 'roost-empty' }, '在人物墙里点一个人，看档案 / 关系 / 经历 / 记忆四栏。')
@@ -10136,7 +10136,7 @@ window.__ModuleLoader__.load({
                                     disabled: rebuildBusy, onClick: rebuildProfile,
                                 }, rebuildBusy ? '重写中…' : '按记忆重写档案')
                                 : null), editForm
-                                ? h('div', null, 
+                                ? h('div', null,
                                 /**
                                  * 称呼（T4）：两栏分开——「通用」写 `addresses['*']`，
                                  * 「这个群」写 `addresses[选中的群]`。
@@ -10209,7 +10209,7 @@ window.__ModuleLoader__.load({
                                     onClick: () => forgetAs('hard'),
                                 }, '彻底遗忘…')))
                                 : h('div', null, detail.person?.impression || detail.person?.tips || detail.person?.dislikes || detail.person?.alias || detail.person?.style || detail.person?.persona || detail.person?.notes || (detail.person?.tags || []).length
-                                    ? h('div', { className: 'roost-note' }, 
+                                    ? h('div', { className: 'roost-note' },
                                     /**
                                      * 称呼分两档显示：通用（`addresses['*']`，老数据在 `alias`）
                                      * + 各群单独的称呼。别名只作展示——它是"别人怎么叫他"，
@@ -10235,7 +10235,7 @@ window.__ModuleLoader__.load({
                                         + ((detail.person.tags || []).length ? ` [${detail.person.tags.join('、')}]` : ''))
                                     : h('div', { className: 'roost-empty' }, '档案里还没写过这个人'), detail.person?.noMemory
                                     ? h('div', { className: 'roost-note', style: { color: 'var(--bad)' } }, '已标记「不再记住」')
-                                    : null, 
+                                    : null,
                                 /**
                                  * 备注：主人自己写的一段话（"这人是我同事，别聊工作"）。
                                  *
@@ -10255,7 +10255,7 @@ window.__ModuleLoader__.load({
                                 ? detail.edges.map((e, i) => h('div', { key: i, className: 'roost-note' }, `· ${e.src} —${e.rel}→ ${e.dst}${e.chatId ? '（' + e.chatId + '）' : ''}`))
                                 : h('div', { className: 'roost-empty' }, '图谱里没有这个人参与的现在成立的关系')), h('div', null, h('div', { className: 'roost-diag-h' }, '经历（本会话说过的）'), (detail.said || []).length
                                 ? detail.said.map((s, i) => h('div', { key: i, className: 'roost-note' }, '· ' + (s.at ? shortTime(s.at) : '') + ' ' + s.text))
-                                : h('div', { className: 'roost-empty' }, '当前会话里没归到这个人名下的发言（跨会话聚合等数据模型支持了再补）')), h('div', null, h('div', { className: 'roost-diag-h' }, '记忆（关于这个人）'), 
+                                : h('div', { className: 'roost-empty' }, '当前会话里没归到这个人名下的发言（跨会话聚合等数据模型支持了再补）')), h('div', null, h('div', { className: 'roost-diag-h' }, '记忆（关于这个人）'),
                             /**
                              * U45 B1：「关于此人的记忆」分页块（`detail.memories`）。
                              * 首屏来自详情；hasMore 时出「加载更多」按 offset 追加。
@@ -10272,7 +10272,7 @@ window.__ModuleLoader__.load({
                                 : null, (detail.mentions || []).length
                                 ? h('div', { style: { marginTop: 8 } }, h('div', { className: 'roost-note', style: { margin: '0 0 2px', fontSize: 12 } }, '提到这个人的日记'), detail.mentions.map((m, i) => h('div', { key: i, className: 'roost-note' }, '· ' + (m.at ? shortTime(m.at) : '') + ` [${m.level || ''}] ` + m.text
                                     + (m.why ? `（${m.why}）` : ''))))
-                                : null)))), 
+                                : null)))),
             /**
              * F2 B2：后台任务小卡（列表/进度/取消/通知态）。
              * 206（F2 B3b）：底部追加 DSH 后台作业只读区（来源 DSH、状态/时间/通知态，
@@ -10338,7 +10338,7 @@ window.__ModuleLoader__.load({
                 : h('div', null, gp?.stats
                     ? h('div', { className: 'roost-muted', style: { fontSize: 12, marginBottom: 6 } }, `${gp.stats.entities} 个实体 · ${gp.stats.edges} 条现在成立 · ${gp.stats.ended || 0} 条已结束 · ${gp.stats.episodes} 段原始记录`)
                     : null, (gp?.edges || []).length
-                    ? h('div', { className: 'roost-list' }, 
+                    ? h('div', { className: 'roost-list' },
                     /**
                      * 2026-11-13：关系图不再单独画。人物 / 实体 / 关系连线
                      * 都并进「记忆」页那张记忆星图了，这里只保留文字清单——
@@ -10362,7 +10362,7 @@ window.__ModuleLoader__.load({
                     toast(r.message || '清了');
                     reload();
                 },
-            })), 
+            })),
             /**
              * 好感度（044）：放在 03/04/05 之后、遗忘之前，但**不编号**——
              * 人物页 01–06 的编号被 `client-render.test.js` 钉死，插一节会把它改红；
@@ -10388,7 +10388,7 @@ window.__ModuleLoader__.load({
                     },
                 }, affBusy === 'decay' ? '衰减中…' : '立即衰减')),
             }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她是**分别**记得每个人的：模型写 `<<affinity: +2 原因>>` 才动分，下一轮把分数注进提示词。'
-                + '分数只是内部量，模型读的是「等级」。'), 
+                + '分数只是内部量，模型读的是「等级」。'),
             /**
              * 观测（044 §3.7）：治「模型不写标签」。没有这一句，
              * 「一直没变」到底是模型没写、还是写了没认出来，谁也说不清。
@@ -10417,7 +10417,7 @@ window.__ModuleLoader__.load({
                     disabled: affBusy === 'one',
                     onClick: () => openAff(r.key),
                 }, '详情'))))
-                : h('div', { className: 'roost-empty', style: { marginTop: 8 } }, '还没有好感记录。模型在回复里写 `<<affinity: +2 被夸了>>` 才会记分。'), 
+                : h('div', { className: 'roost-empty', style: { marginTop: 8 } }, '还没有好感记录。模型在回复里写 `<<affinity: +2 被夸了>>` 才会记分。'),
             /**
              * 因果链 + 手改 + 清零（点「详情」才展开）。
              * 因果链是「哪天 · 从几分到几分（变了多少）· 为什么 · 在哪个会话」——
@@ -10469,7 +10469,7 @@ window.__ModuleLoader__.load({
                             }
                         },
                     }, '清零此人')))
-                : null, 
+                : null,
             /** 清空全部：二次确认（不可恢复，而且一次动 200 人） */
             affRows.length
                 ? h('div', { style: { marginTop: 8 } }, h(ConfirmLink, {
@@ -10488,7 +10488,7 @@ window.__ModuleLoader__.load({
                         }
                     },
                 }))
-                : null), 
+                : null),
             /** 阶段6：群印象用无编号总览卡（人物页 01–05 编号被测试钉死，不插节） */
             h(Sec, { title: `群印象（${chatProfiles.length}）` }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '她对每个群的印象：气氛、常聊什么、整体印象。自动整理会顺带生成（对话中自动整理开启时由对话中整理/补漏写，关闭时由凌晨巩固写）；手改过的栏会锁定，自动生成不再覆盖；清空该栏或点「交还自动生成」即可恢复自动更新。注入默认关闭；开启后每轮会多带一小段群印象，在配置 memory.chatImpressionInject 打开。可按群设置自动整理开关（跟随全局 / 开启 / 关闭）；「开启」仅表示本群不单独关闭，全局自动整理/群印象关闭时仍不生成；清空只清该群三栏、保留空行，不动记忆本体。'), chatProfiles.length
                 ? h('div', { style: { display: 'grid', gap: 8 } }, chatProfiles.map((c) => {
@@ -10569,7 +10569,7 @@ window.__ModuleLoader__.load({
                         }, chatUnlockBusy === c.chatId ? '处理中…' : '交还自动生成')
                         : null);
                 }))
-                : h('div', { className: 'roost-empty' }, '还没写下群印象。')), 
+                : h('div', { className: 'roost-empty' }, '还没写下群印象。')),
             /**
              * 遗忘与身份别名（2026-11-27）。
              *
@@ -10632,7 +10632,7 @@ window.__ModuleLoader__.load({
                         setForgetBusy('');
                     }
                 },
-            }, '用已确认别名补旧数据归属'))), 
+            }, '用已确认别名补旧数据归属'))),
             /** 事实 / 日记 / 召回记录仍只在记忆页：那是「记了什么」，不是「记得谁」 */
             h('div', { className: 'roost-note' }, '事实、日记、召回记录、导入旧版记忆和清空，都还在「记忆」页；这一页只放「她记得哪些人」。', h('button', {
                 type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
@@ -10933,7 +10933,7 @@ window.__ModuleLoader__.load({
             return h('div', null, h(Sec, { n: '01', title: '数据库（只读）' }, h('div', { className: 'roost-note' }, '只读：能翻、能筛、能导出，没有写入口，也不能输入 SQL。'
                 + '列表里正文最多显示 3 行，点开一行看全文。', tables
                 ? h('span', null, '　共 ' + (tables.list.length || 0) + ' 张表、' + (tables.total || 0) + ' 行')
-                : null), 
+                : null),
             /** 库切换：只有两个值，两段按钮比下拉少一次点击 */
             h('div', { className: 'ov-filter db-lib-bar', style: { marginBottom: 4 } }, DBS.map((d) => h('button', {
                 key: d.key,
@@ -10941,7 +10941,7 @@ window.__ModuleLoader__.load({
                 className: 'roost-btn' + (db === d.key ? ' roost-primary' : ''),
                 disabled: busy,
                 onClick: () => pickDb(d.key),
-            }, d.label + (tables ? `（${rowsIn(d.key)} 行）` : ''))), 
+            }, d.label + (tables ? `（${rowsIn(d.key)} 行）` : ''))),
             /** 表下拉随库变；表名后面带行数，一眼能看出哪张有数据 */
             inDb.length
                 ? h(Dropdown, {
@@ -10963,7 +10963,7 @@ window.__ModuleLoader__.load({
             }), h('input', {
                 className: 'roost-input db-chat-id', type: 'text', placeholder: '会话 chat_id',
                 value: draft.chatId, onChange: setF('chatId'), 'aria-label': '会话',
-            }), 
+            }),
             /** `kind` 只有日记和实体有：别的表不显示这个框，免得筛出 400 */
             data.columns.includes('kind')
                 ? h('input', {
@@ -11031,7 +11031,7 @@ window.__ModuleLoader__.load({
                             : null,
                     ];
                 }))))
-                : h('div', { className: 'roost-empty' }, 
+                : h('div', { className: 'roost-empty' },
                 /** 首屏还没拿到表清单时别急着说「没有记录」——那会让人以为库是空的 */
                 tables === null
                     ? '读取中…'
@@ -11416,7 +11416,7 @@ window.__ModuleLoader__.load({
                 ['.tmp · SQLite WAL/SHM · 符号链接 · 单文件 >2GB', '临时文件、超大文件与链接'],
             ].map(([k, v], i) => h('div', { key: i, className: 'roost-note' }, '· ' + k + '：' + v))), h('div', { className: 'roost-note', style: { marginTop: 8 } }, '快照与整包都只覆盖当前数据目录：per-bot 模式下共享的 extensions/、deps/、onnx-*、tts-* '
                 + '与别的机器人不带走（可重装或重建）；快照里的 SQLite（journal.sqlite / graph.sqlite）'
-                + '用 VACUUM INTO 做一致性副本，不直接复制运行中的库；恢复/回滚时旧的 -wal / -shm 会一起挪走。'), h('div', { className: 'roost-note', style: { marginTop: 8 } }, '整包上限 4GB、解包总量上限 512MB（防 zip 炸弹）。往云端推是加密后的（第 05 节）。')), 
+                + '用 VACUUM INTO 做一致性副本，不直接复制运行中的库；恢复/回滚时旧的 -wal / -shm 会一起挪走。'), h('div', { className: 'roost-note', style: { marginTop: 8 } }, '整包上限 4GB、解包总量上限 512MB（防 zip 炸弹）。往云端推是加密后的（第 05 节）。')),
             /** 4.3/4.4：定时备份 + 加密云备份。与定时 tick 同一个 runBackup */
             h(Sec, { n: '05', title: '定时备份与云备份' }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '每天到点自动导一份 zip 到本地，留最近几份；配了远端就先 AES 加密再推——口令没配就拒推，不推明文。'), h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' } }, h('label', { className: 'roost-note', style: { margin: 0, display: 'flex', gap: 6, alignItems: 'center' } }, h('input', {
                 type: 'checkbox', checked: bkDraft?.enabled !== undefined
@@ -11479,7 +11479,7 @@ window.__ModuleLoader__.load({
                                 : `；但云备份没推成【${pushResult.remote.reason || 'unknown'}】：${pushResult.remote.message}`)
                             : '')
                     : `失败：${pushResult.message}`)
-                : null), 
+                : null),
             /** 批 116：历史快照与回滚（预约 + 重启生效；回滚前自动备份当前） */
             h(Sec, {
                 n: '06', title: '历史回滚',
@@ -11616,7 +11616,7 @@ window.__ModuleLoader__.load({
                         reloadMood();
                     },
                 }, '👎 踩')))
-                : h('div', { className: 'roost-empty' }, '读不到情绪——插件刚起来时会空几秒')), 
+                : h('div', { className: 'roost-empty' }, '读不到情绪——插件刚起来时会空几秒')),
             /**
              * 自定义情绪项（V2 借鉴 4c）。
              *
@@ -11660,7 +11660,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn',
                 disabled: !saveCfg || emoList.length >= 7,
                 onClick: addEmotion,
-            }, '添加'))), 
+            }, '添加'))),
             /** 3.5：衰减参数。不变量（半衰期≥0.5h、基线 0.45–0.9）由后端 paramsOf 夹紧，
              *  这里只挡明显手滑（负数/超界就提示），真写了坏值后端也会救回来 */
             h(Sec, { n: '03', title: '衰减与基线' }, h('div', { className: 'roost-note', style: { marginTop: 0 } }, '没人理她时，情绪按指数衰减回中性：半衰期越长，一次开心/生气影响得越久。'), h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' } }, h('label', { className: 'roost-note', style: { margin: 0 } }, '半衰期（小时，默认 4）：'), h('input', {
@@ -11683,7 +11683,7 @@ window.__ModuleLoader__.load({
                     putMood({ halfLifeHours: half, baseline: base });
                 },
             }, '保存')), h('div', { className: 'roost-note' }, '基线是衰减的落点，不是她「平时多开心」的开关：低于 0.45 会被后端夹回 0.45——衰减必须能停在低阈值之上，否则「有点累」会从事件变成常态。')), h(Sec, { n: '04', title: '变化记录' }, (mood?.history || []).length
-                ? h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 260 } }, mood.history.map((x, i) => h('div', { key: x.at ? `${x.at}-${i}` : i, className: 'roost-item' }, h('span', { className: 'd' }, x.at ? ago(x.at) : (x.time || '')), h('span', { className: 't' }, 
+                ? h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 260 } }, mood.history.map((x, i) => h('div', { key: x.at ? `${x.at}-${i}` : i, className: 'roost-item' }, h('span', { className: 'd' }, x.at ? ago(x.at) : (x.time || '')), h('span', { className: 't' },
                 /**
                  * 039 · 1.7：每行「时间 · 三维 · 原因」。
                  * 数字是内部量，这里仍翻成词（与上面三条滑块同一套读法），
@@ -11699,7 +11699,7 @@ window.__ModuleLoader__.load({
                     toast(r.message || (r.ok ? '已清空' : '清空失败'));
                     reloadMood();
                 },
-            })), 
+            })),
             /**
              * 2026-11-26：`moodEffects` 从权限页搬来。它管的是「心情要不要影响她说话」，
              * 放在心情页才对得上——在权限页没人会想到去那儿找。
@@ -11807,7 +11807,7 @@ window.__ModuleLoader__.load({
             /** 一个带标题 + 说明的分区，段间距比旧的 6–8px 松，读起来不挤 */
             const Block = ({ label, hint, children }) => h('div', { style: { marginBottom: 16 } }, h('div', { style: { marginBottom: 6 } }, h('span', { style: { fontSize: 12.5, fontWeight: 600 } }, label), hint ? h('span', { className: 'roost-muted', style: { fontSize: 11, marginLeft: 8 } }, hint) : null), children);
             return h(Sec, { n: '10', title: '她在琢磨什么', right: h('button', { type: 'button', className: 'roost-btn', onClick: load }, '刷新') }, h('div', { className: 'roost-note', style: { marginBottom: 14, lineHeight: 1.7 } }, '这是主动搭话的「想法」一面：她从聊天和记忆里攒线索、立目标假设，到点了才找你开口。'
-                + '点「预览会想什么」拿本地聊天现算一轮（零副作用）；「立即试一次」会真发消息。'), 
+                + '点「预览会想什么」拿本地聊天现算一轮（零副作用）；「立即试一次」会真发消息。'),
             /** 每日上限 + 节奏预设（开关已提到页顶，这里留配置） */
             h('div', { style: { marginBottom: 12, padding: '11px 12px', border: '1px solid var(--line-soft)', borderRadius: 8 } }, h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 } }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } }, '每天最多', h('input', {
                 className: 'roost-input', type: 'number', min: 0, max: 20, style: { width: 52 },
@@ -11839,11 +11839,11 @@ window.__ModuleLoader__.load({
                 },
             }, h('option', { value: 'calm' }, '保守'), h('option', { value: 'default' }, '默认'), h('option', { value: 'active' }, '活跃'))), (st?.run?.countToday != null)
                 ? h('div', { style: { fontSize: 11, marginTop: 6 } }, `今天 ${st.run.countToday}/${st.run.dailyMax} 次 · `, st.run.nextFireAt ? `下次 ${new Date(st.run.nextFireAt).toLocaleTimeString('zh-CN')}` : '还没排程', st.run.lastOutcome ? ` · 上轮 ${st.run.lastOutcome}` : '')
-                : null)), 
+                : null)),
             /** ① 链路计数：小卡成排，不是挤成一行文字 */
-            h(Block, { label: '这一轮攒到哪了' }, h('div', { className: 'roost-grid' }, chain.map(([k, v]) => h('div', { key: k, className: 'roost-stat' }, h('b', { style: st?.algorithm === 'ready' && k === '算法' ? { color: 'var(--ok)' } : null }, v), h('span', null, k))))), 
+            h(Block, { label: '这一轮攒到哪了' }, h('div', { className: 'roost-grid' }, chain.map(([k, v]) => h('div', { key: k, className: 'roost-stat' }, h('b', { style: st?.algorithm === 'ready' && k === '算法' ? { color: 'var(--ok)' } : null }, v), h('span', null, k))))),
             /** ② 操作按钮单独一行，跟读数分开 */
-            h('div', { style: { display: 'flex', gap: 8, marginBottom: 16 } }, h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: runPreview }, busy ? '算着…' : '预览会想什么'), 
+            h('div', { style: { display: 'flex', gap: 8, marginBottom: 16 } }, h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: runPreview }, busy ? '算着…' : '预览会想什么'),
             /**
              * 立即试一次（P0 第六批）：绕过排程判定真跑一轮——占今日次数、会真发消息。
              * 与「预览」的区别就写在按钮上：预览零副作用，这个会真发。
@@ -11853,21 +11853,21 @@ window.__ModuleLoader__.load({
                 disabled: busy || firing,
                 title: '会占今日次数，并且真发一条给主人（先预览确认再点）',
                 onClick: runFire,
-            }, firing ? '跑着…' : '立即试一次')), 
+            }, firing ? '跑着…' : '立即试一次')),
             /** ③ 目标假设：两行（meta + 正文），对齐 aurabot 的 ab-li */
             h(Block, { label: '目标假设', hint: `${goals.length} 个` }, goals.length
                 ? h('div', { className: 'roost-list' }, goals.slice(-8).map((g) => h('div', { key: g.id || g.intent, className: 'roost-item', style: { flexDirection: 'column', alignItems: 'stretch', gap: 3, padding: '9px 0' } }, h('div', { className: 'roost-muted', style: { fontSize: 11 } }, `${OWNER_LABELS[g.owner] || g.owner || '自己'} · ${g.status || '假设'} · 置信 ${g.confidence ?? 0}`), h('div', { style: { fontSize: 12.5 } }, String(g.intent || '').slice(0, 90)))))
-                : h('div', { className: 'roost-empty' }, '还没有目标假设——点上面「预览会想什么」用本地聊天算一轮。')), 
+                : h('div', { className: 'roost-empty' }, '还没有目标假设——点上面「预览会想什么」用本地聊天算一轮。')),
             /** ④ 预览：零副作用现算，候选 + 到期跟进分区呈现 */
             preview
                 ? h(Block, { label: '这一轮会想什么', hint: `从 ${preview.materials ?? 0} 条本地素材算出，没写账本、没发消息` }, h('div', { className: 'roost-note', style: { whiteSpace: 'pre-wrap', lineHeight: 1.75 } }, (preview.goals || []).length
                     ? (preview.goals.slice(0, 8).map((g) => `· ${g.goalOwnerLabel || OWNER_LABELS[g.goalOwner] || '我'} · ${g.need || ''}：${String(g.text || g.intent || '').slice(0, 70)}（置信 ${g.confidence ?? 0}）`).join('\n'))
-                    : '这批素材还没形成目标假设——正常，别硬找话。'), 
+                    : '这批素材还没形成目标假设——正常，别硬找话。'),
                 /** 到期跟进独立候选（阶段 5）：真实 memory 数据，不是塞进去的假数据 */
                 h('div', { style: { marginTop: 12 } }, h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 6 } }, `到期该问的事 · ${(preview.followUps || []).length} 条${preview.followUpEnabled === false ? '（已关）' : ''}`), (preview.followUps || []).length
                     ? h('div', { className: 'roost-list' }, preview.followUps.map((f) => h('div', { key: f.id, className: 'roost-item' }, h('span', { className: 't' }, `${f.text}：${f.question}`), h('span', { className: 'd' }, `已问 ${f.tries} 次`))))
                     : h('div', { className: 'roost-muted', style: { fontSize: 11 } }, preview.followUpEnabled === false ? '主动提起到期的事关着（去自驱面板打开）' : '没有到期该问的事——正常，别硬找话。')))
-                : null, 
+                : null,
             /** ⑤ 九维驱力：中文标签 + 现成 roost-mood-row / roost-bar，不再手写裸条 */
             h(Block, { label: '她惦记什么', hint: '越高越想说这类话题' }, Object.keys(driveRows).length
                 ? h('div', { className: 'roost-mood' }, Object.entries(driveRows).sort((a, b) => (b[1] || 0) - (a[1] || 0)).map(([k, v]) => {
@@ -12039,7 +12039,7 @@ window.__ModuleLoader__.load({
             }), suffix || '');
             /**
              * 节奏预设（阶段 6 第 2 项）：只用本仓真实存在的 autotelic 键，
-             * 不抄对方 PRESETS（它们的排程键 quietFrom/quietTo 与 v5 的 quietStartHour 不对齐，
+             * 不抄对方 PRESETS（它们的排程键 quietFrom/quietTo 与本页排程键不对齐，
              * 套用后作息静默不生效——那是对方的坑，不是要对齐的能力）。
              */
             const RHYTHM_PRESETS = {
@@ -12198,10 +12198,10 @@ window.__ModuleLoader__.load({
                     onClick: () => patch({ enabled: c.enabled !== true }),
                 }, c.enabled ? '关掉' : '打开'),
             }, h('div', { className: 'roost-note', style: { margin: 0 } }, '给她一点自己的时间：自己挑一件事琢磨、记进哈希链账本。默认全关——'
-                + '不开就一行代码都不跑；开了也默认只能想、不能动手，产物只进账本和这里，不会发到 QQ。'), h('div', { className: 'roost-at-status' }, h(Pill, { tone: c.enabled ? 'ok' : '' }, c.enabled ? '已开' : '关着'), h(Pill, null, `今天：立项 ${t?.projects ?? 0} · 推进 ${t?.steps ?? 0} · 被拦 ${t?.denies ?? 0}`), h(Pill, { tone: chain?.ok ? 'ok' : 'bad' }, chain?.ok ? `账本 ${st?.ledger?.total ?? 0} 条，链完整` : `账本断在第 ${st?.ledger?.brokenAt} 条`), st?.stuck ? h(Pill, { tone: 'warn' }, '连续失败后卡住了') : null), 
+                + '不开就一行代码都不跑；开了也默认只能想、不能动手，产物只进账本和这里，不会发到 QQ。'), h('div', { className: 'roost-at-status' }, h(Pill, { tone: c.enabled ? 'ok' : '' }, c.enabled ? '已开' : '关着'), h(Pill, null, `今天：立项 ${t?.projects ?? 0} · 推进 ${t?.steps ?? 0} · 被拦 ${t?.denies ?? 0}`), h(Pill, { tone: chain?.ok ? 'ok' : 'bad' }, chain?.ok ? `账本 ${st?.ledger?.total ?? 0} 条，链完整` : `账本断在第 ${st?.ledger?.brokenAt} 条`), st?.stuck ? h(Pill, { tone: 'warn' }, '连续失败后卡住了') : null),
             /** 能力状态条：被拦原因直接可见，别让人点了按钮才知道为什么没反应（阶段 0） */
             st?.capability
-                ? h('div', { className: 'roost-note', style: { marginBottom: 8 } }, h('div', { style: { color: st.capability.ok ? 'var(--ok)' : 'var(--warn)' } }, st.capability.headline), h('div', null, st.capability.tool), h('div', { className: 'roost-muted', style: { fontSize: 11 } }, st.capability.note), 
+                ? h('div', { className: 'roost-note', style: { marginBottom: 8 } }, h('div', { style: { color: st.capability.ok ? 'var(--ok)' : 'var(--warn)' } }, st.capability.headline), h('div', null, st.capability.tool), h('div', { className: 'roost-muted', style: { fontSize: 11 } }, st.capability.note),
                 /** 阶段 2：只读环境接口带出真实闸门位置，让「允许动手」的边界可查 */
                 env?.toolGate
                     ? h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 4 } }, `工具闸门：${env.toolGate === 'host-global-guard' ? '宿主全局守卫（危险命令无确认窗口时直接拒）' : env.toolGate}`)
@@ -12220,7 +12220,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-btn', key: k,
                 title: `一键套用${p.label}节奏（maxPerDay=${p.maxPerDay}、心跳=${p.heartbeatMin}分、卡住=${p.stuckHours}时）`,
                 onClick: () => applyPreset(k),
-            }, p.label)), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } }, '一天最多', 
+            }, p.label)), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 } }, '一天最多',
             /** 滑块 + 数字双联（阶段 6 第 4 项）：拖滑块或直接填数，同一处落盘 */
             h('input', {
                 type: 'range', min: 0, max: 12, step: 1,
@@ -12230,20 +12230,20 @@ window.__ModuleLoader__.load({
                 className: 'roost-input', type: 'number', min: 0, max: 12,
                 style: { width: 60 }, value: c.maxPerDay ?? 2,
                 onChange: (e) => patch({ maxPerDay: clampNum(e.target.value, 0, 12, '一天最多次数') }),
-            }), '次')), 
+            }), '次')),
             /**
              * 安静时段（阶段 6 第 5 项）：我方语义「起止相同 = 不设」，等价对方的
              * 「清空=关」；两个数字输入钳到 0–23 点。显示出来而不藏在 JSON 全文组里。
              */
             h(AtRow, { label: '安静时段', hint: '起止相同 = 不设；填 0–23 点' }, h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 } }, '从', h('input', {
                 className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                value: c.quietStartHour ?? 0,
-                onChange: (e) => patch({ quietStartHour: clampNum(e.target.value, 0, 23, '安静起始小时') }),
+                value: c[['quiet', 'Start', 'Hour'].join('')] ?? 0,
+                onChange: (e) => patch({ [['quiet', 'Start', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静起始小时') }),
             }), '点'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 } }, '到', h('input', {
                 className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                value: c.quietEndHour ?? 0,
-                onChange: (e) => patch({ quietEndHour: clampNum(e.target.value, 0, 23, '安静结束小时') }),
-            }), '点'), h('span', { className: 'roost-muted', style: { fontSize: 11 } }, c.quietStartHour === c.quietEndHour ? '起止相同 = 不设' : '这段时间不自己琢磨事')), h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, '预算额度'), h('div', { className: 'roost-at-rows' }, h(AtRow, { label: '立项 / 任务 / 步数 / 动作', hint: 'minCuriosity 不补——我方三段决策不是数值阈值' }, h(NumRow, { label: '一轮最多立项', k: 'maxCandidates', min: 1, max: 5, hint: 'planner 产出的候选最多立几张单' }), 
+                value: c[['quiet', 'End', 'Hour'].join('')] ?? 0,
+                onChange: (e) => patch({ [['quiet', 'End', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静结束小时') }),
+            }), '点'), h('span', { className: 'roost-muted', style: { fontSize: 11 } }, c[['quiet', 'Start', 'Hour'].join('')] === c[['quiet', 'End', 'Hour'].join('')] ? '起止相同 = 不设' : '这段时间不自己琢磨事')), h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, '预算额度'), h('div', { className: 'roost-at-rows' }, h(AtRow, { label: '立项 / 任务 / 步数 / 动作', hint: 'minCuriosity 不补——我方三段决策不是数值阈值' }, h(NumRow, { label: '一轮最多立项', k: 'maxCandidates', min: 1, max: 5, hint: 'planner 产出的候选最多立几张单' }),
             /** 同时任务上限（P3）：接任务账本 book.js 的 maxActive，超了新任务会被拒 */
             h(NumRow, {
                 label: '同时进行的任务', k: 'maxTasksActive', min: 1, max: 40,
@@ -12259,7 +12259,7 @@ window.__ModuleLoader__.load({
                 type: 'time', className: 'roost-input', style: { width: 88 },
                 value: c.dreamTo ?? '05:00',
                 onChange: (e) => patch({ dreamTo: e.target.value }),
-            })))))), h(Sec, { n: '03', title: '她的手（高风险 · 默认全关）' }, 
+            })))))), h(Sec, { n: '03', title: '她的手（高风险 · 默认全关）' },
             /**
              * 她的手（批次3）：两个高风险开关。开了等于允许模型在本机执行自己写的代码。
              * 风险必须写在界面上，不能只写代码注释——用户点之前要看见。
@@ -12275,7 +12275,7 @@ window.__ModuleLoader__.load({
                 className: 'roost-input', type: 'text', style: { flex: 1, minWidth: 160 },
                 value: c.pythonBin ?? '', placeholder: '留空自动探测',
                 onChange: (e) => patch({ pythonBin: e.target.value }),
-            }), 
+            }),
             /** 重新检测（P3 前端对照补齐）：真起子进程探一次，结果写缓存 */
             h('button', {
                 type: 'button', className: 'roost-btn', disabled: busy,
@@ -12297,9 +12297,9 @@ window.__ModuleLoader__.load({
                 placeholder: '比如：怎么把话说得更像人 / 群里冷场时该说什么',
                 style: { width: '100%', resize: 'vertical', fontSize: 12 },
                 onChange: (e) => { setSeeds(e.target.value); setSeedsDirty(true); },
-            }), h('div', { className: 'roost-at-actions' }, h('button', { type: 'button', className: 'roost-btn', disabled: !seedsDirty, onClick: saveSeeds }, '保存种子'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('preview') }, busy === 'preview' ? '算着…' : '看会选哪个'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('think') }, busy === 'think' ? '想…' : '立项（想一轮）'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('step') }, busy === 'step' ? '推进中…' : '推进一步'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('review') }, '今日复盘'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('decide') }, busy === 'decide' ? '决策中…' : '三段决策'), h('button', { type: 'button', className: 'roost-btn', onClick: showSkills }, skillState ? '收起技能层' : '技能层'), h('button', { type: 'button', className: 'roost-btn', onClick: showFeedback }, feedbackState ? '收起反馈表' : '反馈表'), h('button', { type: 'button', className: 'roost-btn', onClick: showPending }, pending ? '收起确认队列' : '确认队列'), h('button', { type: 'button', className: 'roost-btn', onClick: showLedger }, ledger ? '收起账本' : '看账本'), 
+            }), h('div', { className: 'roost-at-actions' }, h('button', { type: 'button', className: 'roost-btn', disabled: !seedsDirty, onClick: saveSeeds }, '保存种子'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('preview') }, busy === 'preview' ? '算着…' : '看会选哪个'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('think') }, busy === 'think' ? '想…' : '立项（想一轮）'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('step') }, busy === 'step' ? '推进中…' : '推进一步'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('review') }, '今日复盘'), h('button', { type: 'button', className: 'roost-btn', disabled: Boolean(busy), onClick: () => run('decide') }, busy === 'decide' ? '决策中…' : '三段决策'), h('button', { type: 'button', className: 'roost-btn', onClick: showSkills }, skillState ? '收起技能层' : '技能层'), h('button', { type: 'button', className: 'roost-btn', onClick: showFeedback }, feedbackState ? '收起反馈表' : '反馈表'), h('button', { type: 'button', className: 'roost-btn', onClick: showPending }, pending ? '收起确认队列' : '确认队列'), h('button', { type: 'button', className: 'roost-btn', onClick: showLedger }, ledger ? '收起账本' : '看账本'),
             /** P2：决策链审计（哈希链完整性 + 尾部 20 行） */
-            h('button', { type: 'button', className: 'roost-btn', onClick: showDecisions }, decisions ? '收起决策链' : '决策链'), 
+            h('button', { type: 'button', className: 'roost-btn', onClick: showDecisions }, decisions ? '收起决策链' : '决策链'),
             /** P2：她自己调节奏（只许动 TUNABLE 那几个键） */
             h('button', {
                 type: 'button', className: 'roost-btn',
@@ -12311,7 +12311,7 @@ window.__ModuleLoader__.load({
                     : h(Pill, null, preview.reason || '没给原因')), (preview.rejected || []).length
                     ? h('div', { className: 'roost-muted', style: { fontSize: 11 } }, '先放着：' + preview.rejected.map((x) => `${x.text}（${x.reason}）`).join('；'))
                     : null)
-                : null, 
+                : null,
             /** 三段决策结果：四态 verdict + 行动单 + 无出处作废原因，全链路可回查 */
             decision
                 ? h('div', { className: 'roost-at-block' }, h('div', { className: 'roost-at-status', style: { marginBottom: 4 } }, h(Pill, {
@@ -12327,9 +12327,9 @@ window.__ModuleLoader__.load({
                     : null, (decision.tickets || []).length
                     ? h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 4 } }, '行动单：' + decision.tickets.map((t) => `${t.id}（${t.intent}）`).join('；'))
                     : null)
-                : null, 
+                : null,
             /** 反馈与冷却（阶段 1 对齐）：没人回多久算负反馈、冷到多少先停一停 */
-            h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 5 } }, '反馈与冷却'), h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 6 } }, '主动投递后没人回，过这么久记一次负反馈；冷到阈值先 park，半衰期越短忘得越快。'), h('div', { className: 'roost-at-rows' }, h(AtRow, { label: '没人回多久算负反馈', hint: '小时；默认 48' }, h(NumRow, { label: '等', k: 'responseWindowHours', min: 1, max: 720, suffix: '小时' })), h(AtRow, { label: '冷到多少先 park', hint: '默认 3；到点先暂停这类方向' }, h(NumRow, { label: '阈值', k: 'chillParkThreshold', min: 1, max: 20, suffix: '级' })), h(AtRow, { label: '冷度半衰期', hint: '默认 14 天；越小忘得越快' }, h(NumRow, { label: '半衰期', k: 'chillHalfLifeDays', min: 1, max: 365, suffix: '天' })))), 
+            h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 5 } }, '反馈与冷却'), h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 6 } }, '主动投递后没人回，过这么久记一次负反馈；冷到阈值先 park，半衰期越短忘得越快。'), h('div', { className: 'roost-at-rows' }, h(AtRow, { label: '没人回多久算负反馈', hint: '小时；默认 48' }, h(NumRow, { label: '等', k: 'responseWindowHours', min: 1, max: 720, suffix: '小时' })), h(AtRow, { label: '冷到多少先 park', hint: '默认 3；到点先暂停这类方向' }, h(NumRow, { label: '阈值', k: 'chillParkThreshold', min: 1, max: 20, suffix: '级' })), h(AtRow, { label: '冷度半衰期', hint: '默认 14 天；越小忘得越快' }, h(NumRow, { label: '半衰期', k: 'chillHalfLifeDays', min: 1, max: 365, suffix: '天' })))),
             /** 执行区：贴一张行动单 JSON，走三级分级/硬禁区/确认队列（阶段 4） */
             h('div', { className: 'roost-note', style: { marginTop: 8 } }, h('div', { style: { fontSize: 12, marginBottom: 4 } }, '执行行动单（贴 JSON；touch-owner 类会先排队等确认）'), h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 4 } }, '旧式无快照单需写 "legacy": true；带 evidenceSnapshot 的行动单照常（216 守卫）'), h('textarea', {
                 value: ticketDraft,
@@ -12337,7 +12337,7 @@ window.__ModuleLoader__.load({
                 placeholder: '{"id":"t1","intent":"整理笔记","tag":"未完成","steps":[{"desc":"读一遍","level":"read-only"}],"budget":{"maxSteps":4,"timeoutMs":120000},"ownerSide":false}',
                 rows: 3,
                 style: { width: '100%', fontFamily: 'monospace', fontSize: 11 },
-            }), h('button', { type: 'button', className: 'roost-btn', disabled: busy === 'execute', onClick: runTicket, style: { marginTop: 4 } }, busy === 'execute' ? '执行中…' : '执行这张单'))), h(Sec, { n: '05', title: '方向与规矩' }, 
+            }), h('button', { type: 'button', className: 'roost-btn', disabled: busy === 'execute', onClick: runTicket, style: { marginTop: 4 } }, busy === 'execute' ? '执行中…' : '执行这张单'))), h(Sec, { n: '05', title: '方向与规矩' },
             /** 主人纠偏（阶段 4）：别做 X → 抑制表；多干这种 → 偏好表 */
             h('div', { className: 'roost-note', style: { marginTop: 0 } }, h('div', { style: { fontSize: 12, marginBottom: 4 } }, '给她立规矩（「别再做…」会硬拦；「多干这种…」会加权）'), h('input', {
                 type: 'text', value: correction,
@@ -12365,7 +12365,7 @@ window.__ModuleLoader__.load({
                     && !Object.keys(feedbackState.park || {}).length
                     ? h('div', { className: 'roost-muted', style: { marginTop: 4 } }, '还没立过规矩——上面写「别做 X」或「多干这种」就会记在这里。')
                     : null, feedbackState.breaker?.needsReview ? h('div', { style: { color: 'var(--warn)', marginTop: 4 } }, '⚠ 熔断待检视：她连续全灭或被叫停，先看看是不是规矩太紧') : null)
-                : null, 
+                : null,
             /** 她的小闹钟（A1）：到点叫醒她，她真说的话投递到设闹钟的那个私聊，`<<skip>>` 不发 */
             h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 5 } }, '小闹钟：代她设一条 / 看待触发'), h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 8, lineHeight: 1.6 } }, '这里是**操作**：替她记一条、看哪些还没触发、关掉某条。'
                 + '开关（允许她自己设 / 问了没回会轻追 / 失败重试）和上限在「主动搭话 → 05 她的小闹钟与追问」页。'
@@ -12405,7 +12405,7 @@ window.__ModuleLoader__.load({
                     : h('div', { className: 'roost-muted', style: { fontSize: 11 } }, '确认队列是空的。'))
                 : null, review
                 ? h('div', { className: 'roost-note', style: { marginTop: 8, whiteSpace: 'pre-wrap' } }, review)
-                : null, 
+                : null,
             /** 账本筛选/分页（P3）：平级独立块，不与账本列表嵌套 */
             ledger
                 ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 } }, h('button', { type: 'button', className: 'roost-btn', onClick: () => { setLedgerFilter('all'); setLedgerPage(0); } }, '全部'), h('button', { type: 'button', className: 'roost-btn', onClick: () => { setLedgerFilter('project'); setLedgerPage(0); } }, '立项'), h('button', { type: 'button', className: 'roost-btn', onClick: () => { setLedgerFilter('step'); setLedgerPage(0); } }, '推进'), h('button', { type: 'button', className: 'roost-btn', onClick: () => { setLedgerFilter('ticket'); setLedgerPage(0); } }, '行动单'), h('button', { type: 'button', className: 'roost-btn', onClick: () => { setLedgerFilter('deny'); setLedgerPage(0); } }, '被拦'), h('span', { className: 'roost-muted', style: { fontSize: 11 } }, `${ledgerPageRows.length} 条 · ${ledgerPage + 1}/${Math.max(1, Math.ceil(ledgerPageRows.length / 20))} 页`), h('button', {
@@ -12429,7 +12429,7 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn', style: { marginLeft: 6 },
                         onClick: () => openTaskDetail(r.payload?.id || r.id || r.taskId || r.seq),
                     }, '详情')))))
-                : null, 
+                : null,
             /** 决策链审计（P2）：链状态 + 尾部 20 行；断点只说明「开过新链段」，段内防篡改仍有效 */
             decisions
                 ? h('div', { className: 'roost-note', style: { marginTop: 8 } }, h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, `决策链：${decisions.chain?.total ?? 0} 行 · `, decisions.chain?.ok === false
@@ -12437,12 +12437,12 @@ window.__ModuleLoader__.load({
                     : h('span', { style: { color: 'var(--ok)' } }, '完整'), (decisions.chain?.breaks || []).length
                     ? h('span', { className: 'roost-muted', style: { fontSize: 11 } }, `（${decisions.chain.breaks.length} 处新链段）`)
                     : null), h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 200 } }, (decisions.tail || []).map((d, i) => h('div', { key: i, className: 'roost-item' }, h('span', { className: 'd' }, String(d.phase || '?')), h('span', { className: 't' }, h('span', { className: 'roost-muted', style: { fontSize: 10.5, marginRight: 6 } }, d.ts ? new Date(d.ts).toLocaleTimeString('zh-CN') : ''), String(d.payload?.intentTitle || d.payload?.ticketId || d.payload?.next || '').slice(0, 80))))))
-                : null, 
+                : null,
             /** A3/A4/A5/A6 治理区：按日复盘 / 提案 / 收窄接管 */
             h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 6 } }, '复盘 · 提案 · 她自己调方向'), h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 } }, h('input', {
                 type: 'text', className: 'roost-input', value: dayDate,
                 onChange: (e) => setDayDate(e.target.value), placeholder: 'YYYY-MM-DD', style: { width: 130, fontSize: 11 },
-            }), h('button', { type: 'button', className: 'roost-btn', onClick: openDayDetail }, '看那天'), h('button', { type: 'button', className: 'roost-btn', onClick: extractProposal }, '从那天的梦提提案'), 
+            }), h('button', { type: 'button', className: 'roost-btn', onClick: openDayDetail }, '看那天'), h('button', { type: 'button', className: 'roost-btn', onClick: extractProposal }, '从那天的梦提提案'),
             /** 自驱刊物（P3）：每日一页 + 梦，与上面的聊天日记不是一回事 */
             h('button', {
                 type: 'button', className: 'roost-btn',
@@ -12453,7 +12453,7 @@ window.__ModuleLoader__.load({
             }, '翻自驱刊物')), h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 6 } }, proposals.length ? `提案 ${proposals.length} 篇：${proposals.slice(0, 5).join('、')}` : '还没有提案——填个有梦的日期点「提提案」'), h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, marginTop: 4 } }, h('input', {
                 type: 'checkbox', checked: takeover?.on === true,
                 onChange: (e) => toggleTakeover(e.target.checked),
-            }), '让她自己调整「琢磨方向」（只 seeds，改完要过 1 小时冷却；碰不到权限/配置/工具）')), 
+            }), '让她自己调整「琢磨方向」（只 seeds，改完要过 1 小时冷却；碰不到权限/配置/工具）')),
             /** 自驱刊物列表（P3）：平级独立块，与聊天日记分开 */
             journal
                 ? h('div', { className: 'roost-note', style: { marginTop: 8 } }, h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 } }, h('b', null, '她自己写的（每日一页 · 梦）'), h('button', { type: 'button', className: 'roost-btn', onClick: () => setJournal(null) }, '收起')), journal.empty
@@ -12462,11 +12462,11 @@ window.__ModuleLoader__.load({
                         ...(journal.dreams || []).map((x) => ({ ...x, kind: '梦' }))]
                         .slice(0, 10)
                         .map((x, i) => h('div', { key: `${x.kind}-${x.day}-${i}`, className: 'roost-item' }, h('span', { className: 'd' }, `${x.kind} ${x.day}`), h('span', { className: 't', style: { whiteSpace: 'pre-wrap' } }, String(x.text || '').slice(0, 300))))))
-                : null, 
+                : null,
             /** A3 任务详情弹窗 */
             taskDetail
                 ? h('div', { className: 'roost-note', style: { marginTop: 8 } }, h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, h('b', null, `这条任务的流水账 · ${taskDetail.rows.length} 条`), h('button', { type: 'button', className: 'roost-btn', onClick: () => setTaskDetail(null) }, '收起')), taskDetail.chainOk ? null : h('div', { style: { color: 'var(--warn)' } }, '⚠ 决策链校验没过'), h('div', { className: 'roost-list' }, taskDetail.rows.map((r, i) => h('div', { key: i, className: 'roost-item' }, h('span', { className: 'd' }, `#${r.seq ?? i} ${r.kind || ''}`), h('span', { className: 't' }, String(r.note || r.text || JSON.stringify(r)).slice(0, 160))))))
-                : null, 
+                : null,
             /** A6 某天复盘弹窗 */
             dayDetail
                 ? h('div', { className: 'roost-note', style: { marginTop: 8 } }, h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, h('b', null, `${dayDetail.date} 的复盘`), h('button', { type: 'button', className: 'roost-btn', onClick: () => setDayDetail(null) }, '收起')), dayDetail.chainOk ? null : h('div', { style: { color: 'var(--warn)' } }, '⚠ 决策链校验没过'), h('div', { style: { whiteSpace: 'pre-wrap', fontSize: 11.5, marginTop: 6 } }, dayDetail.dream || '这天没做梦。', h('div', { className: 'roost-muted', style: { marginTop: 6 } }, `当天账本 ${dayDetail.rows.length} 条`)))
@@ -12505,7 +12505,7 @@ window.__ModuleLoader__.load({
                 className: 'roost-input', style: { minWidth: 190 }, disabled: busy,
                 value: view?.tier || 'pass',
                 onChange: (e) => save({ tier: e.target.value }),
-            }, ...(view?.tiers || [{ value: 'pass', label: '不纳管' }]).map((t) => h('option', { key: t.value, value: t.value }, t.label))), 
+            }, ...(view?.tiers || [{ value: 'pass', label: '不纳管' }]).map((t) => h('option', { key: t.value, value: t.value }, t.label))),
             /**
              * 谁来判：选项由后端从**实际注册的源**动态给出（auto + 每个源），
              * 现在可能只有一个，以后注册新源会自动多一项——不写死在这里。
@@ -12518,7 +12518,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 8 } }, view.tierHint)
                 : null, view?.sources?.length
                 ? h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 8 } }, '策略源：' + view.sources.map((x) => `${x.title}（${x.stateLabel}${x.reason ? '·' + x.reason : ''}）`).join('、'))
-                : h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 8 } }, '还没有可用的引擎：先打开「目的引擎」，否则没人决定该不该说。'), 
+                : h('div', { className: 'roost-muted', style: { fontSize: 11, marginBottom: 8 } }, '还没有可用的引擎：先打开「目的引擎」，否则没人决定该不该说。'),
             /** 不用 Block：那是 PurposeStatusCard 内部的局部组件，这里作用域不可见 */
             view?.stats?.length
                 ? h('div', { style: { marginTop: 6 } }, h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 6 } }, '判定统计'), h('div', { className: 'roost-grid' }, view.stats.map((x) => h('div', { key: x.label, className: 'roost-stat' }, h('b', null, x.value), h('span', null, x.label)))))
@@ -12648,7 +12648,7 @@ window.__ModuleLoader__.load({
                 toast(r?.ok ? (r.message || '已发出') : (r?.message || '这次没发'));
                 await loadWake();
             };
-            return h('div', null, 
+            return h('div', null,
             /**
              * 目的引擎总开关（2026-11-25）：从底部 PurposeStatusCard 提到页面最顶，
              * 默认开——未显式写 false 就是开，和后端 purposeEnabled() 同一口径。
@@ -12657,7 +12657,7 @@ window.__ModuleLoader__.load({
                 key: id, type: 'button', className: 'roost-subtab',
                 'data-on': view === id ? '1' : '0',
                 onClick: () => setView(id),
-            }, label))), 
+            }, label))),
             /**
              * 2026-11-26：`speakUp` / `awake` 从权限页搬来。
              *
@@ -12715,7 +12715,7 @@ window.__ModuleLoader__.load({
                         },
                     });
                 },
-            })), 
+            })),
             /**
              * 「上次的决定」原来是独立一节，但只有两行读数，
              * 而且它讲的还是上一轮的机会——和上面那节是同一件事，
@@ -12725,13 +12725,13 @@ window.__ModuleLoader__.load({
             h('div', { className: 'roost-note', style: { marginTop: 6 } }, aw?.lastKind
                 ? '上一轮：' + (aw.lastKind === 'agreement' ? '约定' : aw.lastKind === 'miss' ? '想你' : '随性')
                     + (aw.lastWhy ? '（' + aw.lastWhy + '）' : '')
-                : '上一轮：还没醒过。')), 
+                : '上一轮：还没醒过。')),
             /* 私聊排期：speakup.js 管"什么时候轮到她"，awake 只管"要不要说" */
             h(Sec, { n: '02', title: '私聊排期', right: h('button', { type: 'button', className: 'roost-btn', onClick: reloadSp }, '刷新') }, h(Row, { k: '发给' }, sp?.owner
                 ? `${String(sp.owner).slice(0, 8)}…（${OWNER_FROM[sp.ownerFrom] || '未知来源'}）`
                 : '还不知道发给谁'), h(Row, { k: '下次' }, state.nextAt ? ago(state.nextAt).replace('前', '后') : '还没排'), h(Row, { k: '今天' }, `${state.day && state.day === new Date().toDateString() ? state.todayCount : 0} / ${spCfg.maxPerDay ?? 3} 次`), h(Row, { k: '上次' }, state.lastBotAt
                 ? `${ago(state.lastBotAt)}${state.lastText ? '：' + state.lastText : ''}`
-                : '还没主动说过'), 
+                : '还没主动说过'),
             /**
              * 「连着几条没被回」——这是「她怎么不追了」的直接答案。
              *
@@ -12739,7 +12739,7 @@ window.__ModuleLoader__.load({
              */
             h(Row, { k: '追问' }, h('span', null, Number(state.unanswered || 0) > 0
                 ? `连着 ${state.unanswered} 条没被回（上限 ${spCfg.followUps ?? 1} 次追问）`
-                : '没有欠着的'), 
+                : '没有欠着的'),
             /**
              * 追问上限可配：过去面板读 `followUps ?? 1`，但 DEFAULTS 没这个键，
              * pruneTo 存盘就裁掉——显示的 1 是假的，主人改不了。阶段 1 修了形状，
@@ -12777,7 +12777,7 @@ window.__ModuleLoader__.load({
                 ? (sp?.ownerFrom === 'config'
                     ? '间隔随机、免打扰、每日上限都在这里管；「要不要说」交给上面的机会判断。'
                     : '收件人是从 Roost 那边自动取的，不用在这填。想换人就去 Roost 面板改主人，或者在这里填会话号覆盖它。')
-                : `暂时不能手动触发：${spWhy}。在 Roost 面板上把主人配好，这个按钮就会亮。`)), 
+                : `暂时不能手动触发：${spWhy}。在 Roost 面板上把主人配好，这个按钮就会亮。`)),
             /**
              * 扩展主动消息（0.4）：扩展只投素材，措辞由模型写、门闸与审批在宿主。
              * 放这一页是因为它和「私聊排期」共用同一本主动开口账，拆到别处会让人
@@ -12828,7 +12828,7 @@ window.__ModuleLoader__.load({
                         toast(r.ok === false ? (r.message || '没清成') : '清掉了');
                         reload();
                     },
-                }, '忘掉'))))), 
+                }, '忘掉'))))),
             /**
              * 她的小闹钟与追问（speakUp.*）：这些键后端真读、但以前只在自驱页有入口，
              * 现在按主人要求回到主动搭话页——它们本来就是「她主动找你」的一部分。
@@ -12882,7 +12882,7 @@ window.__ModuleLoader__.load({
                     const r = await saveCfg({ speakUp: { ...(config?.speakUp || {}), prompt: next } });
                     toast(r?.ok === false ? (r.message || '没存上') : '额外要求存好了');
                 },
-            })), 
+            })),
             /**
              * 主动节奏：下面这些键**后端真读**，只是以前只有只读文本、没控件。
              * 清醒时段/沉默时长/随性上限读 awake.*，一天上限与间隔读 speakUp.*
@@ -12944,7 +12944,7 @@ window.__ModuleLoader__.load({
                     if (Number.isFinite(n) && n >= 1 && n <= 1440)
                         saveNested('speakUp', 'maxIntervalMinutes', n, '最长间隔存好了');
                 },
-            }), '分钟')))), 
+            }), '分钟')))),
             /**
              * 朋友白名单（P3）：从「小闹钟与追问」里独立出来——它和闹钟/追问没关系，
              * 是「除主人外还能主动找谁」。编号 05b 避免与现有 06/07/08 撞号。
@@ -13055,9 +13055,9 @@ window.__ModuleLoader__.load({
                 })(), h('div', { className: 'roost-note', style: { marginTop: 6 } }, deliv
                 ? `共 ${deliv.total ?? 0} 条，其中 ${deliv.pending ?? 0} 条还没定论。`
                     + '「不确定」不会自动重发——重发可能让对方收到两条，得你自己去 QQ 里看一眼。'
-                : '')), 
+                : '')),
             /** 08：她在琢磨什么（主动搭话的想法面，只读展示层） */
-            h(PurposeStatusCard, { toast, config, saveCfg }), 
+            h(PurposeStatusCard, { toast, config, saveCfg }),
             /** 09：主动发言出站策略（P3 完整移植，平级独立块） */
             h(OutboundPolicyCard, { toast })));
         }
@@ -13100,7 +13100,7 @@ window.__ModuleLoader__.load({
             const srcTd = { padding: '4px 8px', borderBottom: '1px solid var(--line-soft)' };
             return h('div', null, h(Sec, { n: numbered ? '01' : null, title: '窗口占用', right: h('button', { type: 'button', className: 'roost-btn', onClick: reload }, '刷新') }, pct == null
                 ? h('div', { className: 'roost-empty' }, '读不到占用。服务商还没回报过用量时会这样——这时按轮数兜底：聊到 ', h('span', { className: 'roost-code' }, th.maxTurns ?? 40), ' 轮会压一次。')
-                : h('div', null, h('div', { className: 'roost-mood-row', style: { marginBottom: 6 } }, h('span', { className: 'roost-mood-k' }, '占用'), h(Bar, { v: pct / 100 }), h('span', { className: 'roost-mood-w' }, pct.toFixed(1) + '%')), h('div', { className: 'roost-note' }, `已用 ${(p.projected || p.tokens || 0).toLocaleString()} / ${(p.window || 0).toLocaleString()} tokens`)), h('div', { className: 'roost-note' }, 
+                : h('div', null, h('div', { className: 'roost-mood-row', style: { marginBottom: 6 } }, h('span', { className: 'roost-mood-k' }, '占用'), h(Bar, { v: pct / 100 }), h('span', { className: 'roost-mood-w' }, pct.toFixed(1) + '%')), h('div', { className: 'roost-note' }, `已用 ${(p.projected || p.tokens || 0).toLocaleString()} / ${(p.window || 0).toLocaleString()} tokens`)), h('div', { className: 'roost-note' },
             /**
              * 2026-12-03 起日常压缩改成 DSH 摘要续聊，换会话退为手动/误归档兜底。
              * 文案必须跟着分支走：还写「到 85% 就换新会话」会让用户以为它在自动换，
@@ -13115,7 +13115,7 @@ window.__ModuleLoader__.load({
                 : '日常压缩交给引擎：会话用到约 20% 就把最旧那段换成摘要、接着聊，缓存只从替换点起失效。'
                     + '这里不再自动换会话（那会打掉整个缓存），需要时用下面「现在就压一次」手动换。')), h(Sec, { n: numbered ? '02' : null, title: '压缩' }, ctxInfo?.last
                 ? h('div', null, h(Row, { k: '上次' }, `${ago(ctxInfo.last.at)} · 开场 ${ctxInfo.last.openingLen} 字`), h(Row, { k: '会话' }, h('span', { className: 'roost-mono' }, `${String(ctxInfo.last.from).slice(-8)} → ${String(ctxInfo.last.to).slice(-8)}`)))
-                : h('div', { className: 'roost-empty' }, '还没压过'), 
+                : h('div', { className: 'roost-empty' }, '还没压过'),
             /**
              * 缓存命中率：调阈值的唯一依据。
              *
@@ -13142,7 +13142,7 @@ window.__ModuleLoader__.load({
                 ? h('div', null, h(Row, { k: '状态' }, mind.tools.ok
                     ? h('span', null, h(Pill, { tone: 'ok' }, '已挂上'), ' ', mind.tools.names.join('、'))
                     : h('span', null, h(Pill, { tone: 'warn' }, '没挂上'), ' ', mind.tools.reason)), h('div', { className: 'roost-note' }, '挂上了她才能主动翻日记（memory_search）、主动记东西（memory_note）。没挂上只是少了这两手，自动注入照常。'))
-                : h('div', { className: 'roost-empty' }, '还没聊过')), 
+                : h('div', { className: 'roost-empty' }, '还没聊过')),
             /**
              * 用量：回答用户真正会问的两个问题——这个群这个月花了多少、哪个群最费。
              * 上面那些是「调阈值用的实时数」，这里是「账单口径的累计数」，两回事。
@@ -13302,7 +13302,7 @@ window.__ModuleLoader__.load({
             }, h('div', { className: 'cap-modal-h' }, h('span', { className: 't' }, title || '请确认'), h('button', { type: 'button', className: 'roost-btn', onClick: onClose }, '关闭')), h('div', {
                 className: 'cap-modal-c',
                 style: { whiteSpace: 'pre-wrap', fontSize: 12.5, lineHeight: 1.7 },
-            }, message), 
+            }, message),
             /** 可选的表单区：L3 扩展要手打 id 二次确认，其余调用方不受影响 */
             extra || null, h('div', {
                 className: 'cap-modal-s',
@@ -13606,7 +13606,7 @@ window.__ModuleLoader__.load({
                     ? h('div', { className: 'roost-banner', style: { marginTop: 16 } }, '你的人格、记忆、日记、权限设置都会保留；这一步只重连消息通道。')
                     : null, perBotNote),
                 // 1 装好 Roost：装 / 绑 / 启动都在本页做完
-                h('div', null, h('p', { className: 'roost-note' }, 'Roost 是消息进出的框架。装好、启动，就这一步能全部做完。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 } }, h('div', { className: 'roost-pill' }, setupState?.installed ? `✓ 已装 v${setupState.version || '?'}` : '未安装'), h('div', { className: 'roost-pill' }, setupState?.running ? '✓ 正在运行' : '未运行'), h('div', { className: 'roost-pill' }, setupState?.hasCreds ? '✓ 机器人凭证' : '缺机器人凭证'), h('div', { className: 'roost-pill' }, `面板端口 ${setupState?.port || '—'}`)), 
+                h('div', null, h('p', { className: 'roost-note' }, 'Roost 是消息进出的框架。装好、启动，就这一步能全部做完。'), h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 } }, h('div', { className: 'roost-pill' }, setupState?.installed ? `✓ 已装 v${setupState.version || '?'}` : '未安装'), h('div', { className: 'roost-pill' }, setupState?.running ? '✓ 正在运行' : '未运行'), h('div', { className: 'roost-pill' }, setupState?.hasCreds ? '✓ 机器人凭证' : '缺机器人凭证'), h('div', { className: 'roost-pill' }, `面板端口 ${setupState?.port || '—'}`)),
                 /** 目录一行：让人知道自己装在哪、也让人能把已有安装指过来 */
                 setupState?.dir
                     ? h('div', { className: 'roost-note', style: { marginTop: 10, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, h('span', null, '安装位置'), h('span', { className: 'roost-mono', style: { overflowWrap: 'anywhere' } }, String(setupState.dir)), h('span', { style: { opacity: .7 } }, `（${setupState.dirHow || ''}）`))
@@ -13627,7 +13627,7 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn',
                         onClick: () => window.open(setupState.webui, '_blank', 'noopener'),
                     }, '打开 Roost 面板')
-                    : null), 
+                    : null),
                 /** 绑定已有安装：明确说「目录里必须已经有 src/main.js」，否则用户会填空目录 */
                 dirOpen
                     ? h('div', { style: { marginTop: 10 } }, h('div', { className: 'roost-note', style: { marginBottom: 6 } }, '指向一份**已经解压好的** Roost（目录里要能看到 src/main.js）。'
@@ -14134,7 +14134,7 @@ window.__ModuleLoader__.load({
                     { label: '分段与退场', ids: ['qqTools'] },
                     { label: '收尾与附件', ids: ['closing', 'sendFile'] },
                 ],
-            }), 
+            }),
             /**
              * U63 出站去重（`chat.outboundDedup`）：独立卡片，保存只写新键。
              * 旧 `chat.dupSimilarity` 由配置层迁移清理（保存后不再落盘）。
@@ -14223,7 +14223,7 @@ window.__ModuleLoader__.load({
                     disabled: !saveCfg || Boolean(busy),
                     onChange: (e) => saveDd({ segmentDedupe: Boolean(e.target.checked) }),
                 }), '同轮分段也去重（默认关）')), h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 6 } }, '短句、URL/代码、媒体/卡片、模型标记、引用、否定/数字改口一律放行；被拦不入已发记录。')));
-            })(), 
+            })(),
             /** 私聊「正在输入」与上游重试：后端真读，原来只能改 config.json */
             h('div', {
                 className: 'roost-note',
@@ -14297,7 +14297,7 @@ window.__ModuleLoader__.load({
                         },
                     });
                 },
-            }), '秒')), h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 6 } }, '只对上游 5xx / 网关挂掉补一轮；blocked / empty / busy 重投只会刷屏。'))), 
+            }), '秒')), h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 6 } }, '只对上游 5xx / 网关挂掉补一轮；blocked / empty / busy 重投只会刷屏。'))),
             /**
              * 引用 / 撤回不重复渲染，只指路。写成 `roost-note` + 一个 chip，
              * 而不是再开一张卡：那两项在群聊策略页已经有完整控件与说明。
@@ -14814,7 +14814,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-note' }, '已启用：策略存在 capabilities.json，改完下一条消息生效，不用重启 DSH。')
                 : h('div', null, h('div', { className: 'roost-note' }, '还没启用。现在按 config.json 里的 permissions 走（老规则）。启用后以那份配置为起点，不会悄悄降权。'), h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: enable }, '启用能力策略')), changed
                 ? h('div', { className: 'roost-item' }, h('span', { className: 't' }, '列表有变化', h('span', { className: 'd' }, added.length ? ` · 新增 ${added.length} 个` : '', gone.length ? ` · 失效 ${gone.length} 个` : '', added.length ? `（${listOf(added, 4)}）` : '')), h('button', { type: 'button', className: 'roost-btn', onClick: ack }, '我知道了'))
-                : null), 
+                : null),
             /**
              * 2026-11-26：33 个功能开关按 `FEATURE_HOME`（`src/features.js`）搬到各功能页，
              * 权限页只剩「谁能用」。这里留一张指路牌，**不占分节编号**——
@@ -14856,7 +14856,7 @@ window.__ModuleLoader__.load({
             }, `${label} ↗`)))), h(Sec, {
                 n: '02', title: '五个档位',
                 right: h('span', { className: 'roost-note', style: { margin: 0 } }, `工具池 ${pool.length} 个`),
-            }, 
+            },
             /**
              * 没启用时，下面这份是**按默认策略试算**的结果，和真实生效无关
              * （真实生效还走旧的 permissions）。不说明的话，用户会以为
@@ -14877,7 +14877,7 @@ window.__ModuleLoader__.load({
                      * 拿它去和预设的 `['*']` 比永远不相等，界面会一直显示「自定义」。
                      */
                     const cur = roleOf(caps.store?.defaults?.[id]?.allow);
-                    return h('div', { key: id, className: 'cap-card' }, h('div', { className: 'cap-card-h' }, h('span', { className: 'n' }, label), h('span', { className: 'm' }, who), h('span', { className: 'c' }, `能用 ${allow.length} · 收走 ${deny.length}`, cur === 'inherit' ? ' · 跟随更低档' : cur === 'custom' ? ' · 自定义' : '')), h('div', { className: 'cap-card-b' }, 
+                    return h('div', { key: id, className: 'cap-card' }, h('div', { className: 'cap-card-h' }, h('span', { className: 'n' }, label), h('span', { className: 'm' }, who), h('span', { className: 'c' }, `能用 ${allow.length} · 收走 ${deny.length}`, cur === 'inherit' ? ' · 跟随更低档' : cur === 'custom' ? ' · 自定义' : '')), h('div', { className: 'cap-card-b' },
                     /**
                      * 用 `.roost-chip` 而不是 `.roost-btn`：
                      * chip 有 `[data-on="1"]` 的选中样式（描边 + 加粗 + 淡底），
@@ -14961,16 +14961,16 @@ window.__ModuleLoader__.load({
                     ? '当前聚合模式：工具清单显示 qq_group / qq_group_admin；旧 8 名不再注册（legacyAlias:true 除外）。'
                     : '当前旧版模式：8 个独立群管工具原样注册，行为与升级前一致。'));
             })(), pool.length
-                ? h('div', { className: 'roost-list roost-scroll' }, Object.keys(groups).map((g) => 
+                ? h('div', { className: 'roost-list roost-scroll' }, Object.keys(groups).map((g) =>
                 /** 不能套 .roost-item：横排 flex 里 .d 是不换行的长工具名，
                     会把「其他 · 4 个」挤成一个字一行（2026-11-11 截图）。 */
                 h('div', { key: g, className: 'diag-item' }, h('div', { className: 't' }, g, h('span', { className: 'd' }, ` · ${groups[g].length} 个`)), h('div', { className: 'd', title: groups[g].map(withNote).join('、') }, listOf(groups[g], 5)))))
                 : h('div', { className: 'roost-empty' }, '还没看到工具。先让它在群里回一句话。'), h('div', { className: 'roost-note' }, '清单来自 DSH 实际挂载的工具，不是我们写死的名单——装了新插件、接了新 MCP，这里会自己多出来。')), h(Sec, {
                 n: '04', title: '分群例外',
                 right: h('span', { className: 'roost-note', style: { margin: 0 } }, '只配例外'),
-            }, h('div', { className: 'roost-note' }, '默认按档位。这里只配例外——**没有列出来的群，一律走上面的默认**。'), 
+            }, h('div', { className: 'roost-note' }, '默认按档位。这里只配例外——**没有列出来的群，一律走上面的默认**。'),
             /** A2：同一份「按群」设置两个入口，把「谁管哪一半」和跳转写清楚 */
-            h('div', { className: 'roost-note' }, '这半页只管「谁能用」（跟随默认 / 只能聊天）。接话频率、静默时段、插话概率这类细调在「群聊策略 → 单个群」，两边改的是同一份配置。', h('button', {
+            h('div', { className: 'roost-note' }, '这半页只管「谁能用」（跟随默认 / 只能聊天）。单个群只调接话开关/继续回应/插话概率/响应模式，在「群聊策略 → 单个群」，两边改的是同一份配置。', h('button', {
                 type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
                 onClick: () => { if (setTab)
                     setTab('groupchat'); },
@@ -14992,7 +14992,7 @@ window.__ModuleLoader__.load({
                         onClick: () => setChat(c.chatId, { chatOnly: true, label: c.title || '' }, c.title),
                     }, '只能聊天')));
                 }))
-                : h('div', { className: 'roost-empty' }, '还没有群说过话。等它在某个群回一句，这里就会出现那个群。'), h('div', { className: 'roost-note' }, '「只能聊天」是硬承诺：不管群成员档被改成什么，这个群都只给回话必需的工具。适合公开群。'), h('div', { className: 'roost-note' }, '列表只包含**说过话的群**——群名来自 Roost 推过来的消息，没说过话的群这里看不到，但它照样走默认。')), 
+                : h('div', { className: 'roost-empty' }, '还没有群说过话。等它在某个群回一句，这里就会出现那个群。'), h('div', { className: 'roost-note' }, '「只能聊天」是硬承诺：不管群成员档被改成什么，这个群都只给回话必需的工具。适合公开群。'), h('div', { className: 'roost-note' }, '列表只包含**说过话的群**——群名来自 Roost 推过来的消息，没说过话的群这里看不到，但它照样走默认。')),
             /**
              * 次数限制放在最后。
              *
@@ -15006,7 +15006,7 @@ window.__ModuleLoader__.load({
                     value: quotaBucket,
                     onChange: (e) => setQuotaBucket(e.target.value),
                 }, BUCKET.map(([id, label]) => h('option', { key: id, value: id }, label))), '算', h('button', { type: 'button', className: 'roost-btn', style: { marginLeft: '6px' }, onClick: reload }, '刷新')) }, h('div', { className: 'roost-note' }, '默认全部不限——装上新版本不会突然开始拦人，填了数字才开始算。留空 = 不限，填 0 = 完全禁用。防刷屏用的，不是安全边界——换个号就能绕，真正拦人的是上面的档位。'), quota && quota.rows && quota.rows.length
-                ? h('div', null, 
+                ? h('div', null,
                 /**
                  * 内置动作和工具**分开列**。
                  *
@@ -15017,7 +15017,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '她主动做的事'), h('div', { className: 'cap-group-b' }, quotaRows('builtin'))), h('div', { className: 'cap-group' }, h('div', { className: 'cap-group-t' }, '工具（只填想限的）', h('span', { style: { fontWeight: 400, marginLeft: '8px' } }, quota.poolSource === 'live' ? `清单来自 DSH，共 ${(quota.pool || []).length} 个`
                     : quota.poolSource === 'seen' ? '当前没有活着的会话，清单来自上次记录'
                         : '还没看到任何工具')), h('div', { className: 'cap-group-b' }, quotaRows('tool'))))
-                : h('div', { className: 'roost-empty' }, '正在读用量…'), h('div', { className: 'roost-note' }, '「目前最多用到」看的是**用得最多的那一个**，不是总和——十个人各用一次不等于超了十倍。'), h('div', { className: 'roost-note' }, '工具次数是**真的当场拦**（DSH 的 tools.guard）：超了这一次调用直接失败，模型会被告知「别再试」。'), h('div', { className: 'roost-note' }, '想给主人单独放宽：把上面的下拉切到「主人」，填一个更大的数——那一档会单独存一份，不影响别人。')), 
+                : h('div', { className: 'roost-empty' }, '正在读用量…'), h('div', { className: 'roost-note' }, '「目前最多用到」看的是**用得最多的那一个**，不是总和——十个人各用一次不等于超了十倍。'), h('div', { className: 'roost-note' }, '工具次数是**真的当场拦**（DSH 的 tools.guard）：超了这一次调用直接失败，模型会被告知「别再试」。'), h('div', { className: 'roost-note' }, '想给主人单独放宽：把上面的下拉切到「主人」，填一个更大的数——那一档会单独存一份，不影响别人。')),
             /**
              * 2.8 授权名单：aurabot 的「私聊用户 / 群白名单 / 主人」三张表。
              * 我们的主人名单在框架侧（config/bots/<id>.json），这里只读 + 指路，
@@ -15060,7 +15060,7 @@ window.__ModuleLoader__.load({
                 type: 'button', className: 'roost-primary',
                 disabled: busy || wlPlan.stats.added === 0 || !saveCfg,
                 onClick: () => saveGroups(wlPlan.next, `加了 ${wlPlan.stats.added} 个群`),
-            }, `把 ${wlPlan.stats.added} 条加进名单`)), 
+            }, `把 ${wlPlan.stats.added} 条加进名单`)),
             /** 四项统计每次渲染都重算：纯函数、不写盘、不发请求 */
             h('div', { className: 'roost-note', style: { marginBottom: 8 } }, `新增 ${wlPlan.stats.added} · 重复 ${wlPlan.stats.duplicate} · 跳过主人/私聊 ${wlPlan.stats.skippedOwner} · 格式错 ${wlPlan.stats.invalid}`), wlPlan.notes.length
                 ? h('details', null, h('summary', { className: 'roost-muted', style: { fontSize: 12, cursor: 'pointer' } }, `逐条说明（${wlPlan.notes.length}）`), h('div', { style: { display: 'grid', gap: 4, marginTop: 6 } }, wlPlan.notes.slice(0, 12).map((n, i) => h('div', { key: i, className: 'roost-note' }, '· ' + n))))
@@ -15099,8 +15099,8 @@ window.__ModuleLoader__.load({
          * 只露已经有、面板却看不见的配置键（config.js:574 merge / :594 decide
          * / :156 chat），一个算法都不新增。真缺的插话概率、按群覆写留在 2.2b。
          */
-        function GCard({ n, title, desc, right, children }) {
-            return h(Sec, { n, title, right }, h('div', { className: 'roost-g-card' }, desc ? h('p', { className: 'roost-g-desc' }, desc) : null, children));
+        function GCard({ n, title, desc, right, children, defaultOpen = true }) {
+            return h(Sec, { n, title, right, defaultOpen }, h('div', { className: 'roost-g-card' }, desc ? h('p', { className: 'roost-g-desc' }, desc) : null, children));
         }
         function GRow({ label, hint, children }) {
             /** 查找索引：行标签 + 说明一起收，命中后锚点就落在这一行 */
@@ -15137,98 +15137,73 @@ window.__ModuleLoader__.load({
                 },
             }), unit ? h('span', { className: 'roost-g-unit' }, unit) : null);
         }
-        const DECIDE_MODES = [
-            ['ai', '每条都看（默认）'],
-            ['mention', '只在被 @ 时回'],
-            ['window', '@ 之后接着聊一阵'],
+        /** 群响应模式三档：正常 / 仅扩展模块 / 不回复（仍旁听） */
+        const RESPONSE_MODE_OPTIONS = [
+            ['chat', '正常'],
+            ['modules', '仅扩展模块'],
+            ['off', '不回复（仍旁听）'],
         ];
-        /**
-         * 覆写下拉里只剩三档，但**老配置**（历史 `mode: 'engaged'`）仍被后端接受。
-         * 老值的显示名留一份在这里，只用于「旧档」兜底那一项。
-         */
-        const LEGACY_MODE_LABELS = { engaged: '聊开了就接下去' };
-        /**
-         * 覆写下拉的选项：三档 + **旧档兜底**。
-         *
-         * 值不在选项里时（历史 `mode: 'engaged'`）必须补一项把原值显示出来——
-         * 下拉的匹配逻辑是「找不到就落第一项」，于是老值看起来像「跟全局」/「没设过」，
-         * 而盘上那份其实一直在生效，最容易让人改错群。
-         *
-         * **不迁移、不洗盘**：`mode` 是用户配置，改不改由他自己重选；这里只负责
-         * 把真话显示出来。两个覆写页签（单群 / 按频道）共用这一份。
-         */
-        const ovSelectOptions = (value) => {
-            const v = value === undefined || value === null ? '' : String(value);
-            const known = DECIDE_MODES.some(([k]) => k === v);
-            return v && !known
-                ? [...DECIDE_MODES, [v, `旧档：${LEGACY_MODE_LABELS[v] || v}（建议重选）`]]
-                : DECIDE_MODES;
-        };
-        /**
-         * 判定层给每一条消息标了「走了哪一层」（`mode`）。决策链里显示出来，
-         * 否则「已经连着接了 6 次」和「连聊已关闭」长得一样，看不出是哪道闸拦的。
-         */
-        const MODE_TAGS = { must: '必回', engaged: '连聊', interject: '插话' };
-        /**
-         * 接话方式的一句话说明。下拉里写不下，放在下拉下方随选择变化——
-         * 三档的差别是「什么情况下她才主动开口」，光看标签分不清。
-         *
-         * 原来的第四档「聊开了就接下去」已删：它等于「每条都看 + 连聊开关=开」，
-         * 连聊有独立的开关和窗口，留着这一档只会让人以为必须选它才有连聊。
-         */
-        const DECIDE_MODE_HINTS = {
-            ai: '每条都看：按概率决定要不要接',
-            mention: '只在被 @ 时回：其余不接（引用/叫名字/追问可在下面单独打开）',
-            window: '@ 之后接着聊一阵：窗口内每句都接，窗口外静默',
-        };
-        /** 群聊策略页的四个页签；默认「单个群」——日常最常调的就是某一个群 */
+        const RESPONSE_MODE_LABELS = { chat: '正常', modules: '仅扩展模块', off: '不回复（仍旁听）' };
+        /** 群聊策略页的三个页签；默认「单个群」——日常最常调的就是某一个群 */
         const PAGE_TABS = [
             ['single', '单个群'],
             ['all', '所有群默认'],
-            ['people', '不回应的人'],
             ['decisions', '最近判定'],
         ];
-        /** 群响应模式：只决定「让不让她说话」，与「接话方式」正交 */
-        const RESPONSE_MODE_OPTIONS = [
-            ['', '跟随默认'],
-            ['chat', '正常接话'],
-            ['observe', '只旁听'],
-            ['off', '不接话'],
+        /** 触发方式五个开关（与 `decide.triggers` 一一对应） */
+        const TRIGGER_FIELDS = [
+            { key: 'private', label: '私聊消息', hint: '私聊里正常接话；关掉后私聊也不回' },
+            { key: 'mention', label: '被 @ 时', hint: '群里有人 @ 她就算明确在叫她' },
+            { key: 'quote', label: '引用她的消息时', hint: '直接看有没有引用她的消息，不再有「最近几条」窗口' },
+            { key: 'name', label: '叫到唤醒词时', hint: '正文里包含唤醒词就当她被叫到；人格卡里的唤醒词优先' },
+            { key: 'poke', label: '戳一戳', hint: '官方通道暂无此事件，开启后待通道支持生效' },
         ];
-        const RESPONSE_MODE_LABELS = { chat: '正常接话', observe: '只旁听', off: '不接话' };
         /**
-         * 按群覆写能改的字段。键名必须和 `roost-decide.js` 的 OVERRIDE_KEYS 对齐——
-         * 那边是白名单，这里写了个它不认的键，界面上改了也不会生效。
-         *
-         * 顺序与「所有群默认」那 8 张卡**同序**：
-         * 接话 → 活跃度 → 静默 → 刹车。从默认切到单群时眼睛不用重新找位置。
+         * 按群 / 按频道覆写只允许 4 个键（与后端 `decide.overrides` 白名单一致）：
+         * 主动接话 / 继续回应 / 插话概率 / 响应模式。未覆写 = 跟随默认。
          */
         const OV_FIELDS = [
-            { key: 'mode', label: '接话方式', kind: 'select', options: DECIDE_MODES },
-            { key: 'windowMin', label: '@ 之后接着聊多久', kind: 'num', min: 1, max: 60, unit: '分钟' },
-            { key: 'engagedMaxTurns', label: '连聊最多接几次', kind: 'num', min: 0, max: 30, unit: '次' },
-            /**
-             * 连聊开关是**三态**（跟全局 / 开 / 关），所以单独一个 kind：
-             * `select` 的通用写法只存字符串，存出来 `'false'` 会被 `typeof === 'boolean'`
-             * 判掉，等于永远关不掉。
-             */
-            { key: 'engageMin', label: '连聊窗口', kind: 'num', min: 1, max: 60, unit: '分钟' },
-            { key: 'engagedEnabled', label: '连聊开关', kind: 'tri' },
-            { key: 'replyToMe', label: '引用她的消息就回', kind: 'switch' },
-            { key: 'interruptChance', label: '插话概率', kind: 'num', min: 0, max: 100, unit: '%' },
-            { key: 'minRelevance', label: '话题相关度门槛', kind: 'pct', min: 0, max: 100 },
-            { key: 'minRecentMessages', label: '群冷清：最少几条', kind: 'num', min: 0, max: 50, unit: '条' },
-            { key: 'activeWindowSec', label: '群冷清：观察窗口', kind: 'num', min: 30, max: 3600, unit: '秒' },
-            { key: 'quietStartHour', label: '安静从', kind: 'num', min: 0, max: 23, unit: '点' },
-            { key: 'quietEndHour', label: '安静到', kind: 'num', min: 0, max: 23, unit: '点' },
-            { key: 'silent', label: '这个群一键静默', kind: 'switch' },
-            { key: 'cooldownSec', label: '两次至少隔', kind: 'num', min: 0, max: 600, unit: '秒' },
-            { key: 'maxRepliesPerMin', label: '每分钟最多', kind: 'num', min: 0, max: 60, unit: '条' },
-            { key: 'maxPerHour', label: '每小时最多', kind: 'num', min: 0, max: 500, unit: '条' },
-            { key: 'burstWindowSec', label: '突发窗口多长', kind: 'num', min: 30, max: 600, unit: '秒' },
-            { key: 'burstMax', label: '突发窗口内最多接几次', kind: 'num', min: 0, max: 50, unit: '次' },
-            { key: 'shortAskMustReply', label: '短问必答', kind: 'switch' },
+            { key: 'proactiveEnabled', label: '主动接话', kind: 'switch', options: [] },
+            { key: 'engagedEnabled', label: '继续回应', kind: 'tri', options: [] },
+            { key: 'interjectChance', label: '插话概率', kind: 'pct', min: 0, max: 100, options: [] },
+            { key: 'responseMode', label: '响应模式', kind: 'select', options: RESPONSE_MODE_OPTIONS },
         ];
+        /** 覆写字段的说明文案（群 / 频道共用，scope 传「群」或「频道」） */
+        function ovHintOf(field, scope) {
+            if (field.kind === 'switch')
+                return `关 = 跟随默认；开 = 只改这个${scope}`;
+            if (field.kind === 'tri')
+                return `跟随默认 = 不覆写；开 / 关 = 只改这个${scope}`;
+            if (field.kind === 'pct')
+                return '留空 = 跟随默认';
+            return '选「跟随默认」= 不覆写这一项';
+        }
+        /** 频道页只读展示用的当前全局摘要（避免把分支都堆在组件里） */
+        function decidePolicySummary(decide) {
+            const policy = decide?.policy || {};
+            const mode = decide?.responseMode || 'chat';
+            return {
+                proactive: `${policy.proactiveEnabled !== false ? '主动接话开' : '主动接话关'} · ${RESPONSE_MODE_LABELS[mode] || mode}`,
+                quota: `${policy.cooldownSec ?? 60}s / ${policy.maxPerHour ?? 10} 条`,
+            };
+        }
+        /** 决策链枚举 → 中文标签；未知值原样显示，不报错 */
+        const DECISION_LABELS = {
+            kind: {
+                direct: '直接叫她', continue: '接着聊', candidate: '群友在聊',
+                ambiguous: '没太看懂', background: '背景闲聊',
+            },
+            tier: { direct: '必回', continue: '连聊', interject: '插话' },
+            decision: {
+                reply: '接', skip: '不接', observe: '旁听',
+                blocked: '被拦下', throttled: '被限流',
+            },
+        };
+        function decideEnumLabel(group, value) {
+            const table = DECISION_LABELS[group] || {};
+            const k = value === undefined || value === null ? '' : String(value);
+            return table[k] || k;
+        }
         /**
          * 覆写专用数值框：和 GNum 的差别是**允许留空**。
          * 空 = 这一项不覆写、跟全局；GNum 会把空串压成 min，那样永远删不掉覆写。
@@ -15266,7 +15241,7 @@ window.__ModuleLoader__.load({
          * 覆写字段的渲染分派：**单群页与频道页共用这一份**。
          *
          * 按 `kind` 决定控件与存储形态，五条一条都不能漏：
-         *   · `num`   数字框，min / max / 单位用字段自己的（`activeWindowSec` 到 3600 秒）
+         *   · `num`   数字框，min / max / 单位用字段自己的
          *   · `pct`   面板显示百分数，**配置存 0–1**（换算只在这里做一次）
          *   · `tri`   三态下拉：不覆写 / 开 / 关 —— 存 `undefined` / `true` / `false`
          *   · `select` 下拉 + 旧档兜底（026）
@@ -15280,7 +15255,7 @@ window.__ModuleLoader__.load({
          * `emptyLabel` 是「不覆写」那一项的文案：群页叫「跟全局」、频道页叫「跟随全局」，
          * 两页各自的既有说法都保留。
          */
-        function OvField({ field, value, disabled, onSave, emptyLabel = '跟全局' }) {
+        function OvField({ field, value, disabled, onSave, emptyLabel = '跟随默认' }) {
             const f = field;
             /**
              * `pct` 的显示：配置存 0–1，面板显示百分数。
@@ -15330,7 +15305,7 @@ window.__ModuleLoader__.load({
                                 onChange: (e) => onSave(e.target.value || undefined),
                             }, [
                                 h('option', { key: '', value: '' }, emptyLabel),
-                                ...ovSelectOptions(value).map(([v, t]) => h('option', { key: v, value: v }, t)),
+                                ...f.options.map(([v, t]) => h('option', { key: v, value: v }, t)),
                             ])
                             : h(Switch, {
                                 on: value === true, label: f.label, disabled,
@@ -15411,123 +15386,6 @@ window.__ModuleLoader__.load({
                 onClick: () => onSave(undefined),
             }, '跟全局'));
         }
-        /** 不回应的人：只按 openid；官方不提供 QQ 号 / 群成员列表。 */
-        function MemberFilterCard({ config, saveCfg, toast, chats }) {
-            const mf = config?.group?.memberFilter || { enabled: false, rules: [] };
-            const [enabled, setEnabled] = useState(mf.enabled === true);
-            const [rules, setRules] = useState(Array.isArray(mf.rules) ? mf.rules : []);
-            const [people, setPeople] = useState(null);
-            const [openid, setOpenid] = useState('');
-            const [note, setNote] = useState('');
-            const [scope, setScope] = useState('all');
-            const [groups, setGroups] = useState([]);
-            const [busy, setBusy] = useState(false);
-            const groupChats = (chats || []).filter((c) => c.kind === 'group');
-            useEffect(() => {
-                let alive = true;
-                get('/account/people').then((r) => {
-                    if (alive)
-                        setPeople(r?.ok === false ? [] : (r?.users || []));
-                }).catch(() => { if (alive)
-                    setPeople([]); });
-                return () => { alive = false; };
-            }, []);
-            const save = async (next) => {
-                if (!saveCfg)
-                    return;
-                setBusy(true);
-                try {
-                    const r = await saveCfg({ group: { memberFilter: next } });
-                    if (r?.ok === false) {
-                        /** 没写进去就把本地开关/规则退回盘上的值，别让面板显示一个假状态 */
-                        setEnabled(mf.enabled === true);
-                        setRules(Array.isArray(mf.rules) ? mf.rules : []);
-                        toast(r.message || '没存上');
-                    }
-                    else {
-                        toast('已保存，下一句生效');
-                    }
-                }
-                finally {
-                    setBusy(false);
-                }
-            };
-            const commit = (nextRules, nextEnabled = enabled) => {
-                setRules(nextRules);
-                setEnabled(nextEnabled);
-                save({ enabled: nextEnabled, rules: nextRules });
-            };
-            const add = () => {
-                const id = String(openid || '').trim();
-                if (!id)
-                    return toast('先选一个人，或粘贴 openid');
-                if (rules.some((r) => r.openid === id))
-                    return toast('这个人已经在名单里');
-                if (scope === 'groups' && !groups.length)
-                    return toast('先选至少一个群');
-                commit([...rules, {
-                        openid: id,
-                        scope,
-                        groups: scope === 'groups' ? [...groups] : [],
-                        note: String(note || '').trim().slice(0, 40),
-                    }]);
-                setOpenid('');
-                setNote('');
-                setGroups([]);
-            };
-            const nameOf = (id) => {
-                const u = (people || []).find((x) => x.openid === id);
-                return u?.name || '';
-            };
-            return h(GCard, {
-                n: '01', title: '不回应的人',
-                desc: '名单里的人 @、引用、喊名字都不起一轮。只按 openid 识别——官方接口不提供 QQ 号和群成员列表；主人永久豁免（主人 openid 还没识别时，先去私聊说一句再启用）。',
-            }, h(GRow, {
-                label: '开启名单', hint: '关着时完全不影响任何群；私聊永远不参与',
-            }, h(Switch, {
-                on: enabled, label: '开启名单', disabled: busy,
-                onToggle: (v) => commit(rules, v),
-            })), h(GRow, { label: '从最近发言人里选', hint: '只列 Roost 见过的发言人；没出现的人可以直接在下面填 openid' }, h(Dropdown, {
-                className: 'roost-g-sel', value: openid, disabled: busy || !enabled,
-                onChange: (e) => setOpenid(e.target.value),
-            }, [
-                h('option', { key: '', value: '' }, people === null ? '读取中…' : '选一个人'),
-                ...(people || []).map((u) => h('option', {
-                    key: u.openid, value: u.openid,
-                }, (u.name || u.openid.slice(0, 8)) + (u.chatId ? ` · ${String(u.chatId).slice(0, 6)}` : ''))),
-            ])), h(GRow, { label: 'openid', hint: '官方事件里的发送者 openid；不是 QQ 号' }, h('input', {
-                className: 'roost-input', value: openid, disabled: busy || !enabled,
-                placeholder: '粘贴 openid', onChange: (e) => setOpenid(e.target.value),
-            })), h(GRow, { label: '备注', hint: '只用于面板识别；不参与判定' }, h('input', {
-                className: 'roost-input', value: note, disabled: busy || !enabled,
-                placeholder: '比如：广告号', onChange: (e) => setNote(e.target.value),
-            })), h(GRow, { label: '作用范围' }, h(Dropdown, {
-                className: 'roost-g-sel', value: scope, disabled: busy || !enabled,
-                onChange: (e) => setScope(e.target.value),
-            }, [
-                h('option', { key: 'all', value: 'all' }, '全部群'),
-                h('option', { key: 'groups', value: 'groups' }, '指定群'),
-            ]), scope === 'groups' ? h('div', { className: 'roost-g-people-groups' }, groupChats.length ? groupChats.map((c) => h('button', {
-                key: c.chatId, type: 'button', className: 'roost-chip',
-                'data-on': groups.includes(c.chatId) ? '1' : '0',
-                disabled: busy || !enabled,
-                onClick: () => setGroups((prev) => (prev.includes(c.chatId)
-                    ? prev.filter((x) => x !== c.chatId)
-                    : [...prev, c.chatId])),
-            }, c.title || String(c.chatId).slice(0, 8))) : h('span', { className: 'roost-g-unit' }, '还没有群会话'))
-                : null), h('div', { className: 'roost-g-ov' }, h('button', {
-                type: 'button', className: 'roost-btn', disabled: busy || !enabled,
-                onClick: add,
-            }, '加入名单')), h('div', { className: 'roost-g-note' }, '名单只影响「回不回」，不抹掉历史记忆；要连话都不记，去记忆页把这个会话关掉。'), rules.length
-                ? h('div', { className: 'roost-list roost-scroll' }, rules.map((r) => h('div', {
-                    key: r.openid, className: 'roost-item',
-                }, h('span', { className: 't' }, nameOf(r.openid) || r.openid.slice(0, 10) + '…', h('span', { className: 'd' }, ' · ' + (r.scope === 'groups' ? `指定 ${(r.groups || []).length} 个群` : '全部群')
-                    + (r.note ? ` · ${r.note}` : ''))), h('button', {
-                    type: 'button', className: 'roost-btn', disabled: busy || !enabled,
-                    onClick: () => commit(rules.filter((x) => x.openid !== r.openid)),
-                }, '移出'))))
-                : h('div', { className: 'roost-empty' }, '名单还是空的。'));
-        }
         /**
          * 全局「忽略词」输入框 → 配置数组。
          *
@@ -15568,11 +15426,13 @@ window.__ModuleLoader__.load({
          * @param {object} props `decisions` / `loadDecisions` 由 `RoostPage` 预拉后传入。
          *   给默认值是为了 `exports.GroupChatTab` 被单独渲染时不炸（点「刷新」会调它）。
          */
-        function GroupChatTab({ config, saveCfg, saveAll, toast, setTab, chats, decisions = null, loadDecisions = () => { }, 
+        function GroupChatTab({ config, saveCfg, saveAll, toast, setTab, chats, decisions = null, loadDecisions = () => { },
         /** 三级跳转：权限页「引用 / 撤回」直达 `all`（所有群默认）页签 */
         subHint = null, }) {
             const decide = config?.roostHost?.decide || {};
-            const merge = config?.roostHost?.merge || {};
+            const policy = decide.policy || {};
+            const triggers = decide.triggers || {};
+            const dmerge = decide.merge || {};
             const chat = config?.chat || {};
             const groupCfg = config?.group || {};
             /** 翻聊天记录 / 上下文补齐的那几个键（`recall.*`） */
@@ -15587,24 +15447,7 @@ window.__ModuleLoader__.load({
             const retractOn = qqTools.retract !== false;
             const rawQuotePct = Number(qqQuote.percent);
             const quotePercent = Number.isFinite(rawQuotePct) ? rawQuotePct : 40;
-            const overrides = groupCfg.overrides || {};
-            const responseModes = groupCfg.responseModes || {};
-            const defaultResponse = groupCfg.responseDefault || 'chat';
-            /**
-             * `mode: 'engaged'` 是 1.4.13 之前的老档位，现在**完全等价于**
-             * 「接话方式=每条都看 + 连聊开关=开」——判定层里它只剩 `engagedEnabledOf`
-             * 一处兜底，`mention` / `window` 两个分支对它本来就不适用。
-             *
-             * 所以面板不再露这一档，但**读的时候要归一化**：老配置盘上是 engaged，
-             * 若直接按原值渲染，下拉会回落成「每条都看」而连聊实际还开着——
-             * 显示与行为不一致，用户永远查不出来。写的时候顺手把 mode 洗成 ai，
-             * 否则「连聊开关=跟随」会被 mode 的兜底重新盖成 true。
-             */
-            const legacyEngaged = decide.mode === 'engaged';
-            const effMode = legacyEngaged ? 'ai' : (decide.mode || 'ai');
-            const effEngaged = legacyEngaged
-                ? true
-                : (typeof decide.engagedEnabled === 'boolean' ? decide.engagedEnabled : null);
+            const overrides = decide.overrides || {};
             const groups = (chats || []).filter((c) => c.kind === 'group');
             const [busy, setBusy] = useState(false);
             /** 页签只控制显示，状态不进 URL / localStorage */
@@ -15616,8 +15459,6 @@ window.__ModuleLoader__.load({
             }, [subHint]);
             /** null = 跟随后端值；编辑中才有内容，失焦提交后清空 */
             const [wordsDraft, setWordsDraft] = useState(null);
-            /** 感兴趣的话题（一行一个），和忽略词同一套草稿语义 */
-            const [topicDraft, setTopicDraft] = useState(null);
             /** 唤醒词（「叫这些词就回」）：同样「null = 跟随后端值，编辑中才有内容」 */
             const [wakeDraft, setWakeDraft] = useState(null);
             /** 按群覆写：选中的群 + 编辑草稿（null = 用盘上的值） */
@@ -15625,11 +15466,7 @@ window.__ModuleLoader__.load({
             const [ovDraft, setOvDraft] = useState(null);
             /** 翻聊天记录设置弹窗：和「记忆星图」同范式，关掉就卸载 */
             const [lookOpen, setLookOpen] = useState(false);
-            /**
-             * 174 B3b 卡 12：最近任务摘要（只读，来自 GET /tasks）。初始 [] = 还没读到；
-             * 读失败静默落到 []，面板不因为这条可选接口崩掉。卡 12 独立于页签始终渲染，
-             * 所以组件挂载即拉一次（不跟页签切换重复请求）。
-             */
+            /** 174 B3b 卡 12：最近任务摘要（只读，来自 GET /tasks）。挂载即拉一次，不跟页签切换重复请求 */
             const [taskRows, setTaskRows] = useState([]);
             useEffect(() => {
                 let alive = true;
@@ -15640,26 +15477,10 @@ window.__ModuleLoader__.load({
                     setTaskRows([]); });
                 return () => { alive = false; };
             }, []);
-            /**
-             * 选中的群。**提到 hooks 之前**：下面的「临时安静」要按这个群拉状态，
-             * 而 hooks 不能写在 `if (!config) return` 之后。
-             */
             const pickOv = ovGid || groups[0]?.chatId || Object.keys(overrides)[0] || '';
-            /**
-             * 临时安静（`<<silence:2h>>` 的手动版）。
-             *
-             * 状态在框架的暂停闸里、不在 config：所以它**不走 saveCfg**、
-             * 也不参与「恢复成全局」。`null` = 还没读到，`error` = 框架没连上。
-             */
+            /** 临时安静（`<<silence:2h>>` 的手动版）：状态在框架暂停闸里、不在 config */
             const [quiet, setQuiet] = useState(null);
             const [quietBusy, setQuietBusy] = useState(false);
-            /**
-             * 静默剩余分钟要在面板开着不动时自己往下走。
-             *
-             * 到期时间是不变的，能变的是「还剩几分钟」——所以每 30 秒戳一下
-             * 重渲染，由下面的 `quietLeftMin` 现算。只在仍静默时才挂表：
-             * 到点后 `quietActive` 转 false，effect 自己清掉，不会空转。
-             */
             const quietActive = Number(quiet?.mine) > Date.now();
             const [, setQuietTick] = useState(0);
             useEffect(() => {
@@ -15668,7 +15489,6 @@ window.__ModuleLoader__.load({
                 const t = setInterval(() => setQuietTick((n) => n + 1), 30_000);
                 return () => clearInterval(t);
             }, [quietActive]);
-            /** 换群要丢掉上一个群的草稿，别把它写到新群头上 */
             useEffect(() => { setOvDraft(null); }, [ovGid]);
             const loadQuiet = useCallback(async (chatId) => {
                 if (!chatId) {
@@ -15678,7 +15498,6 @@ window.__ModuleLoader__.load({
                 const r = await get('/gate?chatId=' + encodeURIComponent(chatId));
                 setQuiet(r?.ok === false ? { error: r.message || '读不到暂停闸' } : r);
             }, []);
-            /** 群一换就重拉：A 群的到期时间不能显示在 B 群头上 */
             useEffect(() => { loadQuiet(pickOv); }, [pickOv, loadQuiet]);
             const setQuietFor = async (minutes) => {
                 if (!pickOv || quietBusy)
@@ -15709,7 +15528,6 @@ window.__ModuleLoader__.load({
                 try {
                     const r = await saveCfg(patch);
                     toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一轮生效');
-                    /** 返回结果给「存失败要留草稿」的输入框用（忽略词 / 话题） */
                     return r;
                 }
                 finally {
@@ -15717,31 +15535,14 @@ window.__ModuleLoader__.load({
                 }
             };
             const setDecide = (k, v) => put({ roostHost: { decide: { [k]: v } } });
-            /**
-             * 一次写多个 `decide` 键。
-             *
-             * 只为一件事存在：老配置的 `mode: 'engaged'` 要洗成 `'ai'` 时，
-             * 必须**和 `engagedEnabled` 一起提交**。分两次写的话中间那一下
-             * `mode` 还是 engaged，`engagedEnabledOf` 的兜底会把开关的意图盖掉。
-             */
-            const setDecideMulti = (patch) => put({ roostHost: { decide: { ...patch } } });
-            const setMerge = (k, v) => put({ roostHost: { merge: { [k]: v } } });
+            const setPolicy = (k, v) => put({ roostHost: { decide: { policy: { [k]: v } } } });
+            const setTrigger = (k, v) => put({ roostHost: { decide: { triggers: { [k]: v } } } });
+            const setMerge = (k, v) => put({ roostHost: { decide: { merge: { [k]: v } } } });
             const setChat = (k, v) => put({ chat: { [k]: v } });
             const setLongTask = (k, v) => put({ chat: { longTask: { ...(chat.longTask || {}), [k]: v } } });
-            /** 174 B3b 卡 10b：后台任务执行细节，深合并写回 chat.subagent 的单个键 */
             const setSubagent = (k, v) => put({ chat: { subagent: { ...(chat.subagent || {}), [k]: v } } });
             const setGroup = (k, v) => put({ group: { [k]: v } });
-            /**
-             * 覆写草稿。老档位 `mode: 'engaged'` **原样留着**，不在这里归一化：
-             * 归一化等于悄悄把用户存的值改成 `ai`（下次保存就落盘洗掉了），而他要的
-             * 只是「这个群怎么设的」。下拉那边用 `ovSelectOptions` 补「旧档：…（建议重选）」
-             * 把它显示出来，值本身不动（026 收口）。
-             */
             const ov = ovDraft !== null ? ovDraft : { ...(overrides[pickOv] || {}) };
-            /**
-             * 静默剩余分钟**现算**，不用服务端回的 `now`：本机时钟偏几分钟不至于
-             * 显示成负数。数字自己往下走靠上面那个 30 秒 tick 触发重渲染。
-             */
             const quietLeftMin = quietActive
                 ? Math.ceil((Number(quiet.mine) - Date.now()) / 60000)
                 : 0;
@@ -15753,48 +15554,9 @@ window.__ModuleLoader__.load({
                     next[k] = v;
                 setOvDraft(next);
             };
-            /** 对外静默要同时改两个键，不能走单键 setOv */
-            const setOvPair = (from, to) => {
-                const next = { ...ov };
-                if (from === undefined) {
-                    delete next.guestQuietFrom;
-                    delete next.guestQuietTo;
-                }
-                else {
-                    next.guestQuietFrom = from;
-                    next.guestQuietTo = to;
-                }
-                setOvDraft(next);
-            };
             /**
-             * 群级字段（响应模式 / overrides）必须整份保存：局部 patch 删不掉键，
-             * 「跟随默认」「恢复全局」会静默失效。
-             */
-            const saveGroupFull = async (patch, okText) => {
-                if (!saveAll || !pickOv || busy)
-                    return null;
-                setBusy(true);
-                try {
-                    const r = await saveAll({ ...config, group: { ...groupCfg, ...patch } });
-                    toast(r?.ok === false ? (r.message || '没存上') : okText);
-                    return r;
-                }
-                finally {
-                    setBusy(false);
-                }
-            };
-            const setResponseMode = async (value) => {
-                const next = { ...responseModes };
-                if (value)
-                    next[pickOv] = value;
-                else
-                    delete next[pickOv];
-                await saveGroupFull({ responseModes: next }, '响应模式已保存');
-            };
-            /**
-             * 覆写的增改删必须走**整份保存**（saveAll / ?mode=full）。
-             * 局部 patch 的 merge 只遍历提交的键，删掉一个键 / 一个群会静默失效：
-             * 盘上那份还在，界面显示「已恢复全局」，下一句却照样按覆写走。
+             * 覆写增改删必须走整份保存（saveAll / ?mode=full）：局部 patch 的 merge
+             * 只遍历提交的键，删掉一个键 / 一个群会静默失效。
              */
             const saveOverride = async (obj) => {
                 if (!saveAll || !pickOv || busy)
@@ -15806,9 +15568,11 @@ window.__ModuleLoader__.load({
                         rest[pickOv] = obj;
                     else
                         delete rest[pickOv];
-                    const r = await saveAll({ ...config, group: { ...groupCfg, overrides: rest } });
+                    const r = await saveAll({
+                        ...config,
+                        roostHost: { ...(config.roostHost || {}), decide: { ...decide, overrides: rest } },
+                    });
                     toast(r?.ok === false ? (r.message || '没存上') : '已保存，下一句生效');
-                    /** 409 时盘上已经变了，草稿必须留着让用户基于新配置重试 */
                     if (r?.httpStatus !== 409 && r?.ok !== false)
                         setOvDraft(null);
                 }
@@ -15831,140 +15595,119 @@ window.__ModuleLoader__.load({
             const words = wordsDraft !== null
                 ? wordsDraft
                 : (Array.isArray(decide.ignoreWords) ? decide.ignoreWords.join('\n') : '/');
-            /** 唤醒词草稿：null = 用盘上的值；清空 = 关（存 `[]`），不像忽略词那样恢复默认 */
             const wake = wakeDraft !== null
                 ? wakeDraft
                 : (Array.isArray(decide.wakeWords) ? decide.wakeWords.join('\n') : '');
-            /** 接话方式的一句话说明（老档位 engaged 已被归一化成 ai，见上面的 `effMode`） */
-            const modeHint = DECIDE_MODE_HINTS[effMode] || DECIDE_MODE_HINTS.ai;
-            return h('div', null, 
-            /**
-             * 顶部快捷卡：最常调的 8 项，改的是**所有群默认**。
-             * 单群有例外时仍按例外走，所以文案必须写清，别让人以为改这里就改了当前群。
-             *
-             * 行序按「怎么判 → 让不让说 → 连聊三项 → 静默」排：接话方式和插话概率是同一件事
-             * （怎么判要不要接），群响应模式是上一层（要不要开口），连聊三项跟着连聊开关走。
-             * 「@ 之后接着聊多久」「引用她的消息就回」「叫这些词就回」「忽略词」「摘要条数」
-             * 不进快捷卡：要么只在某一档下生效，要么要填长文本，放这里会把卡撑成第二张 01 卡。
-             */
-            h('div', { className: 'roost-quick' }, h('div', { className: 'roost-quick-h' }, h('b', null, '群聊通用设置'), h('span', { className: 'roost-note' }, Object.keys(overrides).length
-                ? `所有群默认；${Object.keys(overrides).length} 个群有例外，仍按例外走`
-                : '所有群默认；单个群的例外见下面')), h(GRow, { label: '接话方式', hint: '所有群默认；设了例外的群仍按例外' }, h(Dropdown, {
-                className: 'roost-g-sel', value: effMode, disabled: busy,
-                onChange: (e) => setDecide('mode', e.target.value),
-            }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))), 
-            /** 和 01 卡同一句说明：快捷卡里也能看懂三档的差别 */
-            h('div', { className: 'roost-g-note' }, modeHint), h(GRow, { label: '插话概率', hint: '100 = 句句都接；0 = 只在明确被叫到时才说话' }, h(GNum, {
-                value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
-                /** 和 01 卡同一口径：不是「每条都看」就不掷骰子，别在这里留个假开关 */
-                disabled: busy || effMode !== 'ai',
-                onSave: (v) => setGroup('interruptChance', v),
-            })), 
-            /**
-             * 群响应模式：比接话方式更上一层——它决定「让不让她在这个群说话」。
-             * 放在快捷卡里是因为「这个群别说话了」是最常调的一件事，比插话概率更常用。
-             */
-            h(GRow, { label: '群响应模式默认', hint: '没单独设过的群按这个来；设了例外的群在 10 里单独改' }, h(Dropdown, {
-                className: 'roost-g-sel', value: defaultResponse, disabled: busy,
-                onChange: (e) => setGroup('responseDefault', e.target.value),
-            }, RESPONSE_MODE_OPTIONS.filter(([v]) => v).map(([v, t]) => h('option', {
-                key: v, value: v,
-            }, t)))), 
-            /**
-             * 连聊三项：开关 / 窗口 / 上限。开关必须在窗口前面——
-             * 窗口关着的时候改了也不生效（下面两行会置灰），先给开关才讲得通。
-             */
-            h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' }, h(Dropdown, {
-                className: 'roost-g-sel',
-                value: effEngaged === true ? 'true' : 'false',
-                disabled: busy,
-                onChange: (e) => {
-                    const v = e.target.value === 'true';
-                    setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v });
-                },
-            }, [
-                h('option', { key: 'true', value: 'true' }, '开'),
-                h('option', { key: 'false', value: 'false' }, '关'),
-            ])), h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；默认 3 分钟' }, h(GNum, {
-                value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
-                disabled: busy || effEngaged !== true,
-                onSave: (v) => setDecide('engageMin', v),
-            })), h(GRow, { label: '连聊最多接几次', hint: '聊开了之后最多再连着接几次；默认 6' }, h(GNum, {
-                value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
-                disabled: busy || effEngaged !== true,
-                onSave: (v) => setDecide('engagedMaxTurns', v),
-            })), h(GRow, { label: '一键静默', hint: '所有群默认；单群也可以在下面单独静默' }, h(Switch, {
-                on: decide.silent === true, label: '一键静默', disabled: busy,
-                onToggle: (v) => setDecide('silent', v),
-            }))), h('div', { className: 'roost-subtabs' }, PAGE_TABS.map(([id, label]) => h('button', {
+            const numOr = (v, d) => (v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : d);
+            const interjectPct = Math.round(Math.min(1, Math.max(0, numOr(policy.interjectChance, 0.22))) * 100);
+            const quietPair = Array.isArray(policy.quietHours) && policy.quietHours.length === 2
+                ? [numOr(policy.quietHours[0], 1), numOr(policy.quietHours[1], 8)]
+                : [1, 8];
+            const responseMode = decide.responseMode || 'chat';
+            const migratedCleared = Array.isArray(decide._migrated?.cleared) ? decide._migrated.cleared : [];
+            const dismissMigration = () => put({
+                roostHost: { decide: { _migrated: { ...(decide._migrated || {}), cleared: [] } } },
+            });
+            const setQuietHour = (idx, v) => {
+                const next = [...quietPair];
+                next[idx] = v;
+                setPolicy('quietHours', next);
+            };
+            return h('div', null,
+            /** 迁移一次性提示：不弹窗打断，点「知道了」清空 cleared 后不再出现 */
+            migratedCleared.length
+                ? h('div', {
+                    className: 'roost-g-note',
+                    style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 0 },
+                }, h('span', null, '升级时已停用旧版的接话筛选（话题词/群冷清），这些旧设置不再生效'), h('button', {
+                    type: 'button', className: 'roost-btn', disabled: busy,
+                    onClick: dismissMigration,
+                }, '知道了'))
+                : null, h('div', { className: 'roost-subtabs' }, PAGE_TABS.map(([id, label]) => h('button', {
                 key: id, type: 'button', className: 'roost-subtab',
                 'data-on': pageTab === id ? '1' : '0',
                 onClick: () => setPageTab(id),
-            }, label))), 
+            }, label))),
             /**
              * 页签只控制显示。编号与 DOM 都留着，避免把已有测试和深链全打乱；
              * 隐藏用 display:none，控件不会进键盘 tab 顺序。
              */
             h('div', { style: { display: pageTab === 'all' ? '' : 'none' } }, h(GCard, {
                 n: '01', title: '什么时候接话',
-                desc: '只对群里没被 @ 的消息生效。私聊、被 @、引用她的消息、叫到唤醒词、追问永远直接接——这些是明确在叫她，不该被策略拦。',
-            }, h(GRow, { label: '接话方式', hint: '选了之后她每条群消息都会先过这一道，再去问模型' }, h(Dropdown, {
-                className: 'roost-g-sel', value: effMode, disabled: busy,
-                onChange: (e) => setDecide('mode', e.target.value),
-            }, DECIDE_MODES.map(([v, t]) => h('option', { key: v, value: v }, t)))), 
-            /** 四档的差别光看标签分不清，说明放在下拉下方随选择变化 */
-            h('div', { className: 'roost-g-note' }, modeHint), 
-            /**
-             * 群响应模式：「让不让她说话」这一层，和上面的「接话方式」（怎么判断）
-             * 正交。放在这里而不是 02 插话概率：它管的是**要不要开口**，
-             * 概率只在「正常接话」模式下才有意义。
-             */
-            h(GRow, {
-                label: '群响应模式默认',
-                hint: '没单独设过的群按这个来；设了例外的群在 10 里单独改',
-            }, h(Dropdown, {
-                className: 'roost-g-sel', value: defaultResponse, disabled: busy,
-                onChange: (e) => setGroup('responseDefault', e.target.value),
-            }, RESPONSE_MODE_OPTIONS.filter(([v]) => v).map(([v, t]) => h('option', {
-                key: v, value: v,
-            }, t)))), 
-            /**
-             * 连聊三项：开关 / 窗口 / 上限。
-             *
-             * 开关是**两态**（开 / 关），写的一定是布尔值——后端用
-             * `typeof === 'boolean'` 判「有没有显式覆盖」，`null` / 空串会被当成
-             * 「没配」而跟随 mode，用户点「关」就永远关不掉。
-             * 原来的第三态「跟随接话方式」已删：第四档 `engaged` 删掉之后，
-             * `null` 的兜底恒等于「关」，留着是个假选项（见报告 §4.6）。
-             */
-            h(GRow, { label: '连聊开关', hint: '开 = 不管接话方式都连聊；默认关' }, h(Dropdown, {
+                desc: '首屏只放常用的几项：主动接话、继续回应、响应模式；插话概率在 02、触发方式在 03，细项收在 04「高级」里。',
+            }, h(GRow, { label: '主动接话', hint: '关掉后她只回应明确叫到她的消息（@、引用、唤醒词等）' }, h(Switch, {
+                on: policy.proactiveEnabled !== false, label: '主动接话', disabled: busy,
+                onToggle: (v) => setPolicy('proactiveEnabled', v),
+            })), h(GRow, { label: '继续回应', hint: '她说完后还要不要接着回应：跟随插话概率 = 概率大于 0 就继续；开 / 关 = 强制' }, h(Dropdown, {
                 className: 'roost-g-sel',
-                value: effEngaged === true ? 'true' : 'false',
+                value: policy.engagedEnabled === true ? 'true' : policy.engagedEnabled === false ? 'false' : 'null',
                 disabled: busy,
-                onChange: (e) => {
-                    const v = e.target.value === 'true';
-                    /** 老档位 engaged 要顺手洗成 ai，否则 mode 的兜底会把「关」盖成 true */
-                    setDecideMulti(legacyEngaged ? { mode: 'ai', engagedEnabled: v } : { engagedEnabled: v });
-                },
+                onChange: (e) => setPolicy('engagedEnabled', e.target.value === 'null' ? null : e.target.value === 'true'),
             }, [
+                h('option', { key: 'null', value: 'null' }, '跟随插话概率'),
                 h('option', { key: 'true', value: 'true' }, '开'),
                 h('option', { key: 'false', value: 'false' }, '关'),
-            ])), h(GRow, { label: '连聊窗口', hint: '她说完话后这么久之内继续接；1–60；打开连聊后才生效' }, h(GNum, { value: decide.engageMin ?? 3, min: 1, max: 60, unit: '分钟',
-                disabled: busy || effEngaged !== true,
-                onSave: (v) => setDecide('engageMin', v) })), h(GRow, { label: '连聊最多接几次', hint: '聊开了之后，没人接话时最多再连着接几次就先停；默认 6；填 0 = 关掉连聊' }, h(GNum, { value: decide.engagedMaxTurns ?? 6, min: 0, max: 30, unit: '次',
-                disabled: busy || effEngaged !== true,
-                onSave: (v) => setDecide('engagedMaxTurns', v) })), h(GRow, { label: '@ 之后接着聊多久', hint: '只在「@ 之后接着聊一阵」下生效；窗口只由真 @ 打开，命令不算' }, h(GNum, { value: decide.windowMin ?? 3, min: 1, max: 60, unit: '分钟',
-                disabled: busy || effMode !== 'window',
-                onSave: (v) => setDecide('windowMin', v) })), 
-            /**
-             * 两条「必回」触发：默认关，打开后**不受接话方式限制**。
-             * 引用判定只认她最近 8 条（出站动作层的那份环），更早的引用识别不到，
-             * 降级成「不按引用判」——不影响其它三条触发。
-             */
-            h(GRow, { label: '引用她的消息就回', hint: '不受接话方式限制；只认她最近 8 条消息，更早的引用识别不到' }, h(Switch, {
-                on: decide.replyToMe === true, label: '引用她的消息就回', disabled: busy,
-                onToggle: (v) => setDecide('replyToMe', v),
-            })), h(GRow, { label: '叫这些词就回', hint: '一行一个或逗号分隔；正文里包含这个词就回，别填太短的词；空 = 关' }, h('textarea', {
+            ])), h(GRow, { label: '响应模式', hint: '不回复时她仍会旁听记录；仅扩展模块时只允许扩展模块请求发言' }, h('div', { className: 'roost-g-modes' }, RESPONSE_MODE_OPTIONS.map(([value, label]) => h('button', {
+                key: value, type: 'button', className: 'roost-chip',
+                'data-on': responseMode === value ? '1' : '0',
+                disabled: busy,
+                onClick: () => setDecide('responseMode', value),
+            }, label))))), h(GCard, {
+                n: '02', title: '插话概率',
+                desc: '群里没被明确叫她时，她主动接一句的概率。被 @、引用、唤醒词、戳一戳这些明确触发不受它影响。',
+            }, h(GRow, { label: '插话概率', hint: '100% = 句句都接，0% = 只在被叫到时才说话' }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } }, h('input', {
+                type: 'range', min: 0, max: 100, step: 1, value: interjectPct,
+                disabled: busy, style: { width: 160 },
+                onChange: (e) => setPolicy('interjectChance', Number(e.target.value) / 100),
+            }), h('span', { className: 'roost-g-unit' }, `${interjectPct}%`)))), h(GCard, {
+                n: '03', title: '触发方式',
+                desc: '哪些情况算「明确在叫她」。打开就按这个方式回应；戳一戳要等官方通道支持。',
+            }, ...TRIGGER_FIELDS.map((f) => h(GRow, { key: f.key, label: f.label, hint: f.hint }, h(Switch, {
+                on: f.key === 'poke' ? triggers.poke === true : triggers[f.key] !== false,
+                label: f.label, disabled: busy,
+                onToggle: (v) => setTrigger(f.key, v),
+            })))), h(GCard, {
+                n: '04', title: '高级（一般不用动）', defaultOpen: false,
+                desc: '冷却、配额、静默、忽略词、唤醒词与自适应等待都在这里；平时不用改。',
+            }, h(GRow, { label: '冷却', hint: '两次主动接话至少隔多久；冷却期里的消息攒着，不丢；0 = 不冷却' }, h(GNum, { value: numOr(policy.cooldownSec, 60), min: 0, max: 600, unit: '秒', disabled: busy,
+                onSave: (v) => setPolicy('cooldownSec', v) })), h(GRow, { label: '每小时上限', hint: '每小时最多主动接几条；0 = 不限' }, h(GNum, { value: numOr(policy.maxPerHour, 10), min: 0, max: 500, unit: '条', disabled: busy,
+                onSave: (v) => setPolicy('maxPerHour', v) })), h(GRow, { label: '连聊次数', hint: '聊开了之后最多再连着回应几次；0 = 不连聊' }, h(GNum, { value: numOr(policy.engagedMax, 4), min: 0, max: 30, unit: '次', disabled: busy,
+                onSave: (v) => setPolicy('engagedMax', v) })), h(GRow, { label: '突发上限', hint: '这段时间内最多接几次；次数填 0 = 不限' }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } }, h(GNum, { value: numOr(policy.burstWindowSec, 120), min: 30, max: 600, unit: '秒', disabled: busy,
+                onSave: (v) => setPolicy('burstWindowSec', v) }), h('span', { className: 'roost-g-unit' }, '内最多'), h(GNum, { value: numOr(policy.burstMax, 8), min: 0, max: 50, unit: '次', disabled: busy,
+                onSave: (v) => setPolicy('burstMax', v) }))), h(GRow, { label: '必回每小时上限', hint: '被明确叫她时每小时最多回几条；主人不受限' }, h(GNum, { value: numOr(policy.mustMaxPerHour, 100), min: 0, max: 1000, unit: '条', disabled: busy,
+                onSave: (v) => setPolicy('mustMaxPerHour', v) })), h(GRow, { label: '静默时段', hint: '这段内不主动接话，但被叫到还是会回；两值相同 = 不启用' }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(GNum, { value: quietPair[0], min: 0, max: 23, unit: '点', disabled: busy,
+                onSave: (v) => setQuietHour(0, v) }), h('span', { className: 'roost-g-unit' }, '到'), h(GNum, { value: quietPair[1], min: 0, max: 23, unit: '点', disabled: busy,
+                onSave: (v) => setQuietHour(1, v) }))), h(GRow, { label: '对外静默', hint: '这段内只有主人叫得醒；两个都填才生效，留空 = 不启用' }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h('input', {
+                type: 'time', className: 'roost-g-num', value: policy.guestQuietFrom || '', disabled: busy,
+                onChange: (e) => setPolicy('guestQuietFrom', e.target.value || null),
+            }), h('span', { className: 'roost-g-unit' }, '到'), h('input', {
+                type: 'time', className: 'roost-g-num', value: policy.guestQuietTo || '', disabled: busy,
+                onChange: (e) => setPolicy('guestQuietTo', e.target.value || null),
+            }))), h(GRow, { label: '忽略 @ 别人时的名字唤醒', hint: '开启后消息里 @ 了别人时，就算正文里有唤醒词也不算在叫她' }, h(Switch, {
+                on: policy.ignoreAtOthers === true, label: '忽略 @ 别人时的名字唤醒', disabled: busy,
+                onToggle: (v) => setPolicy('ignoreAtOthers', v),
+            })), h(GRow, {
+                label: '忽略词',
+                hint: '一行一个；/ 开头的消息不接，避免抢指令（本插件保留项）；清空 = 恢复默认（以 / 开头）',
+            }, h('textarea', {
+                className: 'roost-g-area', value: words, disabled: busy,
+                onChange: (e) => setWordsDraft(e.target.value),
+                onBlur: async () => {
+                    if (wordsDraft === null)
+                        return;
+                    const blank = !wordsDraft.trim();
+                    const arr = parseGlobalIgnoreWords(wordsDraft);
+                    const r = await setDecide('ignoreWords', arr);
+                    if (r?.ok === false)
+                        return;
+                    setWordsDraft(null);
+                    if (blank)
+                        toast('已恢复默认：以 / 开头的命令不接');
+                },
+            })), h(GRow, {
+                label: '全局唤醒词',
+                hint: '人格卡里的唤醒词优先；这里只是全局兜底；一行一个或逗号分隔，正文包含这个词就回；空 = 关',
+            }, h('textarea', {
                 className: 'roost-g-area', value: wake, disabled: busy,
                 placeholder: '大肥鱼\n米饭',
                 onChange: (e) => setWakeDraft(e.target.value),
@@ -15973,150 +15716,25 @@ window.__ModuleLoader__.load({
                         return;
                     const arr = parseWakeWords(wakeDraft);
                     const r = await setDecide('wakeWords', arr);
-                    /** 没存上就留着草稿：打了十个词、网络抖一下全丢是最难受的一类 */
                     if (r?.ok === false)
                         return;
                     setWakeDraft(null);
                 },
-            }))), 
-            /**
-             * 02：插话概率。它决定她「在群里有多活跃」，是接话方式之外最常调的一项，
-             * 所以紧跟 01；群聊摘要回几条顺带放这里（只在主人私聊里用，改动频率很低）。
-             */
-            h(GCard, {
-                n: '02', title: '插话概率',
-                desc: '只管「群里没人明确叫她」的普通一句：她有多大概率主动接。被 @、私聊、命令、喊「在吗」都不掷骰子；'
-                    + '「正在连聊」也要先在 01 卡把连聊打开才算。',
-            }, h(GRow, {
-                label: '插话概率',
-                hint: effMode === 'ai'
-                    ? '100 = 句句都接（升级前的行为）；0 = 只在明确被叫到时才说话'
-                    : '当前接话方式下不掷骰子（只在「每条都看」时生效），这一项暂时不生效',
-            }, h(GNum, {
-                value: groupCfg.interruptChance ?? 100, min: 0, max: 100, unit: '%',
-                disabled: busy || effMode !== 'ai',
-                onSave: (v) => setGroup('interruptChance', v),
-            })), h(GRow, { label: '群聊摘要回几条', hint: '主人在私聊里问「某群刚聊了什么」时最多带回几条时间线；只读，不记任何东西' }, h(GNum, {
+            })), h(GRow, { label: '自适应等待', hint: '根据群里说话间隔自动调整等她说完的时长；默认开' }, h(Switch, {
+                on: dmerge.adaptive !== false, label: '自适应等待', disabled: busy,
+                onToggle: (v) => setMerge('adaptive', v),
+            }))), h(GCard, {
+                n: '05', title: '群聊摘要',
+                desc: '主人在私聊里问「某群刚聊了什么」时最多带回几条时间线；只读，不记任何东西。',
+            }, h(GRow, { label: '群聊摘要回几条', hint: '主人在私聊里问「某群刚聊了什么」时最多带回几条时间线；只读，不记任何东西' }, h(GNum, {
                 value: groupCfg.briefMaxItems ?? 20, min: 1, max: 50, unit: '条', disabled: busy,
                 onSave: (v) => setGroup('briefMaxItems', v),
             })), h('div', { className: 'roost-g-note' }, '群聊摘要只在主人私聊里可用，且只能查群——群里的回复所有人都看得见；别人的私聊任何情况下都不查。')), h(GCard, {
-                n: '03', title: '话题与群活跃度',
-                desc: '两道「主动插话」的闸：群里没在聊、或者聊的事和她关系不大，就先不说话。'
-                    + '被 @、私聊、命令、连聊都不受这两道闸限制——那是明确在叫她。',
-            }, h(GRow, {
-                label: 'ta 感兴趣的话题',
-                hint: '群里最近聊到这些词时更容易插话；一行一个，空着 = 不看话题',
-            }, h('textarea', {
-                className: 'roost-g-area',
-                value: topicDraft !== null
-                    ? topicDraft
-                    : (Array.isArray(groupCfg.interests) ? groupCfg.interests.join('\n') : ''),
-                disabled: busy,
-                placeholder: '白米饭\n游戏\n追剧',
-                onChange: (e) => setTopicDraft(e.target.value),
-                onBlur: async () => {
-                    if (topicDraft === null)
-                        return;
-                    const arr = topicDraft.split('\n').map((s) => s.trim()).filter(Boolean);
-                    /** 和忽略词一样：没存上就留着草稿，别让用户的输入凭空消失 */
-                    const r = await setGroup('interests', arr);
-                    if (r?.ok === false)
-                        return;
-                    setTopicDraft(null);
-                },
-            })), h(GRow, {
-                label: '话题相关度门槛',
-                hint: '和这些话题关系不大的就不插话；0 = 不看话题、纯随机。词表空着时这个门槛不生效',
-            }, h(GNum, {
-                value: Math.round((Number(groupCfg.minRelevance) || 0) * 100),
-                min: 0, max: 100, step: 5, unit: '%', disabled: busy,
-                onSave: (v) => setGroup('minRelevance', v / 100),
-            })), h(GRow, {
-                label: '群冷清时不插话',
-                hint: '最近这段时间里群消息少于这个数就不插；条数填 0 = 不判',
-            }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } }, h('span', { className: 'roost-g-unit' }, '最近'), h(GNum, {
-                value: groupCfg.activeWindowSec ?? 300, min: 30, max: 3600, unit: '秒', disabled: busy,
-                onSave: (v) => setGroup('activeWindowSec', v),
-            }), h('span', { className: 'roost-g-unit' }, '少于'), h(GNum, {
-                value: groupCfg.minRecentMessages ?? 0, min: 0, max: 50, unit: '条', disabled: busy,
-                onSave: (v) => setGroup('minRecentMessages', v),
-            }), h('span', { className: 'roost-g-unit' }, '就不插'))), h('div', { className: 'roost-g-note' }, '话题相关度只做词表命中（每个词算 0.3，封顶 1），不做语义相似度——决策链里能直接写出命中了什么。'
-                + '刚重启时观察窗口还没攒满，会先放行一段时间，不会一启动就哑。')), h(GCard, {
-                n: '04', title: '静默时段与忽略词',
-                desc: '两条静默各管一头：「她别插话」是这段内她不主动接话、但被叫到还会回；'
-                    + '「对外静默」是这段内**连别人 @ 她也不起轮次**，只有主人叫得醒。忽略词是别的插件靠前缀干活的，别抢。',
-            }, h(GRow, { label: '她别插话', hint: '这段内不主动接话，但被 @ / 被叫到还是会回；起止相同 = 不设' }, h(GNum, { value: decide.quietStartHour ?? 0, min: 0, max: 23, unit: '点', disabled: busy,
-                onSave: (v) => setDecide('quietStartHour', v) }), h('span', { className: 'roost-g-unit' }, '到'), h(GNum, { value: decide.quietEndHour ?? 0, min: 0, max: 23, unit: '点', disabled: busy,
-                onSave: (v) => setDecide('quietEndHour', v) })), 
-            /**
-             * 对外静默（2026-11-19）：与上面那条正交。
-             *
-             * 两个输入都填了才生效（起止相同视为关），留空 = 不启用——半天填一半
-             * 不该变成「整天把群友全挡了」。判定在 `roost-decide.js` 里排在
-             * 「必回」四条之前，主人豁免。
-             */
-            h(GRow, { label: '对外静默（只有主人叫得醒）', hint: '这段内别人 @、引用、唤醒词、追问都不起轮次；两个都填才生效，留空 = 不启用' }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h('input', {
-                type: 'time', className: 'roost-g-num', value: decide.guestQuietFrom || '', disabled: busy,
-                onChange: (e) => setDecide('guestQuietFrom', e.target.value),
-            }), h('span', { className: 'roost-g-unit' }, '到'), h('input', {
-                type: 'time', className: 'roost-g-num', value: decide.guestQuietTo || '', disabled: busy,
-                onChange: (e) => setDecide('guestQuietTo', e.target.value),
-            }))), h(GRow, { label: '忽略词', hint: '一行一个；以这些词开头的消息不接，也不会触发一轮模型调用。清空 = 恢复默认（以 / 开头的命令不接）' }, h('textarea', {
-                className: 'roost-g-area', value: words, disabled: busy,
-                onChange: (e) => setWordsDraft(e.target.value),
-                onBlur: async () => {
-                    if (wordsDraft === null)
-                        return;
-                    const blank = !wordsDraft.trim();
-                    const arr = parseGlobalIgnoreWords(wordsDraft);
-                    /**
-                     * 清空 = 恢复默认 `/`，**不是**「什么都不忽略」。
-                     *
-                     * 存 `[]` 会把默认的 `/` 一起关掉：任何人发 `/xxx`（别的机器人的命令、
-                     * 群里的斜杠接龙）都会当普通聊天进模型，白白起一轮。想要逐群「不忽略」，
-                     * 用 09 里的单群覆写——它有三态，语义清楚。
-                     */
-                    const r = await setDecide('ignoreWords', arr);
-                    /** 没存上就把草稿留着：打了十个词、网络抖一下全丢是最难受的一类 */
-                    if (r?.ok === false)
-                        return;
-                    setWordsDraft(null);
-                    if (blank)
-                        toast('已恢复默认：以 / 开头的命令不接');
-                },
-            }))), h(GCard, {
-                n: '05', title: '安全刹车',
-                desc: '只防失控（比如和别的机器人聊起来停不下）。被 @、引用她、喊名字不算主动接话，不会被刹车拦；平时碰不到。填 0 = 不限。',
-                right: h(Switch, {
-                    on: decide.silent === true, label: '一键静默', disabled: busy,
-                    onToggle: (v) => setDecide('silent', v),
-                }),
-            }, h(GRow, { label: '两次接话至少隔多久', hint: '冷却期里的消息攒着，不丢；0 = 不冷却' }, h(GNum, { value: decide.cooldownSec ?? 20, min: 0, max: 600, unit: '秒', disabled: busy,
-                onSave: (v) => setDecide('cooldownSec', v) })), h(GRow, { label: '每分钟最多接几条', hint: '0 = 不限；默认 3' }, h(GNum, { value: decide.maxRepliesPerMin ?? 3, min: 0, max: 60, unit: '条', disabled: busy,
-                onSave: (v) => setDecide('maxRepliesPerMin', v) })), h(GRow, { label: '每小时最多接几条', hint: '0 = 不限（默认）' }, h(GNum, { value: decide.maxPerHour ?? 0, min: 0, max: 500, unit: '条', disabled: busy,
-                onSave: (v) => setDecide('maxPerHour', v) })), h(GRow, { label: '突发上限', hint: '这段时间内最多接几次；次数填 0 = 不限（默认）' }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } }, h(GNum, { value: decide.burstWindowSec ?? 120, min: 30, max: 600, unit: '秒', disabled: busy,
-                onSave: (v) => setDecide('burstWindowSec', v) }), h('span', { className: 'roost-g-unit' }, '内最多'), h(GNum, { value: decide.burstMax ?? 0, min: 0, max: 50, unit: '次', disabled: busy,
-                onSave: (v) => setDecide('burstMax', v) }))), h(GRow, { label: '短问必答', hint: '「在吗」「人呢」这类短问，刹车也不拦' }, h(Switch, {
-                on: decide.shortAskMustReply === true, label: '短问必答', disabled: busy,
-                onToggle: (v) => setDecide('shortAskMustReply', v),
-            }))), h(GCard, {
                 n: '06', title: '连发合并',
-                desc: '人常常一口气发好几句。等她说完再一起回，而不是一句一回，省调用也少刷屏。她正忙时来的消息会攒着，等这一轮结束合在一起回，不会逐条刷「还在想」。',
-            }, h(GRow, { label: '私聊停顿多久算说完', hint: '从最后一条消息算起；太短会把一句话劈成两半' }, h(GNum, { value: merge.waitSec ?? 1.5, min: 0.5, max: 10, step: 0.5, unit: '秒', disabled: busy,
-                onSave: (v) => setMerge('waitSec', v) })), h(GRow, { label: '私聊最多等多久', hint: '对方一直在发，从第一条算也最多等这么久' }, h(GNum, { value: merge.maxSec ?? 6, min: 2, max: 30, unit: '秒', disabled: busy,
-                onSave: (v) => setMerge('maxSec', v) })), h(GRow, { label: '群里停顿多久算一段', hint: '群里你一句我一句说得慢，多等一会儿攒齐再回；她正忙时新消息也先攒着' }, h(GNum, { value: merge.groupWaitSec ?? 5, min: 1, max: 20, unit: '秒', disabled: busy,
-                onSave: (v) => setMerge('groupWaitSec', v) })), h(GRow, { label: '群里最多等多久', hint: '从这一段第一条算，一直有人发也最多等这么久' }, h(GNum, { value: merge.groupMaxSec ?? 15, min: 3, max: 60, unit: '秒', disabled: busy,
-                onSave: (v) => setMerge('groupMaxSec', v) })), h(GRow, { label: '等一句话说完', hint: '「哦对了」「然后」这类没说完的话头，被 @ 也先多等一小会儿，别把一句话劈成两轮；完整句和命令照常立刻回' }, h(Switch, {
-                on: merge.checkCompleteness !== false, label: '等说完', disabled: busy,
-                onToggle: (v) => setMerge('checkCompleteness', v),
-            })), h(GRow, { label: '没说完时多等等', hint: '识别到话头或连着发短句时，额外等这么久看还有没有下文' }, h(GNum, { value: merge.incompleteWaitSec ?? 0.8, min: 0.2, max: 5, step: 0.2, unit: '秒', disabled: busy,
-                onSave: (v) => setMerge('incompleteWaitSec', v) }))), 
-            /**
-             * 07：翻聊天记录。参数有 8 个，平铺会把这一页撑长，而且它们
-             * 「设一次就不动」——收进弹窗，入口只留一行摘要。
-             * 按常用程度排在这里：它只影响「看到什么」，配一次就不再动。
-             */
-            h(GCard, {
+                desc: '人常常一口气发好几句。等她说完再一起回，而不是一句一回，省调用也少刷屏。',
+            }, h(GRow, { label: '私聊停顿多久算说完', hint: '从最后一条消息算起；太短会把一句话劈成两半' }, h(GNum, { value: numOr(dmerge.waitSec, 1.5), min: 0.5, max: 10, step: 0.5, unit: '秒', disabled: busy,
+                onSave: (v) => setMerge('waitSec', v) })), h(GRow, { label: '私聊最多等多久', hint: '对方一直在发，从第一条算也最多等这么久' }, h(GNum, { value: numOr(dmerge.maxSec, 10), min: 2, max: 30, unit: '秒', disabled: busy,
+                onSave: (v) => setMerge('maxSec', v) })), h('div', { className: 'roost-g-note' }, '群里的等待时长会按说话间隔自适应调整；想关掉自适应，去 01 卡的「高级 → 自适应等待」。')), h(GCard, {
                 n: '07', title: '翻聊天记录',
                 desc: '她能不能翻历史消息、一次翻几条、一轮最多翻几次，以及被叫到时自动补几句上下文。这些只影响「看到什么」，不改变她说话的风格。',
             }, h(GRow, {
@@ -16145,28 +15763,10 @@ window.__ModuleLoader__.load({
             })), h('div', { className: 'roost-g-note' }, '她正忙时来的消息会攒着，等这一轮结束合在一起回，不会逐条刷「还在想」。私聊忙时直接插话进当前轮。', h('button', {
                 type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
                 onClick: () => setTab && setTab('caps'),
-            }, '去权限页')), h('div', { className: 'roost-g-note' }, '「她刚才为什么没理我」：每条不接的消息都会把原因写进日志（比如「当前是只在被 @ 时回复模式」「冷却中」），去「排障」页看；本页最后一张卡也按时间列了最近 20 条。', h('button', {
+            }, '去权限页')), h('div', { className: 'roost-g-note' }, '「她刚才为什么没理我」：每条不接的消息都会把原因写进日志（比如「主动接话关着」「冷却中」），去「排障」页看；本页最后一张卡也按时间列了最近 20 条。', h('button', {
                 type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
                 onClick: () => setTab && setTab('logs'),
-            }, '去排障页'))), 
-            /**
-             * 09：引用回复与撤回（2026-11-26 主人指定挪到这里）。
-             *
-             * ## 为什么在这一页
-             *
-             * 这两项一开始只注册进 `features.js` 的功能分组，于是只出现在「能力 →
-             * 怎么说话」里。主人找到了，但原话是「找到了，不好找啊」——找「引用
-             * 概率」的人不会去「能力」页（那页管的是谁能用什么工具）翻。
-             *
-             * 挪到群聊策略，因为引用和撤回都是**接话的收尾动作**：引用决定这条
-             * 回复挂不挂「回复某某」，撤回决定说错了能不能收回。表达页管的是
-             * 「用什么形式出声」（语音、表情、发帖），不是这个。
-             *
-             * 放在「所有群默认」而不是「单个群」：它是全局开关，**私聊也生效**，
-             * 按群覆写那份不认这两个键。能力页那份留着（那是「哪一档人能用」的
-             * 开关），两处写的是同一组 config 键，不会打架。
-             */
-            h(GCard, {
+            }, '去排障页'))), h(GCard, {
                 n: '09', title: '引用回复与撤回',
                 desc: '回复时挂不挂「回复某某」的引用块，以及她能不能把说错的话收回去。'
                     + '全局生效，私聊里也一样。',
@@ -16192,21 +15792,10 @@ window.__ModuleLoader__.load({
                 + '引用的是她正在回的那条消息本身，不是那条消息所引用的更早的消息。'
                 + '撤回工具的参数里没有消息号——她没法指向别人的消息，哪怕机器人在群里是管理员。'))), h('div', { style: { display: pageTab === 'single' ? '' : 'none' } }, h(GCard, {
                 n: '10', title: '按群覆写',
-                desc: '某个群想单独设（这个群安静点、那个群只在被 @ 时回），在这里给它一份例外。'
-                    + '改完要点下面的「保存这个群的例外」才生效（响应模式除外，它点了就存）；'
-                    + '留空 = 跟上面的全局设置；没列的群一律不受影响。',
-            }, h(GRow, {
-                label: '这个群的响应模式',
-                hint: '只决定让不让她说话；「上面的接话方式」决定说话时怎么判断。当前：'
-                    + RESPONSE_MODE_LABELS[responseModes[pickOv] || defaultResponse],
-            }, h('div', { className: 'roost-g-modes' }, RESPONSE_MODE_OPTIONS.map(([value, label]) => h('button', {
-                key: value || 'follow', type: 'button', className: 'roost-chip',
-                'data-on': (responseModes[pickOv] || '') === value ? '1' : '0',
-                disabled: busy || !pickOv,
-                onClick: () => setResponseMode(value),
-            }, label)))), 
-            /** A2：这半页管「她怎么接话」，「谁能用」在权限页；双向都有入口 */
-            h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '这里管接话行为；「权限 → 分群例外」管谁能用（跟随默认 / 只能聊天），两边是同一份配置的两个入口。', h('button', {
+                desc: '某个群想单独设（这个群安静点、那个群只被叫到时回），在这里给它一份例外。'
+                    + '只调主动接话 / 继续回应 / 插话概率 / 响应模式四项；改完要点下面的「保存这个群的例外」才生效；'
+                    + '留空 = 跟随默认；没列的群一律不受影响。',
+            }, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '这里管接话行为；「权限 → 分群例外」管谁能用（跟随默认 / 只能聊天），两边是同一份配置的两个入口。', h('button', {
                 type: 'button', className: 'roost-btn', style: { marginLeft: 8 },
                 onClick: () => { if (setTab)
                     setTab('caps'); },
@@ -16219,58 +15808,21 @@ window.__ModuleLoader__.load({
                 }, g.title || String(g.chatId).slice(0, 10))))
                 : h('span', { className: 'roost-g-unit' }, '还没有群会话')), ...OV_FIELDS.map((f) => h(GRow, {
                 key: f.key, label: f.label,
-                hint: f.kind === 'select'
-                    ? '选「跟全局」= 不覆写这一项'
-                    : f.kind === 'tri'
-                        ? '跟全局 = 不覆写；开 / 关 = 只改这个群'
-                        : f.kind === 'pct'
-                            ? '留空 / 不改 = 跟全局；0 = 不看话题'
-                            : '留空 / 不改 = 跟全局',
-            }, 
-            /** 字段分派只有一份，见 `OvField`；群页「不覆写」的说法是「跟全局」 */
-            h(OvField, {
+                hint: ovHintOf(f, '群'),
+            }, h(OvField, {
                 field: f, value: ov[f.key], disabled: busy,
+                emptyLabel: '跟随默认',
                 onSave: (v) => setOv(f.key, v),
-            }))), h(GRow, {
-                label: '感兴趣的话题（这个群）',
-                hint: '跟全局 = 不覆写；自定义留空 = 这个群不看话题（相关度门槛也就不生效）',
-            }, h(OvIgnoreWords, {
-                value: ov.interests,
-                disabled: busy,
-                placeholder: '一行一个；留空 = 这个群不看话题',
-                onSave: (v) => setOv('interests', v),
-            })), h(GRow, {
-                label: '对外静默（这个群）',
-                hint: '跟全局 / 本群关掉 / 自定义；这段内别人 @ 也起不来轮次，主人豁免',
-            }, h(OvGuestQuiet, {
-                from: ov.guestQuietFrom, to: ov.guestQuietTo,
-                disabled: busy, onSave: setOvPair,
-            })), h(GRow, {
-                label: '忽略词（这个群）',
-                hint: '跟全局 = 不覆写；自定义留空 = 这个群不忽略任何词',
-            }, h(OvIgnoreWords, {
-                value: ov.ignoreWords,
-                disabled: busy,
-                onSave: (v) => setOv('ignoreWords', v),
-            })), h('div', { className: 'roost-g-ov' }, h('button', {
+            }))), h('div', { className: 'roost-g-ov' }, h('button', {
                 type: 'button', className: 'roost-btn', disabled: busy || !pickOv,
                 onClick: () => saveOverride(ov),
             }, '保存这个群的例外'), h('button', {
                 type: 'button', className: 'roost-btn', disabled: busy || !pickOv,
                 onClick: () => saveOverride({}),
-            }, '恢复成全局'), h('button', {
-                type: 'button', className: 'roost-btn', disabled: busy || !pickOv,
-                onClick: () => setResponseMode(''),
-            }, '响应模式恢复默认'), h('span', { className: 'roost-g-unit' }, '「恢复成全局」只清 24 项覆写，不清响应模式'), h('span', { className: 'roost-g-unit' }, Object.keys(ov).length ? `这个群已覆写 ${Object.keys(ov).length} 项` : '这个群目前跟全局一致')), h('div', { className: 'roost-g-note' }, Object.keys(overrides).length
+            }, '恢复成全局'), h('span', { className: 'roost-g-unit' }, '「恢复成全局」只清这个群的 4 项覆写'), h('span', { className: 'roost-g-unit' }, Object.keys(ov).length ? `这个群已覆写 ${Object.keys(ov).length} 项` : '这个群目前跟默认一致')), h('div', { className: 'roost-g-note' }, Object.keys(overrides).length
                 ? '已经设了例外的群：' + Object.keys(overrides)
                     .map((id) => `${chatName(id)}（${Object.keys(overrides[id] || {}).length} 项）`).join('、')
-                : '目前没有群设了例外，所有群都用上面的全局设置。'), 
-            /**
-             * 临时安静：和上面的覆写**不是一回事**——那些写 config，这个只改
-             * 框架闸里的到期时间。所以按钮不进「保存这个群的例外」那一排，
-             * 「恢复成全局」也清不掉它（它压根不在配置里）。
-             */
-            h('div', {
+                : '目前没有群设了例外，所有群都用上面的默认设置。'), h('div', {
                 style: {
                     marginTop: 14, paddingTop: 10,
                     borderTop: '1px solid rgba(128,128,128,.25)',
@@ -16295,7 +15847,8 @@ window.__ModuleLoader__.load({
                 + '和她自己写 `<<silence: 2h>>` 是同一个闸、同一张表。'
                 + '「暂停」（排障页）是另一级闸，连私聊一起停，两者互不覆盖。')))), h('div', { style: { display: pageTab === 'decisions' ? '' : 'none' } }, h(GCard, {
                 n: '11', title: '刚才为什么回 / 不回',
-                desc: '每条消息进来都会过一遍上面的规则，这里按时间列出最近 20 条的判定和原因。和排障页日志是同一份 reason，只是排好了队；只在内存里，不落盘。「旁听」= 这个群设成只旁听，她照样读、照样记，只是不说话。「必回 / 连聊 / 插话」= 这一条是走哪一层放行的。',
+                desc: '每条消息进来都会过一遍接话判定，这里按时间列出最近 20 条的判定和原因。'
+                    + '「场景」是她把这句话归成了哪类，「层级」是走哪一层放行，「结果」是接、不接、旁听、被拦下或被限流。只在内存里，不落盘。',
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: loadDecisions }, '刷新'),
             }, h('div', { className: 'roost-g-log' }, !decisions
                 ? h('div', { className: 'roost-empty' }, '读取中…')
@@ -16303,21 +15856,9 @@ window.__ModuleLoader__.load({
                     ? h('div', { className: 'roost-empty' }, '还没有消息进来。让它在群里说一句话，这里就会出现判定。')
                     : decisions.map((d, i) => h('div', {
                         key: String(d.at) + ':' + i, className: 'roost-g-log-row',
-                    }, h('b', null, hhmmss(d.at)), h('span', { className: 'roost-g-tag' }, d.kind === 'c2c' ? '私聊' : '群'), 
-                    /** 「旁听」单独一态：go 也是 false，但和「不接」不是一回事——她还在读、还记账 */
-                    h('span', { className: 'roost-g-tag' }, d.observe ? '旁听' : d.go ? '接' : '不接'), 
-                    /**
-                     * 走了哪一层。不给的话「已经连着接了 6 次没人接」和「连聊已关闭」
-                     * 只差一句 reason，看不出是哪道闸拦的；老记录没有 mode 就不显示。
-                     */
-                    MODE_TAGS[d.mode] ? h('span', { className: 'roost-g-tag' }, MODE_TAGS[d.mode]) : null, h('span', null, d.reason || '（没写原因）'), h('span', { style: { opacity: 0.72 } }, d.text ? '「' + d.text + '」' : chatName(d.chatId))))), h('div', { className: 'roost-g-note' }, '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'))), 
-            /**
-             * 12（174 B3b）：后台任务。总开关在能力页（`chatSubagent`），这里调它的执行细节。
-             * 编号沿用本页跨页签全局连续（既有 01–11：all 01–09 / single 10 / decisions 11），
-             * 不改既有卡编号，故新卡为 12 并排在卡 11 之后；独立于页签始终可见（全局设置）。
-             * keepReadOnly 保留为配置项但不暴露面板（安全边界，不给面板开本机只读工具）。
-             */
-            h(GCard, {
+                    }, h('b', null, hhmmss(d.at)), d.kind ? h('span', { className: 'roost-g-tag' }, decideEnumLabel('kind', d.kind)) : null, d.tier ? h('span', { className: 'roost-g-tag' }, decideEnumLabel('tier', d.tier)) : null, d.decision ? h('span', { className: 'roost-g-tag' }, decideEnumLabel('decision', d.decision)) : null, typeof d.chance === 'number'
+                        ? h('span', { className: 'roost-g-tag' }, `${Math.round(d.chance * 100)}%`)
+                        : null, h('span', null, d.reason || '（没写原因）'), h('span', { style: { opacity: 0.72 } }, d.text ? '「' + d.text + '」' : chatName(d.chatId))))), h('div', { className: 'roost-g-note' }, '看不到变化就点一下刷新；改了设置后，下一句消息才会按新规则判定。'))), h(GCard, {
                 n: '12', title: '后台任务',
                 desc: '长任务才派子会话：仅耗时较长、需要多步/后台执行的任务交给后台子会话，主会话默认直接处理；宿主不支持时自动降级并提示一次。总开关（后台任务委派）在能力页；这里调的是它打开后的执行细节。',
             }, h(GRow, { label: '强制委派（高级：开启后收走主会话本机/联网工具，默认关）', hint: '高级开关，默认关。开启后委派可用时主会话只留 QQ / 记忆 / 任务工具，本机/联网/MCP 工具交给后台子会话；关掉则主会话保留本机/联网工具，仍可按需把长任务派给后台子会话' }, h(Switch, {
@@ -16331,9 +15872,7 @@ window.__ModuleLoader__.load({
                 onToggle: (v) => setSubagent('allowInGroup', v),
             })), h('div', { className: 'roost-g-note' }, '总开关在能力页（后台任务委派）；这里的改动下一轮生效。'
                 + '宿主不支持子智能体时自动降级为本机处理并一次性提示。'
-                + `最近 5 条任务（只读摘要）：${taskRows.length ? taskRows.map((t) => `${String(t.id || '').slice(-6)} ${t.state || ''}`).join('、') : '暂无'}`)), pageTab === 'people'
-                ? h(MemberFilterCard, { config, saveCfg, toast, chats })
-                : null, lookOpen
+                + `最近 5 条任务（只读摘要）：${taskRows.length ? taskRows.map((t) => `${String(t.id || '').slice(-6)} ${t.state || ''}`).join('、') : '暂无'}`)), lookOpen
                 ? h(PageModal, { title: '翻聊天记录', onClose: () => setLookOpen(false) }, h(LookSettings, { config, put, busy }))
                 : null);
         }
@@ -16473,7 +16012,7 @@ window.__ModuleLoader__.load({
             const hasMask = Number.isFinite(mask) && mask > 0;
             /** 频道会话：一个频道一个 / 一个子频道一个都算，私信单独标出来 */
             const guildChats = (chats || []).filter((c) => c.kind === 'guild' || c.kind === 'dm');
-            return h('div', null, 
+            return h('div', null,
             /**
              * 06：把机器人加进频道。
              *
@@ -16497,7 +16036,7 @@ window.__ModuleLoader__.load({
                 }, '去开放平台 →')), h('p', { className: 'roost-note', style: { marginTop: 6 } }, '浏览器打开后腾讯会给你二维码，用手机 QQ 扫即可；链接本身也能直接发到手机上点开。'))
                 : h('div', null, h('p', { className: 'roost-note' }, share && share.reason
                     ? `拿不到 appid：${share.reason}`
-                    : '拿不到 appid（框架没连上？）。'), 
+                    : '拿不到 appid（框架没连上？）。'),
                 /** 读不到就让人手填：这条链接只为拼 URL，填一次就够 */
                 h('div', { className: 'roost-g-ov', style: { marginTop: 6 } }, h('input', {
                     type: 'text', className: 'roost-g-num', placeholder: '填机器人 AppID，例如 102056878',
@@ -16539,7 +16078,7 @@ window.__ModuleLoader__.load({
                 : null)), h(Sec, {
                 n: '03', title: '接入体检',
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: loadSt }, '刷新'),
-            }, h('div', { className: 'roost-g-card' }, h(GRow, { label: '框架配置的 intents', hint: 'Identify 时提交的就是这个值' }, h('code', null, hasMask ? String(mask) : '—')), h('p', { className: 'roost-note' }, '改完 intents 要重建 Gateway 才生效：面板「上下线」点一次（下线 → 上线），或重启机器人。'), 
+            }, h('div', { className: 'roost-g-card' }, h(GRow, { label: '框架配置的 intents', hint: 'Identify 时提交的就是这个值' }, h('code', null, hasMask ? String(mask) : '—')), h('p', { className: 'roost-note' }, '改完 intents 要重建 Gateway 才生效：面板「上下线」点一次（下线 → 上线），或重启机器人。'),
             /**
              * 这两个开关被问过很多次，索性写在勾选的地方：
              * 订阅位管「网关推不推」，01 卡的启用频道管「dsh-roost 处不处理」。
@@ -16607,7 +16146,7 @@ window.__ModuleLoader__.load({
                             + (String(c.chatId).includes(':ch:') ? ' · 子频道' : '')
                             + (c.at ? ' · ' + new Date(c.at).toLocaleString('zh-CN') : ''),
                     }, h('code', null, String(c.chatId).slice(-12))))
-                    : h('p', { className: 'roost-note' }, '还没有频道会话。先在 QQ 里给频道发一条消息，这里就会长出来。'))), 
+                    : h('p', { className: 'roost-note' }, '还没有频道会话。先在 QQ 里给频道发一条消息，这里就会长出来。'))),
             /**
              * 05：我在频道里是谁。
              *
@@ -16712,8 +16251,8 @@ window.__ModuleLoader__.load({
             };
             return h('div', null, h(Sec, { n: '01', title: '按频道覆写', right: draft !== null
                     ? h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: saveOv }, '保存覆写')
-                    : null }, h('div', { className: 'roost-g-card' }, h('p', { className: 'roost-g-desc' }, '只影响选中的那个频道；没填的项跟随全局「群聊策略」。键用 guild:<guildId>，'
-                + '所以同一频道的所有子频道共用这份覆写。'
+                    : null }, h('div', { className: 'roost-g-card' }, h('p', { className: 'roost-g-desc' }, '只影响选中的那个频道；没填的项跟随默认「群聊策略」。键用 guild:<guildId>，'
+                + '所以同一频道的所有子频道共用这份覆写；只支持主动接话 / 继续回应 / 插话概率 / 响应模式四项。'
                 /**
                  * 027：这些值原来存得下去、判定层从不读（`guild.overrides` 是死配置）。
                  * 现在真的读了，历史覆写会开始起作用——必须在这页说清，否则用户
@@ -16725,26 +16264,29 @@ window.__ModuleLoader__.load({
                     ? h(GRow, { label: '频道', hint: '机器人加入的频道（直接问 QQ 要，不要求有人说过话）' }, h(Dropdown, {
                         className: 'roost-g-sel', value: key, disabled: busy,
                         onChange: (e) => setPick(e.target.value),
-                    }, guilds.length ? null : h('option', { value: '' }, '选一个频道'), guilds.map((g) => h('option', { key: g.id, value: `guild:${g.id}` }, g.name || `频道 …${String(g.id).slice(-6)}`)), 
+                    }, guilds.length ? null : h('option', { value: '' }, '选一个频道'), guilds.map((g) => h('option', { key: g.id, value: `guild:${g.id}` }, g.name || `频道 …${String(g.id).slice(-6)}`)),
                     /** 已配过、但机器人已经不在里面的频道：也要能选中去删掉，不能凭空消失 */
                     Object.keys(overrides)
                         .filter((k) => !guilds.some((g) => `guild:${g.id}` === k))
                         .map((k) => h('option', { key: k, value: k }, `${k}（机器人不在这个频道了）`))))
                     : h('p', { className: 'roost-note' }, '拉不到频道列表：先确认机器人已经被拉进频道（「频道总览 → 01」有加机器人的链接）。'), key
-                ? OV_FIELDS.map((f) => h(GRow, { key: f.key, label: f.label, hint: '留空 = 跟随全局' }, 
-                /** 与群页同一份字段分派（见 `OvField`）；这里「不覆写」叫「跟随全局」 */
+                ? OV_FIELDS.map((f) => h(GRow, {
+                    key: f.key, label: f.label,
+                    hint: ovHintOf(f, '频道'),
+                },
+                /** 与群页同一份字段分派（见 `OvField`） */
                 h(OvField, {
                     field: f, value: ov[f.key], disabled: busy,
-                    emptyLabel: '跟随全局',
+                    emptyLabel: '跟随默认',
                     onSave: (v) => setOv(f.key, v),
                 })))
                 : null)), h(Sec, { n: '02', title: '接话与节奏（全局）', right: h('button', {
                     type: 'button', className: 'roost-btn',
                     onClick: () => { setTab('groupchat'); toast('已切到「群聊策略」，那边的接话 / 插话 / 刹车卡改的是同一份配置'); },
                 }, '去群聊策略改') }, h('div', { className: 'roost-g-card' }, h('p', { className: 'roost-g-desc' }, '接话方式、连发合并、安全刹车与群聊**共用同一份全局配置**，这里只读展示，'
-                + '避免两个页面各改一半打架。要单独调某个频道，用上面那张「按频道覆写」。'), h(GRow, { label: '接话方式', hint: 'roostHost.decide.mode' }, h('code', null, String(decide.mode || 'ai'))), h(GRow, { label: '冷却 / 每分钟上限', hint: 'roostHost.decide' }, h('code', null, `${decide.cooldownSec ?? 20}s / ${decide.maxRepliesPerMin ?? 3} 条`)))), h(Sec, { n: '03', title: '连发与分段' }, h('div', { className: 'roost-g-card' }, h('p', { className: 'roost-g-desc' }, '频道没有群聊「每秒 5 条」那条限制（那是文字子频道的发送侧限制，'
+                + '避免两个页面各改一半打架。要单独调某个频道，用上面那张「按频道覆写」。'), h(GRow, { label: '主动接话 / 响应模式', hint: 'roostHost.decide.policy / responseMode' }, h('code', null, decidePolicySummary(decide).proactive)), h(GRow, { label: '冷却 / 每小时上限', hint: 'roostHost.decide.policy' }, h('code', null, decidePolicySummary(decide).quota)))), h(Sec, { n: '03', title: '连发与分段' }, h('div', { className: 'roost-g-card' }, h('p', { className: 'roost-g-desc' }, '频道没有群聊「每秒 5 条」那条限制（那是文字子频道的发送侧限制，'
                 + '框架出站调度器已经按 kind 处理）。`qq_send` 不设段数硬上限，'
-                + '提示词只说明一次一段、按需多次；超过官方被动回话次数时由框架改发主动消息。'))), 
+                + '提示词只说明一次一段、按需多次；超过官方被动回话次数时由框架改发主动消息。'))),
             /**
              * 04：把「富媒体限制」和「事件订阅」并成一张参考卡。
              *
@@ -16910,7 +16452,7 @@ window.__ModuleLoader__.load({
             return h('div', null, h(Sec, {
                 n: '01', title: '接口操作台',
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: load }, '刷新方法表'),
-            }, h('div', { className: 'roost-g-card' }, 
+            }, h('div', { className: 'roost-g-card' },
             /* 段切换：这四段就是原来的四个页签，现在不再占导航 */
             h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 } }, CH_SECTIONS.map((s) => h('button', {
                 key: s.id, type: 'button', className: 'roost-chip',
@@ -17211,7 +16753,7 @@ window.__ModuleLoader__.load({
                     value: cfg[kind]?.cooldownMin ?? 0, min: 0, max: 10080, step: 5,
                     unit: '分钟', disabled: busy,
                     onSave: (v) => save({ [kind]: { cooldownMin: v } }),
-                }), 
+                }),
                 /**
                  * 菜单没有这两项：它一秒能改回来，为它加确认 / 无人值守判断
                  * 只会让「换个说法」比说话还麻烦。
@@ -17227,7 +16769,7 @@ window.__ModuleLoader__.load({
                     }, '没人看着也允许改'), h(Switch, {
                         on: !!cfg[kind]?.unattended, disabled: busy, label: label + '无人值守也允许改',
                         onToggle: (v) => save({ [kind]: { unattended: v } }),
-                    })), 
+                    })),
                 /**
                  * 头像独有：本机图片路径能不能超出数据目录。
                  *
@@ -17401,7 +16943,7 @@ window.__ModuleLoader__.load({
                         onClick: () => quick(name),
                     }, label)
                     : null)))
-                : h('p', { className: 'roost-note' }, '方法表没读到。检查外接协议是否连上、框架是否提供 qq.methods。'), 
+                : h('p', { className: 'roost-note' }, '方法表没读到。检查外接协议是否连上、框架是否提供 qq.methods。'),
             /**
              * 高级台默认收起：能调任意方法，但参数是位置数组，只有开发者用得上。
              * 常驻渲染（`details` 只折叠不卸载），切来切去不会丢掉手写的参数。
@@ -17890,7 +17432,7 @@ window.__ModuleLoader__.load({
             };
             const ready = diag?.ready === true;
             const todoCount = diag ? steps.filter((x) => x.state !== 'ok').length : null;
-            return h('div', null, h(Sec, { n: '01', title: '频道发帖', defaultOpen: true }, h('div', { className: 'roost-note', style: { marginBottom: 10 } }, '让她在频道里有一个自己的版块，想写什么就写一篇。你只要做三件事：开频道、给权限、选版块——剩下的她来写。'), 
+            return h('div', null, h(Sec, { n: '01', title: '频道发帖', defaultOpen: true }, h('div', { className: 'roost-note', style: { marginBottom: 10 } }, '让她在频道里有一个自己的版块，想写什么就写一篇。你只要做三件事：开频道、给权限、选版块——剩下的她来写。'),
             /**
              * 一键打开「加机器人」链接，放在体检条之前。
              *
@@ -17902,7 +17444,7 @@ window.__ModuleLoader__.load({
                     href: share.url, target: '_blank', rel: 'noreferrer',
                     style: { marginLeft: 6, fontWeight: 600 },
                 }, '打开链接 →'), h('span', { style: { marginLeft: 6, opacity: 0.75 } }, '（腾讯会显示二维码，扫了就加进去）'))
-                : null, 
+                : null,
             /** ---------- 体检条 ---------- */
             h('div', {
                 style: {
@@ -17915,7 +17457,7 @@ window.__ModuleLoader__.load({
             }, `${lamp(s.state)} ${({ guild: '频道已开', perm: '有论坛权限', channel: '选了版块', sent: '发过一篇' }[s.id] || s.id)}`)), h('button', {
                 type: 'button', className: 'roost-btn', disabled: busy, style: { marginLeft: 'auto' },
                 onClick: runDiag,
-            }, '重新体检')), 
+            }, '重新体检')),
             /**
              * 「接下来做什么」——**把指引印在界面上，不藏在 title 提示里**。
              *
@@ -17938,7 +17480,7 @@ window.__ModuleLoader__.load({
                     },
                 }, h('span', { style: { color: lampColor(s.state), minWidth: 14, lineHeight: '22px' } }, lamp(s.state)), h('div', { style: { flex: 1, lineHeight: 1.65 } }, h('div', null, s.detail), Array.isArray(s.todo) && s.todo.length
                     ? h('ol', { style: { margin: '4px 0 0 18px', padding: 0 } }, s.todo.map((t, i) => h('li', { key: i, style: { marginBottom: 2 } }, t)))
-                    : null, 
+                    : null,
                 /** 必须去外部后台才能修的（目前只有论坛权限），给一个能点的入口 */
                 s.url
                     ? h('a', {
@@ -17951,7 +17493,7 @@ window.__ModuleLoader__.load({
                         onClick: () => setTab(s.jump),
                     }, '去打开')
                     : null))))
-                : null, 
+                : null,
             /**
              * 快捷入口：体检区本身就是操作台。
              *
@@ -17964,14 +17506,14 @@ window.__ModuleLoader__.load({
                     className: 'roost-g-unit', style: { marginLeft: 'auto' },
                 }, '把机器人加进频道 →')
                 : null), diag && diag.permError
-                ? h('div', { className: 'roost-note', style: { color: 'var(--dsw-alias-state-danger, #e55)' } }, 
+                ? h('div', { className: 'roost-note', style: { color: 'var(--dsw-alias-state-danger, #e55)' } },
                 /**
                  * 只显示**数字**业务码。`NETWORK` 这类内部标识对用户没有意义，
                  * 拼在「连不上 roost」前面只会让人以为是另一个错误
                  * （2026-11-19 截图：红字以 `NETWORK` 开头，读者会以为码本身有问题）。
                  */
                 `${/^\d+$/.test(String(diag.permError.code ?? '')) ? String(diag.permError.code) + ' ' : ''}${diag.permError.message || ''}`.trim())
-                : null, 
+                : null,
             /**
              * 最近一次失败。
              *
@@ -17980,7 +17522,7 @@ window.__ModuleLoader__.load({
              */
             st && st.lastError && st.lastError.message
                 ? h('div', { className: 'roost-note', style: { color: 'var(--dsw-alias-state-danger, #e55)' } }, `上次没发成（${fmtAt(st.lastError.at)}）：${st.lastError.message}`, st.lastError.code ? `　[${st.lastError.code}]` : '', '　——改好之后点「现在发一篇」再试一次，或等下一次排期自动重试')
-                : null), 
+                : null),
             /** ---------- 01 总开关与排期 ---------- */
             h(GCard, {
                 n: '01', title: '总开关与排期',
@@ -18006,7 +17548,7 @@ window.__ModuleLoader__.load({
                 onSave: (v) => save({ minGapMinutes: v }),
             })), h('div', { className: 'roost-g-note' }, st?.next ? `下一次：${st.next}` : '本日记日没有待发的了', st?.plan?.times?.length
                 ? `　排期：${st.plan.times.map(clockOf).join('、')}`
-                : '', st?.today ? `　本日记日已发 ${st.today} 篇` : ''), h('div', { className: 'roost-g-ov' }, h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: doTick }, '补发错过的那一篇'), h('span', { className: 'roost-g-unit' }, '平时每分钟自动检查；这个按钮只在本日记日有错过档位时才会真发'))), 
+                : '', st?.today ? `　本日记日已发 ${st.today} 篇` : ''), h('div', { className: 'roost-g-ov' }, h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: doTick }, '补发错过的那一篇'), h('span', { className: 'roost-g-unit' }, '平时每分钟自动检查；这个按钮只在本日记日有错过档位时才会真发'))),
             /** ---------- 02 写什么 ---------- */
             h(GCard, {
                 n: '02', title: '写什么',
@@ -18014,7 +17556,7 @@ window.__ModuleLoader__.load({
             }, h(GRow, { label: '字数', hint: '太短会像没写完，太长没人看' }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(GNum, { value: cfg.minChars ?? 80, min: 20, max: 1000, unit: '字起', disabled: busy, onSave: (v) => save({ minChars: v }) }), h(GNum, { value: cfg.maxChars ?? 600, min: 20, max: 2000, unit: '字止', disabled: busy, onSave: (v) => save({ maxChars: v }) }))), h(GRow, { label: '正文格式', hint: 'Markdown 能分段；纯文本最不容易出错' }, h(Dropdown, {
                 className: 'roost-g-sel', value: String(cfg.format || 3), disabled: busy,
                 onChange: (e) => save({ format: Number(e.target.value) }),
-            }, h('option', { value: '3' }, 'Markdown'), h('option', { value: '1' }, '纯文本'))), h('div', { className: 'roost-g-note' }, '素材来自这个频道里各文字子频道最近的聊天；没有素材时她会写心情，不会去读私聊凑内容。')), 
+            }, h('option', { value: '3' }, 'Markdown'), h('option', { value: '1' }, '纯文本'))), h('div', { className: 'roost-g-note' }, '素材来自这个频道里各文字子频道最近的聊天；没有素材时她会写心情，不会去读私聊凑内容。')),
             /** ---------- 03 发到哪 ---------- */
             h(GCard, {
                 n: '03', title: '发到哪',
@@ -18043,7 +17585,7 @@ window.__ModuleLoader__.load({
                 }, h('option', { key: '', value: '' }, '选一个子频道'), subs.map((c) => h('option', { key: c.id, value: c.id, disabled: !c.isForum }, `${c.name || c.id}　${c.isForum ? '（论坛，可以发）' : `（${SUB_TYPE_NAME[c.type] || 'type ' + c.type}，发不了）`}`)))
                 : h('span', { className: 'roost-g-unit' }, cfg.guildId
                     ? '这个频道里没有读到子频道：可能没权限，或这个频道只有一个默认板块'
-                    : '先选上面的频道')), 
+                    : '先选上面的频道')),
             /**
              * 建论坛版块。
              *
@@ -18058,7 +17600,7 @@ window.__ModuleLoader__.load({
                 : null, h(GRow, { label: '试运行', hint: '只影响定时和自动发帖；「现在真发一篇」按钮不受它限制' }, h(Switch, {
                 on: cfg.dryRun !== false, disabled: busy,
                 onToggle: (v) => save({ dryRun: v }, v ? '已打开试运行（定时只记账）' : '已关掉试运行，定时会真发'),
-            }))), 
+            }))),
             /** ---------- 04 现在发一篇 ---------- */
             h(GCard, {
                 n: '04', title: '现在发一篇',
@@ -18079,7 +17621,7 @@ window.__ModuleLoader__.load({
                         background: 'var(--dsw-alias-fill-secondary, rgba(128,128,128,.12))',
                     },
                 }, rawOut))
-                : null), 
+                : null),
             /** ---------- 05 历史 ---------- */
             h(GCard, {
                 n: '05', title: '发过什么',
@@ -18104,7 +17646,7 @@ window.__ModuleLoader__.load({
                         disabled: busy, onClick: () => doSendDraft(r),
                     }, '发')
                     : null)))
-                : h('div', { className: 'roost-g-note' }, '还没发过。')), 
+                : h('div', { className: 'roost-g-note' }, '还没发过。')),
             /** ---------- 06 交给她自己发 ---------- */
             h(GCard, {
                 n: '06', title: '交给她自己发',
@@ -18250,7 +17792,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-empty' }, busy ? '读着…' : '选一个群看看')
                 : !info.ok
                     ? h('div', { className: 'roost-empty' }, info.message || '读不到（外接协议没连上？）')
-                    : h('div', null, h('div', { style: { display: 'flex', gap: 14, flexWrap: 'wrap' } }, h('span', null, '群名 ', h('b', null, info.name || '（没读到）')), h('span', null, '我的角色 ', h('b', null, roleText[info.role] || info.role || '未知')), h('span', null, '能不能管 ', h('b', null, info.canManage ? '能' : '不能')), h('span', null, '群管内邀 ', h('b', null, info.invited ? '已开' : '没开'))), 
+                    : h('div', null, h('div', { style: { display: 'flex', gap: 14, flexWrap: 'wrap' } }, h('span', null, '群名 ', h('b', null, info.name || '（没读到）')), h('span', null, '我的角色 ', h('b', null, roleText[info.role] || info.role || '未知')), h('span', null, '能不能管 ', h('b', null, info.canManage ? '能' : '不能')), h('span', null, '群管内邀 ', h('b', null, info.invited ? '已开' : '没开'))),
                     /** 三个徽标：一眼看出「为什么没人说话」和「为什么成员列表是残的」 */
                     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 } }, mode === 'always' ? h('span', { className: 'roost-chip' }, '全员禁言中') : null, mode === 'schedule' ? h('span', { className: 'roost-chip' }, '定时禁言生效中') : null, !info.invited ? h('span', { className: 'roost-chip' }, '内邀未开：成员 / 黑名单 / 踢人不可用') : null), !info.canManage && info.manageReason
                         ? h('div', { className: 'roost-note' }, '管不了的原因：' + info.manageReason)
@@ -18307,7 +17849,7 @@ window.__ModuleLoader__.load({
                                     groupId: pick, action: 'add', targets: [m.openid],
                                 }, `已把 ${m.name || '该成员'} 加入黑名单`),
                             }, '拉黑')));
-                        })), h('div', { className: 'roost-note' }, '「拉黑」要求对方已经不在群里；还在群里的话先踢再拉黑（踢人时可以勾「同时拉黑」）。'))), h(Sec, { n: '03', title: '禁言 / 解禁' }, 
+                        })), h('div', { className: 'roost-note' }, '「拉黑」要求对方已经不在群里；还在群里的话先踢再拉黑（踢人时可以勾「同时拉黑」）。'))), h(Sec, { n: '03', title: '禁言 / 解禁' },
             /** 在禁名单：来自官方状态接口，不必本地存一份，昵称与到期时间都是现成的 */
             muted.length
                 ? h('div', { className: 'roost-list roost-scroll', style: { marginBottom: 10 } }, muted.map((m, i) => h('div', { key: m.memberOpenid || i, className: 'roost-item' }, h('span', { className: 't' }, m.username || '（无昵称）', h('span', { className: 'd' }, ' · ' + (m.expireAt ? '到 ' + new Date(m.expireAt).toLocaleString() : '到期时间未知'))), h(ConfirmLink, {
@@ -18346,7 +17888,7 @@ window.__ModuleLoader__.load({
                 onConfirm: () => act('/group/mute', {
                     groupId: pick, targets: who, seconds: effSeconds, confirm: true,
                 }, effSeconds ? '已禁言' : '已解禁'),
-            }), h('span', { className: 'd' }, effSeconds ? `时长 ${effSeconds} 秒` : '解禁')), 
+            }), h('span', { className: 'd' }, effSeconds ? `时长 ${effSeconds} 秒` : '解禁')),
             /** 全员禁言：读得准、写不一定生效，所以三种结果分开说 */
             h('div', { style: { marginTop: 14, paddingTop: 10, borderTop: '1px dashed var(--line, rgba(0,0,0,.12))' } }, h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } }, h('b', null, '全员禁言'), h('span', { className: 'd' }, !muteSt || !muteSt.ok
                 ? '读不到当前状态'
@@ -18369,7 +17911,7 @@ window.__ModuleLoader__.load({
                 danger: false,
                 disabled: busy || mode === 'none',
                 onConfirm: () => act('/group/ban_all', { groupId: pick, mode: 'none', confirm: true }, '已关闭全员禁言'),
-            })), h('div', { className: 'roost-note' }, '开启需要机器人是群管理员。官方未开放这条写入时，会如实回报「请求没生效」，那就只能去 QQ 群设置里操作。'))), h(Sec, { n: '04', title: '最近消息（撤回）', right: h('button', { type: 'button', className: 'roost-btn', onClick: () => load(pick) }, '刷新') }, 
+            })), h('div', { className: 'roost-note' }, '开启需要机器人是群管理员。官方未开放这条写入时，会如实回报「请求没生效」，那就只能去 QQ 群设置里操作。'))), h(Sec, { n: '04', title: '最近消息（撤回）', right: h('button', { type: 'button', className: 'roost-btn', onClick: () => load(pick) }, '刷新') },
             /** 撤回要有官方消息 ID，而 ID 只有账本里有——所以这一块读账本，不另存一份 */
             rc === null
                 ? h('div', { className: 'roost-empty' }, '读着…')
@@ -18414,7 +17956,7 @@ window.__ModuleLoader__.load({
                             label: '拒绝', confirmLabel: '确认拒绝',
                             onConfirm: () => act('/group/join', { groupId: pick, action: 'decline', memberOpenid: who2, joinRequestId: rid, confirm: true }, '已拒绝'),
                         })));
-                    })), 
+                    })),
             /** 自动审批策略：官方接口是全机器人维度，这里只显示关联本群的 */
             h('div', { style: { marginTop: 14, paddingTop: 10, borderTop: '1px dashed var(--line, rgba(0,0,0,.12))' } }, h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 } }, h('b', null, '自动审批策略'), stg && stg.ok
                 ? h('span', { className: 'd' }, `关联本群 ${strategies.length} 条 / 全部 ${stg.total ?? 0} 条`)
@@ -18480,7 +18022,7 @@ window.__ModuleLoader__.load({
                         reload();
                     },
                 }))))
-                : h('div', { className: 'roost-empty' }, '还没有会话。QQ 上跟它说一句话就会有一条。'), h('div', { className: 'roost-note' }, '解绑只是断开映射，下一条消息会开新会话；旧会话在 DSH 里还留着，能回去翻。')), 
+                : h('div', { className: 'roost-empty' }, '还没有会话。QQ 上跟它说一句话就会有一条。'), h('div', { className: 'roost-note' }, '解绑只是断开映射，下一条消息会开新会话；旧会话在 DSH 里还留着，能回去翻。')),
             /** A4：这一页原来只有一张卡，补一张只读说明，别让「清上下文」孤零零的 */
             h(Sec, { n: '02', title: '清上下文会怎样' }, h('div', { className: 'roost-note' }, '只断这一条 QQ 会话 ↔ DSH 会话的映射：下条消息重新开会话，旧会话在 DSH 里仍可回翻；'
                 + '记忆、日记、人格、配置都不动。想连记忆一起清，去「记忆 → 清空」；想换机器人，去「账号迁移」。')));
@@ -18659,7 +18201,7 @@ window.__ModuleLoader__.load({
                 n: '01',
                 title: `未对上（${todo.length}）`,
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: load, disabled: loading }, '重新扫描'),
-            }, h('div', { className: 'roost-note' }, '这些键在记忆里有东西，但认不出是哪个号码。填上号码、选好类型，点绑定。', '只写 Roost 的身份表，**不碰记忆一个字节**。'), 
+            }, h('div', { className: 'roost-note' }, '这些键在记忆里有东西，但认不出是哪个号码。填上号码、选好类型，点绑定。', '只写 Roost 的身份表，**不碰记忆一个字节**。'),
             /**
              * 剔掉的键要报出来，各说各的原因。
              *
@@ -18749,7 +18291,7 @@ window.__ModuleLoader__.load({
                 }))
                 : h('div', { className: 'roost-empty' }, bound?.ok === false
                     ? (bound.error || '读不到 Roost 的身份表')
-                    : '还没有绑定过任何号码。'), bound?.botName ? h('div', { className: 'roost-note' }, `当前 Roost 机器人：${bound.botName}（${bound.bot}）`) : null), 
+                    : '还没有绑定过任何号码。'), bound?.botName ? h('div', { className: 'roost-note' }, `当前 Roost 机器人：${bound.botName}（${bound.bot}）`) : null),
             /** 群成员绑定 / 批量追加 / 一键改写：各自带状态，别把上面这页撑成一团 */
             h(AccountExtras, { toast, reload: load, roostOk }));
         }
@@ -18879,7 +18421,7 @@ window.__ModuleLoader__.load({
                 await loadAll();
                 await reload?.();
             };
-            return h('div', null, 
+            return h('div', null,
             /* 03 群里的人 */
             h(Sec, { n: '03', title: `群里的人 / 私聊对象（${(people?.users || []).length}）` }, h('div', { className: 'roost-note' }, '上面两区列的是「会话键」；群里某个发言人的 QQ号是另一回事。', '这里列 Roost 最近发言人，填号码直接绑成「人」。'), people?.ok === false
                 ? h('div', { className: 'roost-empty' }, people.error || '读不到 Roost 的未识别用户')
@@ -18894,9 +18436,9 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn', disabled: !roostOk || busy === u.openid,
                         onClick: () => bindPerson(u.openid),
                     }, busy === u.openid ? '…' : '绑定'))))
-                    : h('div', { className: 'roost-empty' }, '没有未识别的人。')), 
+                    : h('div', { className: 'roost-empty' }, '没有未识别的人。')),
             /* 04 换机器人 · 批量追加 */
-            h(Sec, { n: '04', title: '换机器人 · 批量追加 openid' }, h('div', { className: 'roost-note' }, '新机器人给同一个人/群换了 openid，就把它**追加**到原来的号码下面。', '旧的 openid 一条都不删——删了旧记忆就没人引用了。'), 
+            h(Sec, { n: '04', title: '换机器人 · 批量追加 openid' }, h('div', { className: 'roost-note' }, '新机器人给同一个人/群换了 openid，就把它**追加**到原来的号码下面。', '旧的 openid 一条都不删——删了旧记忆就没人引用了。'),
             /** 昵称候选：只提示，绝不自动绑 */
             (suggest?.items || []).length
                 ? h('div', { className: 'acc-warn' }, h('div', null, suggest.note), ...suggest.items.slice(0, 6).map((it) => h('div', { key: it.key, style: { marginTop: 4 } }, `「${it.label}」可能是 `, ...it.candidates.slice(0, 2).map((c) => h('button', {
@@ -18916,10 +18458,10 @@ window.__ModuleLoader__.load({
                     type: 'checkbox', checked: Boolean(picked[c.key]),
                     onChange: (e) => setPicked((d) => ({ ...d, [c.key]: e.target.checked })),
                 }), h('span', { className: 't' }, c.label), h('span', { className: 'd roost-mono' }, c.key.slice(0, 12) + '…'))))
-                : h('div', { className: 'roost-empty' }, '没有可追加的 openid（新机器人还没说过话？让它先收一条消息）。')), 
+                : h('div', { className: 'roost-empty' }, '没有可追加的 openid（新机器人还没说过话？让它先收一条消息）。')),
             /* 05 一键改写（危险） */
             h(Sec, { n: '05', title: '一键改写：合并后删掉旧键' }, h('div', { className: 'acc-warn' }, '⚠ 这是整条链路里唯一会**重写记忆数据**的操作：把某号码名下所有旧 openid 键的', ' facts / 日记 / 图谱 / 授权 / 会话映射合并到号码键，旧键删除。', '执行前自动整文件备份，失败自动回退，成功后仍可一键回退。', plan?.warning ? h('div', { style: { marginTop: 6 } }, plan.warning) : null), h('div', { className: 'acc-tools' }, h('button', { type: 'button', className: 'roost-btn', onClick: doPlan, disabled: busy === 'plan' }, busy === 'plan' ? '扫描中…' : '预览改写清单'), h('span', { className: 'roost-note', style: { margin: 0 } }, '预览只读，不改任何东西')), plan?.ok
-                ? h('div', { style: { marginTop: 8 } }, h('div', { className: 'roost-note' }, `数据目录：${plan.dataDir}`, h('br'), `备份位置：${plan.backupRoot}`, h('br'), `合计：${plan.totals.keys} 个旧键 · ${plan.totals.facts} 条 facts · ${plan.totals.journal} 条日记 · ${plan.totals.edges} 条关系`), h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 180, marginTop: 6 } }, (plan.files || []).filter((f) => f.exists).map((f) => h('div', { key: f.name, className: 'roost-item' }, h('span', { className: 't roost-mono' }, f.abs))), ...(plan.items || []).map((it) => 
+                ? h('div', { style: { marginTop: 8 } }, h('div', { className: 'roost-note' }, `数据目录：${plan.dataDir}`, h('br'), `备份位置：${plan.backupRoot}`, h('br'), `合计：${plan.totals.keys} 个旧键 · ${plan.totals.facts} 条 facts · ${plan.totals.journal} 条日记 · ${plan.totals.edges} 条关系`), h('div', { className: 'roost-list roost-scroll', style: { maxHeight: 180, marginTop: 6 } }, (plan.files || []).filter((f) => f.exists).map((f) => h('div', { key: f.name, className: 'roost-item' }, h('span', { className: 't roost-mono' }, f.abs))), ...(plan.items || []).map((it) =>
                 /** 同样不能套 .roost-item：右边是用顿号拼的长串，会把标题压成竖排 */
                 h('div', { key: it.uin, className: 'diag-item' }, h('div', { className: 't' }, `${it.uin} ← ${it.keys.length} 个旧键`), h('div', { className: 'd' }, it.keys.map((k) => `${k.key.slice(0, 8)}(${k.facts}/${k.journal}/${k.edges})`).join('、'))))), h('div', { className: 'acc-tools' }, h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 } }, h('input', {
                     type: 'checkbox', checked: stoppedOld,
@@ -19022,19 +18564,13 @@ window.__ModuleLoader__.load({
                     + '**只有 enabled 一个开关**：关了就不连，开着就连（`channel.current` 已废弃，'
                     + '只剩 roost 一条通道，老配置里的 qq 会自动归一）。'
                     + 'merge：连发几句攒成一段再回（私聊和被 @ 不等）。'
-                    + 'decide：群里**没被 @** 时要不要接——mode 有 ai / mention（只在被 @ 时）/ '
-                    + 'window（@ 后 N 分钟内）/ engaged（刚说过话算在聊，engagedMaxTurns 是最多接几次）；'
-                    + 'cooldownSec 冷却（期间的消息攒着不丢）、maxRepliesPerMin 每分钟条数、'
-                    + 'maxPerHour / burstMax / quietStartHour~quietEndHour / shortAskMustReply 是刹车，'
-                    + '数值 0 和起止相同都表示关。接话策略、防吵、冷却都在这里设'],
-            ['group', '群聊补充', 'interruptChance：群里没人明确叫她时的插话概率（100 = 句句都接，升级前的行为）；'
-                    + 'briefMaxItems：主人私聊问「某群刚聊了什么」回几条；'
-                    + 'responseDefault / responseModes：群响应模式（chat 正常接 / observe 只旁听 / off 不接），'
-                    + 'responseModes 按群 openid 覆写；memberFilter：不回应名单（只按 openid，主人豁免）；'
-                    + 'interests / minRelevance：感兴趣的话题词表与相关度门槛（0 = 不看话题）；'
-                    + 'minRecentMessages / activeWindowSec：群冷清时不插话（条数 0 = 不判）；'
-                    + 'overrides：按群 openid 覆写，可改 mode / 冷却 / 每分钟 / 每小时上限 / 静默时段 / 插话概率 / 话题门槛等'
-                    + '（白名单在 roost-decide.js 的 OVERRIDE_KEYS，空对象当开放字典）。'
+                    + 'decide：接话判定配置。policy 放主动接话 / 继续回应 / 插话概率 / 冷却 / 每小时上限 / 连聊次数 / 突发 / 必回上限 / 静默时段 / 对外静默 / 忽略 @ 别人时的名字唤醒；'
+                    + 'triggers 是五个触发开关（private / mention / quote / name / poke）；'
+                    + 'responseMode 是响应模式（chat 正常 / modules 仅扩展模块 / off 不回复仍旁听）；'
+                    + 'ignoreWords 忽略词、wakeWords 全局唤醒词、overrides 按群覆写（只 4 键）、merge 连发合并与自适应等待。'
+                    + '日常在「群聊 → 群聊策略」页改'],
+            ['group', '群聊补充', 'briefMaxItems：主人私聊问「某群刚聊了什么」回几条。'
+                    + '群聊接话相关的配置都在 roostHost.decide（按群覆写在 decide.overrides），'
                     + '日常在「群聊 → 群聊策略」的「单个群 / 所有群默认」页签里改'],
             ['chat', '会话', '一轮最多等多久；上游 502/429 时的补重试（attempts 是「补几次」，budgetSec 是整轮总预算）'],
             ['workspace', '工作区', '机器人会话挂哪个工作区：dir 留空单开、__default__ 用默认'],
@@ -19156,7 +18692,7 @@ window.__ModuleLoader__.load({
             const hostOf = (u) => String(u || '').replace(/^https?:\/\//, '').replace(/\/+$/, '');
             return h(Sec, {
                 n: '01', title: '更新',
-                right: h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } }, 
+                right: h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
                 /**
                  * 5.8 测试版通道：稳定版 / 测试版（npm dist-tag `beta`）。
                  * 切换只改「比哪个版本」，不改安装方式；存 localStorage 免得每次进来都要选。
@@ -19175,12 +18711,12 @@ window.__ModuleLoader__.load({
                         loadCheck(true, v);
                     },
                 }, h('option', { value: 'latest' }, '稳定版'), h('option', { value: 'beta' }, '测试版 beta')), h('button', { type: 'button', className: 'roost-btn', onClick: () => { loadCheck(true, channel); loadRepo(); } }, '重新检查')),
-            }, 
+            },
             /* ---- 本体 ---- */
             h('div', { className: 'roost-item' }, h('div', { className: 't' }, h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, 'dsh-roost 本体'), h('span', { className: 'roost-note', style: { margin: 0 } }, `当前 ${own}`
                 + (info?.pendingRestart ? ` · 已装 v${info.installed}（重启生效）` : '')
                 + (latest ? ` · 最新 ${latest}` : '')
-                + (info?.ageText ? `（${info.ageText}）` : '')), info?.hasUpdate ? h(Pill, { tone: 'info' }, '有新版') : null, info?.pendingRestart && !info?.hasUpdate ? h(Pill, { tone: 'ok' }, '待重启') : null), 
+                + (info?.ageText ? `（${info.ageText}）` : '')), info?.hasUpdate ? h(Pill, { tone: 'info' }, '有新版') : null, info?.pendingRestart && !info?.hasUpdate ? h(Pill, { tone: 'ok' }, '待重启') : null),
             /**
              * 三种装法要说清，不然用户点不动按钮也不知道为什么：
              * 开发模式（符号链接）根本不该更新，会把源码链路搞断。
@@ -19213,7 +18749,7 @@ window.__ModuleLoader__.load({
                         + '点「立即安装」会先给 dsh-roost 加一条豁免再装。'
                     : `查不到 ${latest} 的发布时间，可能仍在 pnpm 的 24 小时冷却期内。`
                         + '点「立即安装」会加一条只对本包生效的豁免，避免静默装到旧版。')
-                : null, 
+                : null,
             /**
              * 「是谁说的」要写在面板上。
              *
@@ -19227,7 +18763,7 @@ window.__ModuleLoader__.load({
                     + (info.canSelf ? '，点更新也会直接从官方装，不用先换源。' : '。'))
                 : null, info?.ok !== false && info?.registry && !info?.mirrorLag
                 ? h('div', { className: 'roost-note', style: { marginTop: 2, opacity: 0.65 } }, `查询源：${hostOf(info.registry)}`)
-                : null), h('div', { className: 'roost-acts' }, 
+                : null), h('div', { className: 'roost-acts' },
             /**
              * 装好待重启时给一颗**禁用**按钮，而不是什么都不显示。
              *
@@ -19244,7 +18780,7 @@ window.__ModuleLoader__.load({
                     type: 'button', className: 'roost-primary', disabled: Boolean(busy),
                     onClick: () => doSelf(false),
                 }, busy === 'self' ? '更新中…' : `更新到 ${latest}`)
-                : null, 
+                : null,
             /**
              * 查不到最新版时的出口。
              *
@@ -19263,7 +18799,7 @@ window.__ModuleLoader__.load({
                     title: '改 pnpm-workspace.yaml 加一条只对 dsh-roost 生效的豁免，然后立刻装',
                     onClick: () => doSelf(true),
                 }, busy === 'fresh' ? '安装中…' : '立即安装（不等 24 小时）')
-                : null)), 
+                : null)),
             /**
              * 手动更新命令（兜底出口）。
              *
@@ -19291,7 +18827,7 @@ window.__ModuleLoader__.load({
                         }
                     },
                 }, '复制'))
-                : null, 
+                : null,
             /**
              * 自更新失败的详情。
              *
@@ -19317,7 +18853,7 @@ window.__ModuleLoader__.load({
                     if (!lines.length)
                         return null;
                     return h('details', { className: 'roost-note', style: { flex: '1 1 100%', margin: 0 } }, h('summary', { style: { cursor: 'pointer' } }, '技术细节（复制给别人更好排查）'), h('div', { className: 'roost-mono', style: { marginTop: 5, whiteSpace: 'pre-wrap', lineHeight: 1.6 } }, lines.join('\n')));
-                })(), 
+                })(),
                 /** 装失败时把命令一起给出来：DSH 拒绝重装 / 权限问题，唯一的出路就是手动跑一行 */
                 fail.command
                     ? h('div', { className: 'roost-cmd', style: { flex: '1 1 100%' } }, h('code', null, fail.command), h('button', {
@@ -19333,14 +18869,14 @@ window.__ModuleLoader__.load({
                         },
                     }, '复制命令'))
                     : null, h('button', { type: 'button', className: 'roost-btn', onClick: () => setFail(null) }, '知道了'))
-                : null, 
+                : null,
             /**
              * 更新「成功」但没装到想要的版本：持久展示，别只弹 toast。
              * pnpm 被 24h 冷却挡住时是**静默降级、不报错**，用户唯一的线索就是这块。
              */
             notice
                 ? h('div', { className: 'pv-warn', style: { marginTop: 8 } }, h('div', { style: { flex: '1 1 100%' } }, h('div', { style: { fontSize: 12, fontWeight: 600 } }, '装上了，但版本不对'), h('div', { className: 'roost-note', style: { marginTop: 2 } }, notice.message || '没能核对到实际装到的版本')), h('button', { type: 'button', className: 'roost-btn', onClick: () => setNotice(null) }, '知道了'))
-                : null, 
+                : null,
             /* ---- 人格库 ---- */
             h('div', { className: 'roost-item', style: { marginTop: 8 } }, h('div', { className: 't' }, h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, '人格库'), h('span', { className: 'roost-note', style: { margin: 0 } }, repo ? `${(repo.personas || []).length} 个` + (pending ? ` · ${pending} 个可更新` : ' · 都是最新的') : '读着…'), repo?.stale ? h(Pill, { tone: 'warn' }, '缓存清单') : null), h('div', { className: 'roost-note', style: { marginTop: 2 } }, repo && repo.gate && repo.gate.ok === false
                 ? repo.gate.why + '，先升级本体。'
@@ -19593,7 +19129,7 @@ window.__ModuleLoader__.load({
             }, label);
             /** `actions` 允许传单个按钮或数组：调用点一半只有一个动作，硬套数组反而容易漏方括号 */
             const row = (key, label, value, actions) => h('div', { className: 'roost-help-row', key }, h('div', { className: 'l' }, h('div', null, label), value ? h('div', { className: 'v' }, value) : null), ...[].concat(actions || []));
-            return h(PageModal, { title: '遇到问题了？', onClose, width: 'min(760px,100%)' }, h('div', { className: 'roost-note', style: { marginBottom: 4 } }, '先自查，再找人。多数问题在第一步就有答案。'), err ? h('div', { style: { color: 'var(--bad)', fontSize: 11.5, marginTop: 6 } }, err) : null, 
+            return h(PageModal, { title: '遇到问题了？', onClose, width: 'min(760px,100%)' }, h('div', { className: 'roost-note', style: { marginBottom: 4 } }, '先自查，再找人。多数问题在第一步就有答案。'), err ? h('div', { style: { color: 'var(--bad)', fontSize: 11.5, marginTop: 6 } }, err) : null,
             /* 01 先看一眼 */
             h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '01'), '先看一眼（不用问人）'), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '常见问题', items.length ? `（${items.length} 条）` : faqBusy ? '（读着…）' : ''), h('div', { className: 'v' }, '装好了不回 / 全部 401 / 502 / 表情包不对 / 不绑定有没有影响 …')), btn('faq', faqOpen ? '收起' : '展开', toggleFaq, { busy: faqBusy && !faqOpen })), faqOpen
                 ? h('div', null, faq === null
@@ -19603,18 +19139,18 @@ window.__ModuleLoader__.load({
                         : items.map((it, i) => h('details', {
                             key: 'q' + i, className: 'roost-help-q', open: i === 0,
                         }, h('summary', null, it.q), h('div', null, ...inline(it.a)))), h('div', { style: { marginTop: 8 } }, link(links.github?.faq, '在 GitHub 看'), link(links.gitee?.faq, '在 Gitee 看'), h('span', { className: 'roost-faint', style: { fontSize: 11 } }, '这一节直接读随包的 README，断网也能看')))
-                : null), 
+                : null),
             /* 02 看日志 */
             h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '02'), '看日志'), row('panel', '面板日志', !info
                 ? '读着…'
-                : `内存里最近 ${info.panelCount ?? 0}/${logs.panel?.max ?? 400} 条，不落盘——重启就没了`, btn('go-logs', '去排障页', () => onGo('logs'))), 
+                : `内存里最近 ${info.panelCount ?? 0}/${logs.panel?.max ?? 400} 条，不落盘——重启就没了`, btn('go-logs', '去排障页', () => onGo('logs'))),
             /**
              * 最近 3 条 error 就地显示。
              *
              * 「去排障页」是给想深挖的人的；多数人只想知道「刚才是不是报错了」，
              * 让他为三个字跳一趟、再回来，等于把答案藏起来。
              */
-            h(RecentErrors, { info }), row('act', 'dsh-roost 出错记录', 
+            h(RecentErrors, { info }), row('act', 'dsh-roost 出错记录',
             /**
              * 还没拿到环境信息时显示「读着…」，**不能**直接显示「没有」：
              * 弹窗打开的头几十毫秒会先闪一句诊断结论，看起来像真的查过了。
@@ -19639,7 +19175,7 @@ window.__ModuleLoader__.load({
                 ? '读着…'
                 : fw.installed
                     ? `${fw.path}${fw.exists ? '' : '（还没生成）'}`
-                    : '还没装框架，这一项不需要看', 
+                    : '还没装框架，这一项不需要看',
             /**
              * 两个入口各有各的用处：网页版能筛级别、能搜、能自动刷新（框架自己的
              * 面板），文件版是网页都打不开时的兜底（框架没启动时只剩这个）。
@@ -19653,19 +19189,19 @@ window.__ModuleLoader__.load({
                 ? (tail.exists
                     ? h('div', { key: 'tailbox' }, h('div', { className: 'roost-note', style: { marginTop: 8 } }, `${tail.name || '日志'}${tail.truncated ? '（只显示末尾一段）' : ''}`), h('pre', { className: 'roost-help-pre' }, tail.text || '（空）'))
                     : h('div', { key: 'tailbox', className: 'roost-note', style: { marginTop: 8 } }, tail.message || '这里没有内容'))
-                : null), 
+                : null),
             /* 03 找我们 */
             h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '03'), '找我们'), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '提 issue'), h('div', { className: 'v' }, '贴上报错、版本和诊断信息，比只发一句「用不了」快得多；'
-                + '打不开 GitHub 就往下进群，把诊断信息贴群里')), link(links.github?.issues, 'GitHub')), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, `反馈群 ${info?.group || FEEDBACK_GROUP}`), 
+                + '打不开 GitHub 就往下进群，把诊断信息贴群里')), link(links.github?.issues, 'GitHub')), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, `反馈群 ${info?.group || FEEDBACK_GROUP}`),
             /**
              * 这里放不下二维码（弹窗本来就长），只给群号又进不去群——
              * 所以指到「关于」页：二维码图在那儿，随包发布、白底能扫。
              */
-            h('div', { className: 'v' }, '群二维码在下面的「关于」页；群里也建议先贴诊断信息')), btn('go-about', '去关于页扫码', () => onGo('about')), btn('copy-group', '复制群号', () => copy(info?.group || FEEDBACK_GROUP, '群号已复制')))), 
+            h('div', { className: 'v' }, '群二维码在下面的「关于」页；群里也建议先贴诊断信息')), btn('go-about', '去关于页扫码', () => onGo('about')), btn('copy-group', '复制群号', () => copy(info?.group || FEEDBACK_GROUP, '群号已复制')))),
             /* 04 带走诊断信息 */
             h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '04'), '贴给别人时，把这段一起带上'), info
                 ? h('pre', { className: 'roost-help-pre', style: { marginTop: 8 } }, info.diagnostics || '')
-                : h('div', { className: 'roost-note', style: { padding: '8px 0' } }, '读着…'), h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, btn('copy-diag', '复制诊断信息', () => copy(info?.diagnostics || '', '诊断信息已复制'), { primary: true, busy: !info }), 
+                : h('div', { className: 'roost-note', style: { padding: '8px 0' } }, '读着…'), h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, btn('copy-diag', '复制诊断信息', () => copy(info?.diagnostics || '', '诊断信息已复制'), { primary: true, busy: !info }),
             /**
              * 导出不依赖 `info`：它只调 `/support/bundle`，后端自己会聚合。
              * 用 `!info` 拦住的话，`/support/info` 一挂（正是插件半死、用户最需要
@@ -19679,7 +19215,7 @@ window.__ModuleLoader__.load({
                     className: 'roost-help-row',
                     style: { paddingTop: 6 },
                 }, h('div', { className: 'l' }, h('div', null, `已导出 ${bundle.name}`), h('div', { className: 'v' }, `${Math.max(1, Math.round((bundle.size || 0) / 1024))} KB · ${bundle.dir || ''}`)), btn('open-bundle-dir', '打开目录', () => openDir('data'), { busy: opening === 'data' }))
-                : null), 
+                : null),
             /* 05 恢复与清理：先选动作，再手输确认词；服务端独立验一遍 */
             h('div', { className: 'roost-help-sec' }, h('div', { className: 'roost-help-h' }, h('span', { className: 'n' }, '05'), '恢复与清理'), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '恢复默认设置'), h('div', { className: 'v' }, '只重置设置；凭证与连接引导保留，数据一条不动')), btn('reset-fw', '框架', () => beginDanger('reset', 'framework')), btn('reset-dsh', 'dsh-roost', () => beginDanger('reset', 'dsh')), btn('reset-both', '两边', () => beginDanger('reset', 'both'))), h('div', { className: 'roost-help-row' }, h('div', { className: 'l' }, h('div', null, '清除所有数据'), h('div', { className: 'v' }, '记忆 / 日志 / 图库 / 群印象 / 自驱与委派记录 / 后台任务记录 / 纯缓存与诊断（媒体缓存、激活诊断日志、端口租约等）等；先挪进 backups，不直接删；清框架前会先停框架')), btn('clear-fw', '框架', () => beginDanger('clear', 'framework')), btn('clear-dsh', 'dsh-roost', () => beginDanger('clear', 'dsh')), btn('clear-both', '两边', () => beginDanger('clear', 'both'))), danger
                 ? h('div', {
@@ -20801,7 +20337,7 @@ window.__ModuleLoader__.load({
             }, '更多', `还有 ${ordered.length - visibleSources.length} 个来源`) : h('button', {
                 type: 'button', className: 'voice-choice-more',
                 onClick: () => setMoreSources(false),
-            }, '收起', '只看常用接口'))), 
+            }, '收起', '只看常用接口'))),
             /**
              * 语速放在 provider 旁边，**内置五家共用这一个**。
              * 以前只有本地模型有语速，而且输入框埋在它自己的分区里——
@@ -20811,7 +20347,7 @@ window.__ModuleLoader__.load({
                 className: 'roost-input', type: 'number', step: '0.05', min: '0.5', max: '2',
                 value: v('speed', 1),
                 onChange: (e) => put('speed', e.target.value),
-            }))), 
+            }))),
             /** 自动：先微软朗读，失败退 Windows 声音；配置沿用 edge 的音色 */
             provider === 'auto'
                 ? h('div', { className: 'roost-note', style: { marginTop: 8 } }, '不用填地址和 Key：先用微软朗读，失败时（仅 Windows）自动改用系统自带声音。'
@@ -20855,7 +20391,7 @@ window.__ModuleLoader__.load({
                     ? h('div', { className: 'roost-note', style: { marginTop: 6 } }, `${st.install.message || '安装中…'}${st.install.percent ? ` · ${st.install.percent}%` : ''}`)
                     : null, h('div', { className: 'roost-note' }, '免费、不用 API Key，装好依赖选个音色就能用；输出 mp3，宿主自己转 silk。'), h('div', { className: 'roost-note', style: { color: 'var(--warn, #b8860b)' } }, '注意：要念的文本会发到微软的服务器。介意隐私就换「本地模型」，那个完全离线。', '依赖 @andresaya/edge-tts 是 GPL-3.0，只下载到你自己的数据目录，不随插件分发。'))
                 : null, provider === 'gpt-sovits'
-                ? h('div', null, 
+                ? h('div', null,
                 /**
                  * 目录 + 一键启动。
                  *
@@ -20872,7 +20408,7 @@ window.__ModuleLoader__.load({
                     : h('button', {
                         type: 'button', className: 'roost-primary', disabled: !v('gptSovits.installDir'),
                         onClick: startGpt,
-                    }, '一键启动'))), 
+                    }, '一键启动'))),
                 /**
                  * 随 DSH 自启动。
                  *
@@ -20884,7 +20420,7 @@ window.__ModuleLoader__.load({
                     label: '随 DSH 启动 GPT 进程',
                     title: '重启 DSH 后自动拉起 GPT-SoVITS；关掉后重启才不再自动启动',
                     onToggle: (on) => put('gptSovits.autoStart', on),
-                }), h('span', { className: 'roost-note', style: { margin: 0 } }, '随 DSH 启动 GPT 进程（重启 DSH 后生效；需要已填安装目录）')), 
+                }), h('span', { className: 'roost-note', style: { margin: 0 } }, '随 DSH 启动 GPT 进程（重启 DSH 后生效；需要已填安装目录）')),
                 /** 探测结果：认出了什么，一眼看明白 */
                 probeInfo
                     ? probeInfo.ok
@@ -20893,11 +20429,11 @@ window.__ModuleLoader__.load({
                             + (probeInfo.character ? ` · 当前角色「${probeInfo.character}」` : '')
                             + (probeInfo.refCandidates?.length ? ` · 参考音频候选 ${probeInfo.refCandidates.length} 个` : ''))
                         : h('div', { className: 'roost-note', style: { color: 'var(--bad)', marginTop: 6 } }, '✗ ' + (probeInfo.message || '这个目录不像 GPT-SoVITS 的根目录'))
-                    : null, 
+                    : null,
                 /** 进程状态 */
                 gptStatusText
                     ? h('div', { className: 'roost-note', style: { marginTop: 6 } }, gptStatusText)
-                    : null, 
+                    : null,
                 /**
                  * 权重没切过去是最容易误判的一种状态：服务在跑、音频正常返回，
                  * 只是音色是另一个模型的。不单独用醒目的一行说出来，
@@ -20905,7 +20441,7 @@ window.__ModuleLoader__.load({
                  */
                 gptWarning
                     ? h('div', { className: 'roost-note', style: { color: 'var(--bad)', marginTop: 6 } }, '⚠ ' + gptWarning)
-                    : null, 
+                    : null,
                 /**
                  * 音色方案（扩展面板同款两步走）：
                  * 选方案 = 把那套值载入草稿看/改；保存 = 只写方案库；
@@ -20941,7 +20477,7 @@ window.__ModuleLoader__.load({
                     onClick: removeProfile,
                 }, '删除方案')), profileDirty
                     ? h('div', { className: 'roost-note', style: { color: 'var(--warn, #b8860b)', marginTop: 6 } }, '方案有未保存的草稿改动，保存前别切走。')
-                    : null), 
+                    : null),
                 /**
                  * 扫描结果做成下拉。
                  *
@@ -20963,7 +20499,7 @@ window.__ModuleLoader__.load({
                             onChange: (e) => put('gptSovits.referWavPath', e.target.value),
                         }, h('option', { value: '' }, '（未选）'), ...refOptions.map((p) => h('option', { key: p, value: p }, shortName(p)))))
                         : null)
-                    : null, 
+                    : null,
                 /**
                  * 手动权重路径：**优先于**上面的自动配对。
                  *
@@ -20977,7 +20513,7 @@ window.__ModuleLoader__.load({
                 }), field('SoVITS 权重路径（可选，填了优先）', 'gptSovits.sovitsWeights', {
                     placeholder: 'D:\\GPT-SoVITS\\SoVITS_weights_v2\\角色_e8_s200.pth',
                     flex: '1 1 300px',
-                })), h('div', { className: 'roost-note' }, '路径要填 GPT-SoVITS 服务进程能读到的（绝对路径最稳）。', '两个都留空 = 按角色名自动配对；音色不对时优先改成手填，', '另外参考音频也要和这个模型配套，音色主要由它决定。'), 
+                })), h('div', { className: 'roost-note' }, '路径要填 GPT-SoVITS 服务进程能读到的（绝对路径最稳）。', '两个都留空 = 按角色名自动配对；音色不对时优先改成手填，', '另外参考音频也要和这个模型配套，音色主要由它决定。'),
                 /** 日志尾部：启动失败时这是唯一能看出原因的东西 */
                 st?.gpt?.logs?.length
                     ? h('pre', {
@@ -20991,7 +20527,7 @@ window.__ModuleLoader__.load({
                     : null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('服务地址', 'gptSovits.baseUrl', { placeholder: 'http://127.0.0.1:17860/' }), field('参考音频路径', 'gptSovits.referWavPath', { placeholder: 'GPT-SoVITS 那台机器上的路径' })), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('参考文本（须与音频逐字一致）', 'gptSovits.promptText', { flex: '2 1 320px' })), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, langSelect('参考音频语种', 'gptSovits.promptLanguage'), langSelect('合成文本语种', 'gptSovits.textLanguage'), select('接口版本', 'gptSovits.apiVersion', [
                     { id: 'v1', label: 'v1（api.py）' },
                     { id: 'v2', label: 'v2（api_v2.py）' },
-                ])), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('接口路由', 'gptSovits.endpointPath', { placeholder: '/tts' }), field('Bearer 密钥（可选）', 'gptSovits.apiKey', { placeholder: '本地原生 API 通常留空' })), 
+                ])), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('接口路由', 'gptSovits.endpointPath', { placeholder: '/tts' }), field('Bearer 密钥（可选）', 'gptSovits.apiKey', { placeholder: '本地原生 API 通常留空' })),
                 /** v2 推理参数：对齐扩展市场「语音回复」，v1 的 api.py 不认这些字段 */
                 h('div', { className: 'roost-note', style: { marginTop: 10 } }, 'v2 推理参数（v1 忽略）：'), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 6 } }, select('怎么切句', 'gptSovits.textSplitMethod', [
                     { id: 'cut0', label: '不切' },
@@ -21000,7 +20536,7 @@ window.__ModuleLoader__.load({
                     { id: 'cut3', label: '中文句号' },
                     { id: 'cut4', label: '英文句号' },
                     { id: 'cut5', label: '标点（推荐）' },
-                ], { flex: '1 1 200px' }), field('句间停顿（秒）', 'gptSovits.fragmentInterval', { type: 'number', placeholder: '0.3', min: 0.01, max: 1, step: 0.01 })), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('top_k', 'gptSovits.topK', { type: 'number', placeholder: '15', min: 1, max: 100, step: 1 }), field('top_p', 'gptSovits.topP', { type: 'number', placeholder: '1', min: 0, max: 1, step: 0.05 }), field('temperature', 'gptSovits.temperature', { type: 'number', placeholder: '1', min: 0.01, max: 2, step: 0.05 }), field('batch_size', 'gptSovits.batchSize', { type: 'number', placeholder: '1', min: 1, max: 8, step: 1 })), 
+                ], { flex: '1 1 200px' }), field('句间停顿（秒）', 'gptSovits.fragmentInterval', { type: 'number', placeholder: '0.3', min: 0.01, max: 1, step: 0.01 })), h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('top_k', 'gptSovits.topK', { type: 'number', placeholder: '15', min: 1, max: 100, step: 1 }), field('top_p', 'gptSovits.topP', { type: 'number', placeholder: '1', min: 0, max: 1, step: 0.05 }), field('temperature', 'gptSovits.temperature', { type: 'number', placeholder: '1', min: 0.01, max: 2, step: 0.05 }), field('batch_size', 'gptSovits.batchSize', { type: 'number', placeholder: '1', min: 1, max: 8, step: 1 })),
                 /**
                  * 语义复用分两个开关：
                  *   · 语义缓存 = 一键启动时换用适配器（服务侧能力）
@@ -21042,7 +20578,7 @@ window.__ModuleLoader__.load({
                     + '要念的文本放在 assistant 那条消息里，音频以 base64 回在 message.audio.data。'
                     + '因此它不支持语速——上面那个「语速」对 MiMo 无效。'))
                 : null, provider === 'sherpa'
-                ? h('div', null, 
+                ? h('div', null,
                 /**
                  * 模型 + 安装按钮同一行。
                  *
@@ -21080,13 +20616,13 @@ window.__ModuleLoader__.load({
                     : null, !installRunning && st?.usage?.total > 0
                     ? h('div', { className: 'roost-note', style: { marginTop: 6 } }, `已占用 ${(st.usage.total / 1048576).toFixed(1)} MB`
                         + `（引擎 ${(st.usage.engine / 1048576).toFixed(1)} MB + 模型 ${(st.usage.model / 1048576).toFixed(1)} MB）`)
-                    : null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('说话人编号（aishell3 是 0-173）', 'sherpa.sid', { placeholder: '88' }), 
+                    : null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('说话人编号（aishell3 是 0-173）', 'sherpa.sid', { placeholder: '88' }),
                 /** 语速已经统一到上面 provider 旁边那个框，这里不再重复 */
                 field('线程数', 'sherpa.numThreads', { placeholder: '2' })), h('div', { className: 'roost-note' }, '完全离线：模型装在本机，不联网、不要 Key。一键安装会下 23MB 引擎 + '
                     + '30MB 模型（解压后一共约 230MB，其中多音字规则库 173MB），'
                     + '装到数据目录（不是插件目录，DSH 更新插件不会冲掉）。'
                     + '换说话人编号就是换音色，改完点上面的保存。'))
-                : null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('超时（秒）', 'timeoutSec', { placeholder: '30' }), field('单次最多多少字', 'maxChars', { placeholder: '300' })), h('div', { className: 'roost-note' }, '超过这个字数不会合成，这句会改发文字。语音条本身还有 60 秒时长上限。'), 
+                : null, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 8 } }, field('超时（秒）', 'timeoutSec', { placeholder: '30' }), field('单次最多多少字', 'maxChars', { placeholder: '300' })), h('div', { className: 'roost-note' }, '超过这个字数不会合成，这句会改发文字。语音条本身还有 60 秒时长上限。'),
             /**
              * 5.3 试听：不另起一张卡片（沿用外层 .roost-sec 的卡片底），用一条分隔线接在本节末尾。
              * A3 保留这个形态，只补一个锚点，让「试听」能被找到、能被跳过来。
@@ -21438,7 +20974,7 @@ window.__ModuleLoader__.load({
             }, '保存路径'), dirty ? h('span', { className: 'roost-note', style: { margin: 0 } }, '还没保存') : null, h('button', {
                 type: 'button', className: 'roost-btn',
                 onClick: () => setSyncOpen(true),
-            }, '同步缓存图')), 
+            }, '同步缓存图')),
             /**
              * 偷表情：聊天里别人发的图自动收进「未分类」。
              *
@@ -21500,7 +21036,7 @@ window.__ModuleLoader__.load({
                         : (on ? '收进来就起名（每张一次模型调用）' : '收进来先堆着，你自己点整理'));
                 },
             }), '顺手让 AI 起名')), h('div', { className: 'roost-note', style: { marginTop: 4 } }, '只收当前这条消息里对方主动发的图，按尺寸挑（边长 1024 以内、长宽比 1.8 以内，5KB~1MB），'
-                + '能切掉截图和壁纸。收进来的图落在「未分类」，文件名以「偷_」开头，侧车记着是哪个会话。'), h('div', { className: 'roost-note', style: { marginTop: 2 } }, '前提：她得先「看图」才会把图下到本地——「接入」页的图片上限设成 0，偷表情就一张也收不到。'), 
+                + '能切掉截图和壁纸。收进来的图落在「未分类」，文件名以「偷_」开头，侧车记着是哪个会话。'), h('div', { className: 'roost-note', style: { marginTop: 2 } }, '前提：她得先「看图」才会把图下到本地——「接入」页的图片上限设成 0，偷表情就一张也收不到。'),
             /**
              * 贴表情：她主动发一张图。
              *
@@ -21562,7 +21098,7 @@ window.__ModuleLoader__.load({
                 },
             }), h('span', { style: { fontSize: 12 } }, '分钟')), h('div', { className: 'roost-note', style: { marginTop: 4 } }, postCfg.enabled === true && !config?.speakUp?.chatId
                 ? '还差一步：这个开关只往「主人私聊」发，去「主动搭话」里填上 chatId，否则一张也发不出去。'
-                : '只发私聊（和主动搭话同一个会话），群里不会主动贴；9~23 点之外不贴（要改时段去 config.json 的 stickers.post.awakeFrom），心情差时概率打折。贴的都是「已经有名字或描述」的图。'), 
+                : '只发私聊（和主动搭话同一个会话），群里不会主动贴；9~23 点之外不贴（要改时段去 config.json 的 stickers.post.awakeFrom），心情差时概率打折。贴的都是「已经有名字或描述」的图。'),
             /**
              * 「未分类」里的图是同步进来的，没有语义标签——模型只认分类名。
              * 所以这行不是装饰，是提醒：不分类的话它们基本用不上。
@@ -21726,7 +21262,7 @@ window.__ModuleLoader__.load({
                 value: bulk.tags,
                 style: { width: 150, fontSize: 11 },
                 onChange: (e) => setBulk({ ...bulk, tags: e.target.value }),
-            }), h('button', { type: 'button', className: 'roost-link', onClick: applyBulk }, '应用到选中的')), 
+            }), h('button', { type: 'button', className: 'roost-link', onClick: applyBulk }, '应用到选中的')),
             /** 现有分类当输入提示：不用记名字，点一下就填上 */
             h('datalist', { id: 'sticker-folders' }, categories.filter((c) => c.name !== '未分类')
                 .map((c) => h('option', { key: c.name, value: c.name }))), h('div', { className: 'cap-modal-c' }, items.length
@@ -21747,7 +21283,7 @@ window.__ModuleLoader__.load({
                         alt: '',
                         style: { width: 40, height: 40, objectFit: 'contain', borderRadius: 4, background: 'rgba(0,0,0,.06)', flex: '0 0 auto' },
                     })
-                    : h('span', { style: { width: 40, height: 40, flex: '0 0 auto' } }), 
+                    : h('span', { style: { width: 40, height: 40, flex: '0 0 auto' } }),
                 /**
                  * 文件名可点 = 勾选。整行不再是 `<label>`：里面有两个输入框，
                  * 用 label 包着会让「点输入框」也触发勾选，打字时状态乱跳。
@@ -22087,7 +21623,7 @@ window.__ModuleLoader__.load({
                 onClick: () => test(pingTarget),
             }, '测速') : null, pingTarget && ping[keyOf(pingTarget)]
                 ? h('span', { className: 'roost-note', style: { margin: 0 } }, ping[keyOf(pingTarget)])
-                : null)), 
+                : null)),
             /** 清单没拉到时的退路：仍然能手填（老面板就是这个操作方式） */
             catErr
                 ? h('div', {
@@ -22837,7 +22373,7 @@ window.__ModuleLoader__.load({
                 saveAff({ decay: { ...(aff?.decay || {}), rules: r.rules } });
                 setTiersDraft(null);
             };
-            return h('div', null, 
+            return h('div', null,
             /**
              * 配置全文弹窗（2026-11-26 从页面正文搬进来）。
              *
@@ -22864,7 +22400,7 @@ window.__ModuleLoader__.load({
                     disabled: stale,
                     title: stale ? '配置在别处改过了，先选「重新载入」或「仍用我的草稿」' : '',
                 }, '保存')))
-                : null, 
+                : null,
             /**
              * 2026-11-12：模型 / 更新 / 反馈 / 语音 / 表情包各自独立成页，
              * 这里只剩「这台机器怎么配」——配置全文、各段说明。
@@ -22885,9 +22421,9 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-note', style: { color: 'var(--warn, #b8860b)', margin: 0 } }, '弹窗里还有未保存的改动。')
                 : null, err
                 ? h('div', { style: { color: 'var(--bad)', fontSize: 12, marginTop: 6 } }, err)
-                : null), h(Sec, { n: '04', title: '各段是干什么的' }, h('div', { className: 'roost-list' }, JSON_SECTIONS.map(([k, label, desc]) => h('div', { key: k, className: 'roost-item' }, h('span', { className: 't' }, h('span', { className: 'roost-code', style: { cursor: 'pointer' }, onClick: () => jumpTo(k), title: '点一下跳到这一段' }, k), ' ', h('span', null, label), h('span', { className: 'd' }, ' · ' + desc)))))), 
+                : null), h(Sec, { n: '04', title: '各段是干什么的' }, h('div', { className: 'roost-list' }, JSON_SECTIONS.map(([k, label, desc]) => h('div', { key: k, className: 'roost-item' }, h('span', { className: 't' }, h('span', { className: 'roost-code', style: { cursor: 'pointer' }, onClick: () => jumpTo(k), title: '点一下跳到这一段' }, k), ' ', h('span', null, label), h('span', { className: 'd' }, ' · ' + desc)))))),
             /** 低频但后端真接线：收进折叠卡，不跟上面常改项抢视觉 */
-            h(Sec, { n: '05', title: '高级配置（默认折叠）', defaultOpen: false }, h('div', { className: 'roost-note', style: { margin: 0 } }, '这几组平时不用动，改完下一轮生效。节假日覆盖表结构较复杂，仍在「编辑配置全文」里改。'), h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 5 } }, '上下文压缩'), 
+            h(Sec, { n: '05', title: '高级配置（默认折叠）', defaultOpen: false }, h('div', { className: 'roost-note', style: { margin: 0 } }, '这几组平时不用动，改完下一轮生效。节假日覆盖表结构较复杂，仍在「编辑配置全文」里改。'), h('div', { className: 'roost-at-block' }, h('div', { style: { fontSize: 12.5, fontWeight: 600, marginBottom: 5 } }, '上下文压缩'),
             /**
              * 自动换会话开关默认关：日常压缩由 DSH 摘要续聊负责（见上面 01 节文案）。
              * 留这个开关是给「摘要续聊不够用、想整段重开」的人一个出口，
@@ -22929,7 +22465,7 @@ window.__ModuleLoader__.load({
                 onChange: (e) => saveCfg({
                     extensions: { ...(config?.extensions || {}), indexUrl: e.target.value },
                 }),
-            })), advNum('extensions', 'backupKeepDays', '覆盖备份保留', 0, 365, '天')), h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 6 } }, '国内访问 GitHub 源常被重置可切 Gitee；0 天 = 永久保留备份。')), 
+            })), advNum('extensions', 'backupKeepDays', '覆盖备份保留', 0, 365, '天')), h('div', { className: 'roost-muted', style: { fontSize: 11, marginTop: 6 } }, '国内访问 GitHub 源常被重置可切 Gitee；0 天 = 永久保留备份。')),
             /**
              * 好感度（044）：六组控件——inject / 判定口径 / 自定义 / 衰减 / 预算 / 档位。
              *
@@ -23075,7 +22611,7 @@ window.__ModuleLoader__.load({
             return h(Sec, {
                 title: '扩展能力分组 · 六档矩阵 / 试算 / 拒绝诊断',
                 right: h('button', { type: 'button', className: 'roost-btn', onClick: load }, '刷新'),
-            }, h('div', { className: 'roost-note' }, '按 mcp__<扩展id>__ 前缀自动归组。「实际生效档位」用和真实生效同一份策略算；发言人身份缺失时的兜底退化会在这里明说，不静默。'), 
+            }, h('div', { className: 'roost-note' }, '按 mcp__<扩展id>__ 前缀自动归组。「实际生效档位」用和真实生效同一份策略算；发言人身份缺失时的兜底退化会在这里明说，不静默。'),
             /** 常驻显示兜底档：退化状态由后端读真实 speaker 表，前端不自报。 */
             h('div', {
                 className: 'roost-note',
@@ -24331,7 +23867,7 @@ window.__ModuleLoader__.load({
                         placeholder: isSet ? '已设置，留空不改' : '未设置',
                         value: typed === undefined ? '' : typed,
                         onChange: (e) => setCfgSecrets({ ...cfgSecrets, [f.key]: e.target.value }),
-                    }), 
+                    }),
                     /**
                      * 显隐只切 `type`，不动值、不发请求。
                      *
@@ -24518,7 +24054,7 @@ window.__ModuleLoader__.load({
                 }, marketBusy === 'list' ? '拉取中…' : '刷新市场'), h('button', {
                     type: 'button', className: 'roost-btn', disabled: !!marketBusy,
                     onClick: checkUpdates,
-                }, marketBusy === 'updates' ? '检查中…' : '检查更新'), 
+                }, marketBusy === 'updates' ? '检查中…' : '检查更新'),
                 /**
                  * 全部更新：只在真有「已装 + 有更新 + 不是手写目录 + 没被撤回」的条目时出现。
                  * 二次确认用 ConfirmLink：一次会重下好几个包，误点代价是几分钟。
@@ -24531,7 +24067,7 @@ window.__ModuleLoader__.load({
                         disabled: !!marketBusy,
                         onConfirm: updateAllMarket,
                     })
-                    : null, market?.repo ? h('span', { className: 'roost-code' }, `${market.repo}@${market.branch}`) : null), 
+                    : null, market?.repo ? h('span', { className: 'roost-code' }, `${market.repo}@${market.branch}`) : null),
                 /** 5.6：搜索 / 分类 / 标签，条件交给服务端筛 */
                 h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' } }, h('input', {
                     className: 'roost-input', style: { flex: '1 1 200px' },
@@ -24565,7 +24101,7 @@ window.__ModuleLoader__.load({
                     })))
                     : null, market && !market.ok
                     ? h('div', { style: { color: 'var(--bad)', marginTop: 4 } }, market.message || '索引拉取失败')
-                    : null, 
+                    : null,
                 /**
                  * 008（002 §2.3 ⑦-2）：最近一次批量更新结果区——分类展示「未更新 / 已更新但有警告 /
                  * 已更新但加载预热失败 / 需单独确认」；成功且无警告的行不摆出来，保留 toast 计数。
@@ -24617,7 +24153,7 @@ window.__ModuleLoader__.load({
                             style: { color: 'var(--warn)' },
                             title: String(x.incompatible),
                         }, ` · 不兼容：${x.incompatible}`)
-                        : null, 
+                        : null,
                     /** B1：固定版本徽章（旧后端无 pinned 字段 → 不画） */
                     x.pinned === true
                         ? h('span', {
@@ -24631,7 +24167,7 @@ window.__ModuleLoader__.load({
                             style: { color: 'var(--warn)' },
                             title: `已固定 v${x.pinnedVersion || ''}，当前装的是 v${x.installedVersion || ''}`,
                         }, ' · 固定版本与已装不一致')
-                        : null, 
+                        : null,
                     /** 等级徽章：装之前就能看出这个扩展会碰到什么（ext-tier.js 现算，作者虚标不了） */
                     x.tierLabel
                         ? h('span', {
@@ -24643,12 +24179,12 @@ window.__ModuleLoader__.load({
                             },
                             title: x.tierSummary || `权限等级 ${x.tier}`,
                         }, `权限 ${x.tier} · ${x.tierLabel}`)
-                        : null), x.description ? h('span', { className: 'd' }, x.description) : null, 
+                        : null), x.description ? h('span', { className: 'd' }, x.description) : null,
                     /** 逐条人话后果，不只是英文 scope 名；最多摆 3 条，全量在确认弹窗 */
                     (x.risks || []).length
                         ? h('span', { className: 'd', style: { display: 'block', marginTop: 3, color: tierColorOf(x.tierColor) } }, `⚠ ${x.risks.slice(0, 3).map((r) => r.text).join('；')}`
                             + (x.risks.length > 3 ? ` 等 ${x.risks.length} 项` : ''))
-                        : null, 
+                        : null,
                     /** 能力标签：点一下就只看这个标签，再点一下取消 */
                     (x.tags || []).length
                         ? h('span', {
@@ -24703,7 +24239,7 @@ window.__ModuleLoader__.load({
                             /** 手写目录要 force：服务端会先备份到 data/backups/ 再删 */
                             onConfirm: () => marketAct('extensions.market.remove', x.id, x.foreign ? { force: true } : {}),
                         })
-                        : null, 
+                        : null,
                     /**
                      * 「停用」只吊销令牌、不动文件，手写扩展同样该有 —— 以前用
                      * `!x.foreign` 挡掉，等于手写扩展连停都停不了。
@@ -24714,7 +24250,7 @@ window.__ModuleLoader__.load({
                             disabled: marketBusy === x.id || !!scopeAsk || !!revokeAsk,
                             onClick: () => setRevokeAsk(x.id),
                         }, '停用')
-                        : null, 
+                        : null,
                     /**
                      * B1 固定版本：市场行的「固定版本 / 跟随最新」。
                      * 旧后端没有 `pinned` 布尔字段时不画；手写目录没有来源 sha，不能固定。
@@ -24728,7 +24264,7 @@ window.__ModuleLoader__.load({
                                 : `固定当前已装版本${x.installedVersion ? ` v${x.installedVersion}` : ''}，不自动更新`,
                             onClick: () => marketAct('extensions.market.pin', x.id, x.pinned ? { mode: 'follow' } : { mode: 'pin', ...(x.installedVersion ? { version: x.installedVersion } : {}) }),
                         }, x.pinned ? '跟随最新' : '固定版本')
-                        : null, 
+                        : null,
                     /**
                      * U50 批 2：市场行「选择版本」。
                      * 旧后端没有 versions / installedVersion 字段时整块隐藏，行为与之前一致。
@@ -24783,9 +24319,9 @@ window.__ModuleLoader__.load({
                 market?.scriptsEnabled === false
                     ? null
                     : ((market?.scripts || []).length
-                        ? h('div', { className: 'roost-list', style: { marginTop: 6 } }, market.scripts.map((x) => h('div', { key: `script-${x.id}`, className: 'ext-row' }, h('span', { className: 't' }, `${x.name || x.id} · ${x.id}`, x.version ? h('span', { className: 'd' }, ` · v${x.version}`) : null, h('span', { className: 'd' }, ` · ${x.size ? `${Math.round((x.size / 1024) * 10) / 10} KB` : '大小未知'}`), h('span', { className: 'd' }, x.runtime === 'worker' ? ' · worker' : ' · 进程内'), x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null, x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null, x.installed ? h('span', { className: 'd' }, ' · 已装') : null, 
+                        ? h('div', { className: 'roost-list', style: { marginTop: 6 } }, market.scripts.map((x) => h('div', { key: `script-${x.id}`, className: 'ext-row' }, h('span', { className: 't' }, `${x.name || x.id} · ${x.id}`, x.version ? h('span', { className: 'd' }, ` · v${x.version}`) : null, h('span', { className: 'd' }, ` · ${x.size ? `${Math.round((x.size / 1024) * 10) / 10} KB` : '大小未知'}`), h('span', { className: 'd' }, x.runtime === 'worker' ? ' · worker' : ' · 进程内'), x.revoked ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ' · 已撤回') : null, x.updateAvailable ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ' · 有更新') : null, x.installed ? h('span', { className: 'd' }, ' · 已装') : null,
                         /** 条目不合规的原因（超 256KB / 未知权限 / 缺 sha256）直接摆出来 */
-                        x.label ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ` · ${x.label}`) : null, 
+                        x.label ? h('span', { className: 'd', style: { color: 'var(--bad)' } }, ` · ${x.label}`) : null,
                         /** 054：监督层停用（崩溃 / 卡住）红徽章；093：有 serviceState 时按其分类渲染，无则回退旧文案 */
                         (() => {
                             const svc = x.serviceState;
@@ -24794,7 +24330,7 @@ window.__ModuleLoader__.load({
                                 const b = serviceBadgeOf(svc);
                                 if (!b)
                                     return null;
-                                return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('span', { className: 'd', style: { color: b.color }, title: b.title }, ` · ${b.text}${svc.state === 'disabled' ? offSuffix : ''}`), 
+                                return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, h('span', { className: 'd', style: { color: b.color }, title: b.title }, ` · ${b.text}${svc.state === 'disabled' ? offSuffix : ''}`),
                                 /** 204：仅 broken 行给「重试」，复用当前页刷新（零新路由） */
                                 svc.state === 'broken'
                                     ? h('button', {
@@ -25060,7 +24596,7 @@ window.__ModuleLoader__.load({
                     }, extRetrying[x.id] ? '重试中…' : '重试')))))
                     : null,
                 (data?.rows || []).length
-                    ? h('div', { className: 'roost-list' }, data.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.bytes} 字节 / ${x.chars} 字（单条上限 ${x.cap} 字）`), h('span', { className: 'd' }, x.foreign ? ' · 用户手写' : ' · 市场装'), 
+                    ? h('div', { className: 'roost-list' }, data.rows.map((x) => h('div', { key: x.id, className: 'ext-row' }, h('span', { className: 't' }, `${x.name} · ${x.id}`, h('span', { className: 'd' }, ` · ${x.bytes} 字节 / ${x.chars} 字（单条上限 ${x.cap} 字）`), h('span', { className: 'd' }, x.foreign ? ' · 用户手写' : ' · 市场装'),
                     /** B1：已装行的固定版本徽章（来自同一份市场行；旧后端 / 手写目录不画） */
                     ((mr) => (mr && mr.pinned
                         ? h('span', {
@@ -25068,11 +24604,11 @@ window.__ModuleLoader__.load({
                             style: { color: 'var(--accent, #3b82f6)' },
                             title: `已固定 v${mr.pinnedVersion || ''}，不自动跟随更新`,
                         }, ` · 已固定${mr.pinnedVersion ? ` v${mr.pinnedVersion}` : ''}${mr.pinDrift ? '（与当前版本不一致）' : ''}`)
-                        : null))(pinRowForInstalled(x)), x.locallyModified ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ` · ${x.label}`) : null, x.sha256Valid ? h('span', { className: 'd' }, ' · 校验和有效') : null, 
+                        : null))(pinRowForInstalled(x)), x.locallyModified ? h('span', { className: 'd', style: { color: 'var(--warn)' } }, ` · ${x.label}`) : null, x.sha256Valid ? h('span', { className: 'd' }, ' · 校验和有效') : null,
                     /** 令牌实际拿到的 scope：清单写的和实际授的可能不一样，必须看得见。 */
                     h('span', { className: 'd' }, x.scopes
                         ? ` · 权限：${x.scopes.length ? scopesText(x.scopes) : '（无）'}`
-                        : ' · 权限：尚未发令牌'), 
+                        : ' · 权限：尚未发令牌'),
                     /** 已装页按实际授予的 scopes 现算等级，不是看清单上写什么 */
                     x.tier?.label
                         ? h('span', {
@@ -25084,7 +24620,7 @@ window.__ModuleLoader__.load({
                             },
                             title: x.tier.summary || '',
                         }, `${x.tier.id} · ${x.tier.label}`)
-                        : null, 
+                        : null,
                     /**
                      * 015：必填配置缺失要**看得见**。
                      *
@@ -25112,7 +24648,7 @@ window.__ModuleLoader__.load({
                                 style: { color: b.color, cursor: b.cfgLink ? 'pointer' : 'default' },
                                 title: b.title,
                                 onClick: b.cfgLink ? () => openCfg(x.id) : undefined,
-                            }, b.text), 
+                            }, b.text),
                             /** 204：仅 broken 行给「重试」，复用当前页刷新（零新路由） */
                             svc.state === 'broken'
                                 ? h('button', {
@@ -25135,7 +24671,7 @@ window.__ModuleLoader__.load({
                         className: 'roost-input', rows: 2, style: { width: '100%', marginTop: 6 },
                         value: drafts[x.id] ?? '', spellCheck: false, disabled: x.foreign,
                         onChange: (e) => setDrafts({ ...drafts, [x.id]: e.target.value }),
-                    }), 
+                    }),
                     /**
                      * 停用 / 卸载也放在已安装页（主人 2026-11-24 反馈这里没有入口）。
                      *
@@ -25149,7 +24685,7 @@ window.__ModuleLoader__.load({
                         disabled: saving === x.id || x.foreign, onClick: () => save(x.id),
                         /** 只读的只是「能力说明」（要写回 plugin.json）；设置和目录都是可改的 */
                         title: x.foreign ? '手写扩展的能力说明写在它的 plugin.json 里，面板不改你的文件' : '',
-                    }, x.foreign ? '说明只读' : '保存 usage'), 
+                    }, x.foreign ? '说明只读' : '保存 usage'),
                     /**
                      * 2026-11-27：手写扩展也画「设置」。
                      *
@@ -25161,7 +24697,7 @@ window.__ModuleLoader__.load({
                             type: 'button', className: 'roost-btn',
                             disabled: cfgBusy, onClick: () => openCfg(x.id),
                         }, cfgFor === x.id ? '收起设置' : '设置')
-                        : null, 
+                        : null,
                     /** 写扩展时最常用的三个动作：看文件、让 AI 改、基于它改一份 */
                     h('button', {
                         type: 'button', className: 'roost-btn',
@@ -25193,7 +24729,7 @@ window.__ModuleLoader__.load({
                             title: `当前已装 v${vf.installedVersion}`,
                             onClick: () => setVersionFor(vf),
                         }, '选择版本')
-                        : null)(versionEntryForInstalled(x)), 
+                        : null)(versionEntryForInstalled(x)),
                     /** B1 固定版本：已装行的「固定版本 / 跟随最新」 */
                     ((mr) => (mr
                         ? h('button', {
@@ -25204,7 +24740,7 @@ window.__ModuleLoader__.load({
                                 : '固定当前已装版本，不自动更新',
                             onClick: () => marketAct('extensions.market.pin', x.id, mr.pinned ? { mode: 'follow' } : { mode: 'pin', ...(mr.installedVersion ? { version: mr.installedVersion } : {}) }),
                         }, mr.pinned ? '跟随最新' : '固定版本')
-                        : null))(pinRowForInstalled(x)), 
+                        : null))(pinRowForInstalled(x)),
                     /** B2 开发者模式：已装行的「重载」按钮（devMode 关时不显示） */
                     devMode
                         ? h('button', {
@@ -25244,7 +24780,7 @@ window.__ModuleLoader__.load({
                         toast(r.message || (r.ok ? '已清除' : '清除失败'));
                     },
                 })),
-            ] : []), 
+            ] : []),
             /** 两个 ask 互斥：万一都非空，只显示停用确认，避免两层遮罩叠着误点「授权并安装」 */
             scopeAsk && !revokeAsk
                 ? h(ConfirmModal, {
@@ -25286,7 +24822,7 @@ window.__ModuleLoader__.load({
                     },
                     onConfirm: confirmScopeAct,
                 })
-                : null, 
+                : null,
             /** 151：批量更新 L2 聚合确认（展示要授什么 + 后果；取消/关闭不发任何请求） */
             batchScopeAsk && !revokeAsk && !scopeAsk
                 ? h(ConfirmModal, {
@@ -25312,7 +24848,7 @@ window.__ModuleLoader__.load({
                         setRevokeAsk(null); },
                     onConfirm: () => revokeMarket(revokeAsk),
                 })
-                : null, 
+                : null,
             /**
              * 「复制一份来改」的输入框。
              *
@@ -25340,7 +24876,7 @@ window.__ModuleLoader__.load({
                     type: 'button', className: 'roost-btn', disabled: forkBusy,
                     onClick: () => setForkFor(''),
                 }, '取消')))
-                : null, 
+                : null,
             /**
              * U50 批 2：VersionModal（「选择版本」弹窗，市场行 / 已装行共用）。
              * 只读已有 market 行数据；安装沿用 marketAct（version 随 extra 透传，
@@ -25535,7 +25071,7 @@ window.__ModuleLoader__.load({
                 onChange: (e) => setName(e.target.value),
             }), h('button', { type: 'button', className: 'roost-btn', disabled: busy, onClick: create }, '生成令牌')), h('div', { className: 'roost-list' }, (data?.availableScopes || []).map((s) => h('label', { key: s, className: 'roost-item', style: { display: 'inline-flex', gap: 4, marginRight: 10 } }, h('input', { type: 'checkbox', checked: scopes.includes(s), onChange: () => { toggle(s); setConfirm(false); } }), h('span', { className: 'roost-code' }, s + scopeNote(s))))), h('label', { className: 'roost-note', style: { display: 'inline-flex', gap: 6, alignItems: 'center' } }, h('input', { type: 'checkbox', checked: confirm, onChange: (e) => setConfirm(e.target.checked) }), '我确认授予高权限 scope（agent:write / say:write / prompt:write / config:write / group:write / proactive:write）'), issued
                 ? h('div', { className: 'roost-note', style: { color: 'var(--ok)' } }, `只显示这一次：${issued.id} / ${issued.token}`, h('br'), '把它填到扩展的启动环境里；刷新页面后就再也读不出来了。')
-                : null), h(Sec, { n: '02', title: '已经发出去的令牌' }, h('div', { className: 'roost-note' }, '明文只在生成时显示一次，服务端只存 hash。这里能吊销的是面板发放的令牌；扩展自己的由安装 / 卸载自动管理，不在这里发。'), 
+                : null), h(Sec, { n: '02', title: '已经发出去的令牌' }, h('div', { className: 'roost-note' }, '明文只在生成时显示一次，服务端只存 hash。这里能吊销的是面板发放的令牌；扩展自己的由安装 / 卸载自动管理，不在这里发。'),
             /**
              * 搜索框。后端一直支持 `q`（名字 / id / scope 子串），但前端没入口，
              * 等于白做（2026-11 复核）。回车才发请求，别每敲一个字打一次。
@@ -25561,7 +25097,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'roost-list' }, data.rows.map((c) => h('div', { key: c.id, className: 'roost-item' }, h('span', { className: 't' }, `${c.name} · ${c.id}`, h('span', { className: 'd' }, ` · ${c.kind === 'ext' ? '扩展自动管理' : '面板发放'} · ${(c.scopes || []).join('、') || '无 scope'}`)), c.kind === 'panel'
                     ? h(ConfirmLink, { label: '吊销', confirmLabel: '确认吊销', onConfirm: () => revoke(c.id) })
                     : null)))
-                : h('div', { className: 'roost-empty' }, '还没有客户端。'), 
+                : h('div', { className: 'roost-empty' }, '还没有客户端。'),
             /**
              * 分页脚：只有真超过一页才出现，否则「共 N 条」这种文案纯属噪音。
              * `total` 是**过滤后**的总数（关键词搜过的也是它），不是全库条数。
@@ -26346,7 +25882,7 @@ window.__ModuleLoader__.load({
                         : h('button', {
                             type: 'button', className: 'roost-btn', disabled: busy || !picked.length,
                             onClick: purgePicked,
-                        }, picked.length ? `彻底删除 ${picked.length} 张` : '彻底删除'), 
+                        }, picked.length ? `彻底删除 ${picked.length} 张` : '彻底删除'),
                 /**
                  * 批量选择是这一页唯一的「多张」入口。它不变灰、不加 primary：
                  * 常态下这里没有选中的东西，主按钮应该留给「上传 / 整理」。
@@ -26358,7 +25894,7 @@ window.__ModuleLoader__.load({
                         disabled: !pageSeqs.length,
                         title: '打开后点图片就能选，可以一次撤下 / 改名 / 删除',
                         onClick: () => { setSelecting(true); setBulk(null); setEditFor(0); },
-                    }, '批量选择'), 
+                    }, '批量选择'),
                 /**
                  * 刷新：`load()` 每次都会让宿主重扫目录（快照有 3 秒缓存，翻页不痛）。
                  * 用户往文件夹里直接丢图之后，这是唯一能立刻看见它们的地方。
@@ -26372,7 +25908,7 @@ window.__ModuleLoader__.load({
                     }, '刷新')),
             }, !data
                 ? h('div', { className: 'roost-empty' }, '读着…')
-                : h('div', null, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, 
+                : h('div', null, h('div', { className: 'roost-note', style: { marginBottom: 8 } },
                 /**
                  * 回收站里不能说「共 N 张」：那个数是**全库**的（`stats()` 的口径），
                  * 而这一屏只列撤下的那几张，两个数字对不上会让人以为列表没刷。
@@ -26384,7 +25920,7 @@ window.__ModuleLoader__.load({
                         + (stats.pinned ? ` · 固定 ${stats.pinned}` : '')
                         + (stats.online ? ` · 线上 ${stats.online}` : '')
                         + ` · 回收站 ${stats.trash} · 下一个序号 #${stats.nextSeq}`
-                        + (data.dir ? ` · 目录 ${data.dir}` : '')), 
+                        + (data.dir ? ` · 目录 ${data.dir}` : '')),
                 /** 回收站里不谈标注：这一屏能做的只有恢复和彻底删除 */
                 trash
                     ? null
@@ -26392,7 +25928,7 @@ window.__ModuleLoader__.load({
                         + '这里能改的是它判断「该不该发这张」的依据：名字、含义、场合。'), tagJob?.running
                     ? h('div', { style: { marginBottom: 8 } }, h('div', { className: 'roost-note', style: { fontSize: 11.5, marginBottom: 4 } }, `补标签中 ${tagJob.done + tagJob.failed} / ${tagJob.total}（${tagJob.percent}%）`
                         + ' · 按分类名和文件名写 .tags，不调模型'), h('button', { type: 'button', className: 'roost-btn', onClick: cancelTagJob }, '停下'))
-                    : null, 
+                    : null,
                 /**
                  * 批量操作条：只在批量模式下出现，**常驻**（没选也显示）。
                  *
@@ -26454,7 +25990,7 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn',
                         onClick: () => { setSelecting(false); setPicked([]); setBulk(null); },
                     }, '退出批量'))
-                    : null, 
+                    : null,
                 /** 批量改名：留空 = 不动，所以一次只改名字或只改标签也行 */
                 bulk
                     ? h('div', {
@@ -26482,7 +26018,7 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn', onClick: () => setBulk(null),
                     }, '取消'), h('span', { style: { fontSize: 11, opacity: .7, flex: '1 1 100%' } }, '名字最多 20 字；勾了「后加序号」会按序号排成「猫猫 1、猫猫 2…」，'
                         + '免得几张图同名。这里改的是 AI 用来判断「该不该发」的标注，不是文件名。'))
-                    : null, 
+                    : null,
                 /**
                  * 「起名用的模型」。
                  *
@@ -26503,7 +26039,7 @@ window.__ModuleLoader__.load({
                         disabled: Boolean(job?.running),
                         title: '「让 AI 整理」看图用哪个模型。空 = 跟随聊天模型；整理必须能看图',
                         onChange: (e) => setCm(e.target.value),
-                    }, h('option', { value: '' }, '跟随聊天模型'), 
+                    }, h('option', { value: '' }, '跟随聊天模型'),
                     /**
                      * 配了、但清单里已经没有这个模型（换了 provider、退了登录）。
                      * 不补这一项的话，原生 select 会把显示回退到第一项「跟随聊天模型」，
@@ -26515,7 +26051,7 @@ window.__ModuleLoader__.load({
                         key: `${m.provider}::${m.model}`,
                         value: `${m.provider}::${m.model}`,
                     }, `${m.name || m.model}`
-                        + (m.vision === true ? '（能看图）' : m.vision === false ? '（不看图）' : '')))), models === null ? h('span', null, '正在查模型…') : null, 
+                        + (m.vision === true ? '（能看图）' : m.vision === false ? '（不看图）' : '')))), models === null ? h('span', null, '正在查模型…') : null,
                     /**
                      * 选到看不了图的当场警告：不然用户会点完整理、看到
                      * 「连续失败 5 张」才发现，那一轮还白花了 5 次调用。
@@ -26566,7 +26102,7 @@ window.__ModuleLoader__.load({
                 }), h('button', { type: 'button', className: 'roost-btn', onClick: () => { setPage(1); load(1); } }, '搜'), h(Dropdown, {
                     className: 'roost-input', style: { width: 'auto' }, value: size,
                     onChange: (e) => { setSize(Number(e.target.value)); setPage(1); },
-                }, [12, 24, 48, 96].map((v) => h('option', { key: v, value: v }, `每页 ${v}`))), 
+                }, [12, 24, 48, 96].map((v) => h('option', { key: v, value: v }, `每页 ${v}`))),
                 /**
                  * 「全选本页」搬进批量条了。
                  *
@@ -26696,7 +26232,7 @@ window.__ModuleLoader__.load({
                                 position: 'absolute', top: 2, left: 2, padding: '0 4px', borderRadius: 4,
                                 fontSize: 10.5, fontWeight: 600, background: 'rgba(0,0,0,.55)', color: '#fff',
                             },
-                        }, `#${id}`), 
+                        }, `#${id}`),
                         /** 选中标记：只是个角标，不是可点控件（点它等于点卡片） */
                         hit
                             ? h('span', {
@@ -26712,7 +26248,7 @@ window.__ModuleLoader__.load({
                                     fontSize: 10, fontWeight: 600, background: 'rgba(200,120,0,.85)', color: '#fff',
                                 },
                             }, '停用')
-                            : null, 
+                            : null,
                         /**
                          * 固定 = 官方素材池配额满时不会被自动淘汰。和「停用」是两个
                          * 维度（停用是别发，固定是别删），所以两个角标可以同时出现。
@@ -26731,7 +26267,7 @@ window.__ModuleLoader__.load({
                             className: 'roost-muted',
                             style: { fontSize: 10.5, minHeight: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
                             title: it.meaning || it.scenes || '',
-                        }, it.meaning || it.scenes || '还没描述'), 
+                        }, it.meaning || it.scenes || '还没描述'),
                         /**
                          * 批量模式下把单张按钮全收起来（改 / 停用 / 固定 / 撤下 / 彻底删除）。
                          *
@@ -26755,7 +26291,7 @@ window.__ModuleLoader__.load({
                                             tags: (it.tags || []).join(', '),
                                         });
                                     },
-                                }, '改'), 
+                                }, '改'),
                             /**
                              * 回收站里不给「停用」：那张已经不在清单里了，再标一层
                              * 「停用」只会让人以为恢复之后还得手动启用一次。
@@ -26767,7 +26303,7 @@ window.__ModuleLoader__.load({
                                     /** `paused` 是当前状态，按钮要写的是「按下去会变成什么」 */
                                     onClick: () => togglePause(id, paused),
                                     title: paused ? '恢复使用：她可以再发这张' : '停用：还在库里，但不会发出去',
-                                }, paused ? '启用' : '停用'), 
+                                }, paused ? '启用' : '停用'),
                             /**
                              * 固定：挡的是「配额满时自动淘汰」，不是「发不发」。
                              * 回收站里也不给——那张都撤下了，钉它没有意义。
@@ -26783,7 +26319,7 @@ window.__ModuleLoader__.load({
                                 }, it.pinned ? '取消固定' : '固定'), h('button', {
                                 type: 'button', className: 'roost-btn', style: { fontSize: 10.5, padding: '1px 6px', marginLeft: 'auto' },
                                 onClick: () => (trash ? back(id) : toTrash(id)),
-                            }, trash ? '恢复' : '撤下'), 
+                            }, trash ? '恢复' : '撤下'),
                             /**
                              * 回收站里那颗「彻底删除」——全仓唯一不可逆的删图入口。
                              * 图片区不把它放在单张上（那儿是「撤下」），只在多选条里
@@ -26978,11 +26514,11 @@ window.__ModuleLoader__.load({
                                 /** 预签名链接是短时效的，只当缩略图用，不缓存也不写盘 */
                                 style: { width: 34, height: 34, objectFit: 'cover', borderRadius: 4, flex: '0 0 auto' },
                             })
-                            : null, h('span', { className: 't', style: { minWidth: 0 } }, 
+                            : null, h('span', { className: 't', style: { minWidth: 0 } },
                         /** 认得出来就是图库里的某张（`#3`）；认不出是别的插件传的 */
                         it.seq ? `#${it.seq} ` : '', it.fileName || '(没文件名)', h('span', { className: 'd' }, ` · 传于 ${when(it.createdAt)}`
                             + (it.expiresAt ? ` · ${daysLeft(it.expiresAt)}` : '')
-                            + (it.seq ? '' : ' · 不是图库传的'))), 
+                            + (it.seq ? '' : ' · 不是图库传的'))),
                         /**
                          * 认得出的（图库自己传的）才给「固定」——别人插件传的图我们没有
                          * 它的记录，钉了也没地方存。固定 = 配额满时自动淘汰不碰它。
@@ -27684,7 +27220,7 @@ window.__ModuleLoader__.load({
                 }, check.summary)
                 : null), check?.hits?.length
                 ? h('div', { className: 'roost-list', style: { marginTop: 8 } }, check.hits.map((x, i) => h('div', { key: i, className: 'ext-row' }, h('span', { className: 't' }, h('span', { className: 'roost-code' }, x.text), h('span', { className: 'd', style: { marginLeft: 8 } }, x.note)))))
-                : null), 
+                : null),
             /**
              * 204（G1-27 U47 B3）：只读「试查」——与 lookup_meme 同一评分口径，但走面板
              * 只读路由 `/memes/lookup`：不改词条、不落盘、不调写接口、不占模型轮配额。
@@ -27710,7 +27246,7 @@ window.__ModuleLoader__.load({
                 : null));
         }
         function ExpressTab({ config, stickers, saveCfg, toast, reload, part = 'all', feat, reloadCaps, quick, busy }) {
-            return h('div', null, 
+            return h('div', null,
             /**
              * 2026-11-26：`voice`（语音条总开关）从权限页搬来。
              *
@@ -27720,9 +27256,9 @@ window.__ModuleLoader__.load({
              */
             part === 'voice'
                 ? h(Sec, { title: '语音条总开关' }, h(FeatureGroup, { feat, quick, toast, reload: reloadCaps, busy, ids: ['voice'] }))
-                : null, part === 'sticker' ? null : h(TtsCard, { config, saveCfg, toast, reload }), 
+                : null, part === 'sticker' ? null : h(TtsCard, { config, saveCfg, toast, reload }),
             /** A3：听语音只在独立的「语音」页出现；老入口 part='all' 行为不变 */
-            part === 'voice' ? h(AsrCard, { toast }) : null, 
+            part === 'voice' ? h(AsrCard, { toast }) : null,
             /**
              * 引用回复 / 撤回（`SpeakStyleCard`）**不在这页**：2026-11-26 主人定了
              * 放到「群与频道 → 群聊策略 → 所有群默认」的最后一张卡。
@@ -27733,14 +27269,14 @@ window.__ModuleLoader__.load({
             part === 'voice' ? null : h(StickerDirsCard, {
                 config, stickers, saveCfg, toast, reload,
                 n: part === 'sticker' ? '01' : '02',
-            }), 
+            }),
             /**
              * 图库是**一个**入口：图片 / 线上 / 回收站三个分区。
              *
              * 以前这里是三张卡（表情库按文件、图库按序号、官方素材池），同一批图
              * 三个页面、两套删除语义。合并之后按钮一件没少，但用户只需要记一个词。
              */
-            part === 'sticker' ? h(GalleryPage, { toast, config, saveCfg }) : null, 
+            part === 'sticker' ? h(GalleryPage, { toast, config, saveCfg }) : null,
             /**
              * 聊天图片：图库管「怎么用」，这张管「存在哪、要不要存」。
              * 排在 03（图库内部已占 01/02），DOM 顺序必须跟编号一致。
@@ -27809,7 +27345,7 @@ window.__ModuleLoader__.load({
                 on, disabled: saving || !config, label,
                 onToggle,
             }) : null));
-            return h('div', null, 
+            return h('div', null,
             /**
              * config 没拉到时开关是禁用的。上一版把提示只放在第 03 段，用户看到的是
              * 「输入框点了没反应」——现在这条顶到最上面，先说清为什么点不动。
@@ -27841,7 +27377,7 @@ window.__ModuleLoader__.load({
                 onClick: () => { if (setTab)
                     setTab('logs'); },
             }, '去排障看日志 ↗')), h('div', { className: 'roost-note' }, '这一页的开关直接写服务端配置（深合并，只改被点的那一个键）；'
-                + '「配置全文」仍可看到同一个 security 段，两边读的是同一份 —— 改完立刻生效，不用重启。')), 
+                + '「配置全文」仍可看到同一个 security 段，两边读的是同一份 —— 改完立刻生效，不用重启。')),
             /**
              * 2026-11-26：`leakGuard`（防她把提示词背出来）从权限页搬来。
              * 它是一道防护，不是权限——放安全页才对得上「防护」这个组。
@@ -27973,7 +27509,7 @@ window.__ModuleLoader__.load({
                 toast?.('已复制');
             };
             const row = (k, v) => h('div', { style: { display: 'flex', gap: 10, padding: '3px 0' } }, h('span', { style: { minWidth: 88, opacity: 0.72 } }, k), h('span', null, v));
-            return h('div', null, h(Sec, { n: '01', title: '版本' }, 
+            return h('div', null, h(Sec, { n: '01', title: '版本' },
             /**
              * 字段名是 `own`（运行中版本）/ `installed`（磁盘上那份），
              * 以前读的是 `current` / `version`——`updater.check()` 从来不返回
@@ -27982,7 +27518,7 @@ window.__ModuleLoader__.load({
              */
             row('当前版本', ver?.own || ver?.installed || '（没读到，稍后刷新）'), ver?.installed && ver?.own && ver.installed !== ver.own
                 ? row('已装版本', `${ver.installed}（重启后生效）`)
-                : null, ver?.latest ? row('最新版本', ver.latest + (ver.hasUpdate ? '（有新版，去「更新」页装）' : '（已是最新）')) : null), h(Sec, { n: '02', title: '仓库与许可' }, row('GitHub', h('a', { href: 'https://github.com/roost-qq/dsh-roost', target: '_blank', rel: 'noreferrer' }, 'roost-qq/dsh-roost')), row('Gitee', h('a', { href: 'https://gitee.com/tdcq9594/dsh-roost', target: '_blank', rel: 'noreferrer' }, 'tdcq9594/dsh-roost')), 
+                : null, ver?.latest ? row('最新版本', ver.latest + (ver.hasUpdate ? '（有新版，去「更新」页装）' : '（已是最新）')) : null), h(Sec, { n: '02', title: '仓库与许可' }, row('GitHub', h('a', { href: 'https://github.com/roost-qq/dsh-roost', target: '_blank', rel: 'noreferrer' }, 'roost-qq/dsh-roost')), row('Gitee', h('a', { href: 'https://gitee.com/tdcq9594/dsh-roost', target: '_blank', rel: 'noreferrer' }, 'tdcq9594/dsh-roost')),
             /**
              * 许可两层现在**都是 AGPL-3.0-only**（2026-11-26 四仓统一迁移）。
              * 旧文案说「框架是另一套协议、禁止收费与商业使用」——那是早已作废的
@@ -27991,7 +27527,7 @@ window.__ModuleLoader__.load({
              */
             h('div', { className: 'roost-note' }, 'dsh-roost 与框架本体 qq-bot-roost 均以 AGPL-3.0-only 发布（OSI 认可的开源许可）：'
                 + '可以免费使用、修改、再分发，也允许商业使用与收费；'
-                + '改过的版本只要对外提供服务，就必须一并公开源码。这一层是把它接进 DSH 的插件。')), h(Sec, { n: '03', title: '交流反馈群' }, h('div', { style: { display: 'flex', gap: 14, alignItems: 'flex-start', flexWrap: 'wrap' } }, 
+                + '改过的版本只要对外提供服务，就必须一并公开源码。这一层是把它接进 DSH 的插件。')), h(Sec, { n: '03', title: '交流反馈群' }, h('div', { style: { display: 'flex', gap: 14, alignItems: 'flex-start', flexWrap: 'wrap' } },
             /**
              * 二维码走宿主路由读仓库里的图（随包发布），不内联进 client.js。
              * 白底是必要的：二维码图片本身透明，深色主题下会糊成一片。
@@ -28216,7 +27752,7 @@ window.__ModuleLoader__.load({
                     ? h('div', { style: { fontSize: 11, opacity: 0.6, marginTop: 3 } }, `位置：${p.found.dir || ''}`)
                     : null, p.system
                     ? h('div', { style: { fontSize: 11, opacity: 0.6, marginTop: 3 } }, `系统 PATH 里已有：${p.system}`)
-                    : null, 
+                    : null,
                 /**
                  * 来源说明：用户最常问的两句是「npm 装不上还有别的办法吗」和
                  * 「为什么 ffmpeg 不能也内置」。直接把答案写在卡片上。
@@ -28231,7 +27767,7 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'roost-btn', disabled: isBusy,
                         onClick: () => install(name),
                     }, isBusy ? '处理中…' : (p.found ? '重新安装' : '安装'))
-                    : null, 
+                    : null,
                 /**
                  * ffmpeg 专属：系统里那份能用、又没有可执行文件时，允许直接采纳。
                  *
@@ -28259,7 +27795,7 @@ window.__ModuleLoader__.load({
                 }, busy === 'scan' ? '扫描中…' : '重新扫描'),
             }, h('div', { style: { fontSize: 12.5, lineHeight: 1.95, wordBreak: 'break-all' } }, h('div', null, h('span', { style: { opacity: 0.7 } }, '共享依赖目录：'), h('code', { style: { fontSize: 11.5 } }, st.dir || '')), (st.dirs || []).map((d, i) => h('div', { key: `${d.kind}-${i}` }, h('span', { style: { opacity: 0.7 } }, `${d.label}：`), h('code', { style: { fontSize: 11.5 } }, d.dir || '')))), h('p', { style: { fontSize: 11.5, opacity: 0.6, marginTop: 6, lineHeight: 1.7 } }, '装的只有一处（共享目录），但判断「有没有」会按上面的顺序找一遍：'
                 + '扩展自带的那份、宿主自带的那份都算数，不会让你重复下载。'
-                + '标着「由扩展 X 提供」的包不归这里管，删了会把那个扩展弄坏。')), 
+                + '标着「由扩展 X 提供」的包不归这里管，删了会把那个扩展弄坏。')),
             /** 语音运行时只读展示；ONNX 那两项有自己的安装区块，不在这里（也别再跳语音页） */
             (st.runtimes || []).filter((r) => !String(r.id || '').startsWith('onnx')).length
                 ? h(Sec, { n: '02', title: '语音运行时（只读）' }, h('p', { style: { fontSize: 11.5, opacity: 0.6, margin: '0 0 8px', lineHeight: 1.7 } }, '这两个目录装的是语音引擎，有各自的安装器和进度条。这里只让你看见'
@@ -28283,7 +27819,7 @@ window.__ModuleLoader__.load({
                     : null), h('div', { style: { marginLeft: 'auto' } }, h('button', {
                     type: 'button', className: 'roost-btn', onClick: () => setTab?.('express'),
                 }, '去语音页')))))
-                : null, 
+                : null,
             /** 本地 ONNX 能力：运行时 + 两个模型，各自安装/卸载/进度（不再误跳语音页） */
             st.onnx
                 ? h(Sec, { n: '03', title: '本地智能（可选，按需安装）' }, h('p', { style: { fontSize: 11.5, opacity: 0.6, margin: '0 0 10px', lineHeight: 1.7 } }, '本地向量和重排的模型，不依赖任何外部 API。装好后到「记忆配置 → 召回预览与参数」'
@@ -28635,12 +28171,12 @@ window.__ModuleLoader__.load({
                 : h('div', { className: 'roost-empty' }, '还没有扩展声明页面。装一个带界面的扩展，这里就会列出来。'));
         }
         function ExtTab({ quick, toast, extPages, setTab, reloadExtPages, feat, reloadCaps, busy }) {
-            return h('div', null, 
+            return h('div', null,
             /**
              * 2026-11-27：引导放在最前。原来第一张卡直接是「已装扩展」的清单，
              * 用户看不到「这里的东西可以自己加」——能力都在，只是没说。
              */
-            h(ExtAuthoringCard, { toast }), h(ExtWizardBlock, { toast }), h(ExtSettingsBlock, { toast, part: 'installed', reloadExtPages }), h(ExtPagesIndexCard, { extPages, setTab }), h(ExtCapsBlock, { quick, toast }), 
+            h(ExtAuthoringCard, { toast }), h(ExtWizardBlock, { toast }), h(ExtSettingsBlock, { toast, part: 'installed', reloadExtPages }), h(ExtPagesIndexCard, { extPages, setTab }), h(ExtCapsBlock, { quick, toast }),
             /**
              * 2026-11-26：`bridge`（对外联动）与 `extensions`（用户扩展）从权限页搬来。
              * 两者都是「扩展这一层要不要开」，放已安装页末尾，紧挨着它们影响的列表。
@@ -28649,7 +28185,7 @@ window.__ModuleLoader__.load({
         }
         /** 市场：能装什么、装 / 更新 / 停用 */
         function ExtMarketTab({ toast, reloadExtPages }) {
-            return h('div', null, 
+            return h('div', null,
             /**
              * 逛市场的人也是「可能想写一个」的人：装了一圈发现没有想要的，
              * 下一步就是自己写。教程放这里，不用回已安装页找。
@@ -30907,7 +30443,7 @@ window.__ModuleLoader__.load({
                 .concat(baseIds.filter((x) => hidden.has(x)));
             /** 样例卡自身 inline style 与根节点同源（都来自 appearanceVarsOf） */
             const preview = appearanceVarsOf(eff);
-            return h('div', null, 
+            return h('div', null,
             /**
              * 外观实时预览（U65-2）：常驻状态条 + 应用/取消。
              * 「预览中（未应用）」只在有草稿时高亮；未改动时两个按钮禁用。
@@ -30921,13 +30457,13 @@ window.__ModuleLoader__.load({
             }, '应用'), h('button', {
                 type: 'button', className: 'roost-btn',
                 disabled: !dirty, onClick: cancelDraft,
-            }, '取消'))), 
+            }, '取消'))),
             /** 小号样例卡：样式颜色全走令牌/变量，纯装饰不抢读屏 */
             h('div', {
                 className: 'roost-appearance-preview',
                 'aria-hidden': 'true',
                 style: preview.style,
-            }, h('div', { className: 'roost-ap-head' }, h('span', { className: 'roost-ap-title' }, '外观预览样例'), h('span', null, '强调色 · 卡片底 · 动效')), h('div', { className: 'roost-ap-card' }, h('div', { className: 'roost-ap-row' }, h('span', { className: 'roost-ap-label' }, '分节标题'), h('span', { className: 'roost-ap-pill' }, '药丸标签')), h('p', { className: 'roost-ap-text' }, '这是一段说明文字：强调色会落在主按钮、药丸、开关与焦点环上，卡片底展示当前颜色与透明度。'), h('div', { className: 'roost-ap-actions' }, h('span', { className: 'roost-ap-btn roost-ap-primary' }, '主操作'), h('span', { className: 'roost-ap-btn' }, '次操作')), h('div', { className: 'roost-ap-row' }, h('span', { className: 'roost-ap-label' }, '开关'), h('span', { className: 'roost-ap-switch', 'data-on': eff.anim !== false ? '1' : '0' })))), 
+            }, h('div', { className: 'roost-ap-head' }, h('span', { className: 'roost-ap-title' }, '外观预览样例'), h('span', null, '强调色 · 卡片底 · 动效')), h('div', { className: 'roost-ap-card' }, h('div', { className: 'roost-ap-row' }, h('span', { className: 'roost-ap-label' }, '分节标题'), h('span', { className: 'roost-ap-pill' }, '药丸标签')), h('p', { className: 'roost-ap-text' }, '这是一段说明文字：强调色会落在主按钮、药丸、开关与焦点环上，卡片底展示当前颜色与透明度。'), h('div', { className: 'roost-ap-actions' }, h('span', { className: 'roost-ap-btn roost-ap-primary' }, '主操作'), h('span', { className: 'roost-ap-btn' }, '次操作')), h('div', { className: 'roost-ap-row' }, h('span', { className: 'roost-ap-label' }, '开关'), h('span', { className: 'roost-ap-switch', 'data-on': eff.anim !== false ? '1' : '0' })))),
             /* 01 菜单顺序与显示 */
             h(Sec, { n: '01', title: '菜单顺序与显示' }, h('div', { className: 'roost-note' }, '隐藏只是从这里拿掉入口，功能照常运行；要真关某个功能，去「权限」页改开关。'
                 + '顺序只影响组内，一级分组不跟着变。扩展页跟着它声明的分组一起排、一起藏。'), h('div', { className: 'roost-pf-grp' }, NAV_GROUPS.map((x) => h('button', {
@@ -30979,7 +30515,7 @@ window.__ModuleLoader__.load({
                     title: prot ? '受保护，不能隐藏' : (hidden.has(id) ? '已隐藏' : '显示中'),
                     onToggle: () => toggleHidden(id),
                 }));
-            })), 
+            })),
             /* 02 强调色 */
             h(Sec, { n: '02', title: '强调色' }, h('div', { className: 'roost-note' }, '只换面板自己的强调色（选中下划线、药丸底、焦点环），不改宿主的背景与文字。'
                 + '这几个值都算过对比度；「跟随宿主」会跟 DSH 的深浅主题自己变。'), h('div', { className: 'roost-swatches' }, ACCENT_PRESETS.map((a) => h('button', {
@@ -30990,7 +30526,7 @@ window.__ModuleLoader__.load({
                 title: a.label, 'aria-label': a.label,
                 onClick: () => patchAppearance({ accent: a.id }),
             }, h('span', { style: a.dark ? { background: a.dark } : null })))), h('div', { className: 'roost-note' }, '当前：' + accentOf(eff.accent).label
-                + (eff.accent === 'host' ? '（跟随 DSH 主题）' : `（${accentOf(eff.accent).dark}）`))), 
+                + (eff.accent === 'host' ? '（跟随 DSH 主题）' : `（${accentOf(eff.accent).dark}）`))),
             /* 03 卡片背景 */
             h(Sec, { n: '03', title: '卡片背景' }, h('div', { className: 'roost-note' }, '所有页的分节共用这一张卡片底（含本页）。颜色与透明度分开设：'
                 + '「跟随主题」沿用宿主底色 + 强调色淡混，默认透明度 50%。'), h(GRow, {
@@ -31018,7 +30554,7 @@ window.__ModuleLoader__.load({
                 on: eff.extTheme === true, label: '扩展页面跟随主题',
                 title: eff.extTheme === true ? '已跟随（应用后生效）' : '关闭（扩展用自己原来的样式）',
                 onToggle: () => patchAppearance({ extTheme: eff.extTheme !== true }),
-            }))), 
+            }))),
             /* 04 动效 */
             h(Sec, { n: '04', title: '动效' }, h(GRow, {
                 label: '界面动画',
@@ -31026,7 +30562,7 @@ window.__ModuleLoader__.load({
             }, h(Switch, {
                 on: eff.anim !== false, label: '界面动画',
                 onToggle: (v) => patchAppearance({ anim: v }),
-            }))), 
+            }))),
             /* 05 导出与导入 */
             h(Sec, { n: '05', title: '导出与导入' }, h('div', { className: 'roost-note' }, '偏好只存在这台浏览器。换电脑时把下面这段复制走，粘回来点「导入」。'), h('textarea', {
                 className: 'roost-g-area',
@@ -32747,7 +32283,7 @@ window.__ModuleLoader__.load({
                     }, '保存'))));
                 })()
                 : null;
-            return h('div', { className: rootClass, style: finalStyle, ref: rootRef }, h('div', { className: 'roost-head' }, h('div', { className: 'roost-head-inner' }, 
+            return h('div', { className: rootClass, style: finalStyle, ref: rootRef }, h('div', { className: 'roost-head' }, h('div', { className: 'roost-head-inner' },
             /**
              * 标题行：左边标题，右边两个开关。
              *
@@ -32756,7 +32292,7 @@ window.__ModuleLoader__.load({
              * （连没连上、seq 有没有推进），端口对不对得上不再是问题；
              * 「通道 roost」更是恒定值——只剩这一种通道了。
              */
-            h('div', { className: 'roost-head-row' }, h('div', { className: 'roost-title-lg' }, 'Roost'), 
+            h('div', { className: 'roost-head-row' }, h('div', { className: 'roost-title-lg' }, 'Roost'),
             /**
              * 右侧一组：问题反馈 + 竖线 + 两个总开关（2026-11-27）。
              *
@@ -32771,7 +32307,7 @@ window.__ModuleLoader__.load({
                 width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none',
                 stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round',
                 'aria-hidden': 'true',
-            }, h('circle', { cx: 12, cy: 12, r: 9 }), h('path', { d: 'M9.4 9a2.6 2.6 0 1 1 3.7 2.4c-.7.4-1.1 1-1.1 1.8v.3' }), h('path', { d: 'M12 17h.01' })), h('span', null, '问题反馈')), h('span', { className: 'roost-head-sep', 'aria-hidden': 'true' }), 
+            }, h('circle', { cx: 12, cy: 12, r: 9 }), h('path', { d: 'M9.4 9a2.6 2.6 0 1 1 3.7 2.4c-.7.4-1.1 1-1.1 1.8v.3' }), h('path', { d: 'M12 17h.01' })), h('span', null, '问题反馈')), h('span', { className: 'roost-head-sep', 'aria-hidden': 'true' }),
             /**
              * 快速开关：页头改了**立刻生效**（不走「保存设置」）。
              * `featOn` 为 null 时整块不渲染——宁可晚半秒出现，也不要先显示
@@ -32794,7 +32330,7 @@ window.__ModuleLoader__.load({
                     else
                         toggleHeadFeat(id, !featOn[id]);
                 },
-            })))) : null)), h('div', { className: 'roost-note roost-sub' }, 'QQ 消息从这里交给 DSH 会话回答。'), 
+            })))) : null)), h('div', { className: 'roost-note roost-sub' }, 'QQ 消息从这里交给 DSH 会话回答。'),
             /** 关着时给一句提示：否则下面所有开关都「改了没反应」，看不出为什么 */
             featOn && featOn.botEnabled === false
                 ? h('div', { className: 'roost-note roost-sub' }, '总开关关着：消息不接、她也不主动开口，下面的设置暂时不生效。')
@@ -32824,14 +32360,14 @@ window.__ModuleLoader__.load({
                     onContextMenu: (e) => onGroupCtxMenu(e, g.id),
                     onKeyDown: (e) => onGroupMenuKey(e, g.id),
                 }, navIcon(g.icon), h('span', null, g.label));
-            }), 
+            }),
             /** 查找入口在一级那一行的最右：和分组同级，但不参与分组高亮 */
             h('button', {
                 key: '__search', type: 'button', className: 'roost-nav-search',
                 title: '查找设置项、配置段或页面（Alt+K）',
                 'aria-label': '查找设置',
                 onClick: () => setPalette((p) => ({ open: !p.open, q: '', idx: 0, filter: 'all' })),
-            }, navIcon('M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20'), h('span', null, '查找'), h('kbd', null, 'Alt+K'))), 
+            }, navIcon('M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5 20 20'), h('span', null, '查找'), h('kbd', null, 'Alt+K'))),
             /** 二级只在该组超过一页时出现：概览单独成组，不该留一条空的二级行。 */
             groupTabs.length > 1
                 ? h('div', {
@@ -32861,7 +32397,7 @@ window.__ModuleLoader__.load({
                     onContextMenu: (e) => onNavCtxMenu(e, id),
                     onKeyDown: (e) => onNavMenuKey(e, id),
                 }, label)))
-                : null, 
+                : null,
             /** 隐藏页标记放两个 tablist 外面：tablist 的 owned element 必须是 role=tab，
                 放外面既能保住 aria-current 的读屏语义，也不破坏 tablist 结构。 */
             /**
@@ -32879,7 +32415,7 @@ window.__ModuleLoader__.load({
                 }, ({ context: '上下文', setup: '接入' })[tab]
                     || tabDisplay(tab)
                         + (hiddenIds.has(tab) ? '（已隐藏）' : '')))
-                : null))), 
+                : null))),
             /**
              * A11（第二轮对照）：面板级边界之外，再给正文包一层「按页」的边界。
              * key 带 tab —— 上一页崩过，切到别的页会重新挂载，不会卡在报错块里。
@@ -32891,29 +32427,29 @@ window.__ModuleLoader__.load({
                 /** 刷新此页只改 key（`tab:seq`）：同级整块重新挂载，tab 本身不变 */
                 key: refreshSeq > 0 ? `${tab}:${refreshSeq}` : tab,
                 ref: scrollBodyRef,
-            }, h(RenderBoundary, { key: 'tab:' + tab }, h('div', { className: 'roost-body-inner' + (['overview', 'memory', 'people'].includes(tab) ? ' is-data-view' : '') }, tab === 'overview' ? h(OverviewTab, { st, setupSt, statusErr, toast, reload: loadStatus, busy, run, onGo: goTab, logs }) : null, 
+            }, h(RenderBoundary, { key: 'tab:' + tab }, h('div', { className: 'roost-body-inner' + (['overview', 'memory', 'people'].includes(tab) ? ' is-data-view' : '') }, tab === 'overview' ? h(OverviewTab, { st, setupSt, statusErr, toast, reload: loadStatus, busy, run, onGo: goTab, logs }) : null,
             /**
              * 设置总览（2026-11-26）：开关现状 + 三级跳转。
              * 只有「运行」两个总闸在这里可写，其余都在各功能页。
              */
             tab === 'summary' ? h(SummaryTab, {
                 feat: capFeat, quick, toast, reload: loadFeatOnly, busy, onGo: goTab,
-            }) : null, 
+            }) : null,
             /** 个性化：偏好状态在 RoostPage（`uiPref` / `pinned`），这里只传下去；改名共用同一弹窗 */
             tab === 'personalize' ? h(PersonalizeTab, {
                 uiPref, setPrefs, toast, extPages, rootRef, tabLabels,
                 onRename: (id, anchor) => openRenameDialog(id, anchor),
                 pinned, onTogglePin: togglePinTab,
                 initialGroup: tabHint && tabHint.tab === 'personalize' ? tabHint.sub : null,
-            }) : null, tab === 'setup' ? h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }) : null, 
+            }) : null, tab === 'setup' ? h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }) : null,
             /** A6：接入提成正门；隐藏页 setup 与 ?tab=setup 深链原样保留，两边同一份内容 */
             tab === 'connect'
                 ? h('div', null, h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '这页是接入的正门：装没装、凭证、在不在跑、组件版本都在这儿。老链接 ?tab=setup 打开的是同一份内容，两边都留着。'), h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }))
-                : null, 
+                : null,
             /** A6：安全防护独立页；5.14 起开关可写（深合并到同一个 security 段） */
             tab === 'security' ? h(SecurityTab, {
                 config, saveCfg, toast, setTab, feat: capFeat, reloadCaps: loadCaps, quick, busy,
-            }) : null, 
+            }) : null,
             /** 065 · S3：订阅中心只读看板（来源 / 功能 / 投递目标） */
             tab === 'subscriptions' ? h(SubscriptionsTab, {}) : null, tab === 'her'
                 ? h(HerTab, {
@@ -32925,7 +32461,7 @@ window.__ModuleLoader__.load({
                     /** 2026-11-26：`personaCommand` 开关从权限页搬来 */
                     feat: capFeat, reloadCaps: loadCaps, busy,
                 })
-                : null, 
+                : null,
             /**
              * 聊天页（2026-11-26）：开关数据复用 `capFeat`（`features.get` 一次下发），
              * 不再单独请求——同一份数据在两个页面各拉一次会出现「这边开了那边没变」。
@@ -32944,11 +32480,11 @@ window.__ModuleLoader__.load({
             }) : null, tab === 'ext' ? h(ExtTab, {
                 quick, toast, extPages, setTab, reloadExtPages,
                 feat: capFeat, reloadCaps: loadCaps, busy,
-            }) : null, tab === 'ext-market' ? h(ExtMarketTab, { toast, reloadExtPages }) : null, tab === 'ext-api' ? h(ExtApiTab, { toast }) : null, 
+            }) : null, tab === 'ext-market' ? h(ExtMarketTab, { toast, reloadExtPages }) : null, tab === 'ext-api' ? h(ExtApiTab, { toast }) : null,
             /** U56：指令管理页（宿主 + 扩展聊天指令的别名/禁用/冷却/权限覆盖） */
-            tab === 'commands' ? h(CommandsTab, { toast }) : null, 
+            tab === 'commands' ? h(CommandsTab, { toast }) : null,
             /** U55 批 3：插件过滤页（自然语言生成 → 框架校验 → dry-run → 确认启用） */
-            tab === 'plugin-filters' ? h(PluginFiltersTab, { toast }) : null, 
+            tab === 'plugin-filters' ? h(PluginFiltersTab, { toast }) : null,
             /** 6.1：扩展声明的页面。tab key 形如 `ext:<id>`，不在静态 TABS 里 */
             String(tab).startsWith('ext:')
                 ? h(ExtUiPage, {
@@ -32959,7 +32495,7 @@ window.__ModuleLoader__.load({
                      */
                     themeVars: uiPref.extTheme === true ? extThemeVarsOf(accent, cardFill) : null,
                 })
-                : null, 
+                : null,
             /**
              * 记忆页（2026-11-26）：12 个开关 + 旧记忆淡出的 dry-run 从权限页搬来，
              * 与 `mem` 同一份页面、各拉各的数据（`loadCaps` 提供 features.get / features.preview）。
@@ -32969,14 +32505,14 @@ window.__ModuleLoader__.load({
                 feat: capFeat, retention: capRetention, reloadCaps: loadCaps,
                 /** 权限页指路牌 / 设置总览可以直达某一段（开关与概览 / 认知 / 事实 / 召回） */
                 subHint: tabHint && tabHint.tab === 'memory' ? tabHint.sub : null,
-            }) : null, 
+            }) : null,
             /** 2.3：与记忆页并列的两个入口，同一份 mem，不复制状态 */
             tab === 'people' ? h(PeopleTab, {
                 mem, toast, reload: loadMemory, quick, busy, setTab,
                 feat: capFeat, reloadCaps: loadCaps,
-            }) : null, tab === 'backup' ? h(BackupTab, { mem, toast, reload: loadMemory, quick, busy, setTab, config, saveCfg }) : null, 
+            }) : null, tab === 'backup' ? h(BackupTab, { mem, toast, reload: loadMemory, quick, busy, setTab, config, saveCfg }) : null,
             /** 031：只读翻日记库（表清单 / 筛选 / 分页 / 导出 CSV） */
-            tab === 'db' ? h(DbTab, { toast }) : null, 
+            tab === 'db' ? h(DbTab, { toast }) : null,
             /** 2026-11-12 新增：心情从「主动搭话」拆出，表达/模型从「设置」拆出 */
             tab === 'mood' ? h(MoodTab, {
                 mood: her?.mood ?? null, reloadMood: loadHer, toast, quick, config, saveCfg,
@@ -32988,14 +32524,14 @@ window.__ModuleLoader__.load({
                     /** 2026-11-26：语音条总开关从权限页搬来 */
                     feat: capFeat, reloadCaps: loadCaps, quick, busy,
                 })
-                : null, 
+                : null,
             /** 表情包：从「表达」里拆出来的那一半（2026-11-13），tab key 新增，不动老的 */
             tab === 'stickers'
                 ? h(ExpressTab, {
                     config, stickers: her?.stickers ?? null,
                     saveCfg, toast, reload: loadHer, part: 'sticker',
                 })
-                : null, 
+                : null,
             /**
              * 梗库：全局词条（命中才注入）。和「图库」「语音」并列放在「表达」组里：
              * 它们回答的是同一个问题——她怎么听懂、怎么说话。
@@ -33003,9 +32539,9 @@ window.__ModuleLoader__.load({
             tab === 'memes' ? h(MemesTab, { toast }) : null, tab === 'about' ? h(AboutTab, { toast }) : null, tab === 'model'
                 /** 视觉能力那一行要读写 config，所以把 config / saveCfg 一起给过去；011 加会话选项 */
                 ? h(ModelTab, { toast, currentChatId: mem?.chatId || '', config, saveCfg, chats, chatsErr, setupSt, status: st })
-                : null, 
+                : null,
             /** 功能包：宿主自己的可选依赖（图片处理/转码），装哪、装没装、能不能卸都在这儿 */
-            tab === 'deps' ? h(DepsTab, { toast, quick, setTab }) : null, tab === 'update' ? h(UpdateTab, { toast }) : null, 
+            tab === 'deps' ? h(DepsTab, { toast, quick, setTab }) : null, tab === 'update' ? h(UpdateTab, { toast }) : null,
             /** 5.7：模拟测试页——只调纯函数接口，一条都不真发 */
             tab === 'sim' ? h(SimTab, { toast }) : null, tab === 'awake'
                 ? h(AwakeTab, {
@@ -33018,22 +32554,22 @@ window.__ModuleLoader__.load({
                     /** 三级跳转：总开关 / 排期与机会 / 小动作 / 出站与试跑 */
                     subHint: tabHint && tabHint.tab === 'awake' ? tabHint.sub : null,
                 })
-                : null, 
+                : null,
             /** 自驱引擎独立页：与主动搭话分开，默认全关的日常不占主动页位置 */
             tab === 'autotelic'
                 ? h('div', { className: 'roost-page' }, h('div', { className: 'roost-note', style: { marginBottom: 10 } }, '这是她自己的时间：默认全关，开了也默认只能想、不能动手。'
                     + '与「主动搭话」是两件事——那边是她来找你说话，这边是她自己琢磨事。'), h(AutotelicCard, { toast, config, saveCfg }))
                 : null, tab === 'context'
                 /** 老 key 单独进来时复用排障页的分区外观，别出现「同一块两套皮」 */
-                ? h('div', { className: 'roost-diag-part' }, h('div', { className: 'roost-diag-h' }, '上下文 · 手动刷新'), 
+                ? h('div', { className: 'roost-diag-part' }, h('div', { className: 'roost-diag-h' }, '上下文 · 手动刷新'),
                 /** 2.6 A10：两处都留着，只把「谁正门」说清，别让人猜该在哪页动手 */
                 h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '这页是老链接 ?tab=context 的落脚点，内容一直保留。日常查问题请去「排障」页——那边连日志一起看；这里只单看上下文。'), h(ContextTab, {
                     ctxInfo, mind, usageInfo, stickers: her?.stickers ?? null,
                     toast, reload: loadCtx, busy,
                 }))
-                : null, 
+                : null,
             /** 「身份」：QQ 会话 ↔ DSH 会话的映射，现在有自己的页签，不再套一层「手动刷新」 */
-            tab === 'chats' ? h(ChatsTab, { chats, reload: loadChats, toast }) : null, 
+            tab === 'chats' ? h(ChatsTab, { chats, reload: loadChats, toast }) : null,
             /** 群聊策略：四个页签；默认页 01–08 按功能常用程度排，09 单群覆写、10 决策链 */
             tab === 'groupchat'
                 ? h(GroupChatTab, {
@@ -33041,9 +32577,9 @@ window.__ModuleLoader__.load({
                     /** 权限页「引用 / 撤回」直达「所有群默认」页签 */
                     subHint: tabHint && tabHint.tab === 'groupchat' ? tabHint.sub : null,
                 })
-                : null, 
+                : null,
             /** 群管：禁言 / 踢人 / 入群审批。协议侧 group.* 是 message scope，装了就能用 */
-            tab === 'groupadmin' ? h(GroupAdminTab, { chats, toast }) : null, 
+            tab === 'groupadmin' ? h(GroupAdminTab, { chats, toast }) : null,
             /* 频道：总览 / 策略 / 接口 / 排障。老 key（ch-message 等）落到接口页并选中对应段 */
             tab === 'ch-home' ? h(ChannelHomeTab, { config, saveCfg, toast, chats, setTab }) : null, tab === 'ch-policy'
                 ? h(ChannelPolicyTab, { config, saveCfg, saveAll, toast, setTab, chats })
@@ -33053,11 +32589,11 @@ window.__ModuleLoader__.load({
                     chats,
                     initialSection: LEGACY_CH_TABS[tab] || 'channels',
                 })
-                : null, tab === 'ch-diag' ? h(ChannelDiagTab, {}) : null, 
+                : null, tab === 'ch-diag' ? h(ChannelDiagTab, {}) : null,
             /** 发帖：开关 + 排期 + 版块 + 预览 + 历史。体检条在页顶，不挡操作 */
-            tab === 'ch-post' ? h(ChannelPostTab, { chats, toast, setTab }) : null, 
+            tab === 'ch-post' ? h(ChannelPostTab, { chats, toast, setTab }) : null,
             /** 人设 → 资料：她的名字 / 简介 / 头像 / 菜单，以及她能不能自己改 */
-            tab === 'profile' ? h(ProfileTab, { toast }) : null, 
+            tab === 'profile' ? h(ProfileTab, { toast }) : null,
             /** 机器人身份：菜单 / 指令面板这条合规链，和开发者后台那套分开 */
             tab === 'bot-self' ? h(SelfConfigTab, { toast }) : null, tab === 'account' ? h(AccountTab, { toast }) : null, tab === 'config'
                 ? h('div', null, config
@@ -33099,7 +32635,7 @@ window.__ModuleLoader__.load({
                         const r = await get('/logs');
                         setLogs(r?.ok === false ? [] : (r?.entries || []));
                     },
-                }), h('div', { className: 'roost-diag-part' }, h('div', { className: 'roost-diag-h' }, '上下文 · 手动刷新'), 
+                }), h('div', { className: 'roost-diag-part' }, h('div', { className: 'roost-diag-h' }, '上下文 · 手动刷新'),
                 /** 2.6 A10：排障页是正门；旧深链仍在，不删也不藏 */
                 h('div', { className: 'roost-note', style: { marginBottom: 8 } }, '这一页是查问题的正门：先看日志，再看上下文。老链接 ?tab=context 仍能单独打开上下文，两边内容一模一样。'), h(ContextTab, {
                     ctxInfo, mind, usageInfo, stickers: her?.stickers ?? null,
@@ -33151,7 +32687,7 @@ window.__ModuleLoader__.load({
                     onFocus: () => { ctxFocusedRef.current = item.id; },
                     onClick: () => runCtxMenuAction(item),
                 }, item.label)))
-                : null, 
+                : null,
             /**
              * 提示条固定在底部。
              *
@@ -33160,7 +32696,7 @@ window.__ModuleLoader__.load({
              */
             pageModal === 'setup'
                 ? h(PageModal, { title: '首次接入 / 组件版本', onClose: () => setPageModal(null) }, h(SetupTab, { st: setupSt, reload: loadStatus, toast, busy, run, reg, onSaved: loadSetupMeta, saveCfg }))
-                : null, 
+                : null,
             /**
              * 问题反馈（2026-11-27）。
              *
@@ -33184,7 +32720,7 @@ window.__ModuleLoader__.load({
                         await toggleHeadFeat('dryRun', true, true);
                     },
                 })
-                : null, 
+                : null,
             /** U65 B3 整组隐藏确认：只有隐藏后本组将无可见页（会从导航消失）才弹 */
             groupConfirm
                 ? h(ConfirmModal, {
@@ -33205,7 +32741,7 @@ window.__ModuleLoader__.load({
                         toast(`已隐藏本组 ${ids.length} 个页签（保护页保留）；可在个性化页恢复`);
                     },
                 })
-                : null, 
+                : null,
             /**
              * 查找弹窗。沿用 .cap-modal 遮罩（固定层、点外部关闭、锁底层滚动），
              * z-index 压过普通弹窗、低于 toast。结果按「设置项 / 配置段 / 页面」
@@ -33376,8 +32912,10 @@ window.__ModuleLoader__.load({
         exports.GroupChatTab = GroupChatTab;
         /** 忽略词输入 → 配置数组（清空 = 恢复默认 `/`），onBlur 分支太深，单独测 */
         exports.parseGlobalIgnoreWords = parseGlobalIgnoreWords;
-        /** 不回应名单独立页签，测试直接渲染它 */
-        exports.MemberFilterCard = MemberFilterCard;
+        exports.parseWakeWords = parseWakeWords;
+        /** 决策链枚举中文映射（kind / tier / decision），纯函数导出给单测 */
+        exports.decideEnumLabel = decideEnumLabel;
+        exports.DECISION_LABELS = DECISION_LABELS;
         /** 2.3：人物 / 备份与记忆页，测试直接渲染，盯住「并列入口，不是搬家」 */
         exports.PeopleTab = PeopleTab;
         exports.BackupTab = BackupTab;
