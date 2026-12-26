@@ -16,7 +16,22 @@
  */
 
 import { decodeFaceTags } from './face-table.js';
-import { looksComplete } from './completeness.js';
+import { isConversationLeadIn, looksComplete } from './completeness.js';
+
+/**
+ * 028：去抖判定点（单函数）。函数体 = aurabot V2 `isConversationLeadIn` 的正则
+ * （`packages/modules/chat/turn/completeness.ts` 末尾）+ 我方现有规则。
+ * 030 交付小模型去抖模块后，由 031 只替换这个函数体，调用方不用动。
+ */
+const V2_LEAD_IN = /^(?:[哦噢喔哎诶啊嗯][，,、 ]*)?(?:对了|我(?:突然|刚刚|刚才)?想起来了|我想说(?:的是)?|是这样的|就是|比如(?:说)?|还有(?:一件事|个事)|话说)[，,。.…：:\s]*$/u;
+
+export function judgeIncomplete(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return false;
+  if (/^\s*[/\\]/.test(s)) return false;
+  if (/[。！？!?~～…]$/.test(s)) return false;
+  return V2_LEAD_IN.test(s) || isConversationLeadIn(s);
+}
 
 /** B3a（159 §7.2）：忙时补充合并窗口 —— 最后一条后 1.5s 合并 */
 export const SUPPLEMENT_WAIT_MS = 1500;
@@ -156,6 +171,8 @@ export function createMerger({
   maxSec = 10,
   groupWaitSec = null,
   groupMaxSec = null,
+  /** 028：自适应等待开关（decide.merge.adaptive）；true 且无场景 waitMs 时回落 waitSec；false 退回固定窗口（旧值 5/15 秒） */
+  adaptive = true,
   /** 去抖：明显没说完的话头/碎片，force 也多等一小会儿（默认关，老调用方行为不变） */
   checkCompleteness = false,
   incompleteWaitSec = 0.8,
@@ -265,8 +282,20 @@ export function createMerger({
     const n = Number(typeof v === 'function' ? v() : v);
     return Number.isFinite(n) && n > 0 ? n : dflt;
   };
-  const waitMs = (isGroup) => secOf(isGroup && groupWaitSec != null ? groupWaitSec : waitSec, 1.5) * 1000;
-  const maxMs = (isGroup) => secOf(isGroup && groupMaxSec != null ? groupMaxSec : maxSec, 10) * 1000;
+  const adaptiveOn = () => (typeof adaptive === 'function' ? adaptive() === true : adaptive === true);
+  /**
+   * 028 §3.2：群聊自适应等待由 decider 的 `verdict.waitMs`（场景引擎 P80，3.5–15s）给；
+   * 无历史 / 私聊回落到 `waitSec`；`adaptive: false` 退回旧固定窗口（群 5/15 秒）。
+   */
+  const waitMs = (isGroup, sceneWaitMs = 0) => {
+    if (isGroup && adaptiveOn() && sceneWaitMs > 0) return sceneWaitMs;
+    if (isGroup && !adaptiveOn()) return secOf(groupWaitSec != null ? groupWaitSec : 5, 5) * 1000;
+    return secOf(waitSec, 1.5) * 1000;
+  };
+  const maxMs = (isGroup) => {
+    if (isGroup && !adaptiveOn()) return secOf(groupMaxSec != null ? groupMaxSec : 15, 15) * 1000;
+    return secOf(maxSec, 10) * 1000;
+  };
   const suppWaitMs = () => msVal(supplementWaitMs, SUPPLEMENT_WAIT_MS);
   const suppMaxMs = () => msVal(supplementMaxMs, SUPPLEMENT_MAX_MS);
   const retypeWindow = () => msVal(retypeMs, RETYPE_MS);
@@ -388,7 +417,7 @@ export function createMerger({
      *           以前各自 onFlush → 各自入队 → 队列满逐条回话
      *   delayMs 冷却期内攒着：压到冷却结束再一起交出去，**不是丢掉**
      */
-    add(evt, { force = false, delayMs = 0 }: any = {}) {
+    add(evt, { force = false, delayMs = 0, waitMs: sceneWaitMs = 0 }: any = {}) {
       const chatId = String(evt?.chat?.chatId ?? '');
       if (!chatId) return;
 
@@ -456,7 +485,8 @@ export function createMerger({
         const checkOn = typeof checkCompleteness === 'function'
           ? checkCompleteness() === true
           : checkCompleteness === true;
-        if (checkOn && looksComplete(b.items).complete === false) {
+        const lastText = String(b.items[b.items.length - 1]?.content ?? b.items[b.items.length - 1]?.text ?? '');
+        if (checkOn && (judgeIncomplete(lastText) || looksComplete(b.items).complete === false)) {
           const extra = secOf(incompleteWaitSec, 0.8) * 1000;
           clearTimeout(b.waitTimer);
           b.waitTimer = setTimeout(() => flush(chatId), Math.max(0, extra));
@@ -485,7 +515,7 @@ export function createMerger({
 
       /** 每来一条重新计时：说到一半就别急着回 */
       clearTimeout(b.waitTimer);
-      b.waitTimer = setTimeout(() => flush(chatId), Math.max(0, waitMs(isGroup), untilNotBefore));
+      b.waitTimer = setTimeout(() => flush(chatId), Math.max(0, waitMs(isGroup, Number(sceneWaitMs) || 0), untilNotBefore));
       b.waitTimer.unref?.();
       /** 从第一条算的最长等待，只设一次（但也不能早于冷却结束） */
       if (!b.maxTimer) {

@@ -1749,101 +1749,60 @@ export const DEFAULTS = {
      */
     markdown: true,
     /**
-     * 合并窗口：连着发的几句攒成一段再回。
+     * 合并窗口里的「群聊忙时也插话」开关（2026-11-26 主人定，默认开）。
      *
-     * 私聊 / 被 @ / 命令在**空闲时**不受它影响（立刻回）；她正忙时：
-     *   · 私聊 → steer 插话；
-     *   · 群聊 → `steerInGroup` 开（默认）时也 steer 插话，关了才攒批等这轮结束。
-     * 排队/忙类提示一律静默，只进日志，用户那边一句不发。
-     *
-     * group* 是 aurabot 的做法：群里你一句我一句说得慢，窗口拉长一点
-     * 攒齐一整段，回一次而不是刷一屏。
+     * 窗口本身已迁到 `roostHost.decide.merge`（V2 形态：`waitSec/maxSec/adaptive`）；
+     * 这里只保留与判定无关的忙时 steer 回退开关，旧的 `waitSec / maxSec /
+     * groupWaitSec / groupMaxSec / checkCompleteness / incompleteWaitSec`
+     * 一律不再作为读取路径（迁移见 `normalizeDecide`）。
      */
     merge: {
-      waitSec: 1.5,
-      maxSec: 10,
-      groupWaitSec: 5,
-      groupMaxSec: 15,
-      /**
-       * 去抖：明显还没说完的话头/碎片（「哦对了」「然后」「嗯好那」），
-       * 即使被 @ / 私聊这类 force 消息也多等一小会儿，别把一句话劈成两轮。
-       * 只对这几类明确信号生效，正常完整句仍立即回，不掉即时性。
-       * 真机觉得迟钝可关掉——设置页「接话方式 → 连发合并」有开关。
-       */
-      checkCompleteness: true,
-      incompleteWaitSec: 0.8,
-      /**
-       * 群聊忙时也用 steer 插话（2026-11-26 主人定，默认开）。
-       * 关掉退回攒批等本轮结束——两个成熟项目（aurabot / AstrBot）都没做群聊
-       * steer，真机效果不好时这是回退开关。同时控制「想久了先说一句」的引导。
-       */
       steerInGroup: true,
     },
     /**
-     * 接话策略。
+     * 接话策略（028 起整体换成 aurabot V2 形态）。
      *
-     * **以前这些全在 ai-chat 插件里**（`decide.js`），直连之后框架会把每条
-     * 群消息都推过来，没有这一层就等于群里每句话都触发一轮模型调用。
+     * 形状（`loadConfig` 归一后一定是这个结构，029 面板与本契约共用）：
+     *   · `policy`：V2 群策略 13 键（`proactiveEnabled / engagedEnabled /
+     *     interjectChance / cooldownSec / maxPerHour / quietHours / engagedMax /
+     *     burstMax / burstWindowSec / mustMaxPerHour / ignoreAtOthers /
+     *     guestQuietFrom / guestQuietTo`）；
+     *   · `triggers`：5 个独立触发开关（`private / mention / quote / name / poke`）；
+     *   · `responseMode`：`chat / modules / off`；
+     *   · `ignoreWords`：我方扩展（V2 无）——QQ 插件指令前缀安全边界；
+     *   · `wakeWords`：全局回退位，人格卡字段优先；
+     *   · `overrides`：按会话覆写，只接受 `proactiveEnabled / engagedEnabled /
+     *     interjectChance / responseMode` 四键；
+     *   · `merge`：自适应等待（`waitSec / maxSec / adaptive`）。
      *
-     * 只对**群里没被 @ 的消息**生效：私聊、被 @、命令永远直接接。
-     *
-     *   mode: ai       —— 每条都看（默认）
-     *         mention  —— 只在被 @ 时回
-     *         window   —— @ 之后 windowMin 分钟内继续接
-     *         engaged  —— 在 ai 基础上，刚说过话的 engageMin 分钟内算「在聊」接着聊
-     *
-     * 其余是刹车：冷却（冷却期内的消息攒着不丢）、每分钟/每小时条数、
-     * 静默时段、两分钟突发上限、短问必答。数值 0 / 起止相同 = 关闭。
-     *
-     * **「必回 / 连聊 / 插话」是三层正交的**（025）：必回四触发（@ / 引用 /
-     * 唤醒词 / 追问）不受接话方式限制，排在静默与连聊之前；连聊不受冷却与
-     * 每分钟配额约束（次数由 `engagedMaxTurns` 管）；插话概率只管最后剩下的
-     * 「群里普普通通一句」。`replyToMe` / `wakeWords` 默认关 = 升级零变化。
+     * `_schema: 2` 是迁移标记：旧配置（无标记或 < 2）由 `normalizeDecide()`
+     * 一次性迁过来并记 `_migrated`（被清掉的旧键名），之后不再走旧键读取路径。
      */
     decide: {
-      mode: 'ai',
-      /** 连聊最多接几次（旧 ai-chat `policyEngagedMaxTurns` 默认 6）。直连后曾在代码里硬编码成 3 */
-      engagedMaxTurns: 6,
-      /**
-       * 连聊开关。**三态**：`null` = 跟随 `mode`（只有「聊开了就接下去」这一档
-       * 才连聊），`true` / `false` 显式覆盖。
-       *
-       * 用 `null` 而不是布尔，是为了让「老配置一个字不改」和「升级零变化」同时
-       * 成立：`mode` 是 `ai` / `mention` / `window` 的群读出来就是 false。
-       */
-      engagedEnabled: null,
-      /** 连聊窗口（分钟，1–60）：她说完话后这么久之内继续接 */
-      engageMin: 3,
-      /** 有人引用她的消息 → 必回（不受接话方式限制）；默认关 */
-      replyToMe: false,
-      /** 叫到这些词 → 必回（不区分大小写、子串命中）；空数组 = 关 */
-      wakeWords: [],
-      windowMin: 3,
-      cooldownSec: 20,
-      maxRepliesPerMin: 3,
-      maxPerHour: 0,
-      burstMax: 0,
-      /**
-       * 突发上限的观察窗口（秒）。以前写死 120 秒，现在可调；默认仍是 120，
-       * 所以升级前后判据完全一样。只有 `burstMax > 0` 时才用得上。
-       */
-      burstWindowSec: 120,
-      quietStartHour: 0,
-      quietEndHour: 0,
-      /**
-       * 对外静默窗口（`HH:mm`，跨夜，留空 = 不启用）：这段内**只有主人叫得醒她**，
-       * 别人的 @ / 引用 / 唤醒词 / 追问都不起轮次。
-       *
-       * 与上面那对 `quietStart/EndHour` **正交**，别合并：那对管「她别插话」
-       * （对主人），这对管「别人别叫醒她」。合成一个键之后，最常见的
-       * 「深夜别插嘴、但我喊她要在」就表达不出来了。
-       */
-      guestQuietFrom: '',
-      guestQuietTo: '',
-      shortAskMustReply: false,
-      silent: false,
-      /** 这些词开头的不接：别的插件靠它们干活，别抢 */
+      _schema: 2,
+      policy: {
+        proactiveEnabled: true,
+        engagedEnabled: null,
+        interjectChance: 0.22,
+        cooldownSec: 60,
+        maxPerHour: 10,
+        quietHours: [1, 8],
+        engagedMax: 4,
+        burstMax: 8,
+        burstWindowSec: 120,
+        mustMaxPerHour: 100,
+        ignoreAtOthers: false,
+        guestQuietFrom: null,
+        guestQuietTo: null,
+      },
+      triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+      responseMode: 'chat',
       ignoreWords: ['/'],
+      wakeWords: [],
+      overrides: {},
+      merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
+      /** 仅旧配置迁移过才有（`{ at, cleared }`）；列在 DEFAULTS 里是为了 pruneTo 不裁掉它 */
+      _migrated: undefined as any,
     },
   },
   /**
@@ -1871,39 +1830,8 @@ export const DEFAULTS = {
    * 升级前后她接话的频率一模一样。
    */
   group: {
-    /** 群里没人明确叫她时，有多大概率接这句（0–100）。100 = 全接（原行为） */
-    interruptChance: 100,
     /** 主人私聊问群聊摘要时，最多回几条时间线；上限 50（和 chat_look 一致） */
     briefMaxItems: 20,
-    /** 按群覆写：{ [chatId]: { … } }。空 = 所有群都用同一套全局设置 */
-    overrides: {},
-    /**
-     * ta 感兴趣的话题（一行一个词）。群里最近聊到这些词时更容易插话；
-     * 空 = 不看话题（默认），`minRelevance` 也就不会生效。
-     */
-    interests: [],
-    /**
-     * 话题相关度门槛 0–1：最近几条群消息算出来的相关度低于它就不插话。
-     * 0 = 不看话题、纯按概率（默认）。**词表是空的时候这个门槛不生效**，
-     * 否则用户只调门槛没填词，群里会整片沉默。
-     */
-    minRelevance: 0,
-    /**
-     * 群冷清时不插话：最近 `activeWindowSec` 秒内群消息少于这么多条就不插。
-     * 0 = 不判（默认）。刚启动 / 新群没有记录时**放行**，不把「不知道」当「冷清」。
-     */
-    minRecentMessages: 0,
-    /** 「群冷清」的观察窗口（秒），只在 minRecentMessages > 0 时用 */
-    activeWindowSec: 300,
-    /** 没单独设过的群怎么接话：chat 正常接、observe 只旁听、off 不接。默认 chat = 升级前行为 */
-    responseDefault: 'chat',
-    /** 按群响应模式：{ [chatId]: 'chat'|'observe'|'off' }，空 = 全部跟 responseDefault */
-    responseModes: {},
-    /**
-     * 不回应的人（按 openid，不按 QQ 号；官方事件只给 openid）。
-     * 默认关，关着时完全不进判定。
-     */
-    memberFilter: { enabled: false, rules: [] },
   },
   /**
    * 频道（`guild` 文字子频道 / `dm` 频道私信）。
@@ -2835,86 +2763,333 @@ export function normalizeMemoryImportMask(memory) {
 }
 
 /** 群响应模式只有这三档；未知值一律回 chat，避免手改配置把群聊弄哑。 */
-const GROUP_RESPONSE_MODES = new Set(['chat', 'observe', 'off']);
-/**
- * 群聊扩展配置的读盘/写盘归一化。
- *
- * 为什么不能只靠 pruneTo：它只裁键、不裁值，也不限制开放字典的长度。
- * `responseModes` 和 `memberFilter.rules` 都是用户可编辑的开放结构，必须在
- * 进出磁盘时夹紧，否则手写一个 10 万条的数组也能落盘、还能拖慢每条消息的判定。
- */
-function normalizeChatGroup(group) {
-  if (!group || typeof group !== 'object' || Array.isArray(group)) return;
-  group.responseDefault = GROUP_RESPONSE_MODES.has(group.responseDefault)
-    ? group.responseDefault
-    : 'chat';
+/** 028：按会话覆写只认这 4 个键（028 与 029 共用契约）。 */
+export const DECIDE_OVERRIDE_KEYS = Object.freeze([
+  'proactiveEnabled', 'engagedEnabled', 'interjectChance', 'responseMode',
+]);
 
-  const modes: any = {};
-  if (group.responseModes && typeof group.responseModes === 'object' && !Array.isArray(group.responseModes)) {
-    for (const [chatId, mode] of Object.entries<any>(group.responseModes)) {
-      const id = String(chatId ?? '').trim();
-      if (!id || id.length > 128 || typeof mode !== 'string' || !GROUP_RESPONSE_MODES.has(mode)) continue;
-      modes[id] = mode;
-      if (Object.keys(modes).length >= 500) break;
-    }
+const DECIDE_RESPONSE_MODES = new Set(['chat', 'modules', 'off']);
+const DECIDE_CLOCK_RE = /^(\d{1,2}):(\d{2})$/;
+
+/** 旧 group 段里被 V2 否定 / 被迁移掉的键名（读一次做迁移，之后不再读） */
+const LEGACY_GROUP_KEYS = [
+  'interruptChance', 'interests', 'minRelevance', 'minRecentMessages', 'activeWindowSec',
+  'overrides', 'responseDefault', 'responseModes', 'memberFilter',
+];
+
+function decidePlain(v) {
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+}
+
+function decideBool(v, fallback) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') {
+    const t = v.trim().toLowerCase();
+    if (t === 'true') return true;
+    if (t === 'false') return false;
   }
-  group.responseModes = modes;
+  return fallback;
+}
 
-  const src = group.memberFilter && typeof group.memberFilter === 'object' && !Array.isArray(group.memberFilter)
-    ? group.memberFilter
-    : {};
-  const rules = [];
+function decideNum(v, fallback, min, max) {
+  if (typeof v !== 'number' && typeof v !== 'string') return fallback;
+  if (typeof v === 'string' && !v.trim()) return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+/** `HH:MM` 归一成两位小时；非法 / 空串返回 null（V2 `normalize.ts` 同口径）。 */
+function decideClock(v) {
+  const m = DECIDE_CLOCK_RE.exec(String(v ?? '').trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const mi = Number(m[2]);
+  if (!(h >= 0 && h <= 23 && mi >= 0 && mi <= 59)) return null;
+  return String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0');
+}
+
+function decideStringList(v, fallback) {
+  if (!Array.isArray(v)) return [...fallback];
+  const out = [];
   const seen = new Set();
-  for (const raw of Array.isArray(src.rules) ? src.rules : []) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    /** 官方只给 openid，不承诺 QQ 号；长度按 openid 的常见范围夹紧，不做数字校验 */
-    const openid = String(raw.openid ?? '').trim();
-    if (!openid || openid.length > 128 || seen.has(openid)) continue;
-    const scope = raw.scope === 'groups' ? 'groups' : 'all';
-    const groups = [];
-    if (Array.isArray(raw.groups)) {
-      for (const value of raw.groups) {
-        const chatId = String(value ?? '').trim();
-        if (!chatId || chatId.length > 128 || groups.includes(chatId)) continue;
-        groups.push(chatId);
-        if (groups.length >= 100) break;
-      }
-    }
-    /** 指定群却一个群都没选，这条规则永远不会命中，不如不落盘 */
-    if (scope === 'groups' && !groups.length) continue;
-    seen.add(openid);
-    rules.push({
-      openid,
-      scope,
-      groups,
-      note: String(raw.note ?? '').trim().slice(0, 40),
-    });
-    if (rules.length >= 100) break;
+  for (const raw of v) {
+    const item = String(raw ?? '').trim().slice(0, 64);
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+    if (out.length >= 100) break;
   }
-  group.memberFilter = { enabled: src.enabled === true, rules };
+  return out;
+}
 
-  /**
-   * 话题与群活跃度。三条都默认关，读坏值一律退回「不生效」而不是退回
-   * 一个可能把群弄哑的值——这类判据的默认值只能是「放行」。
-   */
-  const words = [];
-  const seenWord = new Set();
-  for (const raw of Array.isArray(group.interests) ? group.interests : []) {
-    const word = String(raw ?? '').trim().slice(0, 24);
-    if (!word || seenWord.has(word)) continue;
-    seenWord.add(word);
-    words.push(word);
-    if (words.length >= 50) break;
+function decideQuietHours(v, fallback) {
+  if (!Array.isArray(v) || v.length !== 2) return [...fallback];
+  const a = Number(v[0]);
+  const b = Number(v[1]);
+  if (![a, b].every((n) => Number.isInteger(n) && n >= 0 && n <= 23)) return [...fallback];
+  return [a, b];
+}
+
+/** 已是 `_schema: 2` 的覆写条目：只保留 4 个白名单键，非法值丢弃。 */
+function narrowDecideOverride(o) {
+  const out: any = {};
+  if (typeof o.proactiveEnabled === 'boolean') out.proactiveEnabled = o.proactiveEnabled;
+  if (typeof o.engagedEnabled === 'boolean') out.engagedEnabled = o.engagedEnabled;
+  if (o.interjectChance !== undefined && o.interjectChance !== null && o.interjectChance !== '') {
+    const n = Number(o.interjectChance);
+    if (Number.isFinite(n)) out.interjectChance = Math.min(1, Math.max(0, n));
   }
-  group.interests = words;
-  const clamp = (value, min, max, fallback) => {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return fallback;
-    return Math.min(max, Math.max(min, n));
+  if (DECIDE_RESPONSE_MODES.has(o.responseMode)) out.responseMode = o.responseMode;
+  return out;
+}
+
+/**
+ * 旧覆写条目换算（027 及以前）：`interruptChance` 0–100 → `interjectChance` 0–1；
+ * `proactiveEnabled` / `engagedEnabled` / `responseMode` 同名保留（`observe` → `off`）；
+ * 其余 20+ 键丢弃。
+ */
+function convertLegacyDecideOverride(o) {
+  const out: any = {};
+  if (typeof o.proactiveEnabled === 'boolean') out.proactiveEnabled = o.proactiveEnabled;
+  if (typeof o.engagedEnabled === 'boolean') out.engagedEnabled = o.engagedEnabled;
+  if (o.responseMode !== undefined) {
+    const m = String(o.responseMode ?? '').trim().toLowerCase();
+    if (m === 'observe' || m === 'off') out.responseMode = 'off';
+    else if (DECIDE_RESPONSE_MODES.has(m)) out.responseMode = m;
+  }
+  const raw = Number(o.interruptChance);
+  if (o.interruptChance !== undefined && Number.isFinite(raw) && raw >= 0 && raw <= 100) {
+    out.interjectChance = raw / 100;
+  }
+  return out;
+}
+
+/** 按会话覆写表归一：开放字典但最多 500 条，键长 ≤128，条目收窄到白名单。 */
+export function normalizeDecideOverrides(map, legacy = false): Record<string, any> {
+  const src = decidePlain(map);
+  const out = {};
+  let count = 0;
+  for (const [rawId, rawEntry] of Object.entries(src)) {
+    const id = String(rawId ?? '').trim();
+    if (!id || id.length > 128 || id === '__proto__' || id === 'constructor' || id === 'prototype') continue;
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+    const entry = legacy ? convertLegacyDecideOverride(rawEntry) : narrowDecideOverride(rawEntry);
+    if (!Object.keys(entry).length) continue;
+    out[id] = entry;
+    count += 1;
+    if (count >= 500) break;
+  }
+  return out;
+}
+
+/**
+ * 028：接话配置归一 + 旧配置迁移（仿 `normalizeChatSubagent` 的 `_schema` 写法）。
+ *
+ * 必须在「默认值 merge 之前」看原始输入，否则分不清用户显式值与默认填充。
+ * - `_schema` 缺失或 `< 2`：按 §2.1 迁移旧 `decide` / `group` / `roostHost.merge`；
+ * - 已是 `_schema: 2`：只做结构归一（补缺省、剔除非法值、覆写收窄到 4 键）。
+ */
+export function normalizeDecide(rawDecide, rawGroup, rawGuild, rawMerge) {
+  const raw = decidePlain(rawDecide);
+  const group = decidePlain(rawGroup);
+  const guild = decidePlain(rawGuild);
+  const oldMerge = decidePlain(rawMerge);
+  const isNew = Number(raw._schema) >= 2;
+
+  if (isNew) {
+    const p = decidePlain(raw.policy);
+    const policy: any = {
+      proactiveEnabled: decideBool(p.proactiveEnabled, true),
+      engagedEnabled: typeof p.engagedEnabled === 'boolean' ? p.engagedEnabled : null,
+      interjectChance: decideNum(p.interjectChance, 0.22, 0, 1),
+      cooldownSec: decideNum(p.cooldownSec, 60, 0, 86400),
+      maxPerHour: decideNum(p.maxPerHour, 10, 0, 100000),
+      quietHours: decideQuietHours(p.quietHours, [1, 8]),
+      engagedMax: decideNum(p.engagedMax, 4, 0, 100),
+      burstMax: decideNum(p.burstMax, 8, 0, 1000),
+      burstWindowSec: decideNum(p.burstWindowSec, 120, 1, 3600),
+      mustMaxPerHour: decideNum(p.mustMaxPerHour, 100, 0, 100000),
+      ignoreAtOthers: decideBool(p.ignoreAtOthers, false),
+      guestQuietFrom: null,
+      guestQuietTo: null,
+    };
+    const gf = decideClock(p.guestQuietFrom);
+    const gt = decideClock(p.guestQuietTo);
+    if (gf && gt && gf !== gt) {
+      policy.guestQuietFrom = gf;
+      policy.guestQuietTo = gt;
+    }
+    const tr = decidePlain(raw.triggers);
+    const triggers = {
+      private: decideBool(tr.private, true),
+      mention: decideBool(tr.mention, true),
+      quote: decideBool(tr.quote, true),
+      name: decideBool(tr.name, true),
+      poke: decideBool(tr.poke, false),
+    };
+    const m = decidePlain(raw.merge);
+    const out: any = {
+      _schema: 2,
+      policy,
+      triggers,
+      responseMode: DECIDE_RESPONSE_MODES.has(raw.responseMode) ? raw.responseMode : 'chat',
+      ignoreWords: decideStringList(raw.ignoreWords, ['/']),
+      wakeWords: decideStringList(raw.wakeWords, []),
+      overrides: normalizeDecideOverrides(raw.overrides, false),
+      merge: {
+        waitSec: decideNum(m.waitSec, 1.5, 0.05, 600),
+        maxSec: decideNum(m.maxSec, 10, 0.1, 3600),
+        adaptive: decideBool(m.adaptive, true),
+      },
+    };
+    const mig = decidePlain(raw._migrated);
+    if (mig.at) {
+      out._migrated = {
+        at: String(mig.at),
+        cleared: decideStringList(mig.cleared, []),
+      };
+    }
+    return out;
+  }
+
+  /* ---------------- 旧配置迁移（`_schema` 缺失或 < 2） ---------------- */
+  const hadOldData = Object.keys(raw).length > 0
+    || LEGACY_GROUP_KEYS.some((k) => k in group)
+    || Object.keys(oldMerge).length > 0
+    || (decidePlain(guild.overrides) && Object.keys(decidePlain(guild.overrides)).length > 0);
+
+  const cleared = [];
+  const ignoredNotes = [];
+  if (Array.isArray(group.interests) && group.interests.some((w) => String(w ?? '').trim())) {
+    cleared.push('interests');
+    ignoredNotes.push(`interests=${group.interests.length} 个词`);
+  }
+  for (const key of ['minRelevance', 'minRecentMessages', 'activeWindowSec']) {
+    const n = Number(group[key]);
+    if (key in group && Number.isFinite(n) && n > 0) {
+      cleared.push(key);
+      ignoredNotes.push(`${key}=${n}`);
+    }
+  }
+  if (cleared.length) {
+    console.warn(`[roost] 接话配置迁移：以下旧键不再生效，已忽略并清空：${ignoredNotes.join('、')}`);
+  }
+
+  const legacyChance = Number(group.interruptChance);
+  const interjectChance = group.interruptChance !== undefined
+    && Number.isFinite(legacyChance) && legacyChance >= 0 && legacyChance < 100
+    ? legacyChance / 100
+    : 0.22;
+  const qs = Number(raw.quietStartHour);
+  const qe = Number(raw.quietEndHour);
+  const quietHours = Number.isInteger(qs) && Number.isInteger(qe)
+    && qs >= 0 && qs <= 23 && qe >= 0 && qe <= 23 && qs !== qe
+    ? [qs, qe]
+    : [1, 8];
+  const gf = decideClock(raw.guestQuietFrom);
+  const gt = decideClock(raw.guestQuietTo);
+  const mode = String(raw.mode ?? 'ai').trim().toLowerCase();
+  const rd = String(group.responseDefault ?? 'chat').trim().toLowerCase();
+  const policy = {
+    proactiveEnabled: mode === 'mention' ? false : true,
+    engagedEnabled: typeof raw.engagedEnabled === 'boolean' ? raw.engagedEnabled : null,
+    interjectChance,
+    cooldownSec: decideNum(raw.cooldownSec, 60, 0, 86400),
+    maxPerHour: decideNum(raw.maxPerHour, 10, 0, 100000),
+    quietHours,
+    engagedMax: decideNum(raw.engagedMaxTurns, 4, 0, 100),
+    burstMax: decideNum(raw.burstMax, 8, 0, 1000),
+    burstWindowSec: decideNum(raw.burstWindowSec, 120, 1, 3600),
+    mustMaxPerHour: decideNum(raw.mustMaxPerHour, 100, 0, 100000),
+    ignoreAtOthers: decideBool(raw.ignoreAtOthers, false),
+    guestQuietFrom: gf && gt && gf !== gt ? gf : null,
+    guestQuietTo: gf && gt && gf !== gt ? gt : null,
   };
-  group.minRelevance = clamp(group.minRelevance, 0, 1, 0);
-  group.minRecentMessages = Math.round(clamp(group.minRecentMessages, 0, 50, 0));
-  group.activeWindowSec = Math.round(clamp(group.activeWindowSec, 30, 3600, 300));
+  const overrides: any = normalizeDecideOverrides(group.overrides, true);
+  for (const [rawId, rawMode] of Object.entries(decidePlain(group.responseModes))) {
+    const id = String(rawId ?? '').trim();
+    if (!id || id.length > 128 || id === '__proto__' || id === 'constructor' || id === 'prototype') continue;
+    const m = String(rawMode ?? '').trim().toLowerCase();
+    const mapped = m === 'observe' || m === 'off' ? 'off' : (m === 'chat' ? 'chat' : '');
+    if (!mapped) continue;
+    overrides[id] = { ...(overrides[id] || {}), responseMode: mapped };
+  }
+  /** 手写/局部配置里若已带新形状 `decide.overrides`，一并收窄保留（旧配置没有这个键） */
+  for (const [rawId, rawEntry] of Object.entries(normalizeDecideOverrides(raw.overrides, false))) {
+    overrides[rawId] = { ...(overrides[rawId] || {}), ...(rawEntry as any) };
+  }
+  const out: any = {
+    _schema: 2,
+    policy,
+    triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+    responseMode: raw.silent === true || rd === 'observe' || rd === 'off' ? 'off' : 'chat',
+    ignoreWords: decideStringList(raw.ignoreWords, ['/']),
+    wakeWords: decideStringList(raw.wakeWords, []),
+    overrides,
+    merge: {
+      waitSec: decideNum(oldMerge.waitSec, 1.5, 0.05, 600),
+      maxSec: decideNum(oldMerge.maxSec, 10, 0.1, 3600),
+      adaptive: true,
+    },
+  };
+  if (hadOldData) out._migrated = { at: new Date().toISOString(), cleared };
+  return out;
+}
+
+/**
+ * 028：合并 DEFAULTS 之前先归一 / 迁移接话配置（与 `normalizeSubagentBeforeMerge` 同理）。
+ *
+ * 同时把旧 `group` 段与旧 `roostHost.merge` 窗口键从内存对象里摘掉，确保
+ * 「旧键一律不再作为读取路径」；`guild.overrides` 也按同一套白名单收窄。
+ */
+function normalizeDecideBeforeMerge(box) {
+  if (!box || typeof box !== 'object' || Array.isArray(box)) return box;
+  const rh = decidePlain(box.roostHost);
+  const group: any = decidePlain(box.group);
+  const guild = decidePlain(box.guild);
+  const hasLegacyGroup = LEGACY_GROUP_KEYS.some((k) => k in group);
+  const hasGuildOverrides = decidePlain(guild.overrides) && Object.keys(decidePlain(guild.overrides)).length > 0;
+  const hasLegacyMerge = decidePlain(rh.merge) && Object.keys(decidePlain(rh.merge)).some((k) => k !== 'steerInGroup');
+  if (!('decide' in rh) && !hasLegacyGroup && !hasGuildOverrides && !hasLegacyMerge) return box;
+
+  const legacySchema = !(Number(decidePlain(rh.decide)._schema) >= 2);
+  const nextDecide = normalizeDecide(rh.decide, group, guild, rh.merge);
+  const nextGuild = { ...guild };
+  if (decidePlain(guild.overrides)) {
+    nextGuild.overrides = normalizeDecideOverrides(guild.overrides, legacySchema);
+  }
+  const nextMerge = decidePlain(rh.merge);
+  const keepMerge: any = {};
+  if (nextMerge.steerInGroup !== undefined) keepMerge.steerInGroup = nextMerge.steerInGroup;
+  const nextGroup: any = {};
+  if (group.briefMaxItems !== undefined) nextGroup.briefMaxItems = group.briefMaxItems;
+  return {
+    ...box,
+    group: nextGroup,
+    guild: nextGuild,
+    roostHost: {
+      ...rh,
+      ...(rh.merge !== undefined ? { merge: keepMerge } : {}),
+      decide: nextDecide,
+    },
+  };
+}
+
+/** load/save 出口的接话配置归一（与 beforeMerge 同一口径，幂等）。 */
+function normalizeDecideSection(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  if (cfg.guild && decidePlain(cfg.guild.overrides)) {
+    cfg.guild.overrides = normalizeDecideOverrides(cfg.guild.overrides, false);
+  }
+  if (cfg.roostHost) {
+    cfg.roostHost.decide = normalizeDecide(cfg.roostHost.decide, cfg.group, cfg.guild, cfg.roostHost.merge);
+  }
+  if (cfg.group && typeof cfg.group === 'object') {
+    const keep: any = {};
+    if ((cfg.group as any).briefMaxItems !== undefined) keep.briefMaxItems = (cfg.group as any).briefMaxItems;
+    cfg.group = keep;
+  }
 }
 
 /**
@@ -3562,10 +3737,12 @@ export function loadConfig() {
   migrateRetentionMode(saved);
   migrateChannel(saved);
   saved = normalizeSubagentBeforeMerge(saved);
+  /** 028：接话配置旧键迁移 + 新形状归一（必须在 merge(DEFAULTS, saved) 之前） */
+  saved = normalizeDecideBeforeMerge(saved);
   /** U63：旧键 chat.dupSimilarity 迁移（非 0 且未显式配新 enabled → 开+阈值），并清旧键 */
   saved = normalizeDedupeBeforeMerge(saved);
   const cfg = upgradeOldDefaults(merge(structuredClone(DEFAULTS), saved));
-  normalizeChatGroup(cfg.group);
+  normalizeDecideSection(cfg);
   normalizeChatCommandsCfg(cfg.commands);
   /** 自定义情绪项：读盘兜底（面板存过、手改过都要过一遍） */
   normalizeMoodEmotions(cfg.mood);
@@ -3912,9 +4089,9 @@ export function saveConfig(next) {
    * 前提是 DEFAULTS 覆盖所有合法字段。已核对真实配置：除了 `tokenSet`，
    * 没有任何 DEFAULTS 之外的路径。
    */
-  const safeNext = normalizeDedupeBeforeMerge(
+  const safeNext = normalizeDecideBeforeMerge(normalizeDedupeBeforeMerge(
     normalizeSubagentBeforeMerge(restoreMaskedSecrets(next, readRawConfig() || {})),
-  );
+  ));
   const merged = merge(structuredClone(DEFAULTS), safeNext);
   const cfg = coerceSecrets(pruneTo(DEFAULTS, merged));
   /** 存盘也归一化：非法值不落盘，面板下次读到的就是运行时的真实值 */
@@ -3945,7 +4122,7 @@ export function saveConfig(next) {
   normalizeScriptsCfg(cfg.scripts);
   /** B2：存盘也归一化扩展开发开关（与 loadConfig 同一口径） */
   normalizeExtensionsCfg(cfg.extensions);
-  normalizeChatGroup(cfg.group);
+  normalizeDecideSection(cfg);
   normalizeChatCommandsCfg(cfg.commands);
   /** 自定义情绪项：读盘兜底（面板存过、手改过都要过一遍） */
   normalizeMoodEmotions(cfg.mood);

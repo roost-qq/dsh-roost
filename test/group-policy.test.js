@@ -1,498 +1,709 @@
-// 2.2b 群聊策略补充层：插话概率 / 按群覆写 / 决策链。
+// 028：接话判定内核（aurabot V2 形态）——新契约测试。
 //
-// 这一层最容易出的事故不是「功能不生效」，而是「升级后她悄悄变安静了」——
-// 所以第一组测试专门拿「完全没有 group 段的老配置」和「带默认 group 段」
-// 对照着跑，逐条判定必须一模一样。
+// 覆盖：配置形状 / resolvePolicy 覆写白名单 / 判定顺序回归（ignoreWords 在必回前、
+// 连聊在静默时段前、direct 受 mustMaxPerHour 主人豁免、background 只旁听、ignoreAtOthers）/
+// 概率链（interjectChance × mood.chatty、冷却、突发、每小时、pending interject 计入）/
+// 迁移矩阵（normalizeDecide）/ 决策链结构 / groupDecide 钩子 / 静音与 pace / 期望标记。
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+
+import { DEFAULTS, normalizeDecide, loadConfig, saveConfig } from '../src/config.js';
+import {
+  createDecider, resolvePolicy, responseModeOf, parseAwaitReply, inQuietHours,
+  decideGroupReply, DEFAULT_POLICY, OVERRIDE_KEYS, GROUP_RESPONSE_MODES,
+} from '../src/roost-decide.js';
+import { createExtHookRegistry } from '../src/ext-api-hooks.js';
+import { moodChattyOf } from '../src/mood.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULTS, loadConfig, saveConfig } from '../src/config.js';
-import { createDecider, resolveGroupPolicy, OVERRIDE_KEYS, topicRelevance } from '../src/roost-decide.js';
+const T0 = new Date(2026, 0, 1, 12, 0, 0).getTime();
+
+const decideCfg = (policy = {}, extra = {}) => ({
+  enabled: true,
+  roostHost: {
+    decide: {
+      _schema: 2,
+      policy: { ...DEFAULT_POLICY, ...policy },
+      triggers: { private: true, mention: true, quote: true, name: true, poke: false },
+      responseMode: 'chat',
+      ignoreWords: ['/'],
+      wakeWords: [],
+      overrides: {},
+      merge: { waitSec: 1.5, maxSec: 10, adaptive: true },
+      ...extra,
+    },
+  },
+});
 
 const group = (chatId = 'G', extra = {}) => ({
-  chat: { kind: 'group', chatId }, content: '随便聊点什么', ...extra,
+  chat: { kind: 'group', chatId },
+  sender: { openid: 'U1', name: '群友' },
+  msgId: `m-${Math.random()}`,
+  content: '随便聊点什么',
+  ...extra,
 });
-const c2c = { chat: { kind: 'c2c', chatId: 'U' }, content: '你好' };
-
-const mk = (cfg, random = () => 0.42, now = () => 1_700_000_000_000) =>
-  createDecider({ cfg: () => cfg, random, now });
-
-/* ------------------------------------------------------------------ */
-/* 配置形状                                                            */
-/* ------------------------------------------------------------------ */
-
-test('DEFAULTS.group：默认值等于升级前行为，overrides 是开放字典', () => {
-  assert.equal(DEFAULTS.group.interruptChance, 100, '100 = 句句都接，不能默认让她变安静');
-  assert.equal(DEFAULTS.group.briefMaxItems, 20);
-  assert.deepEqual(DEFAULTS.group.overrides, {});
-  assert.ok(OVERRIDE_KEYS.includes('interruptChance'));
-  assert.ok(OVERRIDE_KEYS.includes('maxPerHour'));
-  assert.ok(OVERRIDE_KEYS.includes('quietStartHour'));
+const c2c = (extra = {}) => ({
+  chat: { kind: 'c2c', chatId: 'U1' },
+  sender: { openid: 'U1', name: '主人' },
+  msgId: 'p-1',
+  content: '你好',
+  ...extra,
 });
 
-test('群聊扩展配置：默认 chat / 名单关闭，非法值与超长规则被夹紧', () => {
-  const d = mkdtempSync(join(tmpdir(), 'roost-group-extra-'));
-  process.env.DSH_ROOST_DATA = d;
-  const raw = {
-    responseDefault: 'bogus',
-    responseModes: {
-      G1: 'observe',
-      G2: 'off',
-      G3: 'not-a-mode',
-      '': 'off',
+const MK_DEFAULTS = {
+  now: () => T0,
+  random: () => 0.42,
+  ownerIds: () => [],
+  isOwnMessage: null,
+  moodChatty: () => 1,
+  isMuted: () => false,
+  paceOf: () => undefined,
+  wakeWordsOf: () => [],
+  groupDecide: null,
+  isBotSender: () => false,
+};
+const mk = (cfg, opts = {}) => createDecider({ cfg: () => cfg, ...MK_DEFAULTS, ...opts });
+
+/* ------------------------------------------------------------------ */
+/* 配置契约                                                            */
+/* ------------------------------------------------------------------ */
+
+test('DEFAULTS.roostHost.decide：新契约形状与默认值（照搬 V2）', () => {
+  const d = DEFAULTS.roostHost.decide;
+  assert.equal(d._schema, 2);
+  assert.deepEqual(d.policy, {
+    proactiveEnabled: true,
+    engagedEnabled: null,
+    interjectChance: 0.22,
+    cooldownSec: 60,
+    maxPerHour: 10,
+    quietHours: [1, 8],
+    engagedMax: 4,
+    burstMax: 8,
+    burstWindowSec: 120,
+    mustMaxPerHour: 100,
+    ignoreAtOthers: false,
+    guestQuietFrom: null,
+    guestQuietTo: null,
+  });
+  assert.deepEqual(d.triggers, { private: true, mention: true, quote: true, name: true, poke: false });
+  assert.equal(d.responseMode, 'chat');
+  assert.deepEqual(d.ignoreWords, ['/']);
+  assert.deepEqual(d.wakeWords, []);
+  assert.deepEqual(d.overrides, {});
+  assert.deepEqual(d.merge, { waitSec: 1.5, maxSec: 10, adaptive: true });
+  /** 旧键不再存在于 DEFAULTS（旧键读取路径已删） */
+  assert.equal(d.mode, undefined);
+  assert.equal(d.engagedMaxTurns, undefined);
+  assert.equal(d.quietStartHour, undefined);
+  assert.equal(DEFAULTS.group.interruptChance, undefined);
+  assert.equal(DEFAULTS.group.responseModes, undefined);
+  assert.equal(DEFAULTS.group.memberFilter, undefined);
+  assert.equal(DEFAULTS.roostHost.merge.waitSec, undefined);
+  assert.deepEqual([...OVERRIDE_KEYS], ['proactiveEnabled', 'engagedEnabled', 'interjectChance', 'responseMode']);
+  assert.deepEqual([...GROUP_RESPONSE_MODES], ['chat', 'modules', 'off']);
+});
+
+test('resolvePolicy：全局 policy + 按会话覆写（只认 4 键；频道 guild 优先）', () => {
+  const cfg = {
+    roostHost: {
+      decide: {
+        _schema: 2,
+        policy: { ...DEFAULT_POLICY, interjectChance: 0.22 },
+        responseMode: 'chat',
+        overrides: JSON.parse('{"G1":{"interjectChance":0.5,"responseMode":"modules","maxPerHour":99,"__proto__":{"polluted":true}},"G2":{"proactiveEnabled":false,"engagedEnabled":true}}'),
+      },
     },
-    memberFilter: {
-      enabled: 'true',
-      rules: [
-        { openid: 'U1', scope: 'all', groups: [] },
-        { openid: 'U1', scope: 'groups', groups: ['G1'] },
-        { openid: 'U2', scope: 'groups', groups: [] },
-        { openid: '', scope: 'all', groups: [] },
-        { openid: 'U3', scope: 'weird', groups: [] },
-        { openid: 'U4', scope: 'groups', groups: ['G1', 'G1', 'G2'] },
-      ],
+    guild: { overrides: { 'guild:C1': { interjectChance: 0.1, responseMode: 'off', maxPerHour: 1 } } },
+  };
+  const a = resolvePolicy(cfg, 'G1');
+  assert.equal(a.interjectChance, 0.5);
+  assert.equal(a.responseMode, 'modules');
+  assert.equal(a.maxPerHour, 10, '白名单外的键不许混进策略');
+  assert.equal(a.polluted, undefined, '原型键不许污染');
+  assert.equal(a.overridden, true);
+  const b = resolvePolicy(cfg, 'G2');
+  assert.equal(b.proactiveEnabled, false);
+  assert.equal(b.engagedEnabled, true);
+  assert.equal(b.interjectChance, 0.22, '未覆写的键沿用全局');
+  const c = resolvePolicy(cfg, 'guild:C1');
+  assert.equal(c.interjectChance, 0.1, '频道覆写优先');
+  assert.equal(c.responseMode, 'off');
+  assert.equal(c.maxPerHour, 10, '频道覆写也只认 4 键');
+  assert.equal(responseModeOf(cfg, 'G1'), 'modules');
+  assert.equal(responseModeOf(cfg, 'OTHER'), 'chat');
+});
+
+test('resolvePolicy：普通群不吃 guild.overrides；decide.overrides 可作频道兜底', () => {
+  const cfg = {
+    roostHost: {
+      decide: {
+        _schema: 2,
+        policy: { ...DEFAULT_POLICY },
+        responseMode: 'chat',
+        overrides: { G1: { interjectChance: 0.3 }, 'guild:C2': { interjectChance: 0.4 } },
+      },
     },
+    guild: { overrides: { G1: { interjectChance: 0.9 } } },
   };
-  const cfg = saveConfig({ group: raw });
-  assert.equal(cfg.group.responseDefault, 'chat', '非法默认值回落到升级前行为');
-  assert.deepEqual(cfg.group.responseModes, { G1: 'observe', G2: 'off' });
-  assert.equal(cfg.group.memberFilter.enabled, false, '字符串 true 不算开启');
-  assert.deepEqual(cfg.group.memberFilter.rules, [
-    { openid: 'U1', scope: 'all', groups: [], note: '' },
-    { openid: 'U3', scope: 'all', groups: [], note: '' },
-    { openid: 'U4', scope: 'groups', groups: ['G1', 'G2'], note: '' },
-  ]);
-  assert.equal(loadConfig().group.responseDefault, 'chat');
-});
-
-test('按群覆写存得下去：pruneTo 不会把开放字典裁掉，也不会污染别处', () => {
-  const d = mkdtempSync(join(tmpdir(), 'roost-group-cfg-'));
-  process.env.DSH_ROOST_DATA = d;
-  const ov = {
-    G_AAAA: { mode: 'mention', maxPerHour: 7, interruptChance: 30 },
-    G_BBBB: { quietStartHour: 22, quietEndHour: 7 },
-  };
-  const cfg = saveConfig({ server: { token: 'REAL' }, group: { interruptChance: 60, overrides: ov } });
-  assert.equal(cfg.group.interruptChance, 60);
-  assert.deepEqual(cfg.group.overrides, ov, '两个群、任意键都要原样留下');
-  assert.equal(loadConfig().server.token, 'REAL', '局部保存不许把 token 冲掉');
+  assert.equal(resolvePolicy(cfg, 'G1').interjectChance, 0.3, '普通群只认 decide.overrides');
+  assert.equal(resolvePolicy(cfg, 'guild:C2').interjectChance, 0.4, '频道无 guild 覆写时兜底 decide.overrides');
 });
 
 /* ------------------------------------------------------------------ */
-/* 只增不减：老配置的行为一字不变                                       */
+/* 迁移矩阵                                                            */
 /* ------------------------------------------------------------------ */
 
-test('老配置没有 group 段时，判定与「带默认 group 段」逐条一致', () => {
-  const base = {
-    roostHost: { decide: { mode: 'ai', cooldownSec: 20, maxRepliesPerMin: 3, ignoreWords: ['/'] } },
-  };
-  const withDefaults = { ...base, group: structuredClone(DEFAULTS.group) };
-  const cases = [
-    c2c,
-    group('G', { mentioned: true }),
-    group('G', { content: '' }),
-    group('G', { content: '/roll' }),
-    group('G', { addressed: true }),
-    group('G', { content: '在吗？' }),
-    group('G', { content: '', attachments: [{ type: 'image', url: 'http://x/1.png' }] }),
-    group('G'),
-  ];
-  for (const evt of cases) {
-    const a = mk(base).check(evt);
-    const b = mk(withDefaults).check(evt);
-    assert.deepEqual(
-      { go: a.go, force: a.force, cooling: a.cooling, reason: a.reason },
-      { go: b.go, force: b.force, cooling: b.cooling, reason: b.reason },
-      `老配置与默认配置在「${evt.content || '(空)'}${evt.mentioned ? ' @' : ''}」上不一致`,
-    );
+test('迁移矩阵：旧默认 100 + 23 词/0.25/3/300 → 0.22 + 清空 + _migrated', () => {
+  const words = Array.from({ length: 23 }, (_, i) => `词${i}`);
+  const out = normalizeDecide(
+    { mode: 'ai', cooldownSec: 20, maxRepliesPerMin: 3, maxPerHour: 0, burstMax: 0, burstWindowSec: 120, quietStartHour: 0, quietEndHour: 0, wakeWords: ['小A'], ignoreWords: ['!'], silent: false, guestQuietFrom: '', guestQuietTo: '' },
+    { interruptChance: 100, interests: words, minRelevance: 0.25, minRecentMessages: 3, activeWindowSec: 300 },
+    {},
+    { waitSec: 2, maxSec: 8 },
+  );
+  assert.equal(out._schema, 2);
+  assert.equal(out.policy.interjectChance, 0.22);
+  assert.equal(out.policy.proactiveEnabled, true, 'mode=ai → proactiveEnabled true');
+  assert.equal(out.policy.cooldownSec, 20);
+  assert.equal(out.policy.maxPerHour, 0);
+  assert.equal(out.policy.burstMax, 0);
+  assert.equal(out.policy.engagedMax, 4, '缺 engagedMaxTurns 用 V2 默认 4');
+  assert.deepEqual(out.policy.quietHours, [1, 8], '旧 0/0 = 关 → 回落 V2 默认 [1,8]（行为变化）');
+  assert.equal(out.policy.guestQuietFrom, null);
+  assert.equal(out.policy.guestQuietTo, null);
+  assert.deepEqual(out.wakeWords, ['小A'], 'wakeWords 不丢');
+  assert.deepEqual(out.ignoreWords, ['!'], 'ignoreWords 不丢');
+  assert.deepEqual(out.merge, { waitSec: 2, maxSec: 8, adaptive: true });
+  assert.ok(out._migrated?.at, '迁移过要写 _migrated.at');
+  assert.deepEqual(out._migrated.cleared, ['interests', 'minRelevance', 'minRecentMessages', 'activeWindowSec']);
+  assert.equal(out.mode, undefined, '旧 mode 不再输出');
+  assert.equal(out.maxRepliesPerMin, undefined);
+  assert.equal(out.shortAskMustReply, undefined);
+  assert.equal(out.replyToMe, undefined);
+});
+
+test('迁移矩阵：用户显式 35 → 0.35；旧静默时段不同 → 保留；silent:true → off', () => {
+  const a = normalizeDecide({ mode: 'window', silent: false }, { interruptChance: 35 }, {}, {});
+  assert.equal(a.policy.interjectChance, 0.35);
+  assert.equal(a.policy.proactiveEnabled, true, 'window → true');
+  assert.equal(a.responseMode, 'chat');
+  const b = normalizeDecide({ mode: 'engaged', quietStartHour: 22, quietEndHour: 7 }, { interruptChance: 0 }, {}, {});
+  assert.equal(b.policy.interjectChance, 0);
+  assert.deepEqual(b.policy.quietHours, [22, 7]);
+  assert.equal(b.policy.proactiveEnabled, true, 'engaged → true');
+  const c = normalizeDecide({ silent: true }, {}, {}, {});
+  assert.equal(c.responseMode, 'off');
+});
+
+test('迁移矩阵：mode 全枚举映射（mention→false，其余→true，未识别按 ai）', () => {
+  const cases = { ai: true, window: true, engaged: true, mention: false, unknown_mode: true };
+  for (const [mode, expected] of Object.entries(cases)) {
+    assert.equal(normalizeDecide({ mode }, {}, {}, {}).policy.proactiveEnabled, expected, `mode=${mode}`);
   }
 });
 
-test('resolveGroupPolicy：没覆写时原样返回 decide，chance 缺省 100', () => {
-  const r = resolveGroupPolicy({ roostHost: { decide: { mode: 'window' } } }, 'G');
-  assert.equal(r.decide.mode, 'window');
-  assert.equal(r.chance, 100);
-  assert.equal(r.overridden, false);
-  /** 不能改到原对象：cfg 是共享的现读配置 */
-  assert.notEqual(r.decide, undefined);
-});
-
-test('resolveGroupPolicy：只认白名单键，错键 / 原型键不许混进判据', () => {
-  /** 用 JSON.parse 造出自有的 __proto__ 键（对象字面量里它会被当成原型设置） */
-  const ov = JSON.parse('{"G":{"maxPerHr":1,"__proto__":{"polluted":true},"mode":"mention"}}');
-  const r = resolveGroupPolicy({ group: { overrides: ov } }, 'G');
-  assert.equal(r.decide.mode, 'mention');
-  assert.equal(r.decide.maxPerHr, undefined);
-  assert.equal(r.decide.polluted, undefined);
-  assert.equal(r.overridden, true);
-});
-
-/* ------------------------------------------------------------------ */
-/* 插话概率                                                            */
-/* ------------------------------------------------------------------ */
-
-test('插话概率：0 = 普通群消息全不接，100 = 全接', () => {
-  const zero = mk({ group: { interruptChance: 0 }, roostHost: { decide: {} } });
-  const full = mk({ group: { interruptChance: 100 }, roostHost: { decide: {} } });
-  assert.equal(zero.check(group()).go, false);
-  assert.match(zero.check(group()).reason, /插话概率 0%/);
-  assert.equal(full.check(group()).go, true);
-});
-
-test('插话概率：注入随机源后边界确定，且没中不占刹车额度', () => {
-  const cfg = {
-    group: { interruptChance: 40 },
-    roostHost: { decide: { maxPerHour: 1 } },
-  };
-  /** random=0.39 → 39 < 40 中；0.40 → 不中（用 >= 比较，等号算没中） */
-  const hit = mk(cfg, () => 0.39);
-  assert.equal(hit.check(group()).go, true);
-  const miss = mk(cfg, () => 0.40);
-  const first = miss.check(group('G1'));
-  assert.equal(first.go, false);
-  assert.match(first.reason, /插话概率 40%/);
-  /** 没中不该 push policyTimes，否则「每小时 1 条」会被一句没接的话吃光 */
-  const snap = miss.snapshot().G1.policyTimes;
-  assert.equal(snap.length, 0);
-});
-
-test('插话概率：明确在叫她 / 已经聊开了，一律不掷骰子', () => {
-  const cfg = {
-    group: { interruptChance: 0 },
-    roostHost: { decide: { shortAskMustReply: true, ignoreWords: ['/'] } },
-  };
-  const d = mk(cfg);
-  assert.equal(d.check(c2c).go, true, '私聊');
-  assert.equal(d.check(group('G', { mentioned: true })).go, true, '被 @');
-  assert.equal(d.check(group('G', { addressed: true })).go, true, '免@窗口 / 命令');
-  assert.equal(d.check(group('G', { content: '在吗？' })).go, true, '短问必答');
-  assert.equal(d.check(group('G', {
-    content: '', attachments: [{ type: 'image', url: 'http://x/1.png' }],
-  })).go, true, '纯图没有正文，走附件分支，不该被随机丢掉');
-  /**
-   * 语音一旦有 asrText 就算**正文**（saidOf 的既有语义，否则空消息判断会
-   * 把语音丢掉），于是它和一句普通发言一样受概率管，这是刻意的。
-   */
-  assert.equal(d.check(group('G', {
-    content: '', attachments: [{ type: 'voice', asrText: '听我说' }],
-  })).go, false, '语音转出文字后按普通一句处理');
-  assert.equal(d.check(group('G', { content: '/roll' })).go, false, '忽略词仍生效');
-});
-
-test('插话概率：engaged 连聊中不被概率拦', () => {
-  let t = 1_700_000_000_000;
-  const d = createDecider({
-    cfg: () => ({
-      group: { interruptChance: 0 },
-      roostHost: { decide: { mode: 'engaged', engagedMaxTurns: 6, cooldownSec: 0, maxPerHour: 0 } },
-    }),
-    random: () => 0.99, now: () => t,
+test('迁移矩阵：旧 group.overrides / responseModes 换算，observe→off，未知键丢弃', () => {
+  const out = normalizeDecide({ mode: 'ai' }, {
+    overrides: {
+      G1: { interruptChance: 30, mode: 'mention', responseMode: 'observe', proactiveEnabled: false, engagedEnabled: true, maxPerHour: 7, quietStartHour: 1 },
+      G2: { interruptChance: 100, replyToMe: true },
+    },
+    responseModes: { G3: 'observe', G4: 'off', G5: 'chat', G6: 'bogus' },
+  }, {}, {});
+  assert.deepEqual(out.overrides.G1, {
+    interjectChance: 0.3, responseMode: 'off', proactiveEnabled: false, engagedEnabled: true,
   });
+  assert.deepEqual(out.overrides.G2, { interjectChance: 1 }, '未知旧键全丢');
+  assert.deepEqual(out.overrides.G3, { responseMode: 'off' }, '旧 observe 一律映射到 off');
+  assert.deepEqual(out.overrides.G4, { responseMode: 'off' });
+  assert.deepEqual(out.overrides.G5, { responseMode: 'chat' });
+  assert.equal(out.overrides.G6, undefined);
+});
+
+test('迁移矩阵：已 _schema:2 不二次迁移；非法值收窄；缺省补齐', () => {
+  const out = normalizeDecide({
+    _schema: 2,
+    policy: { interjectChance: 0.5, quietHours: [2, 5], guestQuietFrom: '22:00', guestQuietTo: '22:00', cooldownSec: -5 },
+    responseMode: 'bogus',
+    overrides: { G1: { interjectChance: 3, responseMode: 'off', maxPerHour: 99 }, G2: { mode: 'mention' } },
+  }, { interruptChance: 10, interests: ['旧词'] }, {}, { waitSec: 0.1, maxSec: 0.2 });
+  assert.equal(out.policy.interjectChance, 0.5, '已迁移配置原样保留');
+  assert.deepEqual(out.policy.quietHours, [2, 5]);
+  assert.equal(out.policy.guestQuietFrom, null, '起止相同 = 关');
+  assert.equal(out.policy.cooldownSec, 0, '负数夹到 0');
+  assert.equal(out.responseMode, 'chat', '非法响应模式回落 chat');
+  assert.deepEqual(out.overrides, { G1: { interjectChance: 1, responseMode: 'off' } }, '覆写收窄到白名单、非法条目丢弃');
+  assert.equal(out._migrated, undefined, '已 _schema:2 不写 _migrated');
+  assert.equal(out.ignoreWords[0], '/');
+});
+
+test('迁移落盘：loadConfig/saveConfig 保留 _migrated、清掉旧键；新装无 _migrated', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'roost-decide-mig-'));
+  const prev = process.env.DSH_ROOST_DATA;
+  try {
+    process.env.DSH_ROOST_DATA = dir;
+    const fresh = loadConfig();
+    assert.equal(fresh.roostHost.decide._schema, 2);
+    assert.equal(fresh.roostHost.decide._migrated, undefined);
+    assert.equal(fresh.roostHost.decide.policy.interjectChance, 0.22);
+
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      roostHost: {
+        decide: { mode: 'mention', cooldownSec: 20, maxRepliesPerMin: 3, quietStartHour: 22, quietEndHour: 7, wakeWords: ['饭'] },
+        merge: { waitSec: 2, maxSec: 8, groupWaitSec: 5, groupMaxSec: 15, checkCompleteness: true, steerInGroup: true },
+      },
+      group: { interruptChance: 100, interests: ['a'], minRelevance: 0.25, minRecentMessages: 3, activeWindowSec: 300, briefMaxItems: 12 },
+    }), 'utf8');
+    const cfg = loadConfig();
+    assert.equal(cfg.roostHost.decide.policy.proactiveEnabled, false, 'mention → false');
+    assert.equal(cfg.roostHost.decide.policy.interjectChance, 0.22);
+    assert.deepEqual(cfg.roostHost.decide.policy.quietHours, [22, 7]);
+    assert.deepEqual(cfg.roostHost.decide.wakeWords, ['饭']);
+    assert.deepEqual(cfg.roostHost.decide.merge, { waitSec: 2, maxSec: 8, adaptive: true });
+    assert.ok(cfg.roostHost.decide._migrated.at);
+    assert.equal(cfg.group.briefMaxItems, 12);
+    assert.equal(cfg.group.interruptChance, undefined, '旧 group 键不再留在内存配置');
+    assert.equal(cfg.roostHost.merge.waitSec, undefined, '旧 merge 窗口键不再留在内存配置');
+    assert.equal(cfg.roostHost.merge.steerInGroup, true, 'steerInGroup 仍保留');
+
+    const saved = saveConfig(cfg);
+    assert.ok(saved.roostHost.decide._migrated.at, 'saveConfig 后 _migrated 不被 pruneTo 裁掉');
+    const again = loadConfig();
+    assert.equal(again.roostHost.decide._migrated.at, saved.roostHost.decide._migrated.at, '再次载入不二次迁移（时间不变）');
+  } finally {
+    if (prev === undefined) delete process.env.DSH_ROOST_DATA;
+    else process.env.DSH_ROOST_DATA = prev;
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* 判定顺序回归                                                        */
+/* ------------------------------------------------------------------ */
+
+test('总开关：关着时私聊和群消息都不接（含字符串 "false"）', () => {
+  for (const enabled of [false, 'false']) {
+    const d = mk({ ...decideCfg(), enabled });
+    for (const evt of [c2c(), group()]) {
+      const v = d.check(evt);
+      assert.equal(v.go, false);
+      assert.match(v.reason, /总开关/);
+    }
+  }
+});
+
+test('私聊：默认接（force/must）；triggers.private=false 不接', () => {
+  const ok = mk(decideCfg()).check(c2c());
+  assert.equal(ok.go, true);
+  assert.equal(ok.force, true);
+  assert.equal(ok.reason, '私聊');
+  assert.equal(ok.kind, 'direct');
+  const off = mk(decideCfg({}, { triggers: { private: false, mention: true, quote: true, name: true, poke: false } })).check(c2c());
+  assert.equal(off.go, false);
+  assert.match(off.reason, /私聊已关闭/);
+});
+
+test('ignoreWords 在必回之前：命中前缀即使 @ 也不接', () => {
+  const d = mk(decideCfg({}, { ignoreWords: ['/', '!'] }));
+  const v = d.check(group('G', { content: '/roll', mentioned: true }));
+  assert.equal(v.go, false);
+  assert.match(v.reason, /像是别的插件的指令/);
+  const v2 = d.check(group('G', { content: '!help', mentioned: true }));
+  assert.equal(v2.go, false);
+  const ok = d.check(group('G', { content: '正常说话', mentioned: true }));
+  assert.equal(ok.go, true);
+});
+
+test('响应模式：off / modules 都不接且 observe:true（旁听记录保留）；私聊不受影响', () => {
+  const off = mk(decideCfg({}, { responseMode: 'off' })).check(group());
+  assert.equal(off.go, false);
+  assert.equal(off.observe, true);
+  assert.match(off.reason, /不接话/);
+  const mod = mk(decideCfg({}, { responseMode: 'modules' })).check(group());
+  assert.equal(mod.go, false);
+  assert.equal(mod.observe, true);
+  assert.match(mod.reason, /扩展模块/);
+  assert.equal(mk(decideCfg({}, { responseMode: 'off' })).check(c2c()).go, true);
+});
+
+test('触发：@ / 引用 / 唤醒词与各自开关', () => {
+  const d = mk(decideCfg());
+  const at = d.check(group('G', { content: '你看这个', mentioned: true }));
+  assert.equal(at.go, true);
+  assert.equal(at.force, true);
+  assert.equal(at.mode, 'must');
+  assert.equal(at.kind, 'direct');
+  assert.equal(at.tier, 'direct');
+  assert.equal(at.reason, '被直接叫到');
+
+  const offMention = mk(decideCfg({}, { triggers: { private: true, mention: false, quote: true, name: true, poke: false } }))
+    .check(group('G', { mentioned: true }));
+  assert.equal(offMention.go, false);
+  assert.match(offMention.reason, /被 @.*触发已关闭/);
+
+  const own = new Set(['m-own']);
+  const isOwnMessage = (_c, id) => own.has(String(id));
+  const quote = mk(decideCfg(), { isOwnMessage }).check(group('G', { content: '这句怎么样', replyTo: 'm-own' }));
+  assert.equal(quote.go, true);
+  assert.equal(quote.force, true);
+  assert.equal(quote.mode, 'must');
+  const quoteOff = mk(decideCfg({}, { triggers: { private: true, mention: true, quote: false, name: true, poke: false } }), { isOwnMessage })
+    .check(group('G', { content: '这句怎么样', replyTo: 'm-own' }));
+  assert.equal(quoteOff.go, false);
+  assert.match(quoteOff.reason, /引用.*触发已关闭/);
+  /** 引用别人：不按引用判，普通消息按概率（random 0.99 不中） */
+  const quoteOther = mk(decideCfg(), { isOwnMessage, random: () => 0.99 })
+    .check(group('G', { content: '这句怎么样', replyTo: 'm-999' }));
+  assert.equal(quoteOther.go, false);
+
+  const wake = mk(decideCfg({}, { wakeWords: ['米饭'] })).check(group('G', { content: '今晚吃米饭吗' }));
+  assert.equal(wake.go, true);
+  assert.equal(wake.force, true);
+  const wakeOff = mk(decideCfg({}, { wakeWords: ['米饭'], triggers: { private: true, mention: true, quote: true, name: false, poke: false } }))
+    .check(group('G', { content: '今晚吃米饭吗' }));
+  assert.equal(wakeOff.go, false);
+  assert.match(wakeOff.reason, /唤醒词.*触发已关闭/);
+
+  /** 人格卡唤醒词优先于 decide.wakeWords */
+  const personaFirst = mk(decideCfg({}, { wakeWords: ['饭'] }), { wakeWordsOf: () => ['米饭'], random: () => 0.99 });
+  assert.equal(personaFirst.check(group('G', { content: '米饭好了' })).go, true, '人格词命中');
+  const personaOnly = mk(decideCfg({}, { wakeWords: ['饭'] }), { wakeWordsOf: () => ['米饭'], random: () => 0.99 });
+  assert.equal(personaOnly.check(group('G', { content: '饭好了' })).go, false, '人格词非空时不回落到全局词');
+  const fallback = mk(decideCfg({}, { wakeWords: ['饭'] }), { wakeWordsOf: () => [], random: () => 0.99 });
+  assert.equal(fallback.check(group('G', { content: '饭好了' })).go, true, '人格没写词回落到全局');
+});
+
+test('戳一戳：triggers.poke 默认关；打开后 20s 去抖', () => {
+  let t = T0;
+  const d0 = mk(decideCfg(), { now: () => t });
+  const off = d0.check({ chat: { kind: 'group', chatId: 'G' }, sender: { openid: 'U1' }, trigger: 'poke', msgId: 'pk1' });
+  assert.equal(off.go, false);
+  assert.match(off.reason, /戳一戳触发已关闭/);
+  const d = mk(decideCfg({}, { triggers: { private: true, mention: true, quote: true, name: true, poke: true } }), { now: () => t });
+  const a = d.check({ chat: { kind: 'group', chatId: 'G' }, sender: { openid: 'U1' }, trigger: 'poke', msgId: 'pk2' });
+  assert.equal(a.go, true);
+  assert.equal(a.mode, 'must');
+  assert.equal(a.kind, 'direct');
+  t += 10_000;
+  const b = d.check({ chat: { kind: 'group', chatId: 'G' }, sender: { openid: 'U2' }, trigger: 'poke', msgId: 'pk3' });
+  assert.equal(b.go, false);
+  assert.match(b.reason, /戳一戳太频繁/);
+  t += 11_000;
+  const c = d.check({ chat: { kind: 'group', chatId: 'G' }, sender: { openid: 'U2' }, trigger: 'poke', msgId: 'pk4' });
+  assert.equal(c.go, true);
+});
+
+test('ignoreAtOthers：@ 了别人时忽略名字唤醒；未 @ 别人时名字唤醒照常', () => {
+  const base = { content: '米饭好香', atOthers: true, mentioned: false };
+  const ignored = mk(decideCfg({ ignoreAtOthers: true }, { wakeWords: ['米饭'] })).check(group('G', base));
+  assert.equal(ignored.go, false);
+  assert.equal(ignored.observe, true, '有明确其他收件人 → background 只旁听');
+  const notIgnored = mk(decideCfg({ ignoreAtOthers: false }, { wakeWords: ['米饭'] })).check(group('G', base));
+  assert.equal(notIgnored.go, true);
+  assert.equal(notIgnored.mode, 'must');
+});
+
+test('background：群友 @ 别人 / 明确其他收件人 → 不接，仅旁听', () => {
+  const v = mk(decideCfg()).check(group('G', { content: '问你个事', atOthers: true }));
+  assert.equal(v.go, false);
+  assert.equal(v.observe, true);
+  assert.equal(v.kind, 'background');
+  assert.match(v.reason, /其他收件人/);
+});
+
+test('direct 受 mustMaxPerHour 限制，主人豁免', () => {
+  let t = T0;
+  const cfg = decideCfg({ mustMaxPerHour: 1 });
+  const d = mk(cfg, { now: () => t, ownerIds: () => ['OWNER'] });
+  const first = d.check(group('G', { sender: { openid: 'U1' }, mentioned: true, content: '一' }));
+  assert.equal(first.go, true);
   d.noteReplied('G');
   t += 1000;
-  const v = d.check(group());
-  assert.equal(v.go, true);
-  assert.match(v.reason, /连聊中/);
+  const second = d.check(group('G', { sender: { openid: 'U1' }, mentioned: true, content: '二' }));
+  assert.equal(second.go, false);
+  assert.match(second.reason, /本小时被叫次数已达上限/);
+  assert.equal(second.tier, 'direct');
+  t += 1000;
+  const owner = d.check(group('G', { sender: { openid: 'OWNER' }, mentioned: true, content: '三' }));
+  assert.equal(owner.go, true, '主人豁免 mustMaxPerHour');
 });
 
-/* ------------------------------------------------------------------ */
-/* 按群覆写                                                            */
-/* ------------------------------------------------------------------ */
-
-test('按群覆写：只影响那一个群，别的群照用全局', () => {
-  const cfg = {
-    roostHost: { decide: { mode: 'ai', cooldownSec: 0, maxRepliesPerMin: 0 } },
-    group: { interruptChance: 100, overrides: { G_QUIET: { mode: 'mention' } } },
-  };
-  const d = mk(cfg);
-  assert.equal(d.check(group('G_QUIET')).go, false, '这个群设了只在被 @ 时回');
-  assert.equal(d.check(group('G_OTHER')).go, true, '别的群不受影响');
-});
-
-test('按群覆写：静默时段 / 每小时上限 / 插话概率都能单群设', () => {
-  const h = new Date().getHours();
-  const cfg = {
-    group: {
-      interruptChance: 100,
-      overrides: {
-        G_SILENT: { quietStartHour: h, quietEndHour: (h + 2) % 24 },
-        G_CAP: { maxPerHour: 1 },
-        G_CHANCE: { interruptChance: 0 },
-      },
-    },
-    roostHost: { decide: { cooldownSec: 0, maxRepliesPerMin: 0 } },
-  };
-  const d = mk(cfg, () => 0.99);
-  assert.match(d.check(group('G_SILENT')).reason, /静默时段/);
-  assert.equal(d.check(group('G_CAP')).go, true);
-  assert.match(d.check(group('G_CAP', { content: '第二句' })).reason, /每小时最多接 1 次/);
-  assert.match(d.check(group('G_CHANCE')).reason, /插话概率 0%/);
-  assert.equal(d.check(group('G_NORMAL')).go, true, '没覆写的群完全不受影响');
-});
-
-/* ------------------------------------------------------------------ */
-/* 决策链                                                              */
-/* ------------------------------------------------------------------ */
-
-test('决策链：每条判定都记下来（含不接的），新的在前，有上限', () => {
-  const d = mk({ group: { interruptChance: 0 }, roostHost: { decide: {} } });
-  for (let i = 0; i < 50; i += 1) d.check(group('G', { content: `第 ${i} 句` }));
-  const r = d.recent(8);
-  assert.equal(r.length, 8);
-  assert.match(r[0].text, /第 49 句/, '最新一条在最前面');
-  assert.equal(r[0].go, false);
-  assert.match(r[0].reason, /插话概率/);
-  assert.ok(r[0].at > 0);
-  assert.equal(d.recent().length, 20, '默认给最近 20 条');
-  assert.equal(d.recent(40).length, 40, '环形缓冲最多 40 条，50 次判定不会无限长');
-  d.check(c2c);
-  assert.equal(d.recent(1)[0].kind, 'c2c');
-});
-
-/* ------------------------------------------------------------------ */
-/* 总开关（2026-11-18）                                                 */
-/* ------------------------------------------------------------------ */
-
-/**
- * 总开关排在任何判定之前：关掉就是「一条都不接」，私聊也一样。
- * 这是刻意不留暗门——「关掉」如果还能私聊回，用户会以为开关坏了。
- */
-test('总开关：关着时私聊和群消息都不接', () => {
-  const d = mk({ enabled: false });
-  for (const evt of [c2c, group()]) {
-    const v = d.check(evt);
-    assert.equal(v.go, false);
-    assert.match(v.reason, /总开关/);
-  }
-});
-
-/**
- * 手改 `config.json` 写成字符串 `"false"` 的情况。
- * 用 `=== false` 判会漏掉它 → 面板显示关着、实际还在接话。
- */
-test('总开关：字符串 "false" 也算关（与 features.js 同一口径）', () => {
-  const d = mk({ enabled: 'false' });
-  assert.equal(d.check(c2c).go, false);
-  assert.match(d.check(c2c).reason, /总开关/);
-});
-
-/** 老配置没有这个键：必须与升级前逐字节一致，一条都不能少接 */
-test('总开关：没配这个键 / 显式 true 时行为完全不变', () => {
-  assert.equal(mk({}).check(c2c).go, true, '老配置（没有 enabled）要照常接');
-  assert.equal(mk({ enabled: true }).check(c2c).go, true);
-  const g = mk({}); 
-  /** 群里那条走的是「模式收敛」，这里只确认没被总开关提前掐掉 */
-  assert.doesNotMatch(g.check(group()).reason, /总开关/);
-});
-
-/* ------------------------------------------------------------------ */
-/* 群响应模式 / 不回应名单（2026-11-25）                                 */
-/* ------------------------------------------------------------------ */
-
-const mkOwners = (cfg, owners = []) => createDecider({
-  cfg: () => cfg,
-  ownerIds: () => owners,
-  random: () => 0.42,
-  now: () => 1_700_000_000_000,
-});
-
-test('响应模式：缺省 chat 完全走老逻辑，off 不接，observe 只旁听', () => {
-  const base = { roostHost: { decide: {} } };
-  assert.equal(mk(base).check(group()).go, true, '没配新模式时仍按老逻辑接');
-  assert.equal(mk({ ...base, group: { responseDefault: 'off' } }).check(group()).go, false);
-  const observe = mk({ ...base, group: { responseDefault: 'observe' } }).check(group());
-  assert.equal(observe.go, false);
-  assert.equal(observe.observe, true);
-  assert.match(observe.reason, /旁听/);
-  /** 私聊永远不受群响应模式影响 */
-  assert.equal(mk({ ...base, group: { responseDefault: 'off' } }).check(c2c).go, true);
-});
-
-test('响应模式：逐群覆写优先于默认，非法值回落到默认', () => {
-  const cfg = {
-    roostHost: { decide: {} },
-    group: {
-      responseDefault: 'chat',
-      responseModes: { G_OFF: 'off', G_OBS: 'observe', G_BAD: 'bogus' },
-    },
-  };
-  assert.equal(mk(cfg).check(group('G_OFF')).go, false);
-  assert.equal(mk(cfg).check(group('G_OBS')).observe, true);
-  assert.equal(mk(cfg).check(group('G_BAD')).go, true, '非法值不能把群弄哑');
-  assert.equal(mk(cfg).check(group('G_OTHER')).go, true);
-});
-
-test('不回应名单：按 openid 命中、按群范围生效，私聊不受影响', () => {
-  const cfg = {
-    roostHost: { decide: {} },
-    group: {
-      memberFilter: {
-        enabled: true,
-        rules: [
-          { openid: 'U_ALL', scope: 'all', groups: [] },
-          { openid: 'U_G2', scope: 'groups', groups: ['G2'] },
-        ],
-      },
-    },
-  };
-  const d = mk(cfg);
-  assert.equal(d.check(group('G1', { sender: { openid: 'U_ALL' } })).go, false);
-  assert.match(d.check(group('G1', { sender: { openid: 'U_ALL' } })).reason, /不回应名单/);
-  assert.equal(d.check(group('G1', { sender: { openid: 'U_G2' } })).go, true, '指定群之外不拦');
-  assert.equal(d.check(group('G2', { sender: { openid: 'U_G2' } })).go, false);
-  assert.equal(d.check({ ...c2c, sender: { openid: 'U_ALL' } }).go, true, '私聊不参与名单');
-});
-
-test('不回应名单：主人 openid / ownerAliases 永久豁免；关闭时完全不生效', () => {
-  const cfg = {
-    roostHost: { decide: {} },
-    group: {
-      memberFilter: { enabled: true, rules: [{ openid: 'OWNER', scope: 'all', groups: [] }] },
-    },
-  };
-  assert.equal(mkOwners(cfg, ['OWNER', 'OWNER_ALIAS']).check(group('G', { sender: { openid: 'OWNER' } })).go, true);
-  assert.equal(mkOwners(cfg, ['OWNER_ALIAS']).check(group('G', { sender: { openid: 'OWNER_ALIAS' } })).go, true);
-  assert.equal(mkOwners(cfg, []).check(group('G', { sender: { openid: 'OWNER' } })).go, false);
-
-  const off = {
-    ...cfg,
-    group: { ...cfg.group, memberFilter: { ...cfg.group.memberFilter, enabled: false } },
-  };
-  assert.equal(mk(off).check(group('G', { sender: { openid: 'OWNER' } })).go, true);
-});
-
-test('决策链：旁听写入 observe 标记，不接的其它理由不带', () => {
-  const d = mk({ roostHost: { decide: {} }, group: { responseDefault: 'observe' } });
-  d.check(group());
-  const row = d.recent(1)[0];
-  assert.equal(row.go, false);
-  assert.equal(row.observe, true);
-  assert.match(row.reason, /旁听/);
-});
-
-/* ------------------------------------------------------------------ */
-/* 话题与群活跃度（2.2c）                                              */
-/* ------------------------------------------------------------------ */
-
-test('话题与群活跃度：默认全关，等于升级前行为', () => {
-  assert.deepEqual(DEFAULTS.group.interests, []);
-  assert.equal(DEFAULTS.group.minRelevance, 0);
-  assert.equal(DEFAULTS.group.minRecentMessages, 0);
-  assert.equal(DEFAULTS.group.activeWindowSec, 300);
-  assert.equal(DEFAULTS.roostHost.decide.burstWindowSec, 120, '默认仍是写死那版的 120 秒');
-  for (const k of ['interests', 'minRelevance', 'minRecentMessages', 'activeWindowSec', 'burstWindowSec']) {
-    assert.ok(OVERRIDE_KEYS.includes(k), `${k} 要能按群覆写`);
-  }
-  const withDefaults = { roostHost: { decide: {} }, group: { ...DEFAULTS.group } };
-  assert.equal(mk(withDefaults).check(group()).go, true, '带着默认值也必须句句都接');
-});
-
-test('话题相关度：命中过闸、不命中被拦；@ 和私聊不受影响', () => {
-  const cfg = {
-    roostHost: { decide: {} },
-    group: { interests: ['游戏', '追剧'], minRelevance: 0.25 },
-  };
-  assert.equal(mk(cfg).check(group('G', { content: '今晚一起打游戏' })).go, true);
-  const miss = mk(cfg).check(group('G', { content: '今天股票又跌了' }));
-  assert.equal(miss.go, false);
-  assert.match(miss.reason, /话题和她关系不大/);
-  assert.equal(mk(cfg).check(group('G', { content: '今天股票又跌了', mentioned: true })).go, true, '@ 仍然必回');
-  assert.equal(mk(cfg).check({ ...c2c, content: '今天股票又跌了' }).go, true, '私聊不受影响');
-});
-
-test('话题相关度：只调门槛不填词表时不生效（防整片沉默）', () => {
-  const cfg = { roostHost: { decide: {} }, group: { interests: [], minRelevance: 0.8 } };
-  assert.equal(mk(cfg).check(group('G', { content: '随便说点什么' })).go, true);
-});
-
-test('话题相关度：过闸后把概率放大；prob=100 仍然不筛', () => {
-  /** 无话题闸：概率 50、random 0.6 → 不中 */
-  const plain = { roostHost: { decide: {} }, group: { interruptChance: 50 } };
-  assert.equal(mk(plain, () => 0.6).check(group('G', { content: '打游戏' })).go, false);
-  /** 有话题闸：相关度 0.30 → 50 × 2.2 = 110 → 夹到 100 → 必中 */
-  const gated = {
-    roostHost: { decide: {} },
-    group: { interruptChance: 50, interests: ['游戏'], minRelevance: 0.25 },
-  };
-  assert.equal(mk(gated, () => 0.6).check(group('G', { content: '打游戏' })).go, true);
-});
-
-test('群冷清：窗口攒满后条数不够就不插，够数就放行', () => {
-  let t = 1_700_000_000_000;
-  const cfg = { roostHost: { decide: {} }, group: { minRecentMessages: 3, activeWindowSec: 60 } };
-  const d = createDecider({ cfg: () => cfg, now: () => t, random: () => 0.42 });
-  /** 第一条：观察窗口还没走满 → 放行（刚启动不能哑） */
-  assert.equal(d.check(group('G', { content: '一' })).go, true);
-  t += 61_000;
-  const cold = d.check(group('G', { content: '二' }));
-  assert.equal(cold.go, false);
-  assert.match(cold.reason, /群里没在聊/);
-  /** 再补两条，窗口内到 3 条 → 放行 */
-  t += 5_000;
-  assert.equal(d.check(group('G', { content: '三' })).go, false);
-  t += 5_000;
-  assert.equal(d.check(group('G', { content: '四' })).go, true);
-});
-
-test('突发窗口：burstWindowSec 可调，默认仍是 120 秒', () => {
-  const run = (windowSec) => {
-    let t = 1_700_000_000_000;
-    const decide = windowSec ? { burstMax: 1, burstWindowSec: windowSec } : { burstMax: 1 };
-    const cfg = { roostHost: { decide } };
-    const d = createDecider({ cfg: () => cfg, now: () => t, random: () => 0.42 });
-    assert.equal(d.check(group('G')).go, true);
-    t += 90_000;
-    return d.check(group('G'));
-  };
-  const byDefault = run(0);
-  assert.equal(byDefault.go, false);
-  assert.match(byDefault.reason, /120 秒内最多接 1 次/);
-  assert.equal(run(60).go, true, '窗口缩到 60 秒后，90 秒前那次不再计入');
-});
-
-test('按群覆写：话题与活跃度只影响那一个群', () => {
-  const cfg = {
-    roostHost: { decide: {} },
-    group: {
-      interests: [],
-      minRelevance: 0,
-      overrides: { G_TALK: { interests: ['游戏'], minRelevance: 0.25 } },
-    },
-  };
-  assert.equal(mk(cfg).check(group('G_TALK', { content: '打游戏' })).go, true);
-  assert.equal(mk(cfg).check(group('G_TALK', { content: '股票' })).go, false, '该群启用了话题闸');
-  assert.equal(mk(cfg).check(group('G_OTHER', { content: '股票' })).go, true, '别的群不受影响');
-});
-
-test('topicRelevance：子串命中每个词算 0.3，封顶 1，空词表为 0', () => {
-  assert.equal(topicRelevance([], ['游戏']), 0);
-  assert.equal(topicRelevance(['打游戏'], []), 0);
-  assert.equal(topicRelevance(['打游戏'], ['游戏']), 0.3);
-  assert.ok(Math.abs(topicRelevance(['打游戏 追剧 吃饭'], ['游戏', '追剧', '吃饭']) - 0.9) < 1e-9, '三个词 = 0.9');
-  assert.equal(topicRelevance(['游戏 游戏 游戏'], ['游戏']), 0.3, '同一个词命中多次只算一次');
-  assert.equal(topicRelevance(['a b c d'], ['a', 'b', 'c', 'd']), 1, '四个词封顶到 1');
-});
-
-test('配置归一化：词表去重限长、门槛夹紧、坏值退回不生效', () => {
-  const d = mkdtempSync(join(tmpdir(), 'roost-group-topic-'));
-  process.env.DSH_ROOST_DATA = d;
-  const interests = ['游戏', ' 游戏 ', '', '追剧'];
-  for (let i = 0; i < 60; i += 1) interests.push(`词${i}`);
-  const cfg = saveConfig({
-    group: {
-      interests,
-      minRelevance: 5,
-      minRecentMessages: -3,
-      activeWindowSec: 5,
-    },
+test('连聊（continuing）在静默时段之前：静默时段内仍接', () => {
+  let t = T0; // 本地时间 12:00
+  const cfg = decideCfg({
+    interjectChance: 1,
+    quietHours: [11, 13],
+    engagedEnabled: true,
+    engagedMax: 4,
+    cooldownSec: 0,
+    maxPerHour: 100,
+    burstMax: 100,
   });
-  assert.deepEqual(cfg.group.interests.slice(0, 2), ['游戏', '追剧'], '去空、去重、保序');
-  assert.equal(cfg.group.interests.length, 50, '词表最多 50 条');
-  assert.equal(cfg.group.minRelevance, 1, '门槛夹到 0–1');
-  assert.equal(cfg.group.minRecentMessages, 0, '负数退回 0 = 不判');
-  assert.equal(cfg.group.activeWindowSec, 30, '窗口最小 30 秒');
+  const d = mk(cfg, { now: () => t, random: () => 0.1 });
+  const first = d.check(group('G', { msgId: 'm1', content: '第一句', mentioned: true }));
+  assert.equal(first.go, true, '第一条被直接叫到（direct 在静默时段之前）');
+  t += 1000;
+  const second = d.check(group('G', { msgId: 'm2', content: '第二句' }));
+  assert.equal(second.go, true, '同场景续接在静默时段内不被拦');
+  assert.equal(second.mode, 'engaged');
+  assert.notEqual(second.reason, '静默时段');
+  /** 对照：普通消息在静默时段被拦 */
+  const other = mk(decideCfg({ interjectChance: 1, quietHours: [11, 13], cooldownSec: 0, maxPerHour: 100, burstMax: 100 }), { now: () => T0, random: () => 0.1 })
+    .check(group('G2', { msgId: 'm3', content: '普通一句' }));
+  assert.equal(other.go, false);
+  assert.equal(other.reason, '静默时段');
+});
+
+test('对外静默窗口：非主人被拦，主人豁免', () => {
+  const cfg = decideCfg({ guestQuietFrom: '11:00', guestQuietTo: '13:00' });
+  const d = mk(cfg, { ownerIds: () => ['OWNER'] });
+  const blocked = d.check(group('G', { sender: { openid: 'U1' }, mentioned: true, content: '在吗' }));
+  assert.equal(blocked.go, false);
+  assert.equal(blocked.reason, '对外静默窗口');
+  const owner = d.check(group('G', { sender: { openid: 'OWNER' }, mentioned: true, content: '在吗' }));
+  assert.equal(owner.go, true);
+});
+
+/* ------------------------------------------------------------------ */
+/* 概率链                                                              */
+/* ------------------------------------------------------------------ */
+
+test('概率：interjectChance × mood.chatty（0.4–1.5），输出 chance 为实际抽签值', () => {
+  const hit = mk(decideCfg({ interjectChance: 0.22 }), { random: () => 0.10, moodChatty: () => 0.5 })
+    .check(group('G', { content: '普通一句' }));
+  assert.equal(hit.go, true);
+  assert.ok(Math.abs(hit.chance - 0.11) < 1e-9, `期望 0.11，实际 ${hit.chance}`);
+  const miss = mk(decideCfg({ interjectChance: 0.22 }), { random: () => 0.12, moodChatty: () => 0.5 })
+    .check(group('G', { content: '普通一句' }));
+  assert.equal(miss.go, false);
+  assert.equal(miss.reason, '本次旁听');
+  const cap = mk(decideCfg({ interjectChance: 0.9 }), { random: () => 0.99, moodChatty: () => 1.5 })
+    .check(group('G', { content: '普通一句' }));
+  assert.equal(cap.chance, 1, '乘积封顶 1');
+});
+
+test('概率链：冷却 / 突发 / 每小时上限依次生效', () => {
+  let t = T0;
+  const cooldown = mk(decideCfg({ interjectChance: 1, cooldownSec: 60, maxPerHour: 10, burstMax: 100 }), { now: () => t, random: () => 0.1 });
+  assert.equal(cooldown.check(group('G', { sender: { openid: 'U1' }, msgId: 'a1' })).go, true);
+  cooldown.noteReplied('G');
+  t += 10_000;
+  const cool = cooldown.check(group('G', { sender: { openid: 'U2' }, msgId: 'a2' }));
+  assert.equal(cool.go, false);
+  assert.equal(cool.reason, '旁听预算或间隔');
+  t += 51_000;
+  assert.equal(cooldown.check(group('G', { sender: { openid: 'U2' }, msgId: 'a3' })).go, true, '冷却过后恢复');
+
+  t = T0;
+  const burst = mk(decideCfg({ interjectChance: 1, cooldownSec: 0, burstMax: 1, burstWindowSec: 120, maxPerHour: 100 }), { now: () => t, random: () => 0.1 });
+  assert.equal(burst.check(group('G', { sender: { openid: 'U1' }, msgId: 'b1' })).go, true);
+  burst.noteReplied('G');
+  t += 1000;
+  const hitBurst = burst.check(group('G', { sender: { openid: 'U2' }, msgId: 'b2' }));
+  assert.equal(hitBurst.go, false);
+  assert.equal(hitBurst.reason, '短时间发言已达上限');
+  t += 121_000;
+  assert.equal(burst.check(group('G', { sender: { openid: 'U2' }, msgId: 'b3' })).go, true, '突发窗口过后恢复');
+
+  t = T0;
+  const hour = mk(decideCfg({ interjectChance: 1, cooldownSec: 0, burstMax: 100, maxPerHour: 1 }), { now: () => t, random: () => 0.1 });
+  assert.equal(hour.check(group('G', { sender: { openid: 'U1' }, msgId: 'c1' })).go, true);
+  hour.noteReplied('G');
+  t += 1000;
+  const hitHour = hour.check(group('G', { sender: { openid: 'U2' }, msgId: 'c2' }));
+  assert.equal(hitHour.go, false);
+  assert.equal(hitHour.reason, '旁听预算或间隔');
+  t += 3_600_001;
+  assert.equal(hour.check(group('G', { sender: { openid: 'U2' }, msgId: 'c3' })).go, true, '一小时额度恢复');
+});
+
+test('pending interject 计入冷却与每小时配额（攒批期间不超发）', () => {
+  let t = T0;
+  const d = mk(decideCfg({ interjectChance: 1, cooldownSec: 0, burstMax: 100, maxPerHour: 1 }), { now: () => t, random: () => 0.1 });
+  const first = d.check(group('G', { sender: { openid: 'U1' }, msgId: 'p1' }));
+  assert.equal(first.go, true);
+  /** 还没 noteReplied（仍在攒批），pending interject 已计入配额：新场景的普通消息被拦 */
+  t += 1000;
+  d.scenes.clear('G');
+  const second = d.check(group('G', { sender: { openid: 'U2' }, msgId: 'p2' }));
+  assert.equal(second.go, false);
+  assert.equal(second.reason, '旁听预算或间隔');
+  assert.equal(d.snapshot().G.pending.filter((p) => p.mode === 'interject').length, 1, 'pending interject 仍在排队');
+});
+
+test('engagedMax：连聊到上限后停', () => {
+  let t = T0;
+  const cfg = decideCfg({ interjectChance: 1, engagedEnabled: true, engagedMax: 1, cooldownSec: 0, maxPerHour: 100, burstMax: 100 });
+  const d = mk(cfg, { now: () => t, random: () => 0.1 });
+  assert.equal(d.check(group('G', { sender: { openid: 'U1' }, msgId: 'e1' })).go, true);
+  d.noteReplied('G');
+  t += 1000;
+  const second = d.check(group('G', { sender: { openid: 'U1' }, msgId: 'e2' }));
+  assert.equal(second.go, true, '第一条连聊');
+  assert.equal(second.mode, 'engaged');
+  d.noteReplied('G');
+  t += 1000;
+  const third = d.check(group('G', { sender: { openid: 'U1' }, msgId: 'e3' }));
+  assert.equal(third.go, false);
+  assert.match(third.reason, /连续次数上限/);
+});
+
+test('botSender 普通发言降权 0.1', () => {
+  const d = mk(decideCfg({ interjectChance: 1, cooldownSec: 0, maxPerHour: 100, burstMax: 100 }), { random: () => 0.5, isBotSender: () => true });
+  const v = d.check(group('G', { sender: { openid: 'BOT' }, content: '机器人说话' }));
+  assert.equal(v.go, false);
+  assert.equal(v.reason, '机器人普通发言降权');
+});
+
+/* ------------------------------------------------------------------ */
+/* 静音 / pace / 钩子 / 决策链 / 期望标记                              */
+/* ------------------------------------------------------------------ */
+
+test('时长静音：isMuted 为真时不接（静音中）', () => {
+  const v = mk(decideCfg(), { isMuted: () => true }).check(group('G', { mentioned: true }));
+  assert.equal(v.go, false);
+  assert.equal(v.reason, '静音中');
+});
+
+test('pace：quiet 关掉主动与连聊；chatty 提高插话概率到 0.4', () => {
+  const quiet = mk(decideCfg({ interjectChance: 1 }), { paceOf: () => 'quiet', random: () => 0.01 })
+    .check(group('G', { content: '普通一句' }));
+  assert.equal(quiet.go, false);
+  assert.equal(quiet.reason, '主动旁听关闭');
+  assert.equal(quiet.chance, 0);
+  const chatty = mk(decideCfg({ interjectChance: 0.22 }), { paceOf: () => 'chatty', random: () => 0.35 })
+    .check(group('G', { content: '普通一句' }));
+  assert.equal(chatty.chance, 0.4);
+  assert.equal(chatty.go, true);
+});
+
+test('hooks.groupDecide：veto / 改写 / 异常与 Promise fail-open', () => {
+  const veto = mk(decideCfg(), { groupDecide: () => ({ reply: false, reason: '钩子拦了' }) })
+    .check(group('G', { mentioned: true }));
+  assert.equal(veto.go, false);
+  assert.equal(veto.reason, '钩子拦了');
+
+  const rewrite = mk(decideCfg({ interjectChance: 1 }), {
+    random: () => 0.99,
+    groupDecide: (decision, info) => {
+      assert.equal(info.chatId, 'G');
+      assert.ok(info.policy);
+      assert.ok(info.scene);
+      return { reply: true, mode: 'must', reason: '钩子放行' };
+    },
+  }).check(group('G', { content: '普通一句' }));
+  assert.equal(rewrite.go, true);
+  assert.equal(rewrite.force, true);
+  assert.equal(rewrite.mode, 'must');
+  assert.equal(rewrite.reason, '钩子放行');
+
+  const boom = mk(decideCfg(), { groupDecide: () => { throw new Error('坏了'); } })
+    .check(group('G', { mentioned: true }));
+  assert.equal(boom.go, true, '异常 fail-open 保持原判定');
+
+  const asyncHook = mk(decideCfg(), { groupDecide: () => Promise.resolve({ reply: false }) })
+    .check(group('G', { mentioned: true }));
+  assert.equal(asyncHook.go, true, '同步链不等待 Promise，保持原判定');
+});
+
+test('扩展钩子注册表：注册/注销 + 超时丢弃改写 + 异常保持原判定', () => {
+  const logs = [];
+  const reg = createExtHookRegistry({ log: (m) => logs.push(m), timeoutMs: 5 });
+  assert.equal(reg.register('unknown/hook', () => {}).ok, false);
+  assert.equal(reg.register('group/decide', () => ({ reply: false, reason: '改' })).ok, true);
+  const r1 = reg.runGroupDecide({ reply: true, mode: 'must', reason: '原' }, { chatId: 'G' });
+  assert.equal(r1.reply, false);
+  assert.equal(r1.reason, '改');
+
+  reg.clear();
+  reg.register('group/decide', () => { const until = Date.now() + 20; while (Date.now() < until) {} return { reply: false, reason: '慢' }; });
+  const r2 = reg.runGroupDecide({ reply: true, mode: 'must', reason: '原' }, { chatId: 'G' });
+  assert.equal(r2.reply, true, '超时丢弃改写');
+  assert.ok(logs.some((m) => m.includes('超时')));
+
+  reg.clear();
+  reg.register('group/decide', () => { throw new Error('炸'); });
+  const r3 = reg.runGroupDecide({ reply: true, mode: 'must', reason: '原' }, { chatId: 'G' });
+  assert.equal(r3.reply, true);
+  assert.ok(logs.some((m) => m.includes('保持原判定')));
+});
+
+test('决策链 recent()：结构齐全、新在前、上限 40', () => {
+  const d = mk(decideCfg(), { random: () => 0.99 });
+  d.check(group('G', { content: '/roll', msgId: 'r1' }));
+  d.check(group('G', { content: '你看', mentioned: true, msgId: 'r2' }));
+  assert.ok(d.recent(2).some((x) => x.reason.includes('像是别的插件的指令') && x.decision === 'blocked'));
+  for (let i = 0; i < 50; i += 1) {
+    d.check(group('G', { content: `第 ${i} 句`, msgId: `x${i}` }));
+    d.noteReplied('G');
+  }
+  const r = d.recent(2);
+  assert.equal(r.length, 2);
+  for (const row of r) {
+    assert.ok(row.at > 0);
+    assert.equal(row.chatId, 'G');
+    assert.ok(typeof row.kind === 'string' && row.kind.length > 0);
+    assert.ok(['direct', 'continue', 'interject'].includes(row.tier), `tier=${row.tier}`);
+    assert.ok(['reply', 'skip', 'observe', 'blocked', 'throttled'].includes(row.decision));
+    assert.ok(typeof row.reason === 'string' && row.reason.length > 0);
+    assert.equal(typeof row.chance, 'number');
+  }
+  assert.equal(d.recent().length, 20, '默认最近 20 条');
+  assert.equal(d.recent(40).length, 40, '环形上限 40');
+  assert.equal(d.recent(100).length, 40);
+  const all = d.recent(40);
+  assert.equal(all[0].decision, 'throttled');
+});
+
+test('parseAwaitReply：解析结尾 <await-reply user kind>，参与者校验', () => {
+  assert.deepEqual(
+    parseAwaitReply('好的<await-reply user="u1" kind="image"/>', ['u1']),
+    { uid: 'u1', kind: 'image' },
+  );
+  assert.deepEqual(
+    parseAwaitReply('<message>hi</message>\n<await-reply user="u1" kind="message"/>', ['u1']),
+    { uid: 'u1', kind: 'message' },
+  );
+  assert.equal(parseAwaitReply('好的<await-reply user="u2" kind="image"/>', ['u1']), undefined, '非参与者不认');
+  assert.equal(parseAwaitReply('好的<await-reply user="u1" kind="voice"/>', ['u1']), undefined, '非法 kind 不认');
+  assert.equal(parseAwaitReply('普通回复', ['u1']), undefined);
+});
+
+test('纯函数：inQuietHours 支持数组/策略对象与跨夜', () => {
+  assert.equal(inQuietHours([0, 0], 3), false, '起止相同 = 关');
+  assert.equal(inQuietHours([22, 7], 23), true);
+  assert.equal(inQuietHours([22, 7], 3), true);
+  assert.equal(inQuietHours([22, 7], 12), false);
+  assert.equal(inQuietHours([22, 7], 7), false, '右端不含');
+  assert.equal(inQuietHours({ quietHours: [1, 8] }, 1), true);
+});
+
+test('纯函数：decideGroupReply 顺序（continuing 先于静默时段）', () => {
+  const scene = { kind: 'continue', reason: '接续', sceneId: 's1', candidates: [], waitMs: 0, duplicate: false };
+  const pol = { ...DEFAULT_POLICY, quietHours: [11, 13], engagedEnabled: true, engagedMax: 4 };
+  const continuing = decideGroupReply({
+    policy: pol, scene, continuing: true, now: T0, hour: 12, fromOwner: false, engagedRun: 0,
+    joined: false, rand: () => 0.99, interjectTimes: [], botReplyTimes: [], mustTimes: [],
+  });
+  assert.equal(continuing.reply, true);
+  assert.equal(continuing.mode, 'engaged');
+  const notContinuing = decideGroupReply({
+    policy: pol, scene, continuing: false, now: T0, hour: 12, fromOwner: false, engagedRun: 0,
+    joined: false, rand: () => 0.99, interjectTimes: [], botReplyTimes: [], mustTimes: [],
+  });
+  assert.equal(notContinuing.reply, false);
+  assert.equal(notContinuing.reason, '静默时段');
+});
+
+test('moodChattyOf：0.4–1.5 五档；无状态 1.0', () => {
+  assert.equal(moodChattyOf(null), 1.0);
+  assert.equal(moodChattyOf(undefined), 1.0);
+  assert.equal(moodChattyOf({ valence: 1, energy: 1, sociability: 1 }), 1.5);
+  assert.equal(moodChattyOf({ valence: 0.6, energy: 0.7, sociability: 0.7 }), 1.2);
+  assert.equal(moodChattyOf({ valence: 0, energy: 0.5, sociability: 0.5 }), 1.0);
+  assert.equal(moodChattyOf({ valence: -0.2, energy: 0.5, sociability: 0.5 }), 0.6);
+  assert.equal(moodChattyOf({ valence: -1, energy: 0, sociability: 0 }), 0.4);
 });

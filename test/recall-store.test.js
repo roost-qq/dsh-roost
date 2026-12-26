@@ -140,7 +140,7 @@ test('T21e host 源码：deliverNoticeFromRoost 识别撤回类事件并转 hand
   assert.ok(host.includes('turnControl.markRevoked(chatId, mid'));
   assert.ok(host.includes('buildRecallSteerPrompt(mid)'));
   assert.ok(host.includes("kind: 'roost-recall'"));
-  assert.ok(host.includes('__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice }'));
+  assert.ok(host.includes('__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice, poke:'));
 });
 
 /* ---------------- 真实 host 注入 notice（入口 dormant 也不报错） ---------------- */

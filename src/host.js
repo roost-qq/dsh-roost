@@ -96,7 +96,7 @@ import { createExtMemoryStore } from './ext-memory-store.js';
 import { createExtMemory } from './ext-memory.js';
 import { createExtPanel, createRejectionLog } from './ext-panel.js';
 import { createFormRegistry } from './ext-forms.js';
-import { createExtApiHooks } from './ext-api-hooks.js';
+import { createExtApiHooks, createExtHookRegistry } from './ext-api-hooks.js';
 import { createExtPromptContexts } from './ext-prompt.js';
 import { createExtRules } from './ext-rules.js';
 import { createExtPersona, composePersonaText } from './ext-persona.js';
@@ -129,7 +129,7 @@ import { isDangerousCommand, createConfirmGate, dangerScanArgs, isCommandTool, r
 import { createClosing, createClosingOnce, closingTurnText, shouldNotePending } from './closing.js';
 import { createAccount } from './account.js';
 import { createRewriter } from './rewrite.js';
-import { createPersonas, legacyPersonaText, personaName, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId, nextByChatWithKeys } from './personas.js';
+import { createPersonas, legacyPersonaText, personaName, personaWakeWords, parseSwitchCommand, trimPersonaBody, trimDemos, dupGroups, pickPersonaId, nextByChatWithKeys } from './personas.js';
 import { createPersonaSupplementStore, formatSupplementBlocks } from './persona-supplement.js';
 import { cleanSupplementLines, isSafePersonaId } from './persona-supplement.js';
 import { createPersonaRefs } from './persona-refs.js';
@@ -323,7 +323,8 @@ import { classifyIncoming } from './interrupt-policy.js';
 import { createRecalledStore, normalizeRecallNotice, buildRecallSteerPrompt } from './recalled-store.js';
 import { buildSentContextBlock, clampSentWindowSec } from './sent-context.js';
 import { createInboundDedupe } from './inbound-dedupe.js';
-import { createDecider, guestQuietSkip, resolveGroupPolicy, responseModeOf } from './roost-decide.js';
+import { createDecider, guestQuietSkip, resolvePolicy as resolveDecidePolicy, responseModeOf } from './roost-decide.js';
+import { createMutes } from './roost-mutes.js';
 import { HOST_COMMANDS, createChatCommands, hostCommandGate, extCommandGate, noteCommandCooldown } from './chat-commands.js';
 import { COMMAND_LIMITS, RESERVED_COMMAND_NAMES, authorityLevelsForGate, getOverride, isBadKey, isReservedName, isValidOverrideKey, mergeAliases, normalizeCommandOverride, normalizeName, normalizeOverrides, parseOverrideKey, } from './command-overrides.js';
 import { createPairing } from './roost-pair.js';
@@ -9780,17 +9781,17 @@ export function apply(ctx) {
          * 走 ai-chat 时是它拦的；直连之后框架把**每条群消息**都推过来，
          * 没有这层就等于群里每句话都触发一轮模型调用。
          */
+        /** 028：时长静音（mutes.json）+ pace 临时档（quiet / chatty） */
+        const roostMutes = createMutes();
+        /** 028：扩展事件钩子注册表（hooks.groupDecide / `group/decide`，同步 fail-open） */
+        const extHookRegistry = createExtHookRegistry({ log: (m) => log.warn(m) });
         const roostDecider = createDecider({
             cfg: () => cfg,
-            /** 不回应名单的主人豁免：主人 openid + 手动登记的其他渠道 id */
+            /** 主人豁免：mustMaxPerHour / 对外静默 */
             ownerIds: () => [ownerId(), ...(Array.isArray(cfg.ownerAliases) ? cfg.ownerAliases : [])],
             /**
-             * 引用判定：这条被引用的消息是不是她自己发的。
-             *
-             * `replyToMe` 打开时才有用（默认关，整段跳过）。数据源是出站动作层的
-             * 「最近 8 条」（`outbound-actions.ts` 的 `recentSentOf`，`qq_retract`
-             * 也在用），所以更早的消息引用识别不到 —— 退化成「不按引用判」，
-             * 不影响其它三条必回触发。`outActions` 在本函数上面已创建，闭包直接可用。
+             * 引用判定：这条被引用的消息是不是她自己发的（V2 `quotedBot` 直接判，不再有「最近 8 条」开关）。
+             * 数据源仍是出站动作层的 `recentSentOf`（`qq_retract` 也在用）。
              */
             isOwnMessage: (chatId, msgId) => {
                 const id = String(msgId ?? '');
@@ -9803,6 +9804,35 @@ export function apply(ctx) {
                     return false;
                 }
             },
+            /** 028 §3.5：mood.chatty（0.4–1.5）乘进 interjectChance */
+            moodChatty: () => mood.chatty(),
+            /** 028：/silent N 的时长静音 */
+            isMuted: (chatId) => {
+                try {
+                    return roostMutes.muted(String(chatId ?? ''));
+                }
+                catch {
+                    return false;
+                }
+            },
+            /** 028：/quiet /chatty 的 pace 临时档 */
+            paceOf: (chatId) => roostMutes.pace(String(chatId ?? '')),
+            /** 028 §3.5：人格卡 wakeWords 优先于 decide.wakeWords */
+            wakeWordsOf: (evt) => {
+                try {
+                    const chatId = String(evt?.chat?.chatId ?? '');
+                    const kind = evt?.chat?.kind;
+                    const senderId = String(evt?.sender?.openid ?? evt?.sender?.id ?? '');
+                    const card = personas.resolve(chatId, personaCfgFor({ chatId, kind, senderId }));
+                    return personaWakeWords(card);
+                }
+                catch {
+                    return [];
+                }
+            },
+            /** 028：扩展钩子 groupDecide（异常/超时 fail-open 保持原判定） */
+            groupDecide: (decision, info) => extHookRegistry.runGroupDecide(decision, info),
+            log: (m) => log.warn(m),
         });
         /**
          * U34 批 2：新消息打断的活跃轮状态机（每 host 实例一份，无模块级单例）。
@@ -9885,19 +9915,18 @@ export function apply(ctx) {
          * 就是迟钝。其余情况停 `merge.waitSec` 秒算说完，从第一条算最多等 `maxSec`。
          */
         const roostMerger = createMerger({
-            /** 现读：面板改了「停顿多久算说完」下一批就生效，不用重启 DSH */
-            waitSec: () => Number(cfg.roostHost?.merge?.waitSec) || 1.5,
-            maxSec: () => Number(cfg.roostHost?.merge?.maxSec) || 10,
-            groupWaitSec: () => Number(cfg.roostHost?.merge?.groupWaitSec) || 5,
-            groupMaxSec: () => Number(cfg.roostHost?.merge?.groupMaxSec) || 15,
+            /** 028 §3.2：窗口迁到 `decide.merge`；群聊自适应等待由 decider 的 waitMs 给 */
+            waitSec: () => Number(cfg.roostHost?.decide?.merge?.waitSec) || 1.5,
+            maxSec: () => Number(cfg.roostHost?.decide?.merge?.maxSec) || 10,
+            adaptive: () => cfg.roostHost?.decide?.merge?.adaptive !== false,
             /** B3a（159 §7.2）：忙时补充窗口 1.5s / 最长 10s；撤回/纠正重打 2s */
             supplementWaitMs: 1500,
             supplementMaxMs: 10_000,
             retypeMs: RETYPE_MS,
             supplementMode: () => !isOff(cfg.chat?.interrupt?.enabled),
-            /** 去抖开关现读：面板关掉下一批就生效，不用重启 DSH */
-            checkCompleteness: () => cfg.roostHost?.merge?.checkCompleteness !== false,
-            incompleteWaitSec: () => Number(cfg.roostHost?.merge?.incompleteWaitSec) || 0.8,
+            /** 028：规则式去抖判定点保留（`judgeIncomplete` 单函数，030/031 换模型体） */
+            checkCompleteness: () => true,
+            incompleteWaitSec: 0.8,
             /**
              * 照 aurabot：她正忙时不再逐条回「上一条还在想」，而是攒着等这一轮
              * 结束（handleTurn 的 finally 调 release）；私聊 steer 插话，群聊
@@ -10139,6 +10168,7 @@ export function apply(ctx) {
             roostMerger.add(queued, {
                 force: Boolean(verdict.force),
                 delayMs: Number(verdict.delayMs) || 0,
+                waitMs: Number(verdict.waitMs) || 0,
             });
         }
         /**
@@ -10286,7 +10316,7 @@ export function apply(ctx) {
                      */
                     bucket: turnBucket.get(chatId) || '',
                     /** 真的发出去了才记：没发出去也记的话，冷却会把下一句白吃掉 */
-                    onSent: () => roostDecider.noteReplied(chatId),
+                    onSent: () => roostDecider.noteReplied(chatId, { text: String(text ?? '') }),
                     /** `<<quote:>>` 留空时的兜底索引；不写标记时完全用不到 */
                     replyTo: String(last?.replyTo ?? ''),
                     /** 自动引用的目标；显式 `<<quote:>>` 优先，出站层自己判 */
@@ -10423,7 +10453,7 @@ export function apply(ctx) {
              * `sender.openid`，档位要 `roles.resolve` 异步查，硬判等于「把主人也关在门外」；
              * (c) 必须在 `ownerAliases` 提升之后——否则登记过的主人别名会被误拦。
              */
-            const quiet = guestQuietSkip(Date.now(), resolveGroupPolicy(cfg, chatId).decide, bucketOf(payload), chatKind);
+            const quiet = guestQuietSkip(Date.now(), resolveDecidePolicy(cfg, chatId), bucketOf(payload), chatKind);
             if (quiet.skip) {
                 log.info(`外接消息不接（${quiet.reason}）：${String(payload?.text ?? '').slice(0, 30)}`);
                 return;
@@ -10550,6 +10580,29 @@ export function apply(ctx) {
                 }
                 return;
             }
+            /**
+             * 028：戳一戳事件入口（合成事件可驱动；官方 QQ 能力表 `QQ_CAPABILITIES.poke === false`，
+             * 当前框架若没有该事件则 dormant，不虚报已接入官方源）。归一成 `trigger:'poke'` 后
+             * 走与普通消息相同的入站判定（`triggers.poke` + 20s 去抖）。
+             */
+            if (/POKE/i.test(name)) {
+                const d = data?.data ?? data ?? {};
+                const chatId = String(d?.chatId ?? d?.groupId ?? d?.groupOpenid ?? d?.channelId ?? '');
+                const userId = String(d?.userId ?? d?.userOpenid ?? d?.memberOpenid ?? '');
+                if (chatId && userId) {
+                    deliverFromRoost({
+                        chat: { chatId, kind: String(d?.chatKind ?? d?.kind ?? 'group') },
+                        sender: { openid: userId, name: String(d?.userName ?? d?.nickname ?? '') },
+                        content: '',
+                        trigger: 'poke',
+                        mentioned: false,
+                        attachments: [],
+                        msgId: String(d?.messageId ?? ''),
+                        eventId: String(d?.eventId ?? ''),
+                    });
+                }
+                return;
+            }
             /** 审核结果最有价值：它决定一条主动消息到底有没有出现在群里 */
             if (/AUDIT/i.test(name)) {
                 log.info(`外接协议事件 ${name}：${JSON.stringify(data?.data ?? {}).slice(0, 200)}`);
@@ -10574,25 +10627,31 @@ export function apply(ctx) {
             return list;
         }
         /**
-         * 按会话写响应模式（`chat` / `observe` / `off`），`mode = null` 表示删掉覆盖。
+         * 按会话写响应模式（`chat` / `modules` / `off`），`mode = null` 表示删掉覆盖。
          *
-         * 走的就是 `group.responseModes` 那张表——面板里改的是同一处，不存在
-         * 「聊天里关了、面板显示还开着」。深合并会保留旧键，但这里删键必须写整份，
-         * 所以用 `saveConfig`。
+         * 028 起走 `roostHost.decide.overrides[chatId].responseMode`（与面板同一份数据，
+         * 白名单 4 键之一）。深合并会保留旧键，但这里删键必须写整份，所以用 `saveConfig`。
          */
         function setResponseModeFor(chatId = '', mode = null) {
             const id = String(chatId ?? '');
             if (!id)
                 return null;
             const cur = loadConfig();
-            const group = { ...(cur.group || {}) };
-            const modes = { ...(group.responseModes || {}) };
+            const rh = { ...(cur.roostHost || {}) };
+            const decide = { ...(rh.decide || {}) };
+            const overrides = { ...(decide.overrides || {}) };
+            const entry = { ...(overrides[id] || {}) };
             if (mode)
-                modes[id] = mode;
+                entry.responseMode = mode;
             else
-                delete modes[id];
-            group.responseModes = modes;
-            cur.group = group;
+                delete entry.responseMode;
+            if (Object.keys(entry).length)
+                overrides[id] = entry;
+            else
+                delete overrides[id];
+            decide.overrides = overrides;
+            rh.decide = decide;
+            cur.roostHost = rh;
             cfg = saveConfig(cur);
             return mode || responseModeOf(cfg, id);
         }
@@ -10694,6 +10753,39 @@ export function apply(ctx) {
                 setModel: (o) => setModelFor(o),
                 setEffort: (_chatId, effort) => setModelFor({ effort }),
                 setResponseMode: (chatId, mode) => setResponseModeFor(chatId, mode),
+                /** 028：/silent N（分钟，上限 7 天；0 = 解除）落盘 mutes.json；写盘失败不得报成功 */
+                setMuteMinutes: (chatId, minutes) => {
+                    try {
+                        const n = roostMutes.set(chatId, minutes);
+                        return { ok: true, minutes: n };
+                    }
+                    catch (e) {
+                        return { ok: false, message: `写盘失败：${e?.message ?? e}` };
+                    }
+                },
+                clearMute: (chatId) => {
+                    try {
+                        roostMutes.clear(chatId);
+                        return { ok: true };
+                    }
+                    catch (e) {
+                        return { ok: false, message: `写盘失败：${e?.message ?? e}` };
+                    }
+                },
+                setPace: (chatId, mode) => {
+                    roostMutes.setPace(chatId, mode);
+                    return { ok: true };
+                },
+                muteStatus: (chatId) => ({
+                    muted: (() => { try {
+                        return roostMutes.muted(chatId);
+                    }
+                    catch {
+                        return false;
+                    } })(),
+                    pace: roostMutes.pace(chatId) || '',
+                    until: roostMutes.until(chatId) || 0,
+                }),
                 remember: (chatId, text) => memory.add(chatId, text, chatId ? 'chat' : 'global'),
                 diary: (chatId, text) => {
                     const r = journal.add({
@@ -31802,7 +31894,7 @@ export function apply(ctx) {
          * 注意 `apply` 的返回形状保持原样（不返回对象，避免调用方把返回值当卸载函数）。
          */
         try {
-            ctx.__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice };
+            ctx.__roostTest = { notice: deliverNoticeFromRoost, recall: handleRecallNotice, poke: (evt) => deliverFromRoost({ ...(evt || {}), trigger: 'poke' }) };
         }
         catch { }
     }

@@ -272,7 +272,7 @@ test('T1 能力支持且 RPC 成功：available/total/rows 字段与 key 前缀�
     assert.equal(fc.rows[2].globalAdmin, true);
     assert.match(fc.rows[2].key, /^framework:__core:/);
     // 既有 rows 不被框架命令混入
-    assert.equal(r.json.rows.length, 14);
+    assert.equal(r.json.rows.length, 15);
     assert.ok(r.json.rows.every((x) => !x.key.startsWith('framework:')));
   } finally { await b.restore(); }
 });
@@ -313,7 +313,7 @@ test('T3 能力表缺失/旧框架：不调用 RPC，available:false,total:0,row
     assert.equal(b.mock.calls.filter((c) => c.method === 'commands.list').length, 0, '能力表没有 commands.list 不得调用');
     assert.equal(b.h.logs.filter((m) => m.includes('框架插件命令清单读取失败')).length, 0, '旧框架降级不刷 warn');
     // 旧字段仍在
-    assert.equal(r.json.rows.length, 14);
+    assert.equal(r.json.rows.length, 15);
     assert.equal(r.json.framework.editable, false);
   } finally { await b.restore(); }
 });
@@ -344,9 +344,9 @@ test('T4 RPC 拒绝/抛错/超时：200 + available:false，不 500，至多一�
   } finally { await b.restore(); }
 });
 
-/* ---------------- 5. 既有字段零变化（14/16） ---------------- */
+/* ---------------- 5. 既有字段零变化（15/17） ---------------- */
 
-test('T5 既有字段零变化：rows 14/16、framework deepEqual、除 frameworkCommands 外一致', async () => {
+test('T5 既有字段零变化：rows 15/17、framework deepEqual、除 frameworkCommands 外一致', async () => {
   const baseCfg = { commands: { enabled: true, disabled: ['mood'], overrides: { 'host:model': { aliases: ['选模型'], disabledNames: [], cooldownSec: 30, authorities: [4, 5] } } } };
   const strip = (json) => {
     const { frameworkCommands, report, ...rest } = json;
@@ -364,7 +364,7 @@ test('T5 既有字段零变化：rows 14/16、framework deepEqual、除 framewor
     try {
       const r = await neu.h.call('/panel/chat-commands');
       assert.equal(r.status, 200);
-      assert.equal(r.json.rows.length, ext ? 16 : 14, `rows 长度应保持 ${ext ? 16 : 14}`);
+      assert.equal(r.json.rows.length, ext ? 17 : 15, `rows 长度应保持 ${ext ? 17 : 15}`);
       assert.deepEqual(r.json.framework, oldJson.framework, 'framework 必须 deepEqual 原值');
       assert.deepEqual(r.json.framework, {
         editable: false,

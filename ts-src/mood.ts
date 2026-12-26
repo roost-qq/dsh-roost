@@ -51,6 +51,30 @@ export const LOW = 0.4;
 export const HIGH = 0.8;
 
 /**
+ * 028：mood.chatty（0.4–1.5）——照 aurabot V2 `packages/modules/mood/state.ts:40-44`
+ * 的 `moodEffects(v).chatty` 档位，映射到本仓现有三维状态（valence/energy/sociability）。
+ *
+ * 本仓三维值域：valence -1..1、energy/sociability 0..1；先折成 0–100 的「心情分」
+ * （50 + valence×30 + (energy-0.5)×20 + (sociability-0.5)×20），再按 V2 档位取系数：
+ * ≥85→1.5、≥70→1.2、≥50→1.0、≥35→0.6、其余 0.4。无状态时 1.0。
+ */
+const CHATTY_TIERS = Object.freeze([
+  [85, 1.5], [70, 1.2], [50, 1.0], [35, 0.6],
+]);
+
+export function moodChattyOf(state) {
+  if (!state || typeof state !== 'object') return 1.0;
+  const raw = ['valence', 'energy', 'sociability'].map((k) => Number(state[k]));
+  if (!raw.some((n) => Number.isFinite(n))) return 1.0;
+  const v = Number.isFinite(raw[0]) ? raw[0] : 0;
+  const e = Number.isFinite(raw[1]) ? raw[1] : 0.5;
+  const s = Number.isFinite(raw[2]) ? raw[2] : 0.5;
+  const score = Math.min(100, Math.max(0, 50 + v * 30 + (e - 0.5) * 20 + (s - 0.5) * 20));
+  const hit = CHATTY_TIERS.find(([min]) => score >= min);
+  return hit ? hit[1] : 0.4;
+}
+
+/**
  * 心情历史最多留多少条（039 · 1.7）。
  *
  * 200 条 × 约 60 字节 ≈ 12 KB，跟 `mood.json` 一起整文件重写也不心疼。
@@ -461,6 +485,15 @@ export function createMood(opts = null) {
     /** 注入用的一句话 */
     text() {
       return toInstruction(decay());
+    },
+
+    /** 028：接话判定用的活跃度系数 0.4–1.5（无状态/读不到时 1.0） */
+    chatty() {
+      try {
+        return moodChattyOf(decay());
+      } catch {
+        return 1.0;
+      }
     },
 
     /**

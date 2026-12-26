@@ -319,23 +319,23 @@ test('配置：阶段 2 单 mode 的老配置迁到双路，日记那路不许�
  * 用局部 patch 会静默失效（盘上那份还在，界面却说已恢复全局）。
  * 群聊页的「恢复成全局」因此必须走 saveAll / ?mode=full 整份保存。
  */
-test('配置：按群覆写增改可用局部 patch，删除必须整份保存', () => {
+test('配置：按群覆写增改可用局部 patch，删除必须整份保存（decide.overrides）', () => {
   const d = freshDir();
-  writeCfg(d, { group: { overrides: { G1: { mode: 'mention' }, G2: { maxPerHour: 5 } } } });
-  patchConfig({ group: { overrides: { G2: { maxPerHour: 7 } } } });
-  assert.deepEqual(loadConfig().group.overrides, {
-    G1: { mode: 'mention' }, G2: { maxPerHour: 7 },
+  writeCfg(d, { roostHost: { decide: { overrides: { G1: { interjectChance: 0.3 }, G2: { interjectChance: 0.5 } } } } });
+  patchConfig({ roostHost: { decide: { overrides: { G2: { interjectChance: 0.7 } } } } });
+  assert.deepEqual(loadConfig().roostHost.decide.overrides, {
+    G1: { interjectChance: 0.3 }, G2: { interjectChance: 0.7 },
   }, '改一个群不该动别的群');
 
-  patchConfig({ group: { overrides: { G2: { maxPerHour: 7 } } } });
-  assert.ok(loadConfig().group.overrides.G1, '局部 patch 删不掉 G1，这正是要用整份保存的原因');
+  patchConfig({ roostHost: { decide: { overrides: { G2: { interjectChance: 0.7 } } } } });
+  assert.ok(loadConfig().roostHost.decide.overrides.G1, '局部 patch 删不掉 G1，这正是要用整份保存的原因');
 
   const full = loadConfig();
-  const rest = { ...full.group.overrides };
+  const rest = { ...full.roostHost.decide.overrides };
   delete rest.G1;
-  saveConfig({ ...full, group: { ...full.group, overrides: rest } });
-  assert.equal(loadConfig().group.overrides.G1, undefined, '整份保存才真的删掉');
-  assert.deepEqual(loadConfig().group.overrides.G2, { maxPerHour: 7 });
+  saveConfig({ ...full, roostHost: { ...full.roostHost, decide: { ...full.roostHost.decide, overrides: rest } } });
+  assert.equal(loadConfig().roostHost.decide.overrides.G1, undefined, '整份保存才真的删掉');
+  assert.deepEqual(loadConfig().roostHost.decide.overrides.G2, { interjectChance: 0.7 });
 });
 
 /**

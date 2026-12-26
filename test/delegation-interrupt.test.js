@@ -118,7 +118,7 @@ test('T19c busy 补充：期间当前轮结束 release() 直接 flush 成新轮�
 
   const idle = [];
   const m2 = createMerger({
-    waitSec: 0.02, maxSec: 0.08, groupWaitSec: 0.05, groupMaxSec: 0.12,
+    waitSec: 0.02, maxSec: 0.08, groupWaitSec: 0.05, groupMaxSec: 0.12, adaptive: false,
     onFlush: (_id, b) => idle.push(b),
   });
   try {
