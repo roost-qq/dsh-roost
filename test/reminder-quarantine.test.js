@@ -1,7 +1,7 @@
 // 001 C-C：小闹钟损坏文件隔离 + 隔离失败拒绝写盘兜底。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import nodeFs, { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
+import nodeFs, { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createReminderStore } from '../src/reminder-store.js';
@@ -194,20 +194,38 @@ test('damaged 下 legacy 条目的 close / patchDelivery 同样如实报失败�
   });
 });
 
-test('真实写盘失败（ENOTDIR）：add/close/markSending 返回 ok:false 不抛异常、不回成功文案', () => {
+test('真实写盘失败：add/close/markSending 返回 ok:false 不抛异常、不回成功文案', () => {
   withDir((dir) => {
-    const parentFile = join(dir, 'plain-parent');
-    writeFileSync(parentFile, 'x', 'utf8');
-    const file = join(parentFile, 'sub', 'reminders.json');
-    const warns = [];
-    const s = createReminderStore({ file, now: () => NOW, newId: () => 'id-e', log: (m) => warns.push(m) });
-    const addRes = s.add(FUTURE, '写不进去', { at: NOW });
-    assert.equal(addRes.ok, false);
-    assert.match(addRes.message, /写入失败|未生效/);
-    assert.deepEqual(s.list(NOW), [], '没有幽灵条目');
-    assert.equal(s.close('id-e').ok, false);
-    assert.equal(s.markSending('id-e').ok, false);
-    assert.ok(warns.some((m) => /写入失败/.test(m)), '写盘失败记 warn');
+    /**
+     * 平台差异：POSIX 下「父路径是文件」会让 load() 先读到 ENOTDIR，被当成损坏文件隔离
+     * （warn 文案是「损坏且隔离失败」而非「写入失败」）。POSIX 改用只读目录制造纯写失败；
+     * Windows 保持父路径是文件的 ENOTDIR 写法（读为 missing、写抛 ENOTDIR）。
+     */
+    let file;
+    let roDir = '';
+    if (process.platform === 'win32') {
+      const parentFile = join(dir, 'plain-parent');
+      writeFileSync(parentFile, 'x', 'utf8');
+      file = join(parentFile, 'sub', 'reminders.json');
+    } else {
+      roDir = join(dir, 'ro-dir');
+      mkdirSync(roDir, { recursive: true });
+      chmodSync(roDir, 0o555);
+      file = join(roDir, 'reminders.json');
+    }
+    try {
+      const warns = [];
+      const s = createReminderStore({ file, now: () => NOW, newId: () => 'id-e', log: (m) => warns.push(m) });
+      const addRes = s.add(FUTURE, '写不进去', { at: NOW });
+      assert.equal(addRes.ok, false);
+      assert.match(addRes.message, /写入失败|未生效/);
+      assert.deepEqual(s.list(NOW), [], '没有幽灵条目');
+      assert.equal(s.close('id-e').ok, false);
+      assert.equal(s.markSending('id-e').ok, false);
+      assert.ok(warns.some((m) => /写入失败/.test(m)), '写盘失败记 warn');
+    } finally {
+      if (roDir) chmodSync(roDir, 0o755);
+    }
   });
 });
 

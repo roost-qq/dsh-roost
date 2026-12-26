@@ -382,7 +382,7 @@ async function bootInboundHost(markerText) {
     id: 'a1',
     ctx: {
       systemPrompt: { context: noopOff },
-      tools: { schemas: () => [], restrict: noopOff, register: noopOff },
+      tools: { schemas: () => [{ name: 'qq_send' }], restrict: noopOff, register: noopOff },
     },
   };
   const svc = {

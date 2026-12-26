@@ -246,11 +246,12 @@ test('T4 createExtMarket 默认开启验签：无签名降级、坏签名拒且�
       trustCfg: () => ({ verify: true }),
       log: { info: () => {}, warn: () => {}, error: () => {} },
     });
-    await assert.rejects(market.list(), (e) => {
-      assert.equal(e.code, 'VERIFY_FAILED');
-      assert.match(e.message, /索引验签未通过/);
-      return true;
-    });
+    /** 025：list 索引失败返回结构化失败（不抛异常） */
+    const badOut = await market.list();
+    assert.equal(badOut.ok, false);
+    assert.equal(badOut.code, 'VERIFY_FAILED');
+    assert.match(badOut.message, /索引验签未通过/);
+    assert.equal(badOut.rows.length, 0);
     assert.deepEqual(calls, [DEFAULT_EXT_INDEX_URL, sigUrl], '坏签名不换源，镜像一次都不该请求');
   }
 
@@ -302,11 +303,10 @@ test('T5 注入 verifyIndex 的旧契约不破坏：ok:true 放行 / ok:false �
       verifyIndex: async () => ({ ok: false, why: '签名与内容不匹配' }),
       log: { info: () => {}, warn: () => {}, error: () => {} },
     });
-    await assert.rejects(market.list(), (e) => {
-      assert.equal(e.code, 'VERIFY_FAILED');
-      assert.match(e.message, /签名与内容不匹配/);
-      return true;
-    });
+    const badOut = await market.list();
+    assert.equal(badOut.ok, false);
+    assert.equal(badOut.code, 'VERIFY_FAILED');
+    assert.match(badOut.message, /签名与内容不匹配/);
     assert.deepEqual(calls, [DEFAULT_EXT_INDEX_URL], '注入的验签失败同样不换源');
   }
 });
@@ -344,7 +344,9 @@ test('T6 signatureState：初始 unknown、缺失 missing、好签名 verified�
 
   const badSig = JSON.stringify({ alg: 'ed25519', keyId: 'x', sig: Buffer.alloc(64, 1).toString('base64') });
   const bad = mk(fetchRig({ [DEFAULT_EXT_INDEX_URL]: body, [sigUrl]: badSig }).fetchText, k.rawB64);
-  await assert.rejects(bad.list(), (e) => e.code === 'VERIFY_FAILED');
+  const badOut = await bad.list();
+  assert.equal(badOut.ok, false);
+  assert.equal(badOut.code, 'VERIFY_FAILED');
   const bs = bad.signatureState();
   assert.equal(bs.verified, false);
   assert.match(bs.reason, /bad_signature|verify_failed/, `失败原因要如实记录：${bs.reason}`);
@@ -580,11 +582,11 @@ test('T12 回归边界：降级放行不掩盖坏 JSON；pruneTrash 保留最近
     trustCfg: () => ({}),
     log: { info: () => {}, warn: () => {}, error: () => {} },
   });
-  await assert.rejects(market.list(), (e) => {
-    assert.equal(e.code, undefined, '不是验签失败');
-    assert.match(e.message, /索引不是合法 JSON|市场索引取不回来/);
-    return true;
-  });
+  const badJsonOut = await market.list();
+  assert.equal(badJsonOut.ok, false);
+  assert.equal(badJsonOut.code, undefined, '不是验签失败');
+  assert.match(badJsonOut.message, /索引不是合法 JSON|市场索引取不回来/);
+  assert.deepEqual(badJsonOut.rows, []);
   assert.deepEqual(calls, [url, `${url}.sig`]);
 
   /** pruneTrash：按名字尾部时间戳保留最新 N 份，返回要删的旧名字 */
