@@ -2691,6 +2691,8 @@ export function apply(ctx) {
             }
           } catch { /* 观测失败不能影响 guard */ }
         }
+        /** 本次调用是否已经通过上面的确认闸门（批准放行后仍要继续走配额段） */
+        let confirmPassed = false;
         /**
          * 5.11：危险命令一次性确认。必须放在配额早退之前——quota 默认 `{}`，
          * 旧顺序让这道安全门在默认部署里永远跑不到（配置页开关也跟着失效）。
@@ -2755,16 +2757,19 @@ export function apply(ctx) {
              * 指纹，返回 { ok, code }；任何一项变化都失效拒绝并写审计（不重新 ask）。
              */
             const verdict = confirmGate.consume(dChat, danger.key, danger.fingerprint);
-            if (verdict?.ok) return undefined;
-            const verdictCode = String(verdict?.code || '');
-            if (verdictCode && verdictCode !== 'E_SETTLED' && verdictCode !== 'E_EXPIRED') {
-              log.warn(`危险命令确认复核未通过（${verdictCode}）：${danger.key}`);
-              audit({ op: 'approval.deny', note: `danger ${verdictCode}` });
-              return `这条确认已失效（${verdictCode}：安全开关、主人身份或配置在执行前变了），请重新发起。`;
+            if (!verdict?.ok) {
+              const verdictCode = String(verdict?.code || '');
+              if (verdictCode && verdictCode !== 'E_SETTLED' && verdictCode !== 'E_EXPIRED') {
+                log.warn(`危险命令确认复核未通过（${verdictCode}）：${danger.key}`);
+                audit({ op: 'approval.deny', note: `danger ${verdictCode}` });
+                return `这条确认已失效（${verdictCode}：安全开关、主人身份或配置在执行前变了），请重新发起。`;
+              }
+              /** 确认提示固定私聊 ownerId()（不是当前群 chatId） */
+              confirmGate.ask(dOwner, danger);
+              return `需要确认：${danger.reason}。已在主人私聊里问你，回复「确认」后这条命令才执行。`;
             }
-            /** 确认提示固定私聊 ownerId()（不是当前群 chatId） */
-            confirmGate.ask(dOwner, danger);
-            return `需要确认：${danger.reason}。已在主人私聊里问你，回复「确认」后这条命令才执行。`;
+            /** 批准放行：不 return，继续落到下方配额段正常扣减 */
+            confirmPassed = true;
           }
         }
         /**
@@ -2776,7 +2781,7 @@ export function apply(ctx) {
          * `confirmGate` key 固定 `admin-file:<tool>`，指纹绑定工具/路径/内容摘要；
          * 放行一次即消费，下次重新问主人。
          */
-        if (cfg.security?.adminFileConfirm?.enabled === true) {
+        if (cfg.security?.adminFileConfirm?.enabled === true && !confirmPassed) {
           const aSid = String(exec?.agent?.session?.id || '');
           const aMine = aSid ? (sessions.list?.() || []).find((x) => x?.sessionId === aSid) : null;
           const aSp = aSid ? speaker.get(aSid) : null;
@@ -2797,7 +2802,11 @@ export function apply(ctx) {
             audit,
             warn: (m) => log.warn(m),
           });
-          if (afcRes.handled) return afcRes.result;
+          /** 拦截/待确认/拒绝返回文案；批准放行（result === undefined）不 return，继续走配额段 */
+          if (afcRes.handled) {
+            if (afcRes.result !== undefined) return afcRes.result;
+            confirmPassed = true;
+          }
         }
         /**
          * 配额早退只跳过次数限制，不能跳过上面的安全门。默认 cfg.quota = {}，
@@ -15973,23 +15982,28 @@ function memoryStatic(chat = null, deepOverride = null, { live = false }: any = 
         && String(chat.kind) === 'c2c'
         && confirmSender
         && confirmOwner
-        && confirmSender === confirmOwner
-        && confirmGate.onMessage(chat.chatId, said, {
+        && confirmSender === confirmOwner) {
+        const confirmRes = confirmGate.onMessageDetailed(chat.chatId, said, {
           senderId: confirmSender,
           kind: String(chat.kind),
           fromApi,
           ownerNow: confirmOwner,
-        })) {
-        try {
-          sendOut({
-            scene: 'c2c',
-            kind: 'c2c',
-            target: confirmOwner,
-            text: '好，下一条同类命令我执行。',
-            dedupeExempt: true,
-          })?.catch?.(() => {});
-        } catch { /* 回执发不出去也不影响批准 */ }
-        return;
+        });
+        if (confirmRes.handled) {
+          if (confirmRes.approved) {
+            try {
+              sendOut({
+                scene: 'c2c',
+                kind: 'c2c',
+                target: confirmOwner,
+                text: '好，下一条同类命令我执行。',
+                dedupeExempt: true,
+              })?.catch?.(() => {});
+            } catch { /* 回执发不出去也不影响批准 */ }
+          }
+          /** 多条待确认只回了「确认」/编号不存在：闸门已提示编号，别把这句喂给模型 */
+          return;
+        }
       }
     }
 

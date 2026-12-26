@@ -194,7 +194,7 @@ test('T62-5 群聊 / 非主人 / api- 来源 / 普通聊天都不算确认，pen
   assert.equal(gate.consume('owner-A', d.key, d.fingerprint).ok, true);
 });
 
-test('T62-6 fingerprint 绑定：A 的确认消费 B → E_FINGERPRINT，失败即作废', () => {
+test('T62-6 fingerprint 绑定：A 的确认消费 B → E_FINGERPRINT，不匹配只拒本次不毁 A 票', () => {
   const state = { owner: 'owner-A', bot: 'bot-A' };
   const { gate } = strictGate(state);
   const a = isDangerousCommand('bash', { command: 'rm -rf /' });
@@ -207,14 +207,17 @@ test('T62-6 fingerprint 绑定：A 的确认消费 B → E_FINGERPRINT，失败�
   const r = gate.consume(state.owner, b.key, b.fingerprint);
   assert.equal(r.ok, false);
   assert.equal(r.code, 'E_FINGERPRINT');
+  assert.equal(gate.consume(state.owner, a.key, a.fingerprint).ok, true,
+    '不匹配只拒本次，A 的合法票不被误删（新契约）');
   assert.equal(gate.consume(state.owner, a.key, a.fingerprint).code, 'E_SETTLED',
-    '失败一次即清 approved，防重放');
+    '消费一次后作废，防重放');
 
   gate.ask(state.owner, a);
   assert.equal(confirmAsOwner(gate, state), true);
   const r2 = gate.consume(state.owner, a.key, 'another-fp');
   assert.equal(r2.ok, false);
   assert.equal(r2.code, 'E_FINGERPRINT');
+  assert.equal(gate.consume(state.owner, a.key, a.fingerprint).ok, true, '错误指纹的试探不销毁真票');
 });
 
 test('T62-7 单次消费：首次 ok、二次 E_SETTLED、无残留', () => {

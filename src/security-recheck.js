@@ -10,7 +10,7 @@
  * `approval.deny`。不把配置内容或密钥拼进 message（只报错误码与固定中文）。
  */
 export const RECHECK_MESSAGES = {
-    E_CONFIRM_OFF: '危险命令确认开关已关闭，旧的确认不再放行，请重新发起。',
+    E_CONFIRM_OFF: '对应的确认开关已关闭，旧的确认不再放行，请重新发起。',
     E_APPROVAL_OFF: '敏感操作批准开关已关闭，旧的批准不再放行，请重新发起。',
     E_OWNER_CHANGED: '主人身份在执行前发生了变化，旧的确认已失效，请重新发起。',
     E_OWNER_MISSING: '当前没有可用的主人私聊地址，确认无法生效，请重新发起。',
@@ -23,12 +23,19 @@ export const RECHECK_MESSAGES = {
 function fail(code) {
     return { ok: false, code, message: RECHECK_MESSAGES[code] };
 }
+/** 按票据类型核对各自确认开关：admin-file 只看 adminFileConfirm，其余看 dangerousConfirm */
+function confirmSwitchAllowed(nowCfg, kind) {
+    if (kind === 'adminFile')
+        return nowCfg.security?.adminFileConfirm?.enabled === true;
+    return nowCfg.security?.dangerousConfirm !== false;
+}
 /**
  * 校验顺序（固定，测试 T62-13 钉死）：
  *   1. 票据存在 / TTL
  *   2. key / fingerprint
  *   3. 配置可读
- *   4. `security.dangerousConfirm !== false`（approval 另看 approval.enabled）
+ *   4. 安全开关：adminFile 票据核对 `adminFileConfirm.enabled === true`；
+ *      其余票据核对 `security.dangerousConfirm !== false`（approval 另看 approval.enabled）
  *   5. 当前 owner 非空且等于 ask 时 owner
  *   6. botId 一致
  */
@@ -60,8 +67,8 @@ export function recheckConfirm(input = {}) {
         || typeof nowCfg !== 'object' || Array.isArray(nowCfg)) {
         return fail('E_CONFIG_UNREADABLE');
     }
-    /** 4. 安全开关（缺省=开；只有显式 false 才算关） */
-    if (nowCfg.security?.dangerousConfirm === false)
+    /** 4. 安全开关（按票据类型核对各自开关，互不误伤；缺省 dangerousConfirm=开、adminFile=关） */
+    if (!confirmSwitchAllowed(nowCfg, kind))
         return fail('E_CONFIRM_OFF');
     if (kind === 'approval' && nowCfg.security?.approval?.enabled === false)
         return fail('E_APPROVAL_OFF');

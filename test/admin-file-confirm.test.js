@@ -218,7 +218,7 @@ test('主人回复确认后同指纹放行一次；再次执行需重新确认',
   assert.equal(gate.hasPending('owner-A'), true);
 });
 
-test('路径或内容变了指纹不符：拒绝 + 审计 approval.deny（不重新 ask、不泄露原文）', () => {
+test('路径或内容变了指纹不符：拒绝 + 审计 approval.deny（不重新 ask、不泄露原文、不误删原票）', () => {
   const state = freshState();
   const { gate, sent } = makeGate(state);
   const audits = [];
@@ -238,7 +238,11 @@ test('路径或内容变了指纹不符：拒绝 + 审计 approval.deny（不重
   assert.equal(JSON.stringify(audits[0]).includes('NEW-SECRET-BODY'), false);
   assert.equal(JSON.stringify(audits[0]).includes('secret-project'), false, '审计不记完整路径');
 
-  /** 重新问一次再确认，然后换路径：同样指纹不符 */
+  /** 新契约：不匹配只拒该次，原请求的合法批准票不被误删，仍可放行一次 */
+  assert.equal(decideAdminFileWrite({
+    name: 'write', args: base, ownerId: state.owner, askable: true, gate, audit: (e) => audits.push(e),
+  }), undefined, '原票不被别的指纹消费误删');
+  /** 原票已被消费，再执行需重新确认 */
   assert.match(decideAdminFileWrite({
     name: 'write', args: base, ownerId: state.owner, askable: true, gate, audit: (e) => audits.push(e),
   }), /需要确认/);
@@ -250,6 +254,9 @@ test('路径或内容变了指纹不符：拒绝 + 审计 approval.deny（不重
   assert.match(String(pathChanged), /失效|指纹/);
   assert.equal(audits.length, 2);
   assert.equal(audits[1].note, 'admin-file E_FINGERPRINT');
+  assert.equal(decideAdminFileWrite({
+    name: 'write', args: base, ownerId: state.owner, askable: true, gate, audit: (e) => audits.push(e),
+  }), undefined, '换路径的误试也不销毁原票');
 });
 
 test('确认过期（E_EXPIRED）→ 重新询问主人，不直接放行', () => {
@@ -268,9 +275,9 @@ test('确认过期（E_EXPIRED）→ 重新询问主人，不直接放行', () =
   assert.equal(gate.hasPending('owner-A'), true);
 });
 
-test('E_* 复核失败（确认开关关 / bot 不符）：拒绝 + 审计，不重新询问', () => {
+test('E_* 复核失败（adminFileConfirm 开关关 / bot 不符）：拒绝 + 审计，不重新询问', () => {
   for (const [mutate, code] of [
-    [(s) => { s.cfg.security.dangerousConfirm = false; }, 'E_CONFIRM_OFF'],
+    [(s) => { s.cfg.security.adminFileConfirm.enabled = false; }, 'E_CONFIRM_OFF'],
     [(s) => { s.bot = 'bot-B'; }, 'E_BOT_MISMATCH'],
   ]) {
     const state = freshState();
@@ -287,6 +294,18 @@ test('E_* 复核失败（确认开关关 / bot 不符）：拒绝 + 审计，不
     assert.equal(audits[0].op, 'approval.deny');
     assert.equal(audits[0].note, `admin-file ${code}`);
   }
+});
+
+test('复核按票据类型核对开关：dangerousConfirm=false 不误伤 admin-file 已批票据', () => {
+  const state = freshState();
+  const { gate, sent } = makeGate(state);
+  const args = { path: 'a.txt', content: 'x' };
+  assert.match(decideAdminFileWrite({ name: 'write', args, ownerId: state.owner, askable: true, gate }), /需要确认/);
+  assert.equal(confirmAsOwner(gate, state), true);
+  state.cfg.security.dangerousConfirm = false;
+  assert.equal(decideAdminFileWrite({ name: 'write', args, ownerId: state.owner, askable: true, gate }), undefined,
+    '关掉危险命令确认不应让管理员文件确认票据失效');
+  assert.equal(sent.length, 1);
 });
 
 test('不可问会话（无主人 / 伪地址或非 c2c 可问判据不成立）：直接拒绝 + 审计，不 ask', () => {
@@ -321,13 +340,15 @@ test('接线：host guard 在危险命令分支之后、quota 早退之前调用
   assert.ok(dangerAt > 0, '危险命令分支锚点');
   assert.ok(adminAt > dangerAt, '管理员文件分支必须在危险命令分支之后');
   assert.ok(quotaAt > adminAt, '管理员文件分支必须在 quota 早退之前');
-  const block = host.slice(adminAt - 600, adminAt + 500);
-  assert.match(block, /if \(cfg\.security\?\.adminFileConfirm\?\.enabled === true\)/, '默认关：非显式开启整段跳过');
+  const block = host.slice(adminAt - 600, adminAt + 700);
+  assert.match(block, /if \(cfg\.security\?\.adminFileConfirm\?\.enabled === true && !confirmPassed\)/, '默认关：非显式开启整段跳过');
   assert.match(block, /speaker\.get\(aSid\)/, '只按当前会话说话人判 admin 档');
   assert.match(block, /agentV1\.list\?\.\(\) \|\| \[\]\)\.some/, '会话归属复用 Roost 判据（非 Roost 交回 DSH）');
   assert.match(block, /gate: confirmGate/, '复用 confirmGate');
   assert.match(block, /audit,/, '失败要写审计');
-  assert.match(block, /if \(afcRes\.handled\) return afcRes\.result;/, '命中后返回判定结果');
+  assert.match(block, /if \(afcRes\.handled\) \{/, '拦截/待确认/批准统一进分支');
+  assert.match(block, /if \(afcRes\.result !== undefined\) return afcRes\.result;/, '拦截/待确认返回文案');
+  assert.match(block, /confirmPassed = true;/, '批准放行后不 return，继续走配额段');
 
   const built = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
   assert.ok(built.includes('runAdminFileConfirmGuard'), '构建产物要与源码同步');

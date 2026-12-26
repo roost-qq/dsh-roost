@@ -218,7 +218,8 @@ test('P1：确认词只认强意图，且批准与目标绑定', () => {
   const bad = g.consume('C', b.key, b.fingerprint);
   assert.equal(bad.ok, false, '确认 A 不能放行 B');
   assert.equal(bad.code, 'E_FINGERPRINT');
-  assert.equal(g.consume('C', a.key, a.fingerprint).ok, false, '失败即作废，防止重放');
+  assert.equal(g.consume('C', a.key, a.fingerprint).ok, true, '不匹配只拒本次，原票 A 不被误删');
+  assert.equal(g.consume('C', a.key, a.fingerprint).ok, false, '原票一次性消费，防重放');
   g.ask('C', a);
   assert.equal(g.onMessage('C', '确认'), true);
   assert.equal(g.consume('C', a.key, a.fingerprint).ok, true, '重新确认后可正常消费一次');
@@ -240,7 +241,7 @@ test('接线：guard 拦危险命令、确认在 QQ 里回、出站 URL 有校�
   const market = readFileSync(new URL('../ts-src/ext-market.ts', import.meta.url), 'utf8');
   assert.ok(host.includes('confirmGate.consume(dChat, danger.key, danger.fingerprint)'), '放行前消费确认票要复核');
   assert.ok(host.includes('confirmGate.ask(dOwner, danger)'), 'guard 要问确认（固定发主人私聊）');
-  assert.ok(host.includes('confirmGate.onMessage(chat.chatId, said, {'), '要处理确认回复（带 c2c/owner 上下文）');
+  assert.ok(host.includes('confirmGate.onMessageDetailed(chat.chatId, said, {'), '要处理确认回复（带 c2c/owner 上下文，支持多条编号）');
   assert.ok(host.includes('危险命令确认只在主人私聊'), '非主人私聊/群聊触发直接拒');
   assert.ok(host.includes("op: 'approval.deny'"), '复核失败要写审计');
   assert.ok(host.includes('dangerousConfirm !== false'), '默认开、可关');
