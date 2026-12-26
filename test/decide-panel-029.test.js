@@ -163,7 +163,8 @@ test('029 覆写只保留 4 个键，群/频道共用同一份字段表', () => 
   assert.ok(!block.includes('quietStartHour') && !block.includes('mode'), '旧覆写键已清掉')
 
   assert.ok(clientTs.includes('decide: { ...decide, overrides: rest }'), '按群覆写要落到 decide.overrides')
-  assert.ok(clientTs.includes('guild: { overrides: next }'), '按频道覆写仍是 guild.overrides')
+  assert.ok(clientTs.includes('guild: { ...(config.guild || {}), overrides: next }'),
+    '按频道覆写仍是 guild.overrides（040：整份保存带完整配置）')
   assert.equal((clientTs.match(/OV_FIELDS\.map/g) || []).length, 2, '按群 / 按频道两处都走 OV_FIELDS')
 })
 

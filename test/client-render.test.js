@@ -4936,9 +4936,11 @@ test('频道覆写 029 T8：插话概率按百分数显示，保存回调收到 
   const btn = findByText(mod.ChannelPolicyTab(props), '保存覆写')
   assert.ok(btn, '改了字段之后要能点「保存覆写」')
   await btn.props.onClick()
-  assert.deepEqual(calls, [
-    { guild: { overrides: { 'guild:G1': { interjectChance: 0.3 } } } },
-  ], 'pct 只能存 0–1（面板 30 → 配置 0.3）')
+  assert.equal(calls.length, 1, '一次保存只发一次整份请求')
+  assert.deepEqual(calls[0].guild, { overrides: { 'guild:G1': { interjectChance: 0.3 } } },
+    'pct 只能存 0–1（面板 30 → 配置 0.3）')
+  assert.deepEqual(calls[0].roostHost, { decide: {} },
+    '040：整份保存要带完整配置（含 roostHost.decide._schema 等），不能只发 guild 片段')
 })
 
 test('频道覆写 029 T9：主动接话是开关、继续回应三态存布尔、响应模式三档', async () => {
@@ -5085,9 +5087,10 @@ test('频道覆写 029 T13：旧值 interjectChance:30 显示 30（不是 3000�
   const btn = findByText(mod.ChannelPolicyTab(props), '保存覆写')
   assert.ok(btn, '改了字段之后要能点「保存覆写」')
   await btn.props.onClick()
-  assert.deepEqual(calls, [
-    { guild: { overrides: { 'guild:G1': { interjectChance: 0.3 } } } },
-  ], '保存仍按 Math.round(v)/100，旧值改一下也写成 0.3 而不是 30')
+  assert.equal(calls.length, 1, '一次保存只发一次整份请求')
+  assert.deepEqual(calls[0].guild, { overrides: { 'guild:G1': { interjectChance: 0.3 } } },
+    '保存仍按 Math.round(v)/100，旧值改一下也写成 0.3 而不是 30')
+  assert.ok(calls[0].roostHost, '040：整份保存要带完整配置，不能只发 guild 片段')
 })
 
 test('U45 B1：人物详情记忆栏分页（共 N 条 + 加载更多），节号仍 01–06', () => {
