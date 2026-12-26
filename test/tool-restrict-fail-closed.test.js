@@ -385,7 +385,7 @@ test('17 内部轮正常路径契约：turns.run 在 try 内、finally 释放 cu
 
 /* ================= 4. 小闹钟 fireReminder + tickReminders 真实行为（接真 store） ================= */
 
-async function runReminderTicks({ restrictSeq }) {
+async function runReminderTicks({ restrictSeq, markFail = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'roost-006-rem-'));
   const clock = { now: Date.now() - 120_000 };
   try {
@@ -395,7 +395,10 @@ async function runReminderTicks({ restrictSeq }) {
     const counts = { markSending: 0, fail: 0, defer: 0, markUnknown: 0, markConfirmed: 0, advance: 0, run: 0, sendOut: 0, off: 0 };
     const reminderStore = {
       ...inner,
-      markSending: (id) => { counts.markSending += 1; return inner.markSending(id); },
+      markSending: (id) => {
+        counts.markSending += 1;
+        return markFail ? { ok: false, message: '小闹钟存储暂不可写' } : inner.markSending(id);
+      },
       fail: (id, why) => { counts.fail += 1; return inner.fail(id, why); },
       defer: (id, why, at) => { counts.defer += 1; return inner.defer(id, why, at); },
       markUnknown: (id, why) => { counts.markUnknown += 1; return inner.markUnknown(id, why); },
@@ -517,6 +520,23 @@ test('21 小闹钟：正常成功路径 markSending → turns.run → markConfir
     assert.equal(h.counts.advance, 1);
     assert.equal(h.counts.fail, 0);
     assert.equal(h.counts.off, 1);
+  } finally { rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+test('22 小闹钟：markSending 写盘失败（ok:false）时不开轮、不置 armed，走既有重试链', async () => {
+  const h = await runReminderTicks({ restrictSeq: [{ ok: true }], markFail: true });
+  try {
+    const ticked = await h.tickReminders();
+    assert.equal(ticked, true);
+    assert.equal(h.counts.markSending, 1, '尝试落盘在途状态');
+    assert.equal(h.counts.run, 0, 'markSending 失败绝不 turns.run 开轮');
+    assert.equal(h.counts.sendOut, 0, '没有开轮也不会投递');
+    assert.equal(h.counts.markUnknown, 0, '未开轮不算结果不明');
+    assert.equal(h.counts.fail, 1, '按未开轮失败走 5 分钟重试链');
+    assert.equal(h.counts.off, 1, 'cut.off 仍释放');
+    const cur = h.inner.load().find((x) => x.id === 'rem-1');
+    assert.ok(cur, '提醒条目仍在');
+    assert.equal(cur.deliveryStatus, undefined, 'sending 未落盘');
   } finally { rmSync(h.dir, { recursive: true, force: true }); }
 });
 

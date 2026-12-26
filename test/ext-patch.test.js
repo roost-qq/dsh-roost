@@ -141,7 +141,7 @@ test('写入前原文保留在内存用于回滚：标记损坏时文件逐字�
 test('BEGIN 前的用户内容没换行时补分隔；合并失败不留半截备份', (t) => {
   const profile = tmpProfile(t);
   const file = join(profile, 'cordis.patch.yml');
-  const original = `- insert:\n    - id: x\n      name: y${BLOCK_BEGIN}\nold\n${BLOCK_END}\n`;
+  const original = `- insert:\n    - id: x\n      name: y${BLOCK_BEGIN}\n- id: foreign\n  name: old\n${BLOCK_END}\n`;
   fs.writeFileSync(file, original, 'utf8');
   const block = renderBlock(['bili'], opts);
   const merged = mergeManaged(original, block);
@@ -634,4 +634,87 @@ test('#229 BEGIN 前无换行且块内有外来内容：补分隔换行，外来
   assert.match(merged, /name: y\n# >>>/);
   assert.ok(merged.indexOf(DSH_DEFAULT_MODEL) > merged.indexOf(BLOCK_BEGIN));
   assert.ok(merged.indexOf(DSH_DEFAULT_MODEL) < merged.indexOf(BLOCK_END));
+});
+
+// ---- 023：外来 YAML 合并安全（独立 insert 组 / 用户 mcp-* / 空行注释 / 保守拒绝）----
+
+const blockSlice = (text) => text.slice(text.indexOf(BLOCK_BEGIN), text.indexOf(BLOCK_END) + BLOCK_END.length);
+
+test('023 外来独立 - insert: 组保留父行；空 roost 块合法且幂等；有扩展时两组独立', () => {
+  const foreignGroup = [
+    '- insert:',
+    '    - id: user-local-plugin',
+    "      name: '@user/local-plugin'",
+    '      config:',
+    '        foo: bar',
+  ].join('\n');
+  const foreignBlock = `${BLOCK_BEGIN}\n${foreignGroup}\n${BLOCK_END}\n`;
+  const mergedEmpty = mergeManaged(foreignBlock, renderBlock([], opts));
+  assert.ok(mergedEmpty.includes('# (暂无已装扩展)'));
+  assert.ok(mergedEmpty.includes(foreignGroup), '独立 insert 组连父行逐字节保留');
+  assert.equal(assertManagedShape(blockSlice(mergedEmpty)).ok, true, '合并后块结构合法');
+  assert.equal(mergeManaged(mergedEmpty, renderBlock([], opts)), mergedEmpty, '空 roost 块幂等');
+
+  const mergedWith = mergeManaged(foreignBlock, renderBlock(['bili'], opts));
+  assert.equal(countOcc(mergedWith, '- insert:'), 2, 'roost 组与外来组各自独立，不拆父合并');
+  assert.ok(mergedWith.includes(foreignGroup));
+  assert.ok(mergedWith.includes('- id: mcp-bili'));
+  assert.equal(assertManagedShape(blockSlice(mergedWith)).ok, true);
+  assert.equal(mergeManaged(mergedWith, renderBlock(['bili'], opts)), mergedWith, '幂等');
+});
+
+test('023 用户自建 mcp-* 条目保留，roost 固定模板生成的条目照常移除', () => {
+  const custom = [
+    '- insert:',
+    '    - id: mcp-my-custom-server',
+    "      name: 'my-own-server'",
+    '      config:',
+    '        url: http://127.0.0.1:9999/sse',
+  ].join('\n');
+  const roostInner = renderBlock(['bili'], opts).split('\n').slice(1, -1).join('\n');
+  const orig = `${BLOCK_BEGIN}\n${roostInner}\n${custom}\n${BLOCK_END}\n`;
+  const merged = mergeManaged(orig, renderBlock(['bili'], opts));
+  assert.ok(merged.includes('mcp-my-custom-server') && merged.includes('9999'), '用户自建 mcp-* 不被删');
+  assert.equal(countOcc(merged, '- id: mcp-bili'), 1, '旧 roost 条目被替换成一份');
+  assert.equal(countOcc(merged, '- insert:'), 2);
+  assert.equal(mergeManaged(merged, renderBlock(['bili'], opts)), merged, '幂等');
+});
+
+test('023 含空行/注释的外来条目原样保留，合并后结构合法', () => {
+  const withBlank = `${BLOCK_BEGIN}\n- insert:\n    - id: mcp-old\n      name: 'pkg'\n\n      config:\n        timeout: 30\n${BLOCK_END}\n`;
+  const merged = mergeManaged(withBlank, renderBlock([], opts));
+  assert.ok(merged.includes("name: 'pkg'\n\n      config:\n        timeout: 30"), '含空行条目逐字节保留');
+  assert.equal(assertManagedShape(blockSlice(merged)).ok, true, '不再残留悬空缩进');
+  assert.equal(mergeManaged(merged, renderBlock([], opts)), merged, '幂等');
+});
+
+test('023 块内 --- 多文档 / 锚点 / 异常缩进：拒绝改文件、原文件逐字节不变、不落备份', (t) => {
+  const block = renderBlock(['bili'], opts);
+  const badSamples = [
+    `${BLOCK_BEGIN}\n---\n- id: other\n${BLOCK_END}\n`,
+    `${BLOCK_BEGIN}\n- id: llm\n  name: &anchor x\n${BLOCK_END}\n`,
+    `${BLOCK_BEGIN}\n    - id: dangling\n${BLOCK_END}\n`,
+  ];
+  for (const s of badSamples) assert.throws(() => mergeManaged(s, block), /拒绝改文件|无法判定|多文档|锚点/);
+
+  const profile = tmpProfile(t);
+  const file = join(profile, 'cordis.patch.yml');
+  const original = badSamples[0];
+  fs.writeFileSync(file, original, 'utf8');
+  const p = createExtPatch({ profileDir: profile, dir: opts.dir, apiUrl: opts.apiUrl, roostDir: opts.roostDir });
+  assert.throws(() => p.render(['bili'], { apply: true }), /拒绝改文件|无法判定|多文档/);
+  assert.equal(fs.readFileSync(file, 'utf8'), original, '文件逐字节未动');
+  assert.equal(fs.readdirSync(profile).filter((n) => n.includes('roost-bak')).length, 0, '拒绝不落备份');
+});
+
+test('023 assertManagedShape 能拒绝悬空缩进/父级缺失的损坏样例', () => {
+  const danglingSeq = `${BLOCK_BEGIN}\n# (暂无已装扩展)\n    - id: user-local-plugin\n      name: '@user/local-plugin'\n${BLOCK_END}\n`;
+  const danglingMap = `${BLOCK_BEGIN}\n# (暂无已装扩展)\n      config:\n        timeout: 30\n${BLOCK_END}\n`;
+  const okBlock = `${BLOCK_BEGIN}\n# (暂无已装扩展)\n${BLOCK_END}\n`;
+  assert.equal(assertManagedShape(okBlock).ok, true);
+  for (const bad of [danglingSeq, danglingMap]) {
+    const res = assertManagedShape(bad);
+    assert.equal(res.ok, false, `应拒绝损坏样例：${bad}`);
+    assert.ok(res.problems.length > 0);
+  }
 });

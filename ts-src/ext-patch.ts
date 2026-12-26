@@ -98,92 +98,383 @@ export function rejectExpressions(text) {
   return hits;
 }
 
-/**
- * 轻量结构校验：每条受管条目必须有 id / name / config 四件套，
- * `env` 下只允许三个白名单键。返回解析出的 id 列表，供幂等比对。
- */
-export function assertManagedShape(block) {
-  const problems = rejectExpressions(block);
-  const lines = block.split(/\r?\n/).filter((l) => !l.startsWith('#'));
-  const ids = [];
-  let cur = null;
-  let inEnv = false;
-  let sawInsert = false;
+const MAP_LINE_RE = /^([A-Za-z_][\w.-]*):(?:\s+(.*))?$/;
+const SEQ_LINE_RE = /^-(?:\s+(.*))?$/;
+const REQUIRED_MANAGED_KEYS = [
+  'top:name', 'cfg:serverName', 'cfg:transport', 'cfg:command', 'cfg:args', 'cfg:env', 'cfg:failOnStartupError',
+];
 
-  for (const line of lines) {
-    if (line.trim() === '- insert:') { sawInsert = true; continue; }
-    const m = line.match(/^    - id: mcp-([a-z][a-z0-9-]{1,31})$/);
-    if (m) {
-      cur = { id: m[1], keys: new Set() };
-      ids.push(cur);
-      inEnv = false;
-      continue;
-    }
-    if (!cur) continue;
-    const kv = line.match(/^      (\w+):/);
-    const cfg = line.match(/^        (\w+):/);
-    // 键名放宽到「任意合法 YAML 标识符」，再统一交给白名单判；
-    // 只认 [A-Z_] 的话 `token:` / `bad-key:` 会悄悄漏过去。
-    const env = line.match(/^          ([A-Za-z_][A-Za-z0-9_-]*):/);
-    if (kv) cur.keys.add(`top:${kv[1]}`);
-    if (cfg) { cur.keys.add(`cfg:${cfg[1]}`); inEnv = cfg[1] === 'env'; }
-    if (env) {
-      if (!inEnv) problems.push(`${cur.id}: env 缩进不对`);
-      if (!ALLOWED_ENV_KEYS.includes(env[1])) problems.push(`${cur.id}: env 键 ${env[1]} 不在白名单`);
-      cur.keys.add(`env:${env[1]}`);
-    }
+const isBlankLine = (l: string) => l.trim() === '';
+const isCommentLine = (l: string) => l.trimStart().startsWith('#');
+const indentOfLine = (l: string) => l.length - l.trimStart().length;
+
+/** 去掉引号内内容后检测锚点/别名（保守拒绝，不猜语义）。 */
+function hasAnchorOrAlias(line: string): boolean {
+  const unquoted = line.replace(/'(?:[^']|'')*'/g, '').replace(/"(?:[^"\\]|\\.)*"/g, '');
+  return /(^|\s)[&*][A-Za-z0-9_]/.test(unquoted);
+}
+
+/** 值形态保守检查：块标量、跨行 flow 集合都不安全。 */
+function blockValueProblem(value: string): string {
+  const v = value.replace(/\s+#.*$/, '').trim();
+  if (/^[|>]/.test(v)) return '块标量无法安全判定';
+  if (/^[\[{]/.test(v) && !/[\]}]\s*$/.test(v)) return '跨行 flow 集合无法安全判定';
+  return '';
+}
+
+/** 分类一行：序列项 / 映射键；不是可判定块行返回 null。 */
+function classifyBlockLine(trimmed: string) {
+  const seq = SEQ_LINE_RE.exec(trimmed);
+  if (seq) {
+    const after = String(seq[1] ?? '').trim();
+    const mp = after ? MAP_LINE_RE.exec(after) : null;
+    return {
+      kind: 'seq',
+      inlineMap: Boolean(mp),
+      endsColon: Boolean(mp && !mp[2]),
+      value: mp ? String(mp[2] ?? '') : '',
+    };
   }
-  if (ids.length && !sawInsert) problems.push('缺 - insert:');
-  for (const e of ids) {
-    for (const k of ['top:name', 'cfg:serverName', 'cfg:transport', 'cfg:command', 'cfg:args', 'cfg:env', 'cfg:failOnStartupError']) {
-      if (!e.keys.has(k)) problems.push(`mcp-${e.id}: 缺 ${k}`);
-    }
-    for (const k of ALLOWED_ENV_KEYS) if (!e.keys.has(`env:${k}`)) problems.push(`mcp-${e.id}: env 缺 ${k}`);
+  const mp = MAP_LINE_RE.exec(trimmed);
+  if (!mp) return null;
+  return { kind: 'map', inlineMap: false, endsColon: !mp[2], value: String(mp[2] ?? '') };
+}
+
+/** 同缩进层必须是同一容器类型；跨类型（序列项/映射键混排）一律判损坏。 */
+function checkSameLevel(st: any, kind: string, indent: number, lineNo: number): void {
+  const top = st.stack[st.stack.length - 1];
+  if (!top || top.indent !== indent) {
+    st.problems.push(`第${lineNo}行：缩进 ${indent} 无父容器`);
+    return;
   }
-  return { ok: problems.length === 0, problems, ids: ids.map((e) => e.id) };
+  if (top.kind !== kind) st.problems.push(`第${lineNo}行：同缩进 ${indent} 处序列项/映射键混排或结构损坏`);
+}
+
+/** 缩进加深：上一行必须能带子块；序列项内映射键必须对齐到 +2。 */
+function pushNestedBlock(st: any, prev: any, cur: any, lineNo: number): void {
+  const canChild = prev.kind === 'seq' ? prev.inlineMap : prev.endsColon;
+  if (!canChild) {
+    st.problems.push(`第${lineNo}行：缩进 ${cur.indent} 突然加深，上一行不是可带子块的键/条目`);
+  } else if (prev.kind === 'seq' && prev.inlineMap && !prev.endsColon && cur.indent !== prev.indent + 2) {
+    st.problems.push(`第${lineNo}行：序列项内映射键缩进 ${cur.indent} 应为父条目缩进 +2`);
+  }
+  st.stack.push({ indent: cur.indent, kind: cur.kind });
+}
+
+/** 缩进回退：必须落到某个已打开父容器的缩进层。 */
+function popToIndent(st: any, cur: any, lineNo: number): void {
+  while (st.stack.length && st.stack[st.stack.length - 1].indent > cur.indent) st.stack.pop();
+  const top = st.stack[st.stack.length - 1];
+  if (top && top.indent === cur.indent) {
+    checkSameLevel(st, cur.kind, cur.indent, lineNo);
+    return;
+  }
+  if (st.stack.length || cur.indent !== 0) {
+    st.problems.push(`第${lineNo}行：缩进 ${cur.indent} 与任何已打开父容器不匹配`);
+  }
+  st.stack.push({ indent: cur.indent, kind: cur.kind });
+}
+
+/** 按缩进栈推进一行，检查父容器是否存在、缩进是否合法。 */
+function stepBlockStack(st: any, cur: any, lineNo: number): void {
+  const prev = st.prev;
+  if (!prev) {
+    if (cur.indent !== 0) st.problems.push(`第${lineNo}行：顶层缩进 ${cur.indent} 无父容器`);
+    st.stack.push({ indent: cur.indent, kind: cur.kind });
+    return;
+  }
+  if (cur.indent > prev.indent) pushNestedBlock(st, prev, cur, lineNo);
+  else if (cur.indent < prev.indent) popToIndent(st, cur, lineNo);
+  else checkSameLevel(st, cur.kind, cur.indent, lineNo);
+}
+
+/** 检查一行并返回分类结果（空行/注释/无法判定返回 null）。 */
+function inspectBlockLine(st: any, raw: string, lineNo: number): any {
+  if (isBlankLine(raw) || isCommentLine(raw)) return null;
+  const indent = indentOfLine(raw);
+  const trimmed = raw.trim();
+  if (raw.slice(0, indent).includes('\t')) {
+    st.problems.push(`第${lineNo}行：tab 缩进`);
+    return null;
+  }
+  if (/^(---|\.\.\.)(\s|$)/.test(trimmed)) {
+    st.problems.push(`第${lineNo}行：出现多文档分隔符，无法安全判定`);
+    return null;
+  }
+  if (hasAnchorOrAlias(trimmed)) st.problems.push(`第${lineNo}行：锚点/别名无法安全判定`);
+  const cur: any = classifyBlockLine(trimmed);
+  if (!cur) {
+    st.problems.push(`第${lineNo}行：无法判定的块内行`);
+    return null;
+  }
+  const badValue = blockValueProblem(cur.value);
+  if (badValue) st.problems.push(`第${lineNo}行：${badValue}`);
+  cur.indent = indent;
+  return cur;
 }
 
 /**
- * 从旧受管块内部（两标记之间）挑出「非本仓生成」的行。
+ * 保守的块结构校验（无 YAML parser 依赖）：维护缩进容器栈，检查每个序列项/
+ * 映射键都必须挂在已打开的父容器下，能发现悬空缩进、父级缺失、同缩进混排、
+ * 多文档分隔符、跨行 flow、块标量、锚点/别名等无法安全判定的形态。
+ */
+function checkBlockStructure(text: string): string[] {
+  const st: any = { stack: [], problems: [], prev: null };
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+    const cur = inspectBlockLine(st, raw, i + 1);
+    if (!cur) continue;
+    stepBlockStack(st, cur, i + 1);
+    st.prev = cur;
+  }
+  return st.problems;
+}
+
+/** 候选受管条目：必须带 roost 生成的 mcp-client 名或 ROOST_* env 标记，避免误伤用户自建 mcp-* 条目。 */
+function isManagedEntryCandidate(entryLines: string[]): boolean {
+  return entryLines.some((l) => /^      name:\s*'@deepseek-ai\/dsh-mcp-client'\s*$/.test(l))
+    || entryLines.some((l) => /^          ROOST_(?:API_URL|EXT_ID):/.test(l));
+}
+
+/** 校验 env 行缩进与白名单键。 */
+function validateEntryEnv(id: string, body: string[]): string[] {
+  const problems: string[] = [];
+  const envIdx = body.findIndex((l) => /^ {8}env:/.test(l));
+  for (const l of body.filter((x) => /^ {10}[A-Za-z_][\w-]*:/.test(x))) {
+    const key = l.trim().split(':')[0];
+    if (envIdx < 0 || body.indexOf(l) < envIdx) problems.push(`${id}: env 缩进不对`);
+    if (!ALLOWED_ENV_KEYS.includes(key)) problems.push(`${id}: env 键 ${key} 不在白名单`);
+  }
+  return problems;
+}
+
+/** 校验一条受管条目的必需键与 env 白名单。 */
+function validateManagedEntry(id: string, entryLines: string[]): string[] {
+  const body = entryLines.slice(1);
+  const keyOf = (l: string) => l.trim().split(':')[0];
+  const topKeys = body.filter((l) => /^ {6}[A-Za-z_][\w-]*:/.test(l)).map(keyOf);
+  const cfgKeys = body.filter((l) => /^ {8}[A-Za-z_][\w-]*:/.test(l)).map(keyOf);
+  const envKeys = body.filter((l) => /^ {10}[A-Za-z_][\w-]*:/.test(l)).map(keyOf);
+  const keys = new Set([
+    ...topKeys.map((k) => `top:${k}`),
+    ...cfgKeys.map((k) => `cfg:${k}`),
+    ...envKeys.map((k) => `env:${k}`),
+  ]);
+  const problems = validateEntryEnv(id, body);
+  for (const k of REQUIRED_MANAGED_KEYS) if (!keys.has(k)) problems.push(`mcp-${id}: 缺 ${k}`);
+  for (const k of ALLOWED_ENV_KEYS) if (!keys.has(`env:${k}`)) problems.push(`mcp-${id}: env 缺 ${k}`);
+  return problems;
+}
+
+/** 从条目起始行收集到下一个同/更浅缩进的非注释非空行。 */
+function collectEntryLines(lines: string[], start: number) {
+  const entryLines = [lines[start]];
+  let j = start + 1;
+  while (j < lines.length) {
+    const l = lines[j];
+    if (isBlankLine(l) || isCommentLine(l) || indentOfLine(l) > 4) { entryLines.push(l); j += 1; continue; }
+    break;
+  }
+  return { entryLines, next: j };
+}
+
+/**
+ * 轻量结构校验：每条受管条目必须有 id / name / config 四件套，
+ * env 下只允许白名单键；并对整个块做保守结构校验（悬空缩进/父级缺失）。
+ * 返回解析出的 id 列表，供幂等比对。
+ */
+export function assertManagedShape(block) {
+  const problems = rejectExpressions(block);
+  problems.push(...checkBlockStructure(block));
+  const lines = String(block || '').split(/\r?\n/);
+  const ids: string[] = [];
+  let sawInsert = false;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim() === '- insert:') { sawInsert = true; i += 1; continue; }
+    const m = /^    - id: mcp-([a-z][a-z0-9-]{1,31})\s*$/.exec(line);
+    if (!m) { i += 1; continue; }
+    const { entryLines, next } = collectEntryLines(lines, i);
+    i = next;
+    if (!isManagedEntryCandidate(entryLines)) continue;
+    ids.push(m[1]);
+    problems.push(...validateManagedEntry(m[1], entryLines));
+  }
+  if (ids.length && !sawInsert) problems.push('缺 - insert:');
+  return { ok: problems.length === 0, problems, ids };
+}
+
+/**
+ * 是否是 roost 自己 renderEntry 生成的条目（而不是用户自建 mcp-* 条目）。
+ * 逐行按固定模板核对；含空行/注释或任何改动的条目一律不认作受管，
+ * 交给外来内容原样保留。
+ */
+function isRoostManagedEntry(lines: string[]): boolean {
+  const head = /^ {4}- id: mcp-([a-z][a-z0-9-]{1,31})\s*$/.exec(lines[0] || '');
+  if (!head || lines.length !== 13) return false;
+  const id = head[1];
+  const patterns = [
+    /^ {6}name: '@deepseek-ai\/dsh-mcp-client'$/,
+    /^ {6}config:$/,
+    new RegExp(`^ {8}serverName: ${id}$`),
+    /^ {8}transport: stdio$/,
+    /^ {8}command: node$/,
+    /^ {8}args: \['.*ext-launcher\.mjs'\]$/,
+    /^ {8}env:$/,
+    /^ {10}ROOST_API_URL: '[^']+'$/,
+    new RegExp(`^ {10}ROOST_EXT_ID: '${id}'$`),
+    /^ {10}ROOST_LAUNCHER_DIR: '[^']+'$/,
+    /^ {10}ROOST_DEPS_DIR: '[^']+'$/,
+    /^ {8}failOnStartupError: false$/,
+  ];
+  return patterns.every((re, i) => re.test(lines[i + 1]));
+}
+
+/** 下一个非空行下标（用于判断空行属于条目内部还是条目间分隔）。 */
+function nextNonBlank(lines: string[], from: number): number {
+  let i = from;
+  while (i < lines.length && isBlankLine(lines[i])) i += 1;
+  return i;
+}
+
+/** 条目后续行是否仍属于该条目（更深缩进、内部空行或条目内注释）。 */
+function continuesEntry(chunk: string[], idx: number, childIndent: number): boolean {
+  const cur = chunk[idx];
+  if (isBlankLine(cur)) {
+    const nxt = nextNonBlank(chunk, idx + 1);
+    return nxt < chunk.length && indentOfLine(chunk[nxt]) > childIndent;
+  }
+  return indentOfLine(cur) > childIndent;
+}
+
+/** 校验 - insert: 组内一条子项的起始行形状。 */
+function assertGroupEntryLine(l: string, childIndent: number): void {
+  if (indentOfLine(l) !== childIndent) throw new Error('受管块内 - insert: 缩进异常，拒绝改文件');
+  if (!/^-(?:\s|$)/.test(l.trim())) throw new Error('受管块内 - insert: 下出现无法判定的条目，拒绝改文件');
+}
+
+/** 把一个顶层 - insert: 组的子行拆成条目区间。 */
+function collectGroupEntries(chunk: string[], childIndent: number) {
+  const entries: Array<{ start: number; end: number }> = [];
+  let idx = 1;
+  while (idx < chunk.length) {
+    const l = chunk[idx];
+    if (isBlankLine(l) || isCommentLine(l)) { idx += 1; continue; }
+    assertGroupEntryLine(l, childIndent);
+    const start = idx;
+    idx += 1;
+    while (idx < chunk.length && continuesEntry(chunk, idx, childIndent)) idx += 1;
+    entries.push({ start, end: idx });
+  }
+  return entries;
+}
+
+/** - insert: 组内子项的最小缩进；没有子项返回 -1（用户空组原样保留）。 */
+function minChildIndent(chunk: string[]): number {
+  let min = Infinity;
+  for (const l of chunk.slice(1)) {
+    if (!isBlankLine(l) && !isCommentLine(l)) min = Math.min(min, indentOfLine(l));
+  }
+  return Number.isFinite(min) ? min : -1;
+}
+
+/**
+ * 处理一个顶层 - insert: 组：只剔除 roost 生成条目，保留用户独立结构。
+ * roost 条目全部移除且没有其它外来条目时连同组头一起移除；注释行永远保留。
+ */
+function processInsertGroup(chunk: string[]): string[] {
+  const childIndent = minChildIndent(chunk);
+  if (childIndent < 0) return chunk;
+  const drop = new Set<number>();
+  let preserved = 0;
+  for (const e of collectGroupEntries(chunk, childIndent)) {
+    if (isRoostManagedEntry(chunk.slice(e.start, e.end))) {
+      for (let k = e.start; k < e.end; k += 1) drop.add(k);
+    } else preserved += 1;
+  }
+  if (preserved === 0) drop.add(0);
+  const out = chunk.filter((_, k) => !drop.has(k));
+  return preserved === 0 ? out.filter((l) => isCommentLine(l)) : out;
+}
+
+/** 顶层块起始行对应的区间结束下标（吞掉其后的空行/注释/更深缩进行）。 */
+function chunkEnd(lines: string[], start: number): number {
+  let end = start + 1;
+  while (end < lines.length) {
+    const l = lines[end];
+    if (isBlankLine(l) || isCommentLine(l) || indentOfLine(l) > 0) { end += 1; continue; }
+    break;
+  }
+  return end;
+}
+
+/** 校验顶层行：必须是顶格序列项。 */
+function assertTopLevelLine(line: string): void {
+  if (indentOfLine(line) !== 0) throw new Error('受管块内出现无顶层父项的缩进行，拒绝改文件');
+  if (!/^-(?:\s|$)/.test(line.trim())) throw new Error('受管块内出现无法判定的顶层内容，拒绝改文件');
+}
+
+/** 收掉整体首尾空行（不碰内部空行与注释）。 */
+function trimOuterBlankLines(lines: string[]): string[] {
+  let a = 0;
+  let b = lines.length;
+  while (a < b && lines[a].trim() === '') a += 1;
+  while (b > a && lines[b - 1].trim() === '') b -= 1;
+  return lines.slice(a, b);
+}
+
+/**
+ * 从旧受管块内部（两标记之间）挑出「非本仓生成」的内容。
  *
- * 只剔除 `renderBlock()` 固定产出的两类片段：
- *  - `- insert:` 行，以及其下连续的 `    - id: mcp-<id>` 条目块（含 ≥6 空格缩进的子行；
- *    相邻 mcp 条目之间的纯空行一并略过，扩展卸载后不残留 mcp 子条目）；
- *  - 空块占位注释 `# (暂无已装扩展)`。
- *
- * 其它行（DSH 设置页追加到文件末尾、因而落在标记之间的 `- id: llm-pi-ai`、
- * `- id: agent-default-model`，用户自写的 `- id:`、独立注释等）一律原行保留，
- * 不重新序列化、不改缩进/引号，保留彼此相对顺序；仅收掉整体首尾空行，
- * 保证放在新受管段之后、`BLOCK_END` 之前时重复合并不累积空行。
+ * 按块结构切分而非「见 - insert: 就删父行」：
+ *  - 顶层 - insert: 组逐个处理，只有 roost 固定模板生成的条目被移除；
+ *    用户/外来的独立 - insert: 组（无论子项是否 mcp-*）连父行原样保留；
+ *  - 顶层 - id: ... 条目与注释、空行、内部嵌套逐字节保留；
+ *  - 空块占位注释收掉；
+ *  - 无法判定的形态（异常缩进、非顶层序列项等）直接抛错拒绝改文件。
  */
 function extractForeignContent(inner: string): string {
   const lines = inner.split('\n');
   const kept: string[] = [];
-  const isInsertLine = (l: string) => /^- insert:[ \t]*\r?$/.test(l);
-  const isMcpHeader = (l: string) => /^ {4}- id: mcp-[a-z][a-z0-9-]{1,31}[ \t]*\r?$/.test(l);
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    if (isInsertLine(line)) {
-      i += 1;
-      for (;;) {
-        while (i < lines.length && lines[i].trim() === '') i += 1;
-        if (i >= lines.length || !isMcpHeader(lines[i])) break;
-        i += 1;
-        while (i < lines.length && lines[i].trim() !== '' && /^ {6,}/.test(lines[i])) i += 1;
-      }
-      continue;
-    }
-    if (line.trim() === '# (暂无已装扩展)') {
-      i += 1;
-      continue;
-    }
-    kept.push(line);
-    i += 1;
+    if (line.trim() === '# (暂无已装扩展)') { i += 1; continue; }
+    if (isBlankLine(line) || isCommentLine(line)) { kept.push(line); i += 1; continue; }
+    assertTopLevelLine(line);
+    const end = chunkEnd(lines, i);
+    const chunk = lines.slice(i, end);
+    const isInsert = /^- insert:(?:\s+#.*)?\s*$/.test(line.trim());
+    kept.push(...(isInsert ? processInsertGroup(chunk) : chunk));
+    i = end;
   }
-  while (kept.length && kept[0].trim() === '') kept.shift();
-  while (kept.length && kept[kept.length - 1].trim() === '') kept.pop();
-  return kept.join('\n');
+  return trimOuterBlankLines(kept).join('\n');
+}
+
+/** 解析受管块标记范围；标记不成对/重复/顺序颠倒时抛错拒绝改文件。 */
+function managedBlockRange(original: string): { i: number; j: number } | null {
+  const beginCount = original.split(BLOCK_BEGIN).length - 1;
+  const endCount = original.split(BLOCK_END).length - 1;
+  if (beginCount !== endCount || beginCount > 1) {
+    // 用户在手写注释里抄了完整标记时，indexOf 会落在注释处，认不准就别改。
+    throw new Error('受管块起止标记不成对或重复，拒绝改文件');
+  }
+  if (!beginCount) return null;
+  const i = original.indexOf(BLOCK_BEGIN);
+  const j = original.indexOf(BLOCK_END);
+  if (j < i) throw new Error('受管块标记顺序颠倒，拒绝改文件');
+  return { i, j };
+}
+
+/** 合并结果块结构校验：失败抛错，交给调用方保持原文件/走回滚。 */
+function assertMergedBlockValid(text: string): void {
+  const b0 = text.indexOf(BLOCK_BEGIN);
+  const b1 = text.lastIndexOf(BLOCK_END);
+  if (b0 < 0 || b1 < b0) throw new Error('受管块标记丢失，拒绝改文件');
+  const problems = checkBlockStructure(text.slice(b0 + BLOCK_BEGIN.length, b1));
+  if (problems.length) throw new Error(`受管块结构校验失败，拒绝改文件：${problems[0]}`);
 }
 
 /**
@@ -192,22 +483,12 @@ function extractForeignContent(inner: string): string {
  * 无外来内容时输出与旧版整块替换逐字节一致。
  */
 export function mergeManaged(original, block) {
-  const hasBegin = original.includes(BLOCK_BEGIN);
-  const hasEnd = original.includes(BLOCK_END);
-  const beginCount = original.split(BLOCK_BEGIN).length - 1;
-  const endCount = original.split(BLOCK_END).length - 1;
-  if (hasBegin !== hasEnd || beginCount !== endCount || beginCount > 1) {
-    // 用户在手写注释里抄了完整标记时，indexOf 会落在注释处，
-    // 直接替换可能删掉用户内容 —— 认不准就别改。
-    throw new Error('受管块起止标记不成对或重复，拒绝改文件');
-  }
-  if (!hasBegin) {
+  const range = managedBlockRange(original);
+  if (!range) {
     const sep = original.endsWith('\n') || !original ? '' : '\n';
     return `${original}${sep}\n${block}\n`;
   }
-  const i = original.indexOf(BLOCK_BEGIN);
-  const j = original.indexOf(BLOCK_END);
-  if (j < i) throw new Error('受管块标记顺序颠倒，拒绝改文件');
+  const { i, j } = range;
   const head = original.slice(0, i);
   // 用户手改把 BEGIN 前面的换行删掉时，直接拼接会把注释粘在 YAML 值后面。
   const sep = head && !head.endsWith('\n') ? '\n' : '';
@@ -216,6 +497,7 @@ export function mergeManaged(original, block) {
   const nextBlock = foreign
     ? `${block.slice(0, block.length - BLOCK_END.length)}${foreign}\n${BLOCK_END}`
     : block;
+  assertMergedBlockValid(nextBlock);
   return `${head}${sep}${nextBlock}${original.slice(j + BLOCK_END.length)}`;
 }
 

@@ -43,6 +43,44 @@ export function usageFromStreamChunk(chunk: any) {
 
 /** 单张 base64 上限；导出供测试断言它与 `gallery-organize.ts` 的 `MAX_B64` 对齐 */
 export const MAX_B64 = 400_000;
+/** 一次最多送给看图模型的张数 */
+const MAX_IMAGES = 4;
+
+/** 判定单张图被丢弃的原因；可接收返回空串。 */
+function visionDropReason(x: any, idx: number): string {
+  if (idx >= MAX_IMAGES) return 'limit';
+  const len = String(x?.data ?? '').length;
+  if (len <= 100) return 'invalid';
+  if (len > MAX_B64) return 'too-large';
+  return '';
+}
+
+/** 逐张分类并留下丢弃明细（原始下标 + 原因），避免超限图被静默滤掉。 */
+function prepareVisionImages(raw: any[]) {
+  const dropped: Array<{ index: number; reason: string }> = [];
+  const images: Array<{ data: string; mediaType: string; label: string }> = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const x: any = raw[idx];
+    const reason = visionDropReason(x, idx);
+    if (reason) { dropped.push({ index: idx, reason }); continue; }
+    images.push({
+      data: String(x?.data ?? ''),
+      mediaType: String(x?.mediaType || 'image/jpeg'),
+      label: String(x?.label ?? '').slice(0, 40),
+    });
+  }
+  return { images, dropped };
+}
+
+/** 拼装看图请求内容：可选原始编号标注插在对应图片前。 */
+function buildVisionContent(prompt: string, images: Array<{ data: string; mediaType: string; label: string }>) {
+  const content: any[] = [{ type: 'text', text: prompt || '这些是视频截图，只写画面上能看到的东西。' }];
+  for (const img of images) {
+    if (img.label) content.push({ type: 'text', text: img.label });
+    content.push({ type: 'image', data: img.data, mediaType: img.mediaType, name: 'video-frame' });
+  }
+  return content;
+}
 
 /**
  * 让模型看一眼**外部图片**（扩展抽的视频帧），换一段文字回来。
@@ -74,17 +112,19 @@ export function createLlmVision({
    * 信任调用方传对了类型，这里自己兜一层。
    */
   const say = typeof log === 'function' ? log : () => {};
-  const MAX_IMAGES = 4;
 
   return async function vision(body: any = {}) {
     const prompt = String(body?.prompt ?? '').slice(0, 2000).trim();
     const raw = Array.isArray(body?.images) ? body.images : [];
-    const images = raw
-      .slice(0, MAX_IMAGES)
-      .map((x) => ({ data: String(x?.data ?? ''), mediaType: String(x?.mediaType || 'image/jpeg') }))
-      .filter((x) => x.data.length > 100 && x.data.length <= MAX_B64);
+    const { images, dropped } = prepareVisionImages(raw);
     if (!images.length) {
-      return { ok: false, message: `没有可用的图片（要么是空的，要么单张超过 ${Math.round(MAX_B64 / 1000)} KB）` };
+      return {
+        ok: false,
+        message: `没有可用的图片（要么是空的，要么单张超过 ${Math.round(MAX_B64 / 1000)} KB）`,
+        receivedCount: raw.length,
+        usedCount: 0,
+        dropped,
+      };
     }
 
     const ctx = getCtx?.();
@@ -132,10 +172,7 @@ export function createLlmVision({
       } catch { /* 能力查不到就不拦，交给上游报错 */ }
     }
 
-    let content = [{ type: 'text', text: prompt || '这些是视频截图，只写画面上能看到的东西。' }];
-    for (const img of images) {
-      content.push({ type: 'image', data: img.data, mediaType: img.mediaType, name: 'video-frame' } as any);
-    }
+    let content = buildVisionContent(prompt, images);
     try {
       content = await att.admitPromptContent(content);
     } catch (e) {
@@ -198,8 +235,16 @@ export function createLlmVision({
 
     const out = text.trim();
     say(`扩展 ${String(body?.extId ?? '?')} 看图：${images.length} 张，${out.length} 字，${Date.now() - started}ms`);
-    if (!out) return { ok: false, message: '模型看了但一个字都没写（可能输出预算被思考吃掉）' };
-    return { ok: true, text: out, model: sel.model, ms: Date.now() - started };
+    if (!out) {
+      return {
+        ok: false, message: '模型看了但一个字都没写（可能输出预算被思考吃掉）',
+        receivedCount: raw.length, usedCount: images.length, dropped,
+      };
+    }
+    return {
+      ok: true, text: out, model: sel.model, ms: Date.now() - started,
+      receivedCount: raw.length, usedCount: images.length, dropped,
+    };
   };
 }
 
