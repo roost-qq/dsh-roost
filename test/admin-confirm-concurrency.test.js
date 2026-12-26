@@ -189,6 +189,87 @@ test('安全性质：只认主人 c2c / 非 api- / 普通聊天不吞 / TTL 过�
   assert.equal(expired.code, 'E_EXPIRED', '批准后过期同样失效');
 });
 
+test('035 跨群绑定：A/B 两群相同 admin-file 写入独立排队不合并；批准 A 后 B 不得消费 A 票', () => {
+  const r = makeRig();
+  const args = fileArgs('D:/work/shared.txt', 'SAME-CONTENT');
+  const reqIn = (tag, chatId) => runAdminFileConfirmGuard({
+    cfg: r.cfg, name: 'write', args, bucket: 'admin', ours: true,
+    chatId, ownerId: OWNER, gate: r.gate,
+    audit: (a) => r.auditLog.push({ tag, ...a }), warn: () => {},
+  });
+
+  assert.match(String(reqIn('A', 'group-A').result), /需要确认/);
+  const idA = idOf(r.sent[0].text);
+  assert.match(String(reqIn('B', 'group-B').result), /需要确认/);
+  const idB = idOf(r.sent[1].text);
+  assert.ok(idA && idB && idA !== idB, '跨群相同写入不能合并成一张票，编号独立');
+  const pending = r.gate.listPending(OWNER);
+  assert.equal(pending.length, 2, '两条待确认各自占一条');
+  assert.deepEqual(pending.map((x) => x.sourceChatId).sort(), ['group-A', 'group-B'], '待确认绑定来源会话');
+
+  /** 主人只批 A 群那张票 */
+  assert.equal(r.say(`确认 #${idA}`).approved, true);
+  const fp = fileWriteFingerprint('write', args);
+  assert.equal(r.gate.consume(OWNER, 'admin-file:write', fp, { kind: 'adminFile', sourceChatId: 'group-B' }).code,
+    'E_FINGERPRINT', 'B 群用自己来源消费 A 群批准票必须失败');
+
+  /** B 群走 guard：拒绝且不销毁 A 群的票 */
+  assert.match(String(reqIn('B-consume', 'group-B').result), /失效/);
+  assert.equal(r.auditLog.some((a) => a.tag === 'B-consume' && a.note === 'admin-file E_FINGERPRINT'), true);
+
+  /** A 群自己的消费仍成功一次 */
+  assert.equal(reqIn('A-run', 'group-A').result, undefined, 'A 群凭自己的来源消费 A 票放行');
+  /** B 群仍未获批：重新询问并复用原编号，不借用 A 票 */
+  assert.match(String(reqIn('B-again', 'group-B').result), /需要确认/);
+  const pendingB = r.gate.listPending(OWNER);
+  assert.equal(pendingB.length, 1);
+  assert.equal(pendingB[0].id, idB, 'B 群同来源同请求重试去重复用编号');
+  assert.equal(pendingB[0].sourceChatId, 'group-B');
+  assert.equal(r.say(`确认 #${idB}`).approved, true);
+  assert.equal(reqIn('B-run', 'group-B').result, undefined, 'B 群批准后凭自己来源放行');
+});
+
+test('035 跨 kind 隔离：同 key/fp 不同 kind 不合并、错 kind 消费只拒本次不删合法票', () => {
+  const r = makeRig();
+  r.gate.ask(OWNER, { key: 'same-key', fingerprint: 'same-fp', kind: 'danger', sourceChatId: 'chat-A', reason: '危险动作' });
+  const dangerId = idOf(r.sent[0].text);
+  r.gate.ask(OWNER, { key: 'same-key', fingerprint: 'same-fp', kind: 'adminFile', sourceChatId: 'chat-A', reason: '文件写入' });
+  const fileId = idOf(r.sent[1].text);
+  assert.ok(dangerId && fileId && dangerId !== fileId, '同 key/fp/来源但不同 kind 不能合并');
+  assert.equal(r.gate.listPending(OWNER).length, 2);
+
+  assert.equal(r.say(`确认 #${dangerId}`).approved, true);
+  assert.equal(r.say(`确认 #${fileId}`).approved, true);
+
+  assert.equal(r.gate.consume(OWNER, 'same-key', 'same-fp', { kind: 'danger', sourceChatId: 'chat-A' }).ok, true,
+    'danger 只消费 danger 票');
+  const wrongKind = r.gate.consume(OWNER, 'same-key', 'same-fp', { kind: 'danger', sourceChatId: 'chat-A' });
+  assert.equal(wrongKind.ok, false);
+  assert.equal(wrongKind.code, 'E_FINGERPRINT', '错 kind 不匹配（仍剩 adminFile 票）');
+  assert.equal(r.gate.consume(OWNER, 'same-key', 'same-fp', { kind: 'adminFile', sourceChatId: 'chat-A' }).ok, true,
+    '错 kind 消费不删 adminFile 合法票');
+
+  /** 反向：先批 adminFile，danger 用 adminFile kind 来消费不得命中 */
+  const r2 = makeRig();
+  r2.gate.ask(OWNER, { key: 'k2', fingerprint: 'fp2', kind: 'adminFile', sourceChatId: 'chat-B', reason: 'x' });
+  const f2 = idOf(r2.sent[0].text);
+  assert.equal(r2.say(`确认 #${f2}`).approved, true);
+  const cross = r2.gate.consume(OWNER, 'k2', 'fp2', { kind: 'danger', sourceChatId: 'chat-B' });
+  assert.equal(cross.code, 'E_FINGERPRINT');
+  assert.equal(r2.gate.consume(OWNER, 'k2', 'fp2', { kind: 'adminFile', sourceChatId: 'chat-B' }).ok, true,
+    '错 kind 试探不销毁合法 adminFile 票');
+
+  /** recheckConfirm 纯函数：票据带 kind/sourceChatId 时错类型/错来源均拒绝 */
+  const base = {
+    ask: { key: 'admin-file:write', fp: 'fp', at: 100, ownerAtAsk: OWNER, botId: BOT, kind: 'adminFile', sourceChatId: 'group-A' },
+    ownerNow: OWNER, botId: BOT, key: 'admin-file:write', fingerprint: 'fp', approvedNow: true, now: 200, ttlMs: 1000,
+    nowCfg: { security: { dangerousConfirm: true, adminFileConfirm: { enabled: true } } },
+  };
+  assert.equal(recheckConfirm({ ...base, kind: 'adminFile', sourceChatId: 'group-A' }).ok, true);
+  assert.equal(recheckConfirm({ ...base, kind: 'adminFile', sourceChatId: 'group-B' }).code, 'E_FINGERPRINT');
+  assert.equal(recheckConfirm({ ...base, kind: 'danger', sourceChatId: 'group-A' }).code, 'E_FINGERPRINT');
+});
+
 test('复核按 kind 核对各自开关：admin-file 只看 adminFileConfirm，danger 只看 dangerousConfirm', () => {
   const base = {
     ask: { key: 'admin-file:write', fp: 'fp', at: 100, ownerAtAsk: OWNER, botId: BOT },
@@ -248,6 +329,9 @@ function speakerOf(sid) {
   if (sid === 'sess-adm-1') {
     return { bucket: 'admin', payload: { chat: { kind: 'c2c', chatId: 'adminChat' }, sender: { id: 'ADMIN-2' } } };
   }
+  if (sid === 'sess-adm-2') {
+    return { bucket: 'admin', payload: { chat: { kind: 'group', chatId: 'adminChat2' }, sender: { id: 'ADMIN-3' } } };
+  }
   if (sid === 'sess-owner-1') {
     return { bucket: 'owner', payload: { chat: { kind: 'c2c', chatId: OWNER }, sender: { id: OWNER } } };
   }
@@ -286,6 +370,7 @@ function makeGuardRunner(guardArrow, quotaFeatureOf, { adminEnabled, dangerous =
     sessions: {
       list: () => [
         { chatId: 'adminChat', sessionId: 'sess-adm-1', kind: 'c2c', preset: 'roost-admin' },
+        { chatId: 'adminChat2', sessionId: 'sess-adm-2', kind: 'group', preset: 'roost-admin' },
         { chatId: OWNER, sessionId: 'sess-owner-1', kind: 'c2c', preset: 'roost-owner' },
       ],
     },
@@ -318,6 +403,10 @@ function makeGuardRunner(guardArrow, quotaFeatureOf, { adminEnabled, dangerous =
     name: 'write', callId, agent: { session: { id: 'sess-adm-1' } },
     args: { file_path: 'D:/work/a.txt', content: 'hello' },
   });
+  const adminExec2 = (callId) => ({
+    name: 'write', callId, agent: { session: { id: 'sess-adm-2' } },
+    args: { file_path: 'D:/work/a.txt', content: 'hello' },
+  });
   const bashExec = (callId) => ({
     name: 'bash', callId, agent: { session: { id: 'sess-owner-1' } },
     args: { command: 'rm -rf /' },
@@ -325,7 +414,7 @@ function makeGuardRunner(guardArrow, quotaFeatureOf, { adminEnabled, dangerous =
   const confirmOwner = (text) => gate.onMessageDetailed(OWNER, text, {
     senderId: OWNER, kind: 'c2c', fromApi: false, ownerNow: OWNER,
   });
-  return { guardFn, adminExec, bashExec, gate, charges, sent, warnLogs, confirmOwner };
+  return { guardFn, adminExec, adminExec2, bashExec, gate, charges, sent, warnLogs, confirmOwner };
 }
 
 test('配额：管理员文件确认批准放行后继续扣配额（总量 + 单项各 1 次）', async () => {
@@ -359,4 +448,18 @@ test('配额：危险命令确认批准放行后继续扣配额（总量 + 单�
   assert.equal(await dgr.guardFn(dgr.bashExec('c-d2')), undefined);
   assert.deepEqual(dgr.charges, ['tool', 'bash'], '危险命令批准放行后也扣总量 + 单项');
   assert.deepEqual(dgr.warnLogs, []);
+});
+
+test('035 host 接线：两个群管理员会话相同写入不共用票据（chatId 来源透传到闸门）', async () => {
+  const { quotaFeatureOf } = await import('../src/host.js');
+  const guardArrow = loadGuardRunner();
+  const g = makeGuardRunner(guardArrow, quotaFeatureOf, { adminEnabled: true });
+  assert.match(String(await g.guardFn(g.adminExec('x-a1'))), /需要确认/);
+  const id = idOf(g.sent[g.sent.length - 1]);
+  assert.equal(g.confirmOwner(`确认 #${id}`).approved, true);
+  assert.match(String(await g.guardFn(g.adminExec2('x-b1'))), /失效/,
+    '另一个群的管理员会话不得消费 A 群批准票');
+  assert.equal(g.charges.length, 0, '错群拒绝不扣配额');
+  assert.equal(await g.guardFn(g.adminExec('x-a2')), undefined, 'A 群自己的会话可消费放行');
+  assert.deepEqual(g.charges, ['tool', 'write']);
 });

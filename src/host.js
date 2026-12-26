@@ -2965,7 +2965,7 @@ export function apply(ctx) {
                              * U62（D62-1）：consume 放行前现读盘配置并复核开关 / 主人 / botId /
                              * 指纹，返回 { ok, code }；任何一项变化都失效拒绝并写审计（不重新 ask）。
                              */
-                            const verdict = confirmGate.consume(dChat, danger.key, danger.fingerprint);
+                            const verdict = confirmGate.consume(dChat, danger.key, danger.fingerprint, { kind: 'danger', sourceChatId: dChat });
                             if (!verdict?.ok) {
                                 const verdictCode = String(verdict?.code || '');
                                 if (verdictCode && verdictCode !== 'E_SETTLED' && verdictCode !== 'E_EXPIRED') {
@@ -2973,8 +2973,8 @@ export function apply(ctx) {
                                     audit({ op: 'approval.deny', note: `danger ${verdictCode}` });
                                     return `这条确认已失效（${verdictCode}：安全开关、主人身份或配置在执行前变了），请重新发起。`;
                                 }
-                                /** 确认提示固定私聊 ownerId()（不是当前群 chatId） */
-                                confirmGate.ask(dOwner, danger);
+                                /** 确认提示固定私聊 ownerId()（不是当前群 chatId）；票据绑定来源会话与类型 */
+                                confirmGate.ask(dOwner, { ...danger, kind: 'danger', sourceChatId: dChat });
                                 return `需要确认：${danger.reason}。已在主人私聊里问你，回复「确认」后这条命令才执行。`;
                             }
                             /** 批准放行：不 return，继续落到下方配额段正常扣减 */

@@ -29,6 +29,14 @@ function confirmSwitchAllowed(nowCfg, kind) {
         return nowCfg.security?.adminFileConfirm?.enabled === true;
     return nowCfg.security?.dangerousConfirm !== false;
 }
+/** 当前配置快照是否可读（null/undefined/Error/非对象一律按不可读处理） */
+function cfgReadable(cfg) {
+    if (cfg instanceof Error)
+        return false;
+    if (!cfg || typeof cfg !== 'object')
+        return false;
+    return !Array.isArray(cfg);
+}
 /**
  * 校验顺序（固定，测试 T62-13 钉死）：
  *   1. 票据存在 / TTL
@@ -52,21 +60,30 @@ export function recheckConfirm(input = {}) {
     const at = Number(ticket.at);
     if (Number.isFinite(at) && now - at > ttlMs)
         return fail('E_EXPIRED');
-    /** 2. key / fingerprint（指纹绑定命令目标，同 key 不同命令也不能串） */
+    /** 2. key / fingerprint / 类型 / 来源会话（绑定命令目标与来源，不同群/类型不能串） */
     const ticketKey = String(ticket.key ?? '');
     const wantKey = String(key ?? '');
     if (!ticketKey || ticketKey !== wantKey)
         return fail('E_FINGERPRINT');
     const ticketFp = String(ticket.fp ?? ticket.fingerprint ?? '');
     const wantFp = String(fingerprint ?? input.fp ?? '');
-    if (ticketFp && wantFp && ticketFp !== wantFp)
-        return fail('E_FINGERPRINT');
-    /** 3. 配置可读（读盘失败/损坏必须是这个码，不能回落默认配置放行） */
-    if (nowCfg instanceof Error
-        || nowCfg === null || nowCfg === undefined
-        || typeof nowCfg !== 'object' || Array.isArray(nowCfg)) {
-        return fail('E_CONFIG_UNREADABLE');
+    if (ticketFp && wantFp) {
+        if (ticketFp !== wantFp)
+            return fail('E_FINGERPRINT');
     }
+    /** 票据类型与来源会话绑定（老票据/老夹具缺字段时不额外拦，保持兼容） */
+    const ticketKind = String(ticket.kind ?? '').trim();
+    if (ticketKind && ticketKind !== String(kind))
+        return fail('E_FINGERPRINT');
+    const ticketSrc = String(ticket.sourceChatId ?? '').trim();
+    const wantSrc = String(input.sourceChatId ?? '').trim();
+    if (ticketSrc && wantSrc) {
+        if (ticketSrc !== wantSrc)
+            return fail('E_FINGERPRINT');
+    }
+    /** 3. 配置可读（读盘失败/损坏必须是这个码，不能回落默认配置放行） */
+    if (!cfgReadable(nowCfg))
+        return fail('E_CONFIG_UNREADABLE');
     /** 4. 安全开关（按票据类型核对各自开关，互不误伤；缺省 dangerousConfirm=开、adminFile=关） */
     if (!confirmSwitchAllowed(nowCfg, kind))
         return fail('E_CONFIRM_OFF');
