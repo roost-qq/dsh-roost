@@ -166,6 +166,45 @@ export function parseReminderTime(value, base = Date.now()) {
   return d.getTime();
 }
 
+const UNTIL_BAD_MESSAGE = '截止时间格式不对，要用 yyyy-mm-dd HH:MM（如 2026-12-31 09:00）或数字时间戳';
+
+/** 解析数字型 until：只认正整数安全整数，其余返回 null。 */
+function parseUntilNumber(until) {
+  return Number.isSafeInteger(until) && until > 0 ? until : null;
+}
+
+/** 解析字符串型 until：数字串当时间戳，其余按 yyyy-mm-dd HH:MM；非法返回 0。 */
+function parseUntilString(until, at) {
+  const s = until.trim();
+  if (!s) return 0;
+  const ms = /^\d+$/.test(s) ? Number(s) : parseReminderTime(s, at);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+/**
+ * 解析 add 的 until 参数：一次性忽略；周期闹钟空值=不设截止，任何非空非法值必须报错，
+ * 不能静默落 0 变成无限重复。返回 `{ok:true, untilMs}` 或 `{ok:false, message}`。
+ */
+function parseReminderUntil(rep, until, at) {
+  if (rep === 'none') return { ok: true, untilMs: 0 };
+  if (until === undefined || until === null || until === '' || until === 0) return { ok: true, untilMs: 0 };
+  if (typeof until === 'number') {
+    const n = parseUntilNumber(until);
+    return n === null ? { ok: false, message: UNTIL_BAD_MESSAGE } : { ok: true, untilMs: n };
+  }
+  if (typeof until !== 'string') return { ok: false, message: UNTIL_BAD_MESSAGE };
+  const ms = parseUntilString(until, at);
+  return ms > 0 ? { ok: true, untilMs: ms } : { ok: false, message: UNTIL_BAD_MESSAGE };
+}
+
+/** 周期失败重试耗尽：把 defer 结果翻成 fail 的回执；写盘失败原样透传。 */
+function failAfterDefer(step) {
+  if (step.ok === false) return step;
+  return step.drop
+    ? { ok: true, drop: true, message: '本轮重试耗尽且周期已到截止，放弃' }
+    : { ok: true, drop: false, reminder: step.reminder, message: `本轮重试耗尽，顺延到 ${reminderText(step.reminder.at)}` };
+}
+
 /** 脏数据不进列表：id/at/note 缺一不可，字段钳到合法形状 */
 export function normalizeReminder(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -344,15 +383,32 @@ export function createReminderStore({
     const raw = Array.isArray(fresh) ? fresh : loadLegacy();
     return raw.map(normalizeReminder).filter(Boolean);
   };
-  const save = (list) => {
-    if (!file) return;
+  /**
+   * 写盘统一出口：返回 `{ok:true}` 或 `{ok:false, message}`，绝不静默假成功。
+   * 三种拒写都要如实报：无存储文件（file:''）、damaged 粘滞拒写（不覆盖原损坏文件）、
+   * 真实写盘抛错（磁盘满/只读/路径非法）。调用方必须检查返回值，失败时不回成功文案。
+   */
+  const save = (list): { ok: true } | { ok: false; message: string } => {
+    if (!file) return { ok: false, message: '小闹钟没有配置存储文件，本次未生效' };
     if (damaged) {
       /** 隔离失败：宁可这次没存下，也不能把原损坏文件覆盖掉 */
       warnDamaged();
-      return;
+      return { ok: false, message: '小闹钟存储暂不可写（损坏文件隔离未完成），本次未生效' };
     }
-    writeJson(file, list);
+    try {
+      writeJson(file, list);
+      return { ok: true };
+    } catch (e: any) {
+      const reason = String(e?.code || e?.message || '写入失败').slice(0, 80);
+      warn(`小闹钟写入失败（${reason}）：本次未生效`);
+      return { ok: false, message: `小闹钟存储写入失败（${reason}），本次未生效` };
+    }
   };
+  /** 查询存储健康：damaged 时给面板/查询附告警提示用（不改变 list 的数组契约） */
+  const status = () => ({ storageDegraded: damaged, writable: Boolean(file) && !damaged });
+  /** 写盘结果包装：成功补字段，失败原样返回（drop 语义函数失败时固定 drop:false） */
+  const withResult = (res: any, extra: any) => (res.ok ? { ok: true, ...extra } : res);
+  const withDrop = (res: any, extra: any) => (res.ok ? { ok: true, ...extra } : { ...res, drop: false });
   const prune = (at = now()) => {
     const raw = load();
     const live = raw.filter((r) => Number(r.expiresAt) > Number(at)
@@ -375,13 +431,14 @@ export function createReminderStore({
     .sort((a, b) => a.at - b.at);
 
   /** 改一条的投递状态并落盘。找不到如实报错，不静默成功。 */
-  const patchDelivery = (id, patch) => {
+  const patchDelivery = (id, patch): any => {
     const key = String(id || '').trim();
     const live = load();
     const cur = live.find((r) => r.id === key);
     if (!cur) return { ok: false, message: '提醒已不在' };
     patch(cur);
-    save(live);
+    const saved = save(live);
+    if (!saved.ok) return saved;
     return { ok: true, deliveryStatus: cur.deliveryStatus };
   };
 
@@ -422,30 +479,9 @@ export function createReminderStore({
     const note = String(noteText || '').trim().slice(0, 500);
     if (!note) return { ok: false, message: '要提醒自己什么？把想说的话写进 note' };
     const rep = REPEATS.has(String(repeat || '')) ? String(repeat) : 'none';
-    /**
-     * until 可能是数字时间戳（工具层保留原类型），也可能是 "yyyy-mm-dd HH:MM" 字符串，
-     * 还可能是纯数字时间戳字符串。空值 = 不设截止；任何"非空但非法"的值必须报错，
-     * 不能静默落 0 变成无限重复。一次性闹钟不用截止，直接忽略 until。
-     */
-    const badUntil = { ok: false, message: '截止时间格式不对，要用 yyyy-mm-dd HH:MM（如 2026-12-31 09:00）或数字时间戳' };
-    let untilMs = 0;
-    if (rep !== 'none') {
-      const empty = until === undefined || until === null || until === '' || until === 0;
-      if (!empty) {
-        if (typeof until === 'number') {
-          if (!Number.isSafeInteger(until) || until <= 0) return badUntil;
-          untilMs = until;
-        } else if (typeof until === 'string') {
-          const s = until.trim();
-          if (!s) return badUntil;
-          untilMs = /^\d+$/.test(s) ? Number(s) : parseReminderTime(s, at);
-          if (!Number.isFinite(untilMs) || untilMs <= 0) return badUntil;
-        } else {
-          /** 布尔 / 对象 / 数组等一律拒绝，不静默变无限 */
-          return badUntil;
-        }
-      }
-    }
+    const untilRes: any = parseReminderUntil(rep, until, at);
+    if (!untilRes.ok) return untilRes;
+    const untilMs = untilRes.untilMs;
     if (rep !== 'none' && untilMs > 0 && untilMs <= atMs) {
       return { ok: false, message: '截止时间要比第一次触发的时间晚' };
     }
@@ -462,21 +498,21 @@ export function createReminderStore({
         ? atMs + REMINDER_GRACE_MS
         : (untilMs > 0 ? untilMs + REMINDER_GRACE_MS : atMs + PERIODIC_LIFETIME_MS),
     });
-    save([...live, reminder]);
+    const saved = save([...live, reminder]);
+    if (!saved.ok) return saved;
     const rhythm = rep === 'none' ? '' : `，之后${repeatText(reminder)}`;
     return { ok: true, id, at: reminder.atText, message: `已记下，${reminder.atText} 到点我会主动开口${rhythm}` };
   };
 
   /** 成功触发后：一次性删除，周期则算下一次保留；到期删除 */
-  const advance = (id, at = now()) => {
+  const advance = (id, at = now()): any => {
     const live = load();
     const cur = live.find((r) => r.id === id);
     if (!cur) return { ok: false, message: '提醒已不在' };
-    if (cur.repeat === 'none') { remove(id); return { ok: true, done: true }; }
+    if (cur.repeat === 'none') return withResult(remove(id), { done: true });
     const next = nextReminderOccurrence(cur, Number(at));
     if (!next || (cur.until > 0 && next > cur.until)) {
-      remove(id);
-      return { ok: true, done: true, expired: true, message: '周期提醒到截止时间了' };
+      return withResult(remove(id), { done: true, expired: true, message: '周期提醒到截止时间了' });
     }
     cur.at = next;
     cur.atText = reminderText(next);
@@ -486,8 +522,7 @@ export function createReminderStore({
     /** 重新排期 = 这一轮收场了，在途标记必须清掉，否则下一轮取件会被它挡住 */
     delete cur.deliveryStatus;
     cur.expiresAt = cur.until > 0 ? cur.until + REMINDER_GRACE_MS : next + PERIODIC_LIFETIME_MS;
-    save(live);
-    return { ok: true, done: false, nextAt: next, atText: cur.atText };
+    return withResult(save(live), { done: false, nextAt: next, atText: cur.atText });
   };
 
   /** 关一条；过期/已关的按对方口径如实报错，不静默成功 */
@@ -497,7 +532,8 @@ export function createReminderStore({
     if (!key || !live.some((r) => r.id === key)) {
       return { ok: false, message: '没找到这个提醒，可能已经过期或关闭了' };
     }
-    save(live.filter((r) => r.id !== key));
+    const saved = save(live.filter((r) => r.id !== key));
+    if (!saved.ok) return saved;
     return { ok: true, message: '这个小闹钟已关闭' };
   };
 
@@ -507,18 +543,16 @@ export function createReminderStore({
    * 而是顺延到下一周期时刻本轮作罢，越过 until 才真正删除。
    * @returns {{drop:boolean, reminder?:object, message:string}}
    */
-  const defer = (id, error = '', at = now()) => {
+  const defer = (id, error = '', at = now()): any => {
     const live = load();
     const cur = live.find((r) => r.id === id);
-    if (!cur) return { drop: true, message: '提醒已不在' };
+    if (!cur) return { ok: false, drop: true, message: '提醒已不在' };
     if (cur.repeat === 'none') {
-      remove(id);
-      return { drop: true, message: '一次性提醒本轮放弃' };
+      return withDrop(remove(id), { drop: true, message: '一次性提醒本轮放弃' });
     }
     const next = nextReminderOccurrence(cur, Number(at));
     if (!next || (cur.until > 0 && next > cur.until)) {
-      save(live.filter((r) => r.id !== id));
-      return { drop: true, message: '本轮放弃且周期已到截止，不再顺延' };
+      return withDrop(save(live.filter((r) => r.id !== id)), { drop: true, message: '本轮放弃且周期已到截止，不再顺延' });
     }
     cur.at = next;
     cur.atText = reminderText(next);
@@ -528,8 +562,7 @@ export function createReminderStore({
     /** 顺延 = 这一轮收场，同样清在途标记（否则下一周期永远取不到） */
     delete cur.deliveryStatus;
     cur.expiresAt = cur.until > 0 ? cur.until + REMINDER_GRACE_MS : next + PERIODIC_LIFETIME_MS;
-    save(live);
-    return { drop: false, reminder: cur, message: `本轮放弃，顺延到 ${reminderText(next)}` };
+    return withDrop(save(live), { drop: false, reminder: cur, message: `本轮放弃，顺延到 ${reminderText(next)}` });
   };
 
   /**
@@ -537,10 +570,10 @@ export function createReminderStore({
    * 首次失败把宽限期从 at+15min 起算；重试将耗尽宽限期则放弃；否则 attempts+1、nextAt+5min。
    * @returns {{drop:boolean, reminder?:object, message:string}}
    */
-  const fail = (id, error = '', at = now()) => {
+  const fail = (id, error = '', at = now()): any => {
     const live = load();
     const current = live.find((r) => r.id === id);
-    if (!current) return { drop: true, message: '提醒已不在' };
+    if (!current) return { ok: false, drop: true, message: '提醒已不在' };
     /**
      * 一次性首次失败把宽限期从现在起算；周期闹钟绝不能压短——
      * 它靠一年长的 expiresAt 活着，压成 15min 会被 prune 当成过期清掉。
@@ -561,33 +594,25 @@ export function createReminderStore({
         current.attempts += 1;
         current.nextAt = Number(at) + REMINDER_RETRY_MS;
         current.lastError = String(error || '触发失败').slice(0, 180);
-        save(live);
-        return { drop: false, reminder: current, message: '5 分钟后重试' };
+        return withDrop(save(live), { drop: false, reminder: current, message: '5 分钟后重试' });
       }
       /** 耗尽委托给 defer：与 reminderRetry=false 分支共用同一套周期顺延语义 */
-      const step = defer(id, error, at);
-      return step.drop
-        ? { drop: true, message: '本轮重试耗尽且周期已到截止，放弃' }
-        : { drop: false, reminder: step.reminder, message: `本轮重试耗尽，顺延到 ${reminderText(step.reminder.at)}` };
+      return failAfterDefer(defer(id, error, at));
     }
     if (Number(at) + REMINDER_RETRY_MS >= Number(current.expiresAt)) {
-      save(live.filter((r) => r.id !== id));
-      return { drop: true, message: '重试窗口耗尽，放弃' };
+      return withDrop(save(live.filter((r) => r.id !== id)), { drop: true, message: '重试窗口耗尽，放弃' });
     }
     current.attempts += 1;
     current.nextAt = Number(at) + REMINDER_RETRY_MS;
     current.lastError = String(error || '触发失败').slice(0, 180);
-    save(live);
-    return { drop: false, reminder: current, message: '5 分钟后重试' };
+    return withDrop(save(live), { drop: false, reminder: current, message: '5 分钟后重试' });
   };
 
-  /** 触发成功 / 不可重试时移除 */
-  const remove = (id) => {
-    save(load().filter((r) => r.id !== id));
-  };
+  /** 触发成功 / 不可重试时移除；返回写盘结果（失败不得假报成功） */
+  const remove = (id) => save(load().filter((r) => r.id !== id));
 
   return {
-    load, save, prune, list, add, close, fail, defer, remove, advance,
+    load, save, prune, list, status, add, close, fail, defer, remove, advance,
     markSending, markUnknown, markConfirmed,
   };
 }

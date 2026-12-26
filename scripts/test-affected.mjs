@@ -14,13 +14,22 @@
  *   node scripts/test-affected.mjs [--base <ref>] [--files <a,b,...>] [--list]
  *                                  [--full] [--smoke] [--jobs <n>] [--timeout <ms>]
  * 说明：
- *   --base <ref>     基准（默认 origin/main → main → HEAD~1，实际用的 base 会打印在摘要里）
- *   --files <a,b>    直接指定变更集（可重复；跳过 git，调试/单测用）
+ *   --base <ref>     基准（默认 origin/main → main，均不存在时回退全量并在摘要注明）
+ *   --files <a,b>    直接指定变更集（可重复；跳过 git，调试/单测用；不能为空值）
  *   --list           只打印摘要与选中的测试文件（每行一个），不执行
- *   --full           直接全量（等价于 test:parallel，但仍走本脚本）
+ *   --full           直接全量（等价于 test:parallel，但仍走本脚本；显式 --base 仍校验）
  *   --smoke          只跑固定 smoke 清单（调试用）
  *   --jobs <n>       --test-concurrency，默认 4
  *   --timeout <ms>   --test-timeout，默认 120000
+ *
+ * 健壮性约定（026）：
+ *   - 取值参数缺失、空串或以 `-` 开头（吞下一个 flag）一律报错 exit 2；
+ *   - 显式 --base（含 --full --base）不存在时报错 exit 2；
+ *   - 默认基准缺失或 git diff / ls-files 查询失败时回退全量（summary + stderr 写明原因），
+ *     绝不带着残缺变更集跑 affected；
+ *   - git diff 使用 --no-renames，重命名的新旧路径都会进入变更集；
+ *   - 静态导入扫描支持转义引号、无长度截断、分段路径拼接，动态插值/拼接按目录或文件名保守超集匹配，
+ *     无法界定范围的路径引用回退全量。
  */
 
 import fs from 'node:fs';
@@ -65,9 +74,13 @@ export const GENERIC_BASENAMES = Object.freeze(new Set([
   'helpers.js', 'helpers.ts',
 ]));
 
-/** 规范化仓库相对路径：反斜杠转正斜杠、去掉前导 `./`、去空白。 */
+/** 规范化仓库相对路径：去控制字符（含换行，保证摘要单行）、反斜杠转正斜杠、去前导 `./`。 */
 export function normalizeRel(file) {
-  return String(file ?? '').replace(/\\/g, '/').trim().replace(/^\.\//, '');
+  return String(file ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\\/g, '/')
+    .trim()
+    .replace(/^\.\//, '');
 }
 
 /** 变更集去重 + 排序（稳定、可复现）。 */
@@ -85,49 +98,69 @@ export function splitFiles(value) {
   return String(value ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 }
 
+function nonFlagValue(raw, flag) {
+  const s = String(raw ?? '');
+  const t = s.trim();
+  if (!t) throw new Error(`${flag} 参数值不能为空`);
+  if (t.startsWith('-')) throw new Error(`${flag} 的参数值不能是另一个参数（以 - 开头）：${t}`);
+  return t;
+}
+
 function parsePositiveInt(raw, flag) {
   const s = String(raw ?? '').trim();
   if (!/^\d+$/.test(s) || Number(s) <= 0) throw new Error(`${flag} 需要正整数，收到：${raw}`);
   return Number(s);
 }
 
-/** 解析命令行参数（纯函数；未知参数/非法值抛错）。 */
-export function parseArgs(argv = []) {
-  const out = {
-    base: null,
-    files: [],
-    filesProvided: false,
-    list: false,
-    full: false,
-    smoke: false,
-    jobs: DEFAULT_JOBS,
-    timeout: DEFAULT_TIMEOUT,
-    help: false,
-  };
-  const need = (i, flag) => {
-    if (i >= argv.length) throw new Error(`${flag} 缺少参数值`);
-    return argv[i];
-  };
-  for (let i = 0; i < argv.length; i++) {
-    const a = String(argv[i]);
-    if (a === '--') continue;
-    if (a === '--list') out.list = true;
-    else if (a === '--full') out.full = true;
-    else if (a === '--smoke') out.smoke = true;
-    else if (a === '--help' || a === '-h') out.help = true;
-    else if (a === '--base') out.base = need(++i, '--base');
-    else if (a.startsWith('--base=')) out.base = a.slice('--base='.length);
-    else if (a === '--files') { out.filesProvided = true; out.files.push(...splitFiles(need(++i, '--files'))); }
-    else if (a.startsWith('--files=')) { out.filesProvided = true; out.files.push(...splitFiles(a.slice('--files='.length))); }
-    else if (a === '--jobs') out.jobs = parsePositiveInt(need(++i, '--jobs'), '--jobs');
-    else if (a.startsWith('--jobs=')) out.jobs = parsePositiveInt(a.slice('--jobs='.length), '--jobs');
-    else if (a === '--timeout') out.timeout = parsePositiveInt(need(++i, '--timeout'), '--timeout');
-    else if (a.startsWith('--timeout=')) out.timeout = parsePositiveInt(a.slice('--timeout='.length), '--timeout');
-    else throw new Error(`未知参数：${a}（--help 查看用法）`);
+const VALUE_FLAGS = new Set(['--base', '--files', '--jobs', '--timeout']);
+const BOOL_FLAGS = new Set(['--list', '--full', '--smoke']);
+
+/** 把 --flag=value 规范展开为 ['--flag', value]，供统一取值校验处理。 */
+function expandEqualsArgs(argv) {
+  const out = [];
+  for (const item of argv) {
+    const a = String(item);
+    const eq = a.indexOf('=');
+    if (eq > 0 && VALUE_FLAGS.has(a.slice(0, eq))) out.push(a.slice(0, eq), a.slice(eq + 1));
+    else out.push(a);
   }
-  if (out.base !== null && !String(out.base).trim()) throw new Error('--base 不能为空');
+  return out;
+}
+
+function applyArgToken(out, argv, i) {
+  const a = argv[i];
+  if (a === '--') return i;
+  if (BOOL_FLAGS.has(a)) { out[a.slice(2)] = true; return i; }
+  if (a === '--help' || a === '-h') { out.help = true; return i; }
+  if (!VALUE_FLAGS.has(a)) throw new Error(`未知参数：${a}（--help 查看用法）`);
+  if (i + 1 >= argv.length) throw new Error(`${a} 缺少参数值`);
+  applyValueFlag(out, a, nonFlagValue(argv[i + 1], a));
+  return i + 1;
+}
+
+/** 解析命令行参数（纯函数；未知参数/非法值抛错）。 */
+export function parseArgs(rawArgv = []) {
+  const argv = expandEqualsArgs(rawArgv.map(String));
+  const out = {
+    base: null, files: [], filesProvided: false,
+    list: false, full: false, smoke: false,
+    jobs: DEFAULT_JOBS, timeout: DEFAULT_TIMEOUT, help: false,
+  };
+  for (let i = 0; i < argv.length; i++) i = applyArgToken(out, argv, i);
   out.files = normalizeChangedFiles(out.files);
   return out;
+}
+
+function applyValueFlag(out, flag, v) {
+  if (flag === '--base') out.base = v;
+  else if (flag === '--jobs') out.jobs = parsePositiveInt(v, flag);
+  else if (flag === '--timeout') out.timeout = parsePositiveInt(v, flag);
+  else if (flag === '--files') {
+    const parts = splitFiles(v);
+    if (!parts.length) throw new Error('--files 不能为空（需要至少一个文件路径）');
+    out.filesProvided = true;
+    out.files.push(...parts);
+  }
 }
 
 /**
@@ -176,48 +209,283 @@ export function logicalUnit(file) {
   };
 }
 
-/** 从测试文本中提取可能指向源码的路径命中（纯函数，供单测）。 */
-export function matchTestText(testFile, text, pathIndex, basenameIndex) {
-  const hits = new Set();
-  if (!text) return hits;
-  const dir = path.posix.dirname(normalizeRel(testFile));
-  for (const m of String(text).matchAll(/(['"`])([^'"`\r\n]{1,400})\1/g)) {
-    let s = m[2];
-    if (!s) continue;
-    // 模板字面量带插值：取 `${` 之前的静态前缀（如 `../src/host.js?ak=${...}`）
-    const tplIdx = s.indexOf('${');
-    if (tplIdx !== -1) s = s.slice(0, tplIdx);
-    s = s.trim();
-    if (!s || /^[a-z][a-z0-9+.-]*:\/\//i.test(s)) continue;
-    s = s.replace(/[?#].*$/, '').replace(/\\/g, '/');
-    if (!s) continue;
+function unescapeJsChar(ch) {
+  if (ch === 'n') return '\n';
+  if (ch === 'r') return '\r';
+  if (ch === 't') return '\t';
+  if (ch === '\n') return '';
+  return ch;
+}
 
-    // 1) 路径解析：相对 import/require/URL 字面量（同时兼容 ./ 被写成仓库根相对），
-    //    或仓库根相对路径字面量
-    const cands = [];
-    if (s.startsWith('./') || s.startsWith('../')) {
-      cands.push(path.posix.normalize(path.posix.join(dir, s)));
-      if (s.startsWith('./')) cands.push(path.posix.normalize(s.slice(2)));
-    } else if (/^(ts-src|src|client-src|client)\//.test(s)) {
-      cands.push(path.posix.normalize(s));
+/** 读取单/双引号字符串，支持反斜杠转义；返回闭合后的偏移与去转义值。 */
+function readSimpleString(text, start) {
+  const quote = text[start];
+  let value = '';
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\') {
+      if (text[i + 1] !== undefined) value += unescapeJsChar(text[i + 1]);
+      i += 2;
+      continue;
     }
-    for (const cand of cands) {
-      for (const v of [cand, `${cand}.js`, `${cand}.ts`, `${cand}/index.js`]) {
-        const ids = pathIndex.get(v);
-        if (ids) for (const id of ids) hits.add(id);
-      }
-    }
+    if (ch === quote) return { end: i + 1, value };
+    if (ch === '\n') break;
+    value += ch;
+    i++;
+  }
+  return { end: i, value };
+}
 
-    // 2) 独立文件名兜底：不含路径分隔符的字面量，与目标 basename 完全相等
-    if (!s.includes('/')) {
-      const b = path.posix.basename(s);
-      if (b && !GENERIC_BASENAMES.has(b)) {
-        const ids = basenameIndex.get(b);
-        if (ids) for (const id of ids) hits.add(id);
-      }
+const isCommentStart = (text, i) => text.startsWith('//', i) || text.startsWith('/*', i);
+
+function skipComment(text, i) {
+  if (text.startsWith('//', i)) {
+    const nl = text.indexOf('\n', i + 2);
+    return nl === -1 ? text.length : nl;
+  }
+  const end = text.indexOf('*/', i + 2);
+  return end === -1 ? text.length : end + 2;
+}
+
+function skipRegexFlags(text, i) {
+  let pos = i;
+  while (pos < text.length && /[a-z]/i.test(text[pos])) pos++;
+  return pos;
+}
+
+function skipRegexLiteral(text, start) {
+  let inClass = false;
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '\n') return start + 1;
+    if (ch === '[') inClass = true;
+    else if (ch === ']') inClass = false;
+    else if (ch === '/' && !inClass) return skipRegexFlags(text, i + 1);
+    i++;
+  }
+  return start + 1;
+}
+
+/** 跳过模板 `${...}` 插值（i 指向 `{`），返回闭合 `}` 之后的偏移。 */
+function skipTemplateInterpolation(text, i) {
+  let depth = 0;
+  let pos = i;
+  while (pos < text.length) {
+    const ch = text[pos];
+    if (ch === "'" || ch === '"') { pos = readSimpleString(text, pos).end; continue; }
+    if (ch === '`') { pos = readTemplateToken(text, pos).end; continue; }
+    if (isCommentStart(text, pos)) { pos = skipComment(text, pos); continue; }
+    if (ch === '{' || ch === '}') depth += ch === '{' ? 1 : -1;
+    if (ch === '}' && depth === 0) return pos + 1;
+    pos++;
+  }
+  return pos;
+}
+
+/** 读取模板字面量，记录各段静态文本 quasis（quasis.length > 1 表示含插值）。 */
+function readTemplateToken(text, start) {
+  const quasis = [];
+  let buf = '';
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\') {
+      if (text[i + 1] !== undefined) buf += unescapeJsChar(text[i + 1]);
+      i += 2;
+      continue;
+    }
+    if (ch === '`') { quasis.push(buf); return { end: i + 1, kind: 'tpl', quasis }; }
+    if (ch === '$' && text[i + 1] === '{') {
+      quasis.push(buf);
+      buf = '';
+      i = skipTemplateInterpolation(text, i + 1);
+      continue;
+    }
+    buf += ch;
+    i++;
+  }
+  quasis.push(buf);
+  return { end: i, kind: 'tpl', quasis };
+}
+
+const REGEX_PRECEDERS = new Set(['', '(', '[', '{', ',', ';', ':', '=', '!', '?', '&', '|', '+', '-', '*', '%', '<', '>', '~', '^']);
+const QUOTE_CHARS = new Set(["'", '"', '`']);
+
+function readLiteralAt(src, i) {
+  if (src[i] === "'" || src[i] === '"') {
+    const r = readSimpleString(src, i);
+    return { end: r.end, token: { kind: 'str', start: i, end: r.end, value: r.value } };
+  }
+  const r = readTemplateToken(src, i);
+  return { end: r.end, token: { start: i, end: r.end, kind: 'tpl', quasis: r.quasis } };
+}
+
+/** 词法提取字符串/模板字面量（跳过注释与常见正则字面量，避免正则内引号干扰后续 import）。 */
+export function extractLiterals(text) {
+  const src = String(text ?? '');
+  const tokens = [];
+  let prevSignificant = '';
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (isCommentStart(src, i)) { i = skipComment(src, i); continue; }
+    if (QUOTE_CHARS.has(ch)) {
+      const r = readLiteralAt(src, i);
+      tokens.push(r.token);
+      i = r.end;
+      prevSignificant = 'x';
+      continue;
+    }
+    if (ch === '/' && REGEX_PRECEDERS.has(prevSignificant)) {
+      const end = skipRegexLiteral(src, i);
+      if (end > i + 1) { i = end; prevSignificant = 'x'; continue; }
+    }
+    prevSignificant = ch;
+    i++;
+  }
+  return tokens;
+}
+
+function cleanPathString(raw) {
+  const s = String(raw ?? '').trim().replace(/\\/g, '/');
+  if (!s || /^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return '';
+  return s.replace(/[?#].*$/, '');
+}
+
+function addIdsTo(out, ids) {
+  if (ids) for (const id of ids) out.add(id);
+}
+
+function pathCandidates(s, dir) {
+  if (s.startsWith('./') || s.startsWith('../')) {
+    const cands = [path.posix.normalize(path.posix.join(dir, s))];
+    if (s.startsWith('./')) cands.push(path.posix.normalize(s.slice(2)));
+    return cands;
+  }
+  if (/^(ts-src|src|client-src|client)\//.test(s)) return [path.posix.normalize(s)];
+  return [];
+}
+
+function matchBareBasename(s, basenameIndex, out) {
+  if (s.includes('/')) return;
+  const b = path.posix.basename(s);
+  if (b && !GENERIC_BASENAMES.has(b)) addIdsTo(out, basenameIndex.get(b));
+}
+
+/** 对单个静态路径/文件名字符串做精确路径、长路径后缀与 basename 匹配。 */
+function matchStaticString(raw, ctx, out) {
+  const s = cleanPathString(raw);
+  if (!s) return;
+  const keys = pathCandidates(s, ctx.dir).flatMap((cand) => [cand, `${cand}.js`, `${cand}.ts`, `${cand}/index.js`]);
+  for (const key of keys) addIdsTo(out, ctx.pathIndex.get(key));
+  for (const [key, ids] of ctx.pathIndex) if (s === key || s.endsWith(`/${key}`)) addIdsTo(out, ids);
+  matchBareBasename(s, ctx.basenameIndex, out);
+}
+
+function sourceDirPrefix(head, dir) {
+  let dp = '';
+  if (head.startsWith('./') || head.startsWith('../')) {
+    dp = path.posix.normalize(path.posix.join(dir, head));
+    if (!dp.endsWith('/')) dp += '/';
+  } else if (/^(ts-src|src|client-src|client)\//.test(head)) {
+    dp = head;
+  }
+  return /^(ts-src|src|client-src|client)\//.test(dp) ? dp : '';
+}
+
+function matchTailBasename(lastRaw, basenameIndex, out) {
+  const tail = cleanPathString(lastRaw);
+  const seg = tail.split('/').filter(Boolean).pop() || '';
+  if (/^[^\s]+\.(?:js|ts)$/.test(seg)) addIdsTo(out, basenameIndex.get(seg));
+}
+
+/** 模板插值 / 拼接等动态引用：保守超集匹配；返回 false 表示无法界定范围。 */
+function matchDynamicRef(headRaw, lastRaw, ctx, out) {
+  const local = new Set();
+  const head = cleanPathString(headRaw);
+  matchStaticString(head, ctx, local);
+  const dp = head.endsWith('/') ? sourceDirPrefix(head, ctx.dir) : '';
+  if (dp) for (const [key, ids] of ctx.pathIndex) if (key.startsWith(dp)) addIdsTo(local, ids);
+  // 静态前缀已是完整文件名（插值仅在 query 里）或已锁定源码目录 → 目标范围确定
+  const bounded = Boolean(dp) || /\.(js|ts)$/.test(head);
+  if (!bounded && local.size === 0) matchTailBasename(lastRaw, ctx.basenameIndex, local);
+  for (const id of local) out.add(id);
+  return local.size > 0 || bounded;
+}
+
+const looksPathLike = (s) => /^(?:\.\.?\/|(?:ts-src|src|client-src|client)\/)/.test(String(s || '').trim());
+
+function commaStringRuns(tokens, text) {
+  const runs = [];
+  let run = [];
+  const flush = () => { if (run.length) runs.push(run); run = []; };
+  for (const t of tokens) {
+    if (t.kind !== 'str') { flush(); continue; }
+    if (run.length && !/^\s*,\s*$/.test(text.slice(run[run.length - 1].end, t.start))) flush();
+    run.push(t);
+  }
+  flush();
+  return runs;
+}
+
+function runWindowStrings(run) {
+  const out = [];
+  for (let i = 0; i < run.length; i++) {
+    let acc = run[i].value;
+    for (let j = i + 1; j < Math.min(run.length, i + 4); j++) {
+      acc = `${acc}/${run[j].value}`;
+      out.push(acc);
     }
   }
-  return hits;
+  return out;
+}
+
+/** 提取分段路径（如 join(ROOT, 'src', 'utils.js')）的连续字面量组合。 */
+function collectSegmentStrings(tokens, text) {
+  return commaStringRuns(tokens, text).flatMap(runWindowStrings);
+}
+
+function analyzeOneToken(t, pos, ctx, out) {
+  if (t.kind === 'str') {
+    matchStaticString(t.value, ctx, out.hits);
+    const nextStr = pos.next?.kind === 'str' ? pos.next.value : '';
+    if (!/^\s*\+/.test(pos.gapAfter) || !looksPathLike(t.value)) return;
+    if (!matchDynamicRef(t.value, nextStr, ctx, out.hits)) out.unresolvable.push(t.value.slice(0, 80));
+    return;
+  }
+  if (t.quasis.length === 1) {
+    matchStaticString(t.quasis[0], ctx, out.hits);
+    return;
+  }
+  const head = t.quasis[0];
+  const last = t.quasis[t.quasis.length - 1];
+  const nonPath = !looksPathLike(head) && !looksPathLike(last);
+  if (!matchDynamicRef(head, last, ctx, out.hits) && !nonPath) out.unresolvable.push('模板 ' + head + '${…}（含插值）');
+}
+
+/** 分析测试文本对变更源码的引用：返回命中集合与无法界定范围的动态路径引用。 */
+export function analyzeTestRefs(testFile, text, pathIndex, basenameIndex) {
+  const src = String(text || '');
+  const ctx = { dir: path.posix.dirname(normalizeRel(testFile)), pathIndex, basenameIndex };
+  const out = { hits: new Set(), unresolvable: [] };
+  if (!src) return out;
+  const tokens = extractLiterals(src);
+  tokens.forEach((t, i) => {
+    const next = tokens[i + 1];
+    const pos = { next, gapAfter: src.slice(t.end, next ? next.start : src.length) };
+    analyzeOneToken(t, pos, ctx, out);
+  });
+  for (const s of collectSegmentStrings(tokens, src)) matchStaticString(s, ctx, out.hits);
+  return out;
+}
+
+/** 从测试文本中提取可能指向源码的路径命中（纯函数，供单测）。 */
+export function matchTestText(testFile, text, pathIndex, basenameIndex) {
+  return analyzeTestRefs(testFile, text, pathIndex, basenameIndex).hits;
 }
 
 /**
@@ -233,6 +501,42 @@ export function matchTestText(testFile, text, pathIndex, basenameIndex) {
  * @returns {{base: string|null, mode: 'affected'|'full', full: boolean, changed: string[],
  *   selected: string[], total: number, reasons: string[], reason: string, smoke: string[]}}
  */
+function buildSourceIndexes(sourceFiles) {
+  const pathIndex = new Map();
+  const basenameIndex = new Map();
+  const addIndex = (index, key, id) => {
+    if (!index.has(key)) index.set(key, new Set());
+    index.get(key).add(id);
+  };
+  for (const f of sourceFiles) {
+    const unit = logicalUnit(f);
+    if (!unit) continue;
+    const id = unit.paths[0];
+    for (const p of unit.paths) addIndex(pathIndex, p, id);
+    for (const b of unit.basenames) addIndex(basenameIndex, b, id);
+  }
+  return { pathIndex, basenameIndex };
+}
+
+/** 扫描全集中引用变更源码的测试；返回命中的测试集、引用说明与动态路径回退原因。 */
+function matchSourceTestSet(sourceFiles, universe, read) {
+  const { pathIndex, basenameIndex } = buildSourceIndexes(sourceFiles);
+  const matched = new Set();
+  const dynamicFallbacks = [];
+  for (const t of universe) {
+    const { hits, unresolvable } = analyzeTestRefs(t, read(t), pathIndex, basenameIndex);
+    if (unresolvable.length) dynamicFallbacks.push(`${t}(${unresolvable[0]})`);
+    if (hits.size > 0) matched.add(t);
+  }
+  const reason = `source: ${sourceFiles.join(', ')} -> ${matched.size} referencing test(s)`;
+  let fallbackReason = '';
+  if (dynamicFallbacks.length) {
+    const more = dynamicFallbacks.length > 3 ? ` 等 ${dynamicFallbacks.length} 个测试` : '';
+    fallbackReason = `full fallback: unresolvable dynamic path ref in ${dynamicFallbacks.slice(0, 3).join(', ')}${more}`;
+  }
+  return { matched, reason, fallbackReason };
+}
+
 export function selectTests({
   changedFiles = [],
   tests = [],
@@ -287,29 +591,10 @@ export function selectTests({
   // 源码/产物 → 映射到引用/读取它的测试（保守超集）
   const sourceFiles = classified.filter((c) => c.kind === 'source').map((c) => c.file);
   if (sourceFiles.length) {
-    const pathIndex = new Map(); // path -> Set<unitId>
-    const basenameIndex = new Map(); // basename -> Set<unitId>
-    const addIndex = (index, key, id) => {
-      if (!index.has(key)) index.set(key, new Set());
-      index.get(key).add(id);
-    };
-    for (const f of sourceFiles) {
-      const unit = logicalUnit(f);
-      if (!unit) continue;
-      const id = unit.paths[0];
-      for (const p of unit.paths) addIndex(pathIndex, p, id);
-      for (const b of unit.basenames) addIndex(basenameIndex, b, id);
-    }
-    let hitTests = 0;
-    for (const t of universe) {
-      const text = read(t);
-      const hits = matchTestText(t, text, pathIndex, basenameIndex);
-      if (hits.size > 0) {
-        selected.add(t);
-        hitTests++;
-      }
-    }
-    reasons.push(`source: ${sourceFiles.join(', ')} -> ${hitTests} referencing test(s)`);
+    const srcMatch = matchSourceTestSet(sourceFiles, universe, read);
+    if (srcMatch.fallbackReason) return fullResult(srcMatch.fallbackReason);
+    for (const t of srcMatch.matched) selected.add(t);
+    reasons.push(srcMatch.reason);
   }
 
   // 任何变更集最后都并入固定 smoke
@@ -339,8 +624,10 @@ export function formatSummary({
   mode = 'affected',
   reason = '',
 } = {}) {
-  const tail = reason ? ` reason=${reason}` : '';
-  return `[test:affected] base=${base ?? '(auto)'} changed=${changedCount} selected=${selectedCount}/${totalCount} mode=${mode}${tail}`;
+  const cleanReason = String(reason || '').replace(/[\u0000-\u001f\u007f]+/g, ' ');
+  const cleanBase = String(base ?? '(auto)').replace(/[\u0000-\u001f\u007f]+/g, '');
+  const tail = cleanReason ? ` reason=${cleanReason}` : '';
+  return `[test:affected] base=${cleanBase} changed=${changedCount} selected=${selectedCount}/${totalCount} mode=${mode}${tail}`;
 }
 
 /** --list 输出（摘要 + 每个选中文件一行；不执行）。 */
@@ -393,7 +680,7 @@ function git(root, args) {
   return r.stdout;
 }
 
-/** 解析基准：显式 --base 必须存在；默认 origin/main → main → HEAD~1。 */
+/** 解析基准：显式 --base 必须存在；默认只取 origin/main → main（不再静默退 HEAD~1）。 */
 export function resolveBaseRef(root, requested) {
   if (requested) {
     if (git(root, ['rev-parse', '--verify', '--quiet', `${requested}^{commit}`]) === null) {
@@ -401,28 +688,121 @@ export function resolveBaseRef(root, requested) {
     }
     return { base: requested, fallback: false };
   }
-  for (const cand of ['origin/main', 'main', 'HEAD~1']) {
+  for (const cand of ['origin/main', 'main']) {
     if (git(root, ['rev-parse', '--verify', '--quiet', `${cand}^{commit}`]) !== null) {
       return { base: cand, fallback: cand !== 'origin/main' };
     }
   }
-  throw new Error('无法确定基准（依次尝试 origin/main、main、HEAD~1 均不存在），请用 --base 指定');
+  throw new Error('无法确定默认基准（origin/main、main 均不存在），请用 --base 指定');
 }
 
-/** 变更集 = git diff <base>（已提交+暂存+未暂存）+ 未跟踪文件；去重排序。 */
+function gitStrict(root, args, label) {
+  const r = spawnSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (r.error || r.status !== 0) {
+    const detail = String(r.stderr || r.error?.message || '').split(/\r?\n/)[0].trim();
+    throw new Error(`${label} 查询失败（exit ${r.status ?? 'error'}）${detail ? `：${detail}` : ''}`);
+  }
+  return r.stdout;
+}
+
+/** 变更集 = git diff --no-renames <base>（新旧双路径）+ 未跟踪文件；git 失败抛错，不吞错。 */
 export function listChangedFiles(root, base) {
-  const diff = git(root, ['diff', '--name-only', '-z', base]) ?? '';
-  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z']) ?? '';
+  const diff = gitStrict(root, ['diff', '--name-only', '--no-renames', '-z', base], 'git diff');
+  const untracked = gitStrict(root, ['ls-files', '--others', '--exclude-standard', '-z'], 'git ls-files');
   return normalizeChangedFiles([...diff.split('\0'), ...untracked.split('\0')]);
+}
+
+function buildFullResult(base, tests, changed, reason) {
+  return {
+    base,
+    mode: 'full',
+    full: true,
+    changed,
+    selected: [...tests],
+    total: tests.length,
+    reasons: [reason],
+    reason,
+    smoke: [],
+  };
+}
+
+/** 解析默认基准 origin/main → main；失败返回 null（不抛）。 */
+function tryAutoBase(root) {
+  try { return resolveBaseRef(root, null); } catch { return null; }
+}
+
+function planFullRun(repoRoot, args, tests) {
+  if (args.base) resolveBaseRef(repoRoot, args.base); // 显式坏 ref → 抛错 exit 2
+  const auto = args.base ? null : tryAutoBase(repoRoot);
+  const base = args.base ?? auto?.base ?? '(full)';
+  const baseNote = auto?.fallback ? `base fallback: origin/main missing -> ${base}` : '';
+  let changed = [];
+  try {
+    changed = listChangedFiles(repoRoot, base);
+  } catch (e) {
+    console.error(`[test:affected] ${e.message}（--full 模式仍执行全量）`);
+  }
+  return { base, extraReason: baseNote, result: buildFullResult(base, tests, changed, '--full') };
+}
+
+function planAffectedRun(repoRoot, args, tests, readText) {
+  if (args.base) {
+    resolveBaseRef(repoRoot, args.base); // 显式坏 ref → 抛错 exit 2
+    return affectedWithGitChanges({ repoRoot, base: args.base, tests, readText, baseNote: '' });
+  }
+  const auto = tryAutoBase(repoRoot);
+  if (!auto) {
+    const reason = 'full fallback: default base missing (origin/main, main 均不存在)';
+    console.error('[test:affected] 默认基准 origin/main、main 均不存在，回退全量');
+    return { base: '(auto)', extraReason: '', result: buildFullResult('(auto)', tests, [], reason) };
+  }
+  const baseNote = auto.fallback ? `base fallback: origin/main missing -> ${auto.base}` : '';
+  return affectedWithGitChanges({ repoRoot, base: auto.base, tests, readText, baseNote });
+}
+
+function affectedWithGitChanges({ repoRoot, base, tests, readText, baseNote }) {
+  try {
+    const changed = listChangedFiles(repoRoot, base);
+    return { base, extraReason: baseNote, result: selectTests({ changedFiles: changed, tests, readText, base }) };
+  } catch (e) {
+    const msg = String(e.message || e).split(/\r?\n/)[0];
+    console.error(`[test:affected] Git 变更查询失败，回退全量：${msg}`);
+    return { base, extraReason: baseNote, result: buildFullResult(base, tests, [], `full fallback: git query failed (${msg})`) };
+  }
+}
+
+function planRun(repoRoot, args, tests, readText) {
+  if (args.smoke) {
+    const base = args.base ?? '(smoke)';
+    const smoke = DEFAULT_SMOKE.map(normalizeRel).filter((f) => tests.includes(f)).sort();
+    const reason = '--smoke (smoke only)';
+    return {
+      base,
+      extraReason: '',
+      result: { base, mode: 'affected', full: false, changed: [], selected: smoke, total: tests.length, reasons: [reason], reason, smoke },
+    };
+  }
+  if (args.full) return planFullRun(repoRoot, args, tests);
+  if (args.filesProvided) {
+    const changed = normalizeChangedFiles(args.files);
+    const base = args.base ?? '(files)';
+    return { base, extraReason: '', result: selectTests({ changedFiles: changed, tests, readText, base }) };
+  }
+  return planAffectedRun(repoRoot, args, tests, readText);
 }
 
 function printHelp() {
   console.log(`用法：node scripts/test-affected.mjs [选项]
 
-  --base <ref>      基准（默认 origin/main，不存在则 main，再不行 HEAD~1）
-  --files <a,b,...> 直接指定变更集（可重复；跳过 git，调试/单测用）
+  --base <ref>      基准（默认 origin/main → main，均不存在则回退全量并说明；坏 ref exit 2）
+  --files <a,b,...> 直接指定变更集（可重复；跳过 git；不能为空值或下一个 flag）
   --list            只打印摘要与选中的测试文件，不执行
-  --full            直接全量（等价 test:parallel，但仍走本脚本）
+  --full            直接全量（等价 test:parallel，但仍走本脚本；显式 --base 仍校验）
   --smoke           只跑固定 smoke 清单（调试用）
   --jobs <n>        并行度（--test-concurrency），默认 ${DEFAULT_JOBS}
   --timeout <ms>    单测超时（--test-timeout），默认 ${DEFAULT_TIMEOUT}
@@ -445,78 +825,15 @@ function runMain() {
 
   const tests = listTests(repoRoot);
   const readText = (t) => fs.readFileSync(path.join(repoRoot, t), 'utf8');
-
-  let changed = [];
-  let base = args.base;
-  let baseNote = '';
-  let forcedMode = null;
-  let forcedReason = '';
-
-  if (args.smoke) {
-    forcedMode = 'affected';
-    forcedReason = '--smoke (smoke only)';
-    base = base ?? '(smoke)';
-  } else if (args.full) {
-    forcedMode = 'full';
-    forcedReason = '--full';
-    if (!base) {
-      try {
-        const r = resolveBaseRef(repoRoot, null);
-        base = r.base;
-        if (r.fallback) baseNote = `base fallback: origin/main missing -> ${r.base}`;
-        changed = listChangedFiles(repoRoot, base);
-      } catch {
-        base = '(full)';
-      }
-    } else {
-      changed = listChangedFiles(repoRoot, base);
-    }
-  } else if (args.filesProvided) {
-    changed = normalizeChangedFiles(args.files);
-    base = base ?? '(files)';
-  } else {
-    try {
-      const r = resolveBaseRef(repoRoot, base);
-      base = r.base;
-      if (r.fallback) baseNote = `base fallback: origin/main missing -> ${r.base}`;
-      changed = listChangedFiles(repoRoot, base);
-    } catch (e) {
-      console.error(`[test:affected] ${e.message}`);
-      process.exit(2);
-    }
+  let plan;
+  try {
+    plan = planRun(repoRoot, args, tests, readText);
+  } catch (e) {
+    console.error(`[test:affected] ${e.message}`);
+    process.exit(2);
   }
 
-  let result;
-  if (forcedMode === 'full') {
-    result = {
-      base,
-      mode: 'full',
-      full: true,
-      changed,
-      selected: [...tests],
-      total: tests.length,
-      reasons: [forcedReason],
-      reason: forcedReason,
-      smoke: [],
-    };
-  } else if (forcedMode === 'affected') {
-    const smoke = DEFAULT_SMOKE.map(normalizeRel).filter((f) => tests.includes(f)).sort();
-    result = {
-      base,
-      mode: 'affected',
-      full: false,
-      changed,
-      selected: smoke,
-      total: tests.length,
-      reasons: [forcedReason],
-      reason: forcedReason,
-      smoke,
-    };
-  } else {
-    result = selectTests({ changedFiles: changed, tests, readText, base });
-  }
-
-  const extraReason = baseNote;
+  const { base, extraReason, result } = plan;
   const reason = [result.reason, extraReason].filter(Boolean).join('; ');
   const summary = formatSummary({
     base,

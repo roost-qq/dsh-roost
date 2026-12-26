@@ -20,7 +20,7 @@ import {
   transcribeChatImages, usableVisionImages, canSeeForAuto,
   CHAT_VISION_MAX, CHAT_VISION_PROMPT,
 } from '../src/host.js';
-import { createLlmVision } from '../src/ext-llm.js';
+import { createLlmVision, MAX_B64 } from '../src/ext-llm.js';
 import { createPayloadBuilder } from '../src/roost-payload.js';
 
 const readRepo = (rel) => readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
@@ -493,6 +493,127 @@ test('007-13 用量记账：经真实 createLlmVision 调看图模型，sel 生�
   assert.equal(usage[0].extId, 'host-chat');
   assert.equal(usage[0].model, 'mv');
   assert.deepEqual(usage[0].usage, { uncached: 300, cacheRead: 100, cacheWrite: 5, output: 40 });
+});
+
+test('023 混合大小图：大图不再静默丢弃，注明未看数量/原因/原始序号，编号保留', async () => {
+  const big = { data: 'A'.repeat(MAX_B64 + 50_000), mediaType: 'image/png' };
+  const seen = [];
+  const r = await transcribeChatImages({
+    visionModel: { provider: 'p', model: 'm' },
+    vision: true,
+    images: [big, img('B'), img('C')],
+    llmVision: async (body) => {
+      seen.push(body);
+      return { ok: true, text: '【图2】一只猫。\n【图3】一份报错截图。' };
+    },
+  });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].images.map((x) => x.label), ['【图1】', '【图2】', '【图3】'], '每张图按聊天原始序号标注');
+  assert.deepEqual(seen[0].images.map((x) => x.data.slice(0, 1)), ['A', 'B', 'C']);
+  assert.equal(r.mode, 'success');
+  assert.deepEqual(r.images, [], '非 auto 成功仍只给聊天模型文本');
+  assert.deepEqual(r.viewed, [2, 3], '实际转述的是原始第 2、3 张');
+  assert.deepEqual(r.dropped, { overLimit: 0, tooLarge: 1, invalid: 0, total: 1, indices: [1] });
+  assert.ok(r.block.includes('另有 1 张未看'), '必须写明未看张数');
+  assert.ok(r.block.includes('单张超看图模型限制 1 张'), '写明原因');
+  assert.ok(r.block.includes('未看的原始序号：【图1】'), '写明未看的原始序号');
+});
+
+test('023 真实 createLlmVision：混合批次只发小图，图片前带原始编号标签并返回 dropped 统计', async () => {
+  const streamParams = [];
+  const ctx = {
+    get(name) {
+      if (name === 'llm') {
+        return {
+          stream(params) {
+            streamParams.push(params);
+            return (async function* gen() { yield { type: 'text-delta', text: '【图2】猫\n【图3】截图' }; })();
+          },
+        };
+      }
+      if (name === 'attachments') return { async admitPromptContent(c) { return c; } };
+      return null;
+    },
+  };
+  const llmVision = createLlmVision({ getCtx: () => ctx, cfgOf: () => ({}), log: () => {} });
+  const big = { data: 'A'.repeat(MAX_B64 + 1), mediaType: 'image/png' };
+  const direct = await llmVision({
+    sel: { provider: 'p', model: 'm' }, prompt: '看图',
+    images: [big, { data: 'B'.repeat(160), mediaType: 'image/png' }],
+  });
+  assert.equal(direct.ok, true);
+  assert.equal(direct.receivedCount, 2);
+  assert.equal(direct.usedCount, 1);
+  assert.deepEqual(direct.dropped, [{ index: 0, reason: 'too-large' }]);
+
+  const r = await transcribeChatImages({
+    visionModel: { provider: 'p', model: 'm' },
+    vision: true,
+    images: [big, img('B'), img('C')],
+    llmVision,
+  });
+  assert.equal(r.mode, 'success');
+  const content = streamParams.at(-1).messages[0].content;
+  assert.equal(content.filter((b) => b.type === 'image').length, 2, '只把 2 张小图发给看图模型');
+  const texts = content.filter((b) => b.type === 'text').map((b) => b.text);
+  assert.ok(texts[0].includes('原始编号'), '提示词说明每张图前有原始编号');
+  assert.ok(texts.includes('【图2】') && texts.includes('【图3】'), '小图保留原始编号标签');
+  assert.ok(!texts.includes('【图1】'), '被丢的大图编号不会冒充小图');
+  assert.ok(r.block.includes('另有 1 张未看'));
+});
+
+test('023 超出 4 张 + 超大图：两类原因分别计数，序号完整且最多 4 张不变', async () => {
+  const big = { data: 'A'.repeat(MAX_B64 + 1), mediaType: 'image/png' };
+  const seen = [];
+  const r = await transcribeChatImages({
+    visionModel: { provider: 'p', model: 'm' },
+    vision: true,
+    images: [big, img('B'), img('C'), img('D'), img('E'), img('F')],
+    llmVision: async (body) => { seen.push(body); return { ok: true, text: '【图2】【图3】【图4】' }; },
+  });
+  assert.equal(seen[0].images.length, 4, '最多送 4 张候选，契约不变');
+  assert.deepEqual(r.viewed, [2, 3, 4]);
+  assert.deepEqual(r.dropped, { overLimit: 2, tooLarge: 1, invalid: 0, total: 3, indices: [1, 5, 6] });
+  assert.ok(r.block.includes('另有 3 张未看'));
+  assert.ok(r.block.includes('超出 4 张上限（一次最多转述 4 张）2 张'));
+  assert.ok(r.block.includes('单张超看图模型限制 1 张'));
+  assert.ok(r.block.includes('未看的原始序号：【图1】、【图5】、【图6】'));
+});
+
+test('023 全大图仍诚实回退；auto 且聊天模型能看图时未转述大图交回聊天模型', async () => {
+  const big = { data: 'A'.repeat(MAX_B64 + 1), mediaType: 'image/png' };
+  const fallback = await transcribeChatImages({
+    visionModel: { provider: 'p', model: 'm' },
+    vision: true,
+    images: [big],
+    llmVision: async () => ({ ok: false, message: `没有可用的图片（单张超过 ${Math.round(MAX_B64 / 1000)} KB）` }),
+  });
+  assert.equal(fallback.mode, 'fallback');
+  assert.deepEqual(fallback.images, [big]);
+  assert.equal(fallback.dropped.tooLarge, 1);
+  assert.ok(fallback.block.includes('这次没能用看图模型看图'));
+
+  const autoYes = await transcribeChatImages({
+    visionModel: { provider: 'p', model: 'm' },
+    vision: 'auto',
+    images: [big, img('B')],
+    llmVision: async () => ({ ok: true, text: '【图2】猫' }),
+    canSeeChat: async () => true,
+  });
+  assert.equal(autoYes.mode, 'success');
+  assert.equal(autoYes.images.length, 1, '未转述大图交回能看图的聊天模型');
+  assert.equal(autoYes.images[0].data, big.data);
+  assert.ok(autoYes.block.includes('已原样交给聊天模型'));
+
+  const autoNo = await transcribeChatImages({
+    visionModel: { provider: 'p', model: 'm' },
+    vision: 'auto',
+    images: [big, img('B')],
+    llmVision: async () => ({ ok: true, text: '【图2】猫' }),
+    canSeeChat: async () => false,
+  });
+  assert.deepEqual(autoNo.images, [], '聊天模型看不了图时不硬塞原图');
+  assert.ok(autoNo.block.includes('另有 1 张未看'));
 });
 
 /* ---------------- 接线 / 面板 / 文档 ---------------- */

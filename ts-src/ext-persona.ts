@@ -40,7 +40,7 @@
  * · scope 统一 `prompt:write`：能改提示词来源的人，本来就能看到它。
  */
 
-import { pickPersonaId } from './personas.js';
+import { pickPersonaId, nextByChatWithKeys } from './personas.js';
 
 /** 人格正文上限。正常人写不出 20 万字符，超了基本是拿错文件或者脚本跑飞 */
 export const MAX_PERSONA_CHARS = 200_000;
@@ -65,6 +65,66 @@ const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
  * 的 id 被切短之后可能正好等于**另一个真实会话**的 id，于是「给 A 群换人格」
  * 变成了「给 B 群换人格」，而两边都收到 `ok:true`。
  */
+/** `session.configure` 会话键解析：接受原始 chatId 或 sessionKey，输出 canonical 映射键 keyId 与存储键 sessionKey */
+function resolveConfigureKeyPair(rawChatId, resolveKeys) {
+  const input = String(rawChatId || '').trim();
+  if (!input) return { keyId: '', sessionKey: '' };
+  const useHook = typeof resolveKeys === 'function';
+  const pair = useHook ? (resolveKeys(input) || {}) : { chatId: input, sessionKey: input };
+  return {
+    keyId: String(pair.chatId || input).trim(),
+    sessionKey: String(pair.sessionKey || input).trim(),
+  };
+}
+
+/** 写/删 `model.byChat`（值是对象，不走字符串 byChat helper）：先清 canonical 与旧 sessionKey 两键，需要时再写 canonical */
+function nextModelByChat(byChat, keyId, sessionKey, modelSpec = null) {
+  const out = { ...(byChat && typeof byChat === 'object' ? byChat : {}) };
+  for (const k of [keyId, sessionKey].filter(Boolean)) delete out[k];
+  if (!keyId) return out;
+  if (!modelSpec) return out;
+  out[keyId] = modelSpec;
+  return out;
+}
+
+function applyWantPersonaChange(next, o) {
+  if (!o.wantPersona) return [];
+  if (o.senderId) next.persona.bySender[o.senderId] = o.wantPersona;
+  else if (o.keyId) next.persona.byChat = nextByChatWithKeys(next.persona.byChat, { personaKey: o.keyId, sessionKey: o.sessionKey }, o.wantPersona);
+  else next.persona.current = o.wantPersona;
+  return ['persona'];
+}
+
+function applyModelChange(next, o) {
+  if (!o.hasModelField) return [];
+  next.model.byChat = nextModelByChat(next.model.byChat, o.keyId, o.sessionKey, o.modelSpec);
+  if (!o.keyId) next.model.default = o.modelSpec || {};
+  return ['model'];
+}
+
+function clearSessionPersona(next, o) {
+  if (o.senderId) { delete next.persona.bySender[o.senderId]; return; }
+  if (o.keyId) {
+    next.persona.byChat = nextByChatWithKeys(next.persona.byChat, { personaKey: o.keyId, sessionKey: o.sessionKey }, '');
+    return;
+  }
+  /** 全局没有「不选」这一档：清掉就是回到内置默认 */
+  next.persona.current = 'default';
+}
+
+function applyOneClearChange(next, what, o) {
+  if (what === 'persona') { clearSessionPersona(next, o); return 'persona'; }
+  if (what !== 'model') return '';
+  next.model.byChat = nextModelByChat(next.model.byChat, o.keyId, o.sessionKey, null);
+  if (!o.keyId) next.model.default = {};
+  return 'model';
+}
+
+function applyClearChanges(next, clear, o) {
+  /** 不认识的键经 applyOneClearChange 返回空串后过滤掉，静默忽略 */
+  return clear.map((w) => applyOneClearChange(next, w, o)).filter(Boolean);
+}
+
 function readChatId(raw, label = 'chatId') {
   const v = String(raw ?? '').trim();
   if (v.length > MAX_CHAT_ID) {
@@ -129,13 +189,15 @@ export function composePersonaText({ raw = '', label = '', selfName = '', tags =
  * @param {()=>object} p.loadDiskCfg       磁盘配置（整份写的基线）
  * @param {(next:object)=>object} p.saveCfg 整份保存并回写内存，返回新的 cfg
  * @param {(ids:string[])=>void} [p.clearRefs] 删人格后清 `byChat` 里的失效引用
- * @param {(info:{id:string,chatId:string,label:string})=>void} [p.onSwitched]
+ * @param {(info:{id:string,chatId:string,senderId:string,label:string})=>void} [p.onSwitched] `chatId` 为映射后的 canonical 原始 chatId（未提供 `resolveKeys` 时等于入参）
+ * @param {(chatId:string)=>({chatId:string,sessionKey:string})} [p.resolveKeys] 会话键解析：入参可为原始 chatId 或 sessionKey，返回人格映射键与存储/重置键
  * @param {(info:{kind:'save'|'create'|'remove',id:string,chars:number})=>void} [p.onWrite] 写成功后通知（默认 no-op，失败不调用）
  * @param {(m:string)=>void} [p.log]
  */
 export function createExtPersona({
   personas, cfgOf, loadDiskCfg, saveCfg,
   clearRefs = () => {}, onSwitched = () => {}, onWrite = () => {}, log = () => {},
+  resolveKeys = null,
 }: any = {}) {
   if (!personas || typeof personas.save !== 'function') throw new Error('人格接口需要 personas');
   if (typeof cfgOf !== 'function') throw new Error('人格接口需要 cfgOf');
@@ -152,9 +214,9 @@ export function createExtPersona({
    * 给某人指定了专属人格，这里还会回报全局那个——调用方以为没设上，或者以为
    * 设错了人。
    */
-  const effectiveOf = (chatId, senderId = '') => {
+  const effectiveOf = (chatId, senderId = '', sessionKey = '') => {
     const c = cfgOf() || {};
-    return pickPersonaId({ persona: c.persona, chatId, senderId });
+    return pickPersonaId({ persona: c.persona, chatId, sessionKey, senderId });
   };
 
   /** 长度闸：超上限直接抛，正常返回字数。调用方统一 catch 转 400 */
@@ -367,6 +429,10 @@ export function createExtPersona({
       }
       if (chatId && BAD_KEYS.has(chatId)) return bad('chatId 不合法');
 
+      /** 键职责拆分：传原始 chatId 或 sessionKey 都兼容；映射写 keyId，会话重置用 sessionKey（onSwitched 反查） */
+      const { keyId, sessionKey } = resolveConfigureKeyPair(chatId, resolveKeys);
+      if (BAD_KEYS.has(keyId)) return bad('chatId 不合法');
+
       const wantPersona = 'persona' in b ? str(b.persona, 200) : '';
       const modelSpec = normalizeModelSpec(b.model);
       const hasModelField = 'model' in b;
@@ -423,52 +489,20 @@ export function createExtPersona({
         ? next.model.byChat
         : {};
 
-      const touched = [];
-
-      if (wantPersona) {
-        if (senderId) next.persona.bySender[senderId] = wantPersona;
-        else if (chatId) next.persona.byChat[chatId] = wantPersona;
-        else next.persona.current = wantPersona;
-        touched.push('persona');
-      }
-
-      /**
-       * `model` 传了但归一出空对象（比如全是未知键）→ 当成「清掉这个会话的模型覆盖」，
-       * 而不是「设一个空模型」。前者是能看懂的动作，后者只会在配置里留个空壳。
-       */
-      if (hasModelField) {
-        if (modelSpec) {
-          if (chatId) next.model.byChat[chatId] = modelSpec;
-          else next.model.default = modelSpec;
-        } else if (chatId) {
-          delete next.model.byChat[chatId];
-        } else {
-          next.model.default = {};
-        }
-        touched.push('model');
-      }
-
-      for (const what of clear) {
-        if (what === 'persona') {
-          if (senderId) delete next.persona.bySender[senderId];
-          else if (chatId) delete next.persona.byChat[chatId];
-          /** 全局没有「不选」这一档：清掉就是回到内置默认 */
-          else next.persona.current = 'default';
-          touched.push('persona');
-        } else if (what === 'model') {
-          if (chatId) delete next.model.byChat[chatId];
-          else next.model.default = {};
-          touched.push('model');
-        }
-        /** 不认识的键静默忽略：老扩展传了新版本才有的值不该整个请求失败 */
-      }
+      /** 严格按原顺序执行 persona 写入 → model 写入 → clear 清理（clear 在后保持覆盖语义），touched 响应时去重 */
+      const changeOpts = { wantPersona, keyId, sessionKey, senderId, modelSpec, hasModelField };
+      const touched = [
+        ...applyWantPersonaChange(next, changeOpts),
+        ...applyModelChange(next, changeOpts),
+        ...applyClearChanges(next, clear, changeOpts),
+      ];
 
       const saved = saveCfg(next);
 
       if (wantPersona) {
         const label = findPersona(wantPersona)?.label || wantPersona;
         try {
-          onSwitched({ id: wantPersona, chatId, senderId, label });
+          onSwitched({ id: wantPersona, chatId: keyId, senderId, label });
         } catch (e) {
           /** 提示写不进去不影响人格已经换了 */
           log(`[ext-persona] 切换提示没写上：${e?.message ?? e}`);
@@ -484,7 +518,7 @@ export function createExtPersona({
           touched: [...new Set(touched)],
           persona: {
             current: String(saved?.persona?.current || 'default'),
-            effective: effectiveOf(chatId, senderId),
+            effective: effectiveOf(keyId, senderId, sessionKey),
             byChat: { ...(saved?.persona?.byChat || {}) },
           },
           model: {

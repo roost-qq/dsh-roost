@@ -249,34 +249,39 @@ test('bySender 优先级与配置不受路由切换影响（只改 byChat/curren
   } finally { h.off?.(); }
 });
 
-test('接线：四条切换入口都走 resetSessionAfterPersonaSwitch，且 resetSessionFor 清模型套用状态', () => {
+test('接线：各切换入口区分 personaKey 与 sessionKey 并走会话重置，且 resetSessionFor 清模型套用状态', () => {
   const src = readFileSync(new URL('../ts-src/host.ts', import.meta.url), 'utf8');
+  /** 扩展 onSwitched 改由 runExtPersonaSwitch 收尾后调 resetSessionFor，面板与聊天仍走 resetSessionAfterPersonaSwitch */
   const calls = src.split('resetSessionAfterPersonaSwitch(').length - 1;
-  assert.ok(calls >= 5, `应有 use/unuse/onSwitched/聊天 clear+match 共 5 处调用，实际 ${calls}`);
+  assert.ok(calls >= 5, `定义 + use/unuse/聊天 clear+match 共 5 处出现，实际 ${calls}`);
 
   const useStart = src.indexOf("route('/personas/use'");
   const useEnd = src.indexOf("route('/workspace'", useStart);
   assert.ok(useStart > 0 && useEnd > useStart);
   const useBlock = src.slice(useStart, useEnd);
-  assert.match(useBlock, /if \(chatId\) \{\s*const nextSessionPersona[\s\S]*?resetSessionAfterPersonaSwitch\(chatId, prevSessionPersona, nextSessionPersona\)/);
-  assert.match(useBlock, /pickPersonaId\(\{ persona: cfg\.persona, chatId, runtimePick: keywordPick\.get\(chatId\) \|\| '' \}\)/, '切换前按含临时选择的实际人格比较');
+  assert.match(useBlock, /const keys = chatId \? resolveChatKeys\(chatId\)/, 'use 先解析传入键为 personaKey 与 sessionKey');
+  assert.match(useBlock, /nextByChatWithKeys\(next\.persona\.byChat, \{ personaKey, sessionKey \}, id\)/, 'byChat 只写 canonical personaKey 并迁移旧 sessionKey 键');
+  assert.match(useBlock, /resetSessionAfterPersonaSwitch\(personaKey, prevSessionPersona, nextSessionPersona, sessionKey\)/);
+  assert.match(useBlock, /pickSessionPersonaId\(cfg\.persona, keywordPick, personaKey, sessionKey\)/, '切换前按含临时选择与原/旧键回退的实际人格比较');
 
   const unuseStart = src.indexOf("route('/personas/unuse'");
   const unuseEnd = src.indexOf("route('/personas/save'", unuseStart);
   const unuseBlock = src.slice(unuseStart, unuseEnd);
-  assert.match(unuseBlock, /resetSessionAfterPersonaSwitch\(chatId, prevSessionPersona, nextSessionPersona\)/);
+  assert.match(unuseBlock, /nextByChatWithKeys\(next\.persona\.byChat, \{ personaKey, sessionKey \}, ''\)/, 'unuse 同时清 personaKey 与 sessionKey 旧键');
+  assert.match(unuseBlock, /resetSessionAfterPersonaSwitch\(personaKey, prevSessionPersona, nextSessionPersona, sessionKey\)/);
 
   const extStart = src.indexOf('onSwitched: ({ id, chatId, senderId, label })');
   const extEnd = src.indexOf('log: (m) => log.warn(m),', extStart);
   const extBlock = src.slice(extStart, extEnd);
   assert.match(src.slice(src.indexOf('const extPersonaHooks = createExtPersona('), extEnd), /extPersonaPrevCfg = cfg;/, '扩展切换前记录旧配置');
-  assert.match(extBlock, /resetSessionAfterPersonaSwitch\(chatId, prevId, nextId\)/, '带 chatId 才重置；全局/按人保持原行为');
+  assert.match(src.slice(src.indexOf('const extPersonaHooks = createExtPersona('), extEnd), /resolveKeys: \(k\) => resolveChatKeys\(k\)/, '扩展 configure 写映射前先做键解析');
+  assert.match(extBlock, /runExtPersonaSwitch\(\{[\s\S]*?resolveKeys: resolveChatKeys, switchEnabled: cfg\.persona\?\.switchNewSession === true,[\s\S]*?resetSession: \(personaKey, sk\) => resetSessionFor\(personaKey, sk\)/, '带 chatId 才由 runExtPersonaSwitch 判定重置；全局/按人保持原行为');
   assert.match(extBlock, /if \(senderId\)[\s\S]*?return;/, 'senderId 分支不重置');
 
   const cmdAt = src.indexOf('const cmd = parseSwitchCommand(text, cfg.persona.command.prefix, names);');
   const cmdEnd = src.indexOf('由下一轮注入', cmdAt) > 0 ? src.indexOf('由下一轮注入', cmdAt) : cmdAt + 3000;
   const cmdBlock = src.slice(cmdAt, Math.max(cmdEnd, cmdAt + 1800));
-  assert.ok(cmdBlock.indexOf('resetSessionAfterPersonaSwitch(resetTargetId, prevChatPersona, nextChatPersona)') > 0);
+  assert.ok(cmdBlock.indexOf('resetSessionAfterPersonaSwitch(chat.chatId, prevChatPersona, nextChatPersona, resetTargetId)') > 0);
   const clearAt = cmdBlock.indexOf("cmd.kind === 'clear'");
   const matchAt = cmdBlock.indexOf('else if (cmd.match)');
   const listAt = cmdBlock.indexOf("cmd.kind === 'list'");
@@ -284,11 +289,12 @@ test('接线：四条切换入口都走 resetSessionAfterPersonaSwitch，且 res
   assert.ok(listAt < clearAt && clearAt < firstReset && firstReset < matchAt, 'list 不重置；clear/match 各自在改完临时选择后重置');
   assert.ok(cmdBlock.indexOf('resetSessionAfterPersonaSwitch(', firstReset + 1) > matchAt, 'match 分支同样重置');
 
-  const resetFn = src.slice(src.indexOf('function resetSessionFor(chatId = \'\')'), src.indexOf('function resetSessionAfterPersonaSwitch'));
-  assert.match(resetFn, /sessions\.set\(id, '',/);
+  const resetFn = src.slice(src.indexOf('function resetSessionFor('), src.indexOf('function resetSessionAfterPersonaSwitch'));
+  assert.match(resetFn, /sessionsStore\.set\(row\.chatId, '',/, '按实际命中的存储键清 sessionId');
+  assert.match(resetFn, /const pA = resolveChatKeys\(chatId\);[\s\S]*?const pS = resolveChatKeys\(sessionKey\);/, 'resetSessionFor 同时解析尝试 sessionKey 与 chatId');
   assert.match(resetFn, /modelApplied\.delete\(sid\)/, '清模型套用标记，下一轮重新套用');
   assert.match(resetFn, /modelFailed\.delete\(sid\)/);
-  assert.match(src, /const target = personaSwitchResetTarget\(\{[\s\S]*?enabled: cfg\.persona\?\.switchNewSession === true[\s\S]*?if \(!target\) return '';[\s\S]*?resetSessionFor\(target\)/);
+  assert.match(src, /const target = personaSwitchResetTarget\(\{[\s\S]*?enabled: cfg\.persona\?\.switchNewSession === true[\s\S]*?if \(!target\) return '';[\s\S]*?resetSessionFor\(personaKey, target\)/);
 
   const built = readFileSync(new URL('../src/host.js', import.meta.url), 'utf8');
   assert.ok(built.includes('function personaSwitchResetTarget'), '产物同步');

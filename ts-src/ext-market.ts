@@ -26,7 +26,7 @@ import { dataDir } from './config.js';
 import { EXT_ID_RE, MANIFEST_FILE, sensitiveScopesOf, unknownScopesOf, validateManifest } from './ext-registry.js';
 import { verifyIndexWithSig, settleInstallClient } from './ext-trust.js';
 import { hashDir, extractTarGz, pickSubtree, writeFiles, rmrfSync } from './ext-bundle.js';
-import { normalizeTags, categoryOf, filterMarketRows, facetsOf, phaseView } from './market-browse.js';
+import { normalizeTags, categoryOf, filterMarketRows, facetsOf, phaseView, progressExpired } from './market-browse.js';
 import { deriveTier, riskLines, installNotice } from './ext-tier.js';
 import {
   SCRIPT_ENTRY, SCRIPT_ID_RE, SCRIPT_MAX_BYTES, SCRIPT_SOURCE_FILE,
@@ -44,6 +44,57 @@ import {
 /** 读一份 JSON：读不到返回 null（清单损坏时按「没有 scope 声明」处理，不崩）。 */
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+/** 025：检查更新完成文案（放模块级，避免 detectUpdates 复杂度随文案分支上涨） */
+function updatesFoundMessage(count) {
+  return count ? `发现 ${count} 个可更新扩展` : '都是最新版';
+}
+
+/** 025：批量更新收尾终态（有失败行 → failed，否则 done） */
+function batchEndPhase(failedCount) {
+  return failedCount ? 'failed' : 'done';
+}
+
+/** 025：批量更新逐行进度文案（放模块级，避免 updateAll 复杂度随文案拼接上涨） */
+function batchRowLabel(row, index, total) {
+  return `正在更新 ${row.name || row.id}（${index}/${total}）`;
+}
+
+/**
+ * 025：list 取索引失败时返回「上次缓存（stale）」或结构化失败（ok:false）。
+ * 索引失败不再直接 throw：宿主会回 500，前端会把失败响应当成列表覆盖。
+ */
+async function resolveListIndex(load, cacheOf, scriptsEnabled) {
+  try {
+    return { idx: await load() };
+  } catch (e) {
+    const message = `索引拉取失败：${e?.message ?? e}`;
+    const cached = cacheOf();
+    if (cached?.value) {
+      return {
+        idx: cached.value,
+        staleMeta: { stale: true, cachedAt: cached.at, message: `${message}（显示的是上次缓存）` },
+      };
+    }
+    return {
+      failure: {
+        ok: false, reason: 'index_failed', message,
+        ...(e?.code ? { code: e.code } : {}),
+        rows: [], total: 0, facets: { categories: [], tags: [] },
+        repo: '', branch: 'main', scriptsEnabled, scripts: [],
+      },
+    };
+  }
+}
+
+/** 025：列表里对被索引标 revoked 的已装实例联动 revoke（幂等，失败旁路） */
+function autoRevokeRevoked(idx, local, revokeFn) {
+  for (const e of pickExtensions(idx)) {
+    if (local.get(e.id) && isRevoked(idx, e)) {
+      try { revokeFn(e.id, { reason: '索引标记 revoked' }); } catch { /* 旁路 */ }
+    }
+  }
 }
 
 export const EXT_KIND = 'dsh-extension';
@@ -698,6 +749,8 @@ export function createExtMarket({
   log = () => {},
   now = () => Date.now(),
   ttlMs = 5 * 60_000,
+  /** 025：进度终态（done/failed/confirm）超过该时长视作 idle，避免面板读到上次动作残留 */
+  progressTtlMs = 30_000,
 }: any = {}) {
   if (!registry || typeof registry.install !== 'function') {
     throw new Error('createExtMarket 需要 registry');
@@ -1060,7 +1113,11 @@ export function createExtMarket({
   const setPhase = (phase, message = '', id = '') => {
     progressState = phaseView({ phase, message, id, at: now() });
   };
-  const progress = () => ({ ok: true, ...progressState });
+  const progress = () => {
+    /** 025：终态有过期语义；安装收尾后仍立即可读（既有测试/面板契约），超过 TTL 回 idle */
+    if (progressExpired(progressState, now(), progressTtlMs)) progressState = phaseView(null);
+    return { ok: true, ...progressState };
+  };
 
   /**
    * 取索引：**主源优先，失败才并发后备**。
@@ -1166,7 +1223,10 @@ export function createExtMarket({
   /** 市场列表：把索引与本地状态并成一行一扩展，面板直接用。
    * 5.6：搜索 / 分类 / 标签都在这一层筛，面板不再自己写一份筛选规则。 */
   async function list({ refresh = false, q = '', category = '', tag = '' }: any = {}) {
-    const idx = await index({ refresh });
+    const got = await resolveListIndex(() => index({ refresh }), () => cache, scriptsOn());
+    if (got.failure) return got.failure;
+    const idx = got.idx;
+    const staleMeta = got.staleMeta;
     const local = localById();
     /** B1：固定版本表（无 pin 文件 = 空对象 = 全部 follow） */
     const pinsMap = readPins();
@@ -1175,11 +1235,7 @@ export function createExtMarket({
      * 只在 list 里打标记不动手，等于「面板说撤回了、工具还能调」——
      * §8.3 明确要防的就是这个。能力页未启用时 revoke 自己会返回 no-op。
      */
-    for (const e of pickExtensions(idx)) {
-      if (local.get(e.id) && isRevoked(idx, e)) {
-        try { revoke(e.id, { reason: '索引标记 revoked' }); } catch { /* 旁路 */ }
-      }
-    }
+    autoRevokeRevoked(idx, local, revoke);
     const rows = pickExtensions(idx).map((e) => {
       const mine: any = local.get(e.id);
       const installedHash = mine?.source?.sha256 ?? '';
@@ -1251,6 +1307,7 @@ export function createExtMarket({
     });
     return {
       ok: true,
+      ...(staleMeta || {}),
       rows: filterMarketRows(rows, { q, category, tag }),
       /** 筛选前的总数与可选值，面板才有得写「显示 N / M 条」和下拉 */
       total: rows.length,
@@ -2507,9 +2564,14 @@ export function createExtMarket({
 
   /** 按目录哈希判更新（扩展没有 version 契约）。 */
   async function detectUpdates() {
+    setPhase('index', '正在检查更新');
     let idx;
     try { idx = await index({ refresh: true }); }
-    catch (e) { return { ok: false, reason: 'index_failed', rows: [], pinned: [], message: `索引拉取失败：${e?.message ?? e}` }; }
+    catch (e) {
+      const message = `索引拉取失败：${e?.message ?? e}`;
+      setPhase('failed', message);
+      return { ok: false, reason: 'index_failed', rows: [], pinned: [], message };
+    }
     const local = localById();
     const pinsMap = readPins();
     const rows = [];
@@ -2571,6 +2633,7 @@ export function createExtMarket({
       }
       rows.push({ id: e.id, name: e.name ?? e.id, sha256: declared, installed: cur });
     }
+    setPhase('done', updatesFoundMessage(rows.length));
     return { ok: true, rows, pinned, revoked, incompatible };
   }
 
@@ -2591,6 +2654,8 @@ export function createExtMarket({
    */
   async function updateAll(ids = [], { confirmScopes = false, confirmTier, enableGate = null }: any = {}) {
     const want = new Set((Array.isArray(ids) ? ids : []).map((x) => String(x ?? '').trim()).filter(Boolean));
+    /** 025：批量流程一开始就重置进度，别让面板轮询到上一次安装的残留终态 */
+    setPhase('batch', '正在检查更新');
     const scan = await detectUpdates();
     if (scan.ok !== true) {
       return { ok: false, reason: scan.reason, message: scan.message, results: [] };
@@ -2657,13 +2722,19 @@ export function createExtMarket({
       ? scan.rows.filter((r) => want.has(r.id))
       : scan.rows;
     if (!targets.length && !skipped.length) {
-      return { ok: true, results: [], message: want.size ? '选中的扩展没有可更新版本' : '没有需要更新的扩展' };
+      const message = want.size ? '选中的扩展没有可更新版本' : '没有需要更新的扩展';
+      setPhase('done', message);
+      return { ok: true, results: [], message };
     }
 
     /** 确认详情字段：原样带出 installInner 已返回的字段（只在结果里存在时带上） */
     const DETAIL_KEYS = ['scopes', 'tier', 'tierLabel', 'tierColor', 'confirm', 'risks', 'overrides', 'form'];
     const updated = [];
+    const batchTotal = targets.length;
+    let batchIndex = 0;
     for (const row of targets) {
+      batchIndex += 1;
+      setPhase('batch', batchRowLabel(row, batchIndex, batchTotal), row.id);
       /**
        * A4：L3（confirm:'type-name'）不并入批量授权——哪怕调用方带了 confirmTier，
        * 一次批量确认也不该等于同时授权多个核心接管扩展。保留确认详情并标
@@ -2761,15 +2832,17 @@ export function createExtMarket({
     const results = [...skipped, ...updated];
     const failed = updated.filter((r) => !r.ok);
     const skipNote = skipped.length ? `；跳过 ${skipped.length} 个已固定版本` : '';
+    const message = failed.length
+      ? `更新 ${updated.length - failed.length} 个，${failed.length} 个没成功${skipNote}`
+      : (updated.length
+        ? `已更新 ${updated.length} 个扩展${skipNote}`
+        : `跳过 ${skipped.length} 个已固定版本（不自动更新）`);
+    setPhase(batchEndPhase(failed.length), message);
     return {
       ok: failed.length === 0,
       results,
       ...(skipped.length ? { skipped: skipped.length } : {}),
-      message: failed.length
-        ? `更新 ${updated.length - failed.length} 个，${failed.length} 个没成功${skipNote}`
-        : (updated.length
-          ? `已更新 ${updated.length} 个扩展${skipNote}`
-          : `跳过 ${skipped.length} 个已固定版本（不自动更新）`),
+      message,
     };
   }
 

@@ -5141,6 +5141,25 @@ window.__ModuleLoader__.load({
             }
             return `将用输入内容整份覆盖${where}的补全${n}；只影响${where}，另一视角不动。`;
         }
+        function rowHasChatKey(row, key) {
+            if (!row)
+                return false;
+            if (row.chatId === key)
+                return true;
+            return Boolean(row.originChatId) && row.originChatId === key;
+        }
+        function byChatValOrEmpty(byChat, key) {
+            return key ? byChat[key] || '' : '';
+        }
+        /** 当前查看会话在 byChat 里的覆盖：/chats 的 chatId 是 sessionKey、originChatId 是原始 chatId，两者兼容查 */
+        function personaViewTarget(byChat, chatId, chats) {
+            const rows = Array.isArray(chats) ? chats : [];
+            const curChat = rows.find((c) => rowHasChatKey(c, chatId));
+            const pick = byChatValOrEmpty(byChat, chatId)
+                || byChatValOrEmpty(byChat, curChat && curChat.originChatId)
+                || byChatValOrEmpty(byChat, curChat && curChat.chatId);
+            return { curChat, pick: chatId ? pick : '' };
+        }
         function HerTab({ config, personas, mem, chats, onPickChat, toast, save, reload, quick, repoSeed, feat, reloadCaps, busy, setupSt = null, status = null, chatsErr = '' }) {
             /** 编辑区正在打开的人格 id */
             const [editId, setEditId] = useState('');
@@ -5294,11 +5313,12 @@ window.__ModuleLoader__.load({
                 await reload();
             };
             const byChatCount = Object.keys(byChat).length;
-            const curId = byChat[mem?.chatId] || personas?.current || config?.persona?.current || 'default';
             /** 全局当前（可能被本群覆盖，选择器要显示全局值） */
             const globalId = personas?.current || config?.persona?.current || 'default';
             const chatId = mem?.chatId || '';
-            const chatPick = chatId ? byChat[chatId] : '';
+            /** /chats 的 chatId 是 sessionKey、originChatId 是原始 chatId；mem.chatId 可能是两者之一，按行归一 */
+            const { curChat, pick: chatPick } = personaViewTarget(byChat, chatId, chats);
+            const curId = chatPick || globalId;
             const usage = personas?.usage || {};
             const labelOf = (id) => {
                 const p = (personas?.personas || []).find((x) => x.id === id);
@@ -5313,7 +5333,6 @@ window.__ModuleLoader__.load({
                 const nm = c?.title || (c?.chatId ? c.chatId.slice(0, 10) : '');
                 return tag ? `${nm}（${tag}）` : nm;
             };
-            const curChat = (chats || []).find((c) => c.chatId === chatId);
             const curChatName = chatNameOf(curChat) || (chatId ? chatId.slice(0, 10) : '');
             /** 011：按群人格的目标选择器（只读 `/chats` + 当前机器人身份/在线态） */
             const targetBot = targetBotContextOf(status, setupSt);
@@ -23152,6 +23171,58 @@ window.__ModuleLoader__.load({
          * 页码用 1 基（默认第 1 页），越界 / 非法值一律 clamp 到 [1, totalPages]。
          */
         const MARKET_PAGE_SIZE = 30;
+        function marketRowCount(r) {
+            return Array.isArray(r?.rows) ? r.rows.length : 0;
+        }
+        /** 025：失败时保留已有列表；此前从未加载成功才落错误态（保留「索引没拉到」空态） */
+        function keepMarketOnFailure(prev, message) {
+            return prev && Array.isArray(prev.rows) ? prev : { ok: false, message };
+        }
+        /** 025：清进度条 3 秒延时共用一个句柄（放组件外，避免巨型组件复杂度继续上涨） */
+        function clearMarketProgressTimer(clearRef) {
+            if (clearRef.current) {
+                clearTimeout(clearRef.current);
+                clearRef.current = null;
+            }
+        }
+        function scheduleMarketProgressClear(clearRef, setProgress) {
+            clearMarketProgressTimer(clearRef);
+            clearRef.current = setTimeout(() => {
+                clearRef.current = null;
+                setProgress(null);
+            }, 3000);
+        }
+        /** 025：列表响应是否失败（ok:false / HTTP 异常），返回失败提示或空串 */
+        function marketListFailureMessage(r) {
+            if (!r)
+                return '市场索引拉取失败';
+            if (r.ok === false)
+                return r.message || '市场索引拉取失败';
+            if (Number(r.httpStatus) >= 400)
+                return r.message || '市场索引拉取失败';
+            return '';
+        }
+        /** 025：市场列表请求与失败处理；失败保留旧列表与页码，只 toast */
+        async function loadMarketList(request, { setMarket, setMarketPage, toast }) {
+            let r = null;
+            let failedMessage = '';
+            try {
+                r = await request();
+                failedMessage = marketListFailureMessage(r);
+            }
+            catch (e) {
+                failedMessage = e?.message || '市场索引拉取失败';
+            }
+            if (failedMessage) {
+                setMarket((prev) => keepMarketOnFailure(prev, failedMessage));
+                toast(failedMessage);
+                return;
+            }
+            setMarket(r);
+            setMarketPage((p) => marketPageClamp(p, marketPageCount(marketRowCount(r))));
+            if (r.stale)
+                toast(r.message || '索引拉取失败，显示的是上次缓存');
+        }
         function marketPageCount(total, size = MARKET_PAGE_SIZE) {
             const n = Math.max(0, Math.floor(Number(total) || 0));
             const s = Math.max(1, Math.floor(Number(size) || MARKET_PAGE_SIZE));
@@ -23505,6 +23576,8 @@ window.__ModuleLoader__.load({
                 onChange: (e) => saveHist({ [key]: e.target.checked }),
             }), label);
             const progressTimer = useRef(null);
+            /** 025：3 秒后清空进度条共用一个句柄；新动作 / 卸载时清掉，避免旧定时器误清新进度 */
+            const progressClearTimer = useRef(null);
             const marketFilters = () => ({ q: marketQuery, category: marketCategory, tag: marketTag });
             const stopProgress = () => {
                 if (progressTimer.current) {
@@ -23519,10 +23592,11 @@ window.__ModuleLoader__.load({
              * 组件卸载了但 interval 还在，每 400ms 一直打 `market.progress`
              * （请求挂死的话永不停止）。
              */
-            useEffect(() => () => stopProgress(), []);
+            useEffect(() => () => { stopProgress(); clearMarketProgressTimer(progressClearTimer); }, []);
             /** 安装是单个 POST，中途拿不到响应体；用另一个只读 op 轮询阶段 */
             const startProgress = () => {
                 stopProgress();
+                clearMarketProgressTimer(progressClearTimer);
                 progressTimer.current = setInterval(async () => {
                     try {
                         const r = await EXT_POST('extensions.market.progress', {});
@@ -23535,14 +23609,7 @@ window.__ModuleLoader__.load({
             const loadMarket = async (refresh = false, filters = null) => {
                 setMarketBusy('list');
                 try {
-                    const r = await EXT_POST('extensions.market.list', {
-                        refresh, ...(filters || marketFilters()),
-                    });
-                    setMarket(r);
-                    /** 008：列表变少（筛选 / 刷新）时页码自动回落，不把用户留在空页上 */
-                    setMarketPage((p) => marketPageClamp(p, marketPageCount(Array.isArray(r?.rows) ? r.rows.length : 0)));
-                    if (!r.ok)
-                        toast(r.message || '市场索引拉取失败');
+                    await loadMarketList(() => EXT_POST('extensions.market.list', { refresh, ...(filters || marketFilters()) }), { setMarket, setMarketPage, toast });
                 }
                 finally {
                     setMarketBusy('');
@@ -23669,7 +23736,7 @@ window.__ModuleLoader__.load({
                 }
                 finally {
                     stopProgress();
-                    setTimeout(() => setMarketProgress(null), 3000);
+                    scheduleMarketProgressClear(progressClearTimer, setMarketProgress);
                     setMarketBusy('');
                 }
             };
@@ -23809,7 +23876,7 @@ window.__ModuleLoader__.load({
                 }
                 finally {
                     stopProgress();
-                    setTimeout(() => setMarketProgress(null), 3000);
+                    scheduleMarketProgressClear(progressClearTimer, setMarketProgress);
                     setScopeBusy(false);
                     setScopeAsk(null);
                     setTierTyped('');
@@ -23939,7 +24006,7 @@ window.__ModuleLoader__.load({
                 }
                 finally {
                     stopProgress();
-                    setTimeout(() => setMarketProgress(null), 3000);
+                    scheduleMarketProgressClear(progressClearTimer, setMarketProgress);
                     setMarketBusy('');
                 }
             };
@@ -23972,7 +24039,7 @@ window.__ModuleLoader__.load({
                 }
                 finally {
                     stopProgress();
-                    setTimeout(() => setMarketProgress(null), 3000);
+                    scheduleMarketProgressClear(progressClearTimer, setMarketProgress);
                     setMarketBusy('');
                     setBatchBusy(false);
                 }

@@ -340,7 +340,7 @@ export function chatOf(payload, { sessionMode = 'guild' }: any = {}) {
      * 是空串，那时就退回按会话。别拿 `chatId` 顶——群里那是群 openid。
      */
     senderId: String(payload?.sender?.id ?? ''),
-    /** 会话 / 人格映射用的键；出站 target 仍用 chatId */
+    /** 会话存储/重置用的键；人格映射（byChat/keywordPick）与出站 target 仍用原始 chatId */
     sessionKey,
     groupId: String(payload?.chat?.groupId ?? ''),
     /** 频道维度：频道 ID / 子频道 ID（群、单聊为空串） */

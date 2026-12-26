@@ -66,6 +66,8 @@ export function facetsOf(rows) {
 export const MARKET_PHASES = {
   idle: 0,
   index: 10,
+  /** 025：批量更新 / 检查更新的总进度（单条安装阶段仍按下面各步推进） */
+  batch: 20,
   download: 35,
   verify: 65,
   scopes: 75,
@@ -82,6 +84,7 @@ export const MARKET_PHASES = {
 export const PHASE_LABELS = {
   idle: '没有在装',
   index: '拉取索引',
+  batch: '批量更新',
   download: '下载扩展包',
   verify: '校验哈希',
   scopes: '检查权限声明',
@@ -105,4 +108,11 @@ export function phaseView(p) {
     label: PHASE_LABELS[phase],
     at: Number(p?.at ?? 0) || 0,
   };
+}
+
+/** 025：终态进度（done/failed/confirm）超过 TTL 视作过期（调用方据此回 idle） */
+export function progressExpired(p, nowMs, ttlMs) {
+  const phase = String(p?.phase ?? '');
+  return (phase === 'done' || phase === 'failed' || phase === 'confirm')
+    && Boolean(p?.at) && nowMs - p.at >= ttlMs;
 }

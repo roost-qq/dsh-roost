@@ -348,7 +348,7 @@ async function mountBlock({ marketRows = [], handler = null } = {}) {
       /** handler 优先（测试要覆盖 extensions.get 的健康快照）；返回 undefined 走默认夹具 */
       const custom = typeof handler === 'function'
         ? handler({ op, arg: body?.arg || {}, body }) : undefined;
-      if (custom !== undefined) out = custom;
+      if (custom !== undefined) out = await custom;
       else if (op === 'extensions.get') out = { ok: true, rows: [], loadErrors: [] };
       else if (op === 'extensions.market.source') out = { ok: true, source: 'github' };
       else if (op === 'extensions.market.list') {
@@ -620,5 +620,146 @@ test('R08 源码/产物同步：分页与失败态关键接线都在 client.ts �
     assert.ok(src.includes('setMarketPage(1)'), `${label} 缺筛选重置第 1 页`);
     assert.ok(src.includes('classifyUpdateResults'), `${label} 缺更新结果分类`);
     assert.ok(src.includes('extensions.retry'), `${label} 缺重试入口`);
+  }
+});
+
+/* ------------------------------------------------------------------ *
+ * 025：市场状态刷新（失败保留列表 / 3 秒清进度定时器共用一个句柄）
+ * ------------------------------------------------------------------ */
+
+test('F1 025：列表刷新失败保留旧列表与页码，只 toast 报错', async () => {
+  const full = Array.from({ length: 61 }, (_, i) => marketRow(`pkg-${String(i + 1).padStart(3, '0')}`, `扩展${i + 1}`));
+  let fail = false;
+  const env = await mountBlock({
+    marketRows: full,
+    handler: ({ op }) => {
+      if (op === 'extensions.market.list' && fail) return { ok: false, message: '索引拉取失败：模拟断网' };
+      return undefined;
+    },
+  });
+  try {
+    let tree = env.tree;
+    const nav = pagers(tree)[0];
+    const page3 = findNodes(nav, (n) => n.type === 'button' && n.props?.['aria-label'] === '第 3 页')[0];
+    assert.ok(page3, '缺页码 3 按钮');
+    page3.props.onClick();
+    tree = await env.render();
+    assert.ok(rawTextOf(tree).includes('第 3/3 页 · 显示 61–61 / 共 61 条'));
+
+    fail = true;
+    const checkBtn = findNodes(tree, (n) => n.type === 'button' && rawTextOf(n) === '检查更新')[0];
+    assert.ok(checkBtn, '缺检查更新按钮');
+    await checkBtn.props.onClick();
+    tree = await env.render();
+    const text = rawTextOf(tree);
+    assert.ok(text.includes('第 3/3 页 · 显示 61–61 / 共 61 条'), '失败不得清空列表或把页码打回第 1 页');
+    assert.ok(text.includes('pkg-061'), '旧行应保留');
+    assert.equal(text.includes('索引没拉到'), false, '已有列表时不得落成失败空态');
+    assert.ok(env.toasts.some((t) => t.includes('索引拉取失败：模拟断网')), '失败要有 toast 提示');
+  } finally { env.restore(); }
+});
+
+test('F2 025：首次加载就失败时仍展示错误空态并 toast', async () => {
+  const env = await mountBlock({
+    marketRows: [],
+    handler: ({ op }) => {
+      if (op === 'extensions.market.list') return { ok: false, message: '索引拉取失败：首次断网' };
+      return undefined;
+    },
+  });
+  try {
+    const text = rawTextOf(env.tree);
+    assert.ok(text.includes('索引没拉到'), '没有旧列表时仍应展示失败空态');
+    assert.ok(env.toasts.some((t) => t.includes('索引拉取失败：首次断网')));
+  } finally { env.restore(); }
+});
+
+function fakeProgressClearTimers() {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const timers = new Map();
+  let seq = 0;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms !== 3000) return realSetTimeout(fn, ms, ...args);
+    const id = `fake-${++seq}`;
+    timers.set(id, fn);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    if (typeof id === 'string' && timers.delete(id)) return;
+    return realClearTimeout(id);
+  };
+  return {
+    realSetTimeout,
+    size: () => timers.size,
+    advance: () => { for (const [id, fn] of [...timers]) { timers.delete(id); fn(); } },
+    restore: () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; },
+  };
+}
+
+const installButtonOf = (tree) => findNodes(tree, (n) => n.type === 'button' && rawTextOf(n) === '安装')[0];
+
+test('F3 025：上一轮残留的 3 秒清进度定时器不会误清新一轮进度', async () => {
+  const fake = fakeProgressClearTimers();
+  let hold = null;
+  let installCalls = 0;
+  let release = null;
+  let pendingB = null;
+  const env = await mountBlock({
+    marketRows: [marketRow('pkg-1', '扩展1')],
+    handler: ({ op }) => {
+      if (op === 'extensions.market.install') {
+        installCalls++;
+        return hold || { ok: true, id: 'pkg-1', message: '已安装' };
+      }
+      if (op === 'extensions.market.progress') {
+        return { ok: true, phase: 'download', percent: 35, label: '下载扩展包', id: 'pkg-1', message: '更新中' };
+      }
+      return undefined;
+    },
+  });
+  try {
+    let installBtn = installButtonOf(env.tree);
+    assert.ok(installBtn, '缺安装按钮');
+    await installBtn.props.onClick();
+    let tree = await env.render();
+    assert.equal(fake.size(), 1, '动作结束后应排一个 3 秒清进度定时器');
+
+    hold = new Promise((r) => {
+      release = () => { hold = null; r({ ok: true, id: 'pkg-1', message: '已安装' }); };
+    });
+    installBtn = installButtonOf(tree);
+    assert.ok(installBtn, '第二轮应还能找到安装按钮');
+    pendingB = installBtn.props.onClick();
+    await new Promise((r) => fake.realSetTimeout(r, 0));
+    tree = await env.render();
+    assert.equal(installCalls, 2);
+    assert.equal(fake.size(), 0, 'startProgress 必须清掉上一轮残留的 3 秒定时器');
+
+    await new Promise((r) => fake.realSetTimeout(r, 450));
+    tree = await env.render();
+    assert.ok(rawTextOf(tree).includes('下载扩展包'), '第二轮轮询应已拿到进度');
+    fake.advance();
+    tree = await env.render();
+    assert.ok(rawTextOf(tree).includes('下载扩展包'), '残留定时器不得误清新进度');
+
+    release();
+    await pendingB;
+    await env.render();
+    assert.equal(fake.size(), 1, '第二轮结束后排自己的 3 秒定时器');
+  } finally {
+    if (release) release();
+    if (pendingB) { try { await pendingB; } catch { /* 忽略 */ } }
+    fake.restore();
+    env.restore();
+  }
+});
+
+test('F4 025：4 处清进度定时器都走同一句柄，startProgress 与卸载清理都在', () => {
+  for (const [label, src] of [['client-src/client.ts', CLIENT_TS], ['client/client.js', CLIENT_JS]]) {
+    assert.equal(src.includes('setTimeout(() => setMarketProgress(null), 3000)'), false, `${label} 仍有未跟踪的 3 秒定时器`);
+    assert.ok(src.includes('progressClearTimer'), `${label} 缺共用句柄`);
+    assert.ok(src.includes('clearMarketProgressTimer'), `${label} 缺清理函数`);
+    assert.ok(src.includes('scheduleMarketProgressClear'), `${label} 缺统一排程`);
   }
 });

@@ -9,6 +9,7 @@
  *   · 模型回合：由宿主注入的 `runTurn` 走无工具直调（`noTools: true`、`timeoutMs: 120000`）；
  *   · 失败策略：任何异常 `log.warn` 后按原文放行（fail-open）；
  *   · 开关：复用宿主注入的 `enabledOf`（`extensions.enabled`），无独立配置键；
+ *     附带记忆/最近聊天跟随 `memoryOffOf`，主人档案跟随 `profilesEnabledOf`（关闭时不读不注入）；
  *     不写审核日志文件、不扣任何审核配额、不设一键放行。
  */
 
@@ -124,65 +125,51 @@ function profileFromObj(p: any, ownerName: string): string {
 
 /* ---------------- 记忆段 ---------------- */
 
-function itemRawText(item: any): string {
+const HEARSAY_TAG = '（听说的）';
+
+function memItemText(item: any): string {
   if (!isObj(item)) return strOf(item).trim();
-  return strOf(propOr(item, 'text', '')).trim();
+  const status = propOr(item, 'status', '');
+  if (status === 'guess') return '';
+  const text = strOf(propOr(item, 'text', '')).trim();
+  const needTag = Boolean(text) && status === 'hearsay' && !text.endsWith(HEARSAY_TAG);
+  return needTag ? `${text}${HEARSAY_TAG}` : text;
+}
+
+function memDedupeKey(s: string): string {
+  return s.endsWith(HEARSAY_TAG) ? s.slice(0, s.length - HEARSAY_TAG.length) : s;
 }
 
 function pushMemRow(rows: any[], seen: Set<string>, item: any) {
   if (rows.length >= 8) return;
-  const s = itemRawText(item);
+  const s = memItemText(item);
   if (s === '') return;
-  if (seen.has(s)) return;
-  seen.add(s);
+  const key = memDedupeKey(s);
+  if (seen.has(key)) return;
+  seen.add(key);
   const at = Number(propOr(isObj(item) ? item : null, 'at', 0));
   rows.push({ text: s, at: Number.isFinite(at) ? at : 0 });
 }
 
-function recallQueries(ctxIn: any): string[] {
-  const head = strOf(propOr(ctxIn, 'text', '')).slice(0, 200);
-  return [head, strOf(propOr(ctxIn, 'ownerName', ''))].filter(Boolean);
-}
-
-function recallHits(mem: any, q: string): any[] {
-  const hits = safeCall(
-    () => mem.recall(q, { limit: 8, about: '', where: '代发决断', shown: false, excludeAbout: '' }),
-    [],
-  );
-  return arrOf(hits);
-}
-
-function collectRecallRows(mem: any, ctxIn: any, push: (it: any) => void) {
-  if (typeof mem.recall !== 'function') return;
-  for (const q of recallQueries(ctxIn)) {
-    recallHits(mem, q).forEach((h) => push(propOr(h, 'it', h)));
-  }
-}
-
 function collectRankedRows(mem: any, ctxIn: any, push: (it: any) => void) {
   if (typeof mem.listRanked !== 'function') return;
-  const r = safeCall(() => mem.listRanked(ctxIn.target, ctxIn.aliases, { annotate: false }), {});
-  const box = isObj(r) ? r : {};
-  [...arrOf(propOr(box, 'chat', [])), ...arrOf(propOr(box, 'global', []))].forEach(push);
+  const r = safeCall(() => mem.listRanked(ctxIn.target, ctxIn.aliases, { annotate: true }), null);
+  if (!isObj(r)) return;
+  arrOf(propOr(r, 'chat', [])).forEach(push);
+  arrOf(propOr(r, 'global', [])).forEach(push);
 }
 
-function listFallbackItems(l: any): any[] {
-  if (Array.isArray(l)) return l;
-  const box = isObj(l) ? l : {};
-  return [...arrOf(propOr(box, 'chat', [])), ...arrOf(propOr(box, 'global', []))];
-}
-
-function collectFallbackList(mem: any, ctxIn: any, rows: any[], push: (it: any) => void) {
-  if (rows.length > 0) return;
-  if (typeof mem.list !== 'function') return;
-  const l = safeCall(() => mem.list(ctxIn.target, ctxIn.aliases), null);
-  listFallbackItems(l).forEach(push);
+function clipMemBody(text: any): string {
+  const s = strOf(text);
+  if (!s.endsWith(HEARSAY_TAG)) return s.slice(0, 90);
+  const body = s.slice(0, s.length - HEARSAY_TAG.length);
+  return `${body.slice(0, 90)}${HEARSAY_TAG}`;
 }
 
 function memLineText(r: any, nowMs: number): string {
   const fresh = r.at > 0 && nowMs - r.at < 10 * 60 * 1000;
   const note = fresh ? '（刚刚记下的，可能正是这条消息自己写的）' : '';
-  return `· ${r.text.slice(0, 90)}${note}`;
+  return `· ${clipMemBody(r.text)}${note}`;
 }
 
 function memSection(rows: any[]): string {
@@ -195,10 +182,7 @@ function buildMemLine(mem: any, ctxIn: any): string {
   if (!isObj(mem)) return '';
   const rows: any[] = [];
   const seen = new Set<string>();
-  const push = (it: any) => pushMemRow(rows, seen, it);
-  collectRecallRows(mem, ctxIn, push);
-  collectRankedRows(mem, ctxIn, push);
-  collectFallbackList(mem, ctxIn, rows, push);
+  collectRankedRows(mem, ctxIn, (it) => pushMemRow(rows, seen, it));
   return memSection(rows);
 }
 
@@ -208,8 +192,11 @@ const normProbe = (s: any): string =>
   strOf(s).replace(/[^一-龥a-zA-Z0-9]/g, '').slice(0, 120);
 
 function oneLine(s: any, max: number): string {
-  return strOf(s).replace(/\n/g, ' ').slice(0, max);
+  return strOf(s).replace(/[\r\n]/g, ' ').slice(0, max);
 }
+
+const ERASED_TEXT = '（已按用户要求遗忘）';
+const CLEARED_TEXT = '（已清空）';
 
 function isActiveRow(e: any): boolean {
   if (!isObj(e)) return false;
@@ -217,22 +204,58 @@ function isActiveRow(e: any): boolean {
     .every((v) => !v);
 }
 
-function toRecentRow(e: any) {
+function isAllowedSpeechRole(role: string): boolean {
+  if (role === '') return true;
+  if (role === 'user') return true;
+  return role === 'bot';
+}
+
+/** 只留真实发言：kind=chat（或缺省兼容旧行）+ bot 已送达主动话 kind=proactive（对齐防复读 C1 口径） */
+function isChatRowKind(e: any): boolean {
+  const kind = strOf(propOr(e, 'kind', ''));
+  const role = strOf(propOr(e, 'role', ''));
+  if (!isAllowedSpeechRole(role)) return false;
+  if (kind === '') return true;
+  if (kind === 'chat') return true;
+  if (kind !== 'proactive') return false;
+  return role === 'bot' || propOr(e, 'who', '') === 'bot';
+}
+
+function isUsableRecentText(raw: string): boolean {
+  return raw !== '' && raw !== ERASED_TEXT && raw !== CLEARED_TEXT;
+}
+
+/** 清洗外部昵称/扩展 sender 为单行短标签：去 CR/LF 与冒号防伪造「你：」前缀，截 20 字 */
+function cleanSenderLabel(sender: string): string {
+  const flat = oneLine(sender, 60).replace(/[：:]/g, ' ');
+  return flat.replace(/\s+/g, ' ').trim().slice(0, 20);
+}
+
+function recentSpeaker(e: any, isBot: boolean, ownerName: string): string {
+  if (isBot) return '你';
+  const label = cleanSenderLabel(strOf(propOr(e, 'sender', '')).trim());
+  if (!label || label === '你') return ownerName;
+  if (label === ownerName) return ownerName;
+  return label;
+}
+
+function toRecentRow(e: any, ownerName: string) {
   const isBot = propOr(e, 'role', '') === 'bot' || propOr(e, 'who', '') === 'bot';
   const at = Number(propOr(e, 'at', 0));
   return {
-    who: isBot ? 'bot' : 'owner',
+    who: isBot ? 'bot' : 'user',
+    label: recentSpeaker(e, isBot, ownerName),
     raw: strOf(propOr(e, 'text', '')).trim(),
     at: Number.isFinite(at) ? at : 0,
   };
 }
 
-function prepareRecentRows(rowsIn: any): any[] {
+function prepareRecentRows(rowsIn: any, ownerName: string): any[] {
   if (!Array.isArray(rowsIn)) return [];
   return rowsIn
-    .filter(isActiveRow)
-    .map(toRecentRow)
-    .filter((r) => r.raw !== '')
+    .filter((e) => isActiveRow(e) && isChatRowKind(e))
+    .map((e) => toRecentRow(e, ownerName))
+    .filter((r) => isUsableRecentText(r.raw))
     .sort((a, b) => a.at - b.at);
 }
 
@@ -256,25 +279,42 @@ function dupNoteOf(repeated: any): string {
   return `\n（注意：你最近已经发过很像的话：「${oneLine(repeated.raw, 60)}」——这条如果再发就是重复打扰。）`;
 }
 
-function recentSection(tail: any[], repeated: any, ownerName: string): string {
-  const lines = tail.map((e) => `${e.who === 'bot' ? '你' : ownerName}：${oneLine(e.raw, 50)}`).join('\n');
+function recentSection(tail: any[], repeated: any): string {
+  const lines = tail.map((e) => `${e.label}：${oneLine(e.raw, 50)}`).join('\n');
   return `你们最近聊过（越靠后越新）：\n${lines}${dupNoteOf(repeated)}`;
 }
 
 function buildRecentLine(rowsIn: any, ctxIn: any): string {
-  const rows = prepareRecentRows(rowsIn);
+  const ownerName = strOf(propOr(ctxIn, 'ownerName', '主人'));
+  const rows = prepareRecentRows(rowsIn, ownerName);
   const tail = rows.slice(-20);
   if (!tail.length) return '';
   const repeated = findRepeatRow(rows, propOr(ctxIn, 'text', ''));
-  return recentSection(tail, repeated, strOf(propOr(ctxIn, 'ownerName', '主人')));
+  return recentSection(tail, repeated);
 }
 
 /* ---------------- Prompt 组装与决断主流程 ---------------- */
 
+function basisGuideLine(memoryOff: boolean): string {
+  if (memoryOff) return '- 判断依据：像不像你说话、值不值得说、会不会让 TA 觉得烦或者误会。';
+  return '- 判断依据：像不像你说话、值不值得说、会不会让 TA 觉得烦或者误会（结合上面的人格、心情、记忆与最近聊天）。';
+}
+
+function repeatGuideLines(memoryOff: boolean): string[] {
+  if (memoryOff) return [];
+  return [
+    '',
+    '【重要：关于「是不是已经说过了」】',
+    '- 「她记得的事」只说明你**知道**这件事，不等于你已经**讲过**给TA听。',
+    '- 先浏览/记进记忆再推送时，「刚刚记下的」那条很可能就是本条消息自己刚写进去的草稿，不是旧话重提。',
+    '- 判断「这条已经讲过了」，只以【你们最近聊过】里**实际发出去的消息**为准。',
+  ];
+}
+
 export function buildBrokerPrompt(opts: any = {}): string {
   const {
     text, ownerName = '主人', moduleId = '模块', persona = '',
-    moodLine = '', profileLine = '', memLine = '', recentLine = '',
+    moodLine = '', profileLine = '', memLine = '', recentLine = '', memoryOff = false,
   } = opts || {};
   return [
     `【系统提醒，不是${ownerName}说的话】模块「${moduleId}」想以你的名义私聊${ownerName}一条消息，原文如下：`,
@@ -287,13 +327,9 @@ export function buildBrokerPrompt(opts: any = {}): string {
     memLine ? `${memLine}\n` : '',
     recentLine ? `【${recentLine}】\n` : '',
     `你要决定的是：这条消息要不要以你的名义发给${ownerName}。`,
-    '- 判断依据：像不像你说话、值不值得说、会不会让 TA 觉得烦或者误会（结合上面的人格、心情、记忆与最近聊天）。',
+    basisGuideLine(memoryOff),
     '- 觉得没必要、时机不对、口吻不像你、容易引起误会，就不发。',
-    '',
-    '【重要：关于「是不是已经说过了」】',
-    '- 「她记得的事」只说明你**知道**这件事，不等于你已经**讲过**给TA听。',
-    '- 先浏览/记进记忆再推送时，「刚刚记下的」那条很可能就是本条消息自己刚写进去的草稿，不是旧话重提。',
-    '- 判断「这条已经讲过了」，只以【你们最近聊过】里**实际发出去的消息**为准。',
+    ...repeatGuideLines(memoryOff),
     '',
     `（另：这与你自己的主动搭话计划无关，不影响你下次什么时候找${ownerName}，也不占你的说话次数。）`,
     '输出规则（只输出下面两种之一，不要解释、不要改写正文）：',
@@ -321,16 +357,41 @@ function safeAliases(aliasesOf: any, to: string): any[] {
   return Array.isArray(a) ? a : [];
 }
 
-function buildContextPrompt(d: any, gate: any, original: string, ownerName: string): string {
-  const persona = callText(d.personaTextOf, gate.target).slice(0, BROKER_PERSONA_MAX);
-  const moodLine = callText(d.moodTextOf);
-  const profileRaw = typeof d.profileOf === 'function' ? safeCall(() => d.profileOf(gate.ownerId), null) : null;
-  const profileLine = safeCall(() => formatProfileLine(profileRaw, ownerName), '');
-  const mem = typeof d.memoryOf === 'function' ? safeCall(d.memoryOf, null) : d.memoryOf;
+/** 缺省兼容旧调用方按「未关」处理；谓词返回真值或抛错/undefined 时按「关」收口（隐私安全默认） */
+function isMemoryOff(d: any, gate: any): boolean {
+  if (typeof d.memoryOffOf !== 'function') return false;
+  return Boolean(safeCall(() => d.memoryOffOf(gate.target, gate.ownerId), true));
+}
+
+/** 档案缺省关（与 config.profiles.enabled 默认 false 一致）；仅严格返回 true 才注入，异常按关 */
+function isProfilesEnabled(d: any): boolean {
+  if (typeof d.profilesEnabledOf !== 'function') return false;
+  return safeCall(() => d.profilesEnabledOf() === true, false);
+}
+
+function profileLineOf(d: any, gate: any, ownerName: string): string {
+  if (!isProfilesEnabled(d) || typeof d.profileOf !== 'function') return '';
+  const raw = safeCall(() => d.profileOf(gate.ownerId), null);
+  return safeCall(() => formatProfileLine(raw, ownerName), '');
+}
+
+function memAndRecentOf(d: any, gate: any, ctxIn: any, memOff: boolean) {
+  if (memOff) return { memLine: '', recentLine: '' };
+  const { original, ownerName } = ctxIn;
+  const mem = typeof d.memoryOf === 'function' ? safeCall(() => d.memoryOf(gate.target), null) : d.memoryOf;
   const memIn = { text: original, target: gate.target, ownerName, aliases: safeAliases(d.aliasesOf, gate.target) };
   const memLine = safeCall(() => buildMemLine(mem, memIn), '');
   const recentRows = typeof d.recentChatOf === 'function' ? safeCall(() => d.recentChatOf(gate.target, 30), null) : null;
   const recentLine = safeCall(() => buildRecentLine(recentRows, { text: original, ownerName }), '');
+  return { memLine, recentLine };
+}
+
+function buildContextPrompt(d: any, gate: any, original: string, ownerName: string): string {
+  const persona = callText(d.personaTextOf, gate.target, gate.ownerId).slice(0, BROKER_PERSONA_MAX);
+  const moodLine = callText(d.moodTextOf);
+  const memOff = isMemoryOff(d, gate);
+  const profileLine = profileLineOf(d, gate, ownerName);
+  const { memLine, recentLine } = memAndRecentOf(d, gate, { original, ownerName }, memOff);
   return buildBrokerPrompt({
     text: original,
     moduleId: strOf(d.moduleId) || '模块',
@@ -340,6 +401,7 @@ function buildContextPrompt(d: any, gate: any, original: string, ownerName: stri
     profileLine,
     memLine,
     recentLine,
+    memoryOff: memOff,
   });
 }
 
@@ -376,12 +438,15 @@ const passThrough = (text: string) => ({ ok: true, send: true, text, reviewed: f
  * @param {() => boolean} [deps.enabledOf]       复用 `extensions.enabled`（默认开；返回 false 时直接放行不审）
  * @param {() => string} [deps.ownerIdOf]        主人 openid
  * @param {() => string} [deps.ownerNameOf]      主人称呼（默认「主人」）
- * @param {(chatId:string)=>string} [deps.personaTextOf] 人格正文（内部截前 5000 字）
+ * @param {(chatId:string, senderId?:string)=>string} [deps.personaTextOf] 人格正文（内部截前 5000 字）
  * @param {() => string} [deps.moodTextOf]       心情描述
- * @param {(ownerId:string)=>any} [deps.profileOf] 主人档案（对象或字符串）
- * @param {() => any} [deps.memoryOf]            roost memory 实例（recall / listRanked / list）或实例本身
+ * @param {() => boolean} [deps.profilesEnabledOf] 档案开关（缺省按 false；仅严格 true 注入，异常按关）
+ * @param {(ownerId:string)=>any} [deps.profileOf] 主人档案（对象或字符串；仅档案开启时调用）
+ * @param {(chatId:string, senderId?:string)=>boolean} [deps.memoryOffOf] 记忆/最近聊天关闭谓词
+ *        （缺省按未关；返回真值、undefined 或抛错时不调用 memoryOf/recentChatOf）
+ * @param {(chatId?:string)=>any} [deps.memoryOf] roost memory 实例（仅用 listRanked，annotate:true）
  * @param {(chatId:string)=>any[]} [deps.aliasesOf] 会话别名
- * @param {(chatId:string, limit:number)=>any[]} [deps.recentChatOf] 最近日记行（`{role,text,at}`）
+ * @param {(chatId:string, limit:number)=>any[]} [deps.recentChatOf] 最近日记行（`{role,kind,sender,text,at}`）
  * @param {(prompt:string, opts:object)=>Promise<string>} deps.runTurn 无工具模型回合
  * @param {object} [deps.log]                    `{ warn, info }`
  */
