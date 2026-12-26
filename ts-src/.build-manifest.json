@@ -56,6 +56,8 @@
     "config.ts": "c5270ebb99c570daa9acaea58872dc130606ba20241518a0a9172eaa52a01aa0",
     "consolidate.ts": "b68e671c3b886750ac798b59edc702171b10d48e4fa71a26ec8e0c4fc4acc276",
     "db-readonly.ts": "ded1db2cb7e752b58cf7c8bbc23bb6fbe0fab65200b022ca734828d861883465",
+    "debouncer-small.ts": "fce21301beb664005c9cbdd542c64a1423fc99e048af004f0fb760f782adebed",
+    "debouncer-tokenizer.ts": "b8c7298b9b9ec989d93c71c7dded9a56f217749f4f81518201c0792b6c549220",
     "delegation-model.ts": "36e53ad7a4a038d34e2eb7704981e7a9219134e2123684798859c0bffb949046",
     "delegation-runtime.ts": "eaf61e4f80c5f000a2f4ebc86fa343a3bf05dc23cf8733b251f40f3b80b75a0f",
     "delegation-store.ts": "fc8e73b84895ae6469c74c2540f0c2149115b55bfc7d1759ca205d29da770d2b",
