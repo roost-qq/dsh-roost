@@ -13849,18 +13849,18 @@ window.__ModuleLoader__.load({
                 '从',
                 h('input', {
                   className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                  value: c[['quiet', 'Start', 'Hour'].join('')] ?? 0,
-                  onChange: (e) => patch({ [['quiet', 'Start', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静起始小时') }),
+                  value: c.quietStartHour ?? 0,
+                  onChange: (e) => patch({ quietStartHour: clampNum(e.target.value, 0, 23, '安静起始小时') }),
                 }), '点'),
               h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 } },
                 '到',
                 h('input', {
                   className: 'roost-input', type: 'number', min: 0, max: 23, style: { width: 52 },
-                  value: c[['quiet', 'End', 'Hour'].join('')] ?? 0,
-                  onChange: (e) => patch({ [['quiet', 'End', 'Hour'].join('')]: clampNum(e.target.value, 0, 23, '安静结束小时') }),
+                  value: c.quietEndHour ?? 0,
+                  onChange: (e) => patch({ quietEndHour: clampNum(e.target.value, 0, 23, '安静结束小时') }),
                 }), '点'),
               h('span', { className: 'roost-muted', style: { fontSize: 11 } },
-                c[['quiet', 'Start', 'Hour'].join('')] === c[['quiet', 'End', 'Hour'].join('')] ? '起止相同 = 不设' : '这段时间不自己琢磨事')),
+                c.quietStartHour === c.quietEndHour ? '起止相同 = 不设' : '这段时间不自己琢磨事')),
 
             h('div', { className: 'roost-at-block' },
               h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 4 } }, '预算额度'),
