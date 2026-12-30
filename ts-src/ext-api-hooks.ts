@@ -57,6 +57,88 @@ export const EXT_EVENT_HOOKS = Object.freeze(['group/decide']);
 /** 单个事件钩子的默认同步执行超时（毫秒）：超过就丢弃本次改写并记日志。导出供文档与测试复用。 */
 export const EXT_HOOK_TIMEOUT_MS = 300;
 
+/** 被动回复窗口：群/单聊 60 分钟（与框架 host/dispatch.js 一致）。 */
+export const PASSIVE_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * `/v1/send` 被动回复解析。
+ *
+ * 扩展可以传 `msgId`（+ `receivedAt`）、`eventId`，或只传 `passive: true` 让宿主
+ * 取该会话最近一条用户入站消息。**必须能在账本里找到同会话、非自己发、仍在窗口内的
+ * 消息才放行**，避免扩展自报假 msgId 绕过 group_push 授权检查；找不到/过期返回 null
+ * （调用方按主动处理）。
+ */
+/** 被动回复窗口内的合法时间戳（不在窗口/非法返回 0）。 */
+function passiveAt(at: any, now: number) {
+  const t = Number(at) || 0;
+  return t > 0 && now - t <= PASSIVE_WINDOW_MS ? t : 0;
+}
+
+/** 读账本该会话窗口内的用户入站消息（按时间升序）；无账本时 hasLedger=false。 */
+function passiveInbound(ledger: any, chatId: string, now: number) {
+  if (!ledger || typeof ledger.recent !== 'function') return { hasLedger: false, rows: [] as any[] };
+  let raw: any[] = [];
+  try { raw = ledger.recent({ chatId, limit: 200 }) || []; } catch { raw = []; }
+  const rows = raw.filter((r) => r && !r.self && r.msgId && passiveAt(r.at, now));
+  rows.sort((a, b) => Number(a.at) - Number(b.at));
+  return { hasLedger: true, rows };
+}
+
+/** 显式 msgId / eventId 的被动解析；未显式指定返回 undefined。 */
+function pickExplicitPassive({ msgId, eventId, receivedAt, rows, hasLedger, now }: any) {
+  if (msgId) {
+    const hit = rows.find((r) => String(r.msgId) === msgId);
+    if (hit) return { msgId, receivedAt: Number(hit.at) };
+    // 没有账本（老库/单测）时才接受显式 receivedAt；有账本就必须真找到这条入站
+    const at = hasLedger ? 0 : passiveAt(receivedAt, now);
+    return at ? { msgId, receivedAt: at } : null;
+  }
+  if (eventId) {
+    const at = passiveAt(receivedAt, now);
+    return at ? { eventId, receivedAt: at } : null;
+  }
+  return undefined;
+}
+
+export function resolvePassiveReply({ body, ledger, chatId, now = Date.now() }: any = {}) {
+  const p = body && typeof body === 'object' ? body : {};
+  const msgId = String(p.msgId ?? '').trim();
+  const eventId = String(p.eventId ?? '').trim();
+  const want = p.passive === true || Boolean(msgId) || Boolean(eventId);
+  if (!want || !chatId) return null;
+  const { hasLedger, rows } = passiveInbound(ledger, chatId, now);
+  const explicit = pickExplicitPassive({ msgId, eventId, receivedAt: p.receivedAt, rows, hasLedger, now });
+  if (explicit !== undefined) return explicit;
+  const latest = rows[rows.length - 1];
+  return latest ? { msgId: String(latest.msgId), receivedAt: Number(latest.at) } : null;
+}
+
+/** `/v1/send` 入口：先取 ledger 再解析被动回复。 */
+export function resolveSendPassive({ body, ledgerOf, chatId }: any) {
+  const ledger = typeof ledgerOf === 'function' ? ledgerOf() : null;
+  return resolvePassiveReply({ body, ledger, chatId });
+}
+
+/** 群主动授权检查：返回 `{ ok, allowed, response? }`；被动回复或非群场景直接放行。 */
+export function checkGroupAuthz({ scene, passive, target, memory, aliasesOf }: any) {
+  if (scene !== 'group' || passive) return { ok: true, allowed: true };
+  try {
+    const ok = Boolean(memory.hasAuthz(target, 'group_push', aliasesOf(target)));
+    if (ok) return { ok: true, allowed: true };
+    return {
+      ok: false,
+      allowed: false,
+      response: { status: 403, body: { ok: false, error: 'forbidden', message: '这个群没有 group_push 授权，主动消息发不出去' } },
+    };
+  } catch (e: any) {
+    return {
+      ok: false,
+      allowed: false,
+      response: { status: 500, body: { ok: false, error: 'internal', message: `查群授权失败：${e?.message ?? e}` } },
+    };
+  }
+}
+
 export interface GroupDecideDecision {
   reply: boolean;
   mode: string;
@@ -1042,14 +1124,12 @@ export function createExtApiHooks({
         voiceFile = v.file;
       }
 
-      let hasGroupAuthz = true;
-      if (scene === 'group') {
-        try { hasGroupAuthz = Boolean(memory().hasAuthz(target, 'group_push', aliasesOf(target))); }
-        catch (e) { return bad(`查群授权失败：${e?.message ?? e}`, 500, 'internal'); }
-        if (!hasGroupAuthz) {
-          return bad('这个群没有 group_push 授权，主动消息发不出去', 403, 'forbidden');
-        }
-      }
+      const passive = resolveSendPassive({ body, ledgerOf, chatId: target });
+      const passiveArgs: any = passive || {};
+
+      const authz = checkGroupAuthz({ scene, passive, target, memory: memory(), aliasesOf });
+      if (!authz.ok) return authz.response;
+      const hasGroupAuthz = authz.allowed;
 
       const requestId = str(body?.requestId, 80);
       const out = { ok: true, scene, target, text: null, files: [], card: null, voice: null };
@@ -1064,6 +1144,7 @@ export function createExtApiHooks({
             scene, target, text, hasGroupAuthz, requestId,
             rawText: text,
             dedupeExempt: body?.dedupeExempt === true,
+            ...passiveArgs,
           });
           out.text = { ok: Boolean(r?.ok), id: String(r?.id ?? ''), message: r?.message ?? '' };
           if (!r?.ok) out.ok = false;
@@ -1080,7 +1161,7 @@ export function createExtApiHooks({
         if (checked.length) {
           const run = typeof outActionsOf === 'function' ? outActionsOf() : null;
           if (typeof run !== 'function') return bad('出站动作层不可用', 500, 'internal');
-          const r = await run({ text: '', extra: { files: checked, requestId }, scene, target });
+          const r = await run({ text: '', extra: { files: checked, requestId }, scene, target, ...passiveArgs });
           out.files = checked.map((f) => ({ file: f, ok: Boolean(r?.ok) }));
           if (!r?.ok) out.ok = false;
         }
@@ -1091,7 +1172,7 @@ export function createExtApiHooks({
          * 照抄 `ch.send` 会带多余键；幂等键本次不处理（另起议题）。
          */
         if (voiceFile) {
-          const r = await ch.sendVoice({ scene, target, path: voiceFile });
+          const r = await ch.sendVoice({ scene, target, path: voiceFile, ...passiveArgs });
           out.voice = { ok: Boolean(r?.ok), id: String(r?.id ?? ''), message: r?.message ?? '' };
           if (!r?.ok) out.ok = false;
         }
@@ -1103,6 +1184,7 @@ export function createExtApiHooks({
             target,
             hasGroupAuthz,
             requestId,
+            ...passiveArgs,
             card: {
               title: String(card.title).trim(),
               description: String(card.description).trim(),

@@ -71,7 +71,7 @@
     "embed.ts": "5821770aa54cc9b08d45cc0199714974c768fb7ec42a31fc8d5b9a0abb766e09",
     "events.ts": "7f60e402f264c8a34afe7fcdad2e7e1049eb2ee894bd209f61b8cee10d282d39",
     "ext-act.ts": "05e341def9f87f54e04e2a31ad87945aabcb0fb87454798ca959ba1b582630af",
-    "ext-api-hooks.ts": "18b0c529b375f6f7ad9aa53701ab733d2c847e2edc7056b0db18d59b136b76c2",
+    "ext-api-hooks.ts": "cf464eaf5f0b89a4d29ca9dc26a5849111ad2e1026efd78e1d1346fc08bcefc3",
     "ext-author.ts": "ecbcadda433fe0358960bad435cc4be9a99886b1ec8d37b45dcbd63102a503d2",
     "ext-bundle.ts": "db0add7d02be53a3fcd9537357a8166695fc0e4418d97265a4eba93aa67e1d9e",
     "ext-command-catalog.ts": "999e764aea6214cb70a18522124ec9e7894bcd29bf58b46a88fce77874c9d2d4",
