@@ -45,6 +45,93 @@ export { tuwenProblem };
 export const EXT_EVENT_HOOKS = Object.freeze(['group/decide']);
 /** 单个事件钩子的默认同步执行超时（毫秒）：超过就丢弃本次改写并记日志。导出供文档与测试复用。 */
 export const EXT_HOOK_TIMEOUT_MS = 300;
+/** 被动回复窗口：群/单聊 60 分钟（与框架 host/dispatch.js 一致）。 */
+export const PASSIVE_WINDOW_MS = 60 * 60 * 1000;
+/**
+ * `/v1/send` 被动回复解析。
+ *
+ * 扩展可以传 `msgId`（+ `receivedAt`）、`eventId`，或只传 `passive: true` 让宿主
+ * 取该会话最近一条用户入站消息。**必须能在账本里找到同会话、非自己发、仍在窗口内的
+ * 消息才放行**，避免扩展自报假 msgId 绕过 group_push 授权检查；找不到/过期返回 null
+ * （调用方按主动处理）。
+ */
+/** 被动回复窗口内的合法时间戳（不在窗口/非法返回 0）。 */
+function passiveAt(at, now) {
+    const t = Number(at) || 0;
+    return t > 0 && now - t <= PASSIVE_WINDOW_MS ? t : 0;
+}
+/** 读账本该会话窗口内的用户入站消息（按时间升序）；无账本时 hasLedger=false。 */
+function passiveInbound(ledger, chatId, now) {
+    if (!ledger || typeof ledger.recent !== 'function')
+        return { hasLedger: false, rows: [] };
+    let raw = [];
+    try {
+        raw = ledger.recent({ chatId, limit: 200 }) || [];
+    }
+    catch {
+        raw = [];
+    }
+    const rows = raw.filter((r) => r && !r.self && r.msgId && passiveAt(r.at, now));
+    rows.sort((a, b) => Number(a.at) - Number(b.at));
+    return { hasLedger: true, rows };
+}
+/** 显式 msgId / eventId 的被动解析；未显式指定返回 undefined。 */
+function pickExplicitPassive({ msgId, eventId, receivedAt, rows, hasLedger, now }) {
+    if (msgId) {
+        const hit = rows.find((r) => String(r.msgId) === msgId);
+        if (hit)
+            return { msgId, receivedAt: Number(hit.at) };
+        // 没有账本（老库/单测）时才接受显式 receivedAt；有账本就必须真找到这条入站
+        const at = hasLedger ? 0 : passiveAt(receivedAt, now);
+        return at ? { msgId, receivedAt: at } : null;
+    }
+    if (eventId) {
+        const at = passiveAt(receivedAt, now);
+        return at ? { eventId, receivedAt: at } : null;
+    }
+    return undefined;
+}
+export function resolvePassiveReply({ body, ledger, chatId, now = Date.now() } = {}) {
+    const p = body && typeof body === 'object' ? body : {};
+    const msgId = String(p.msgId ?? '').trim();
+    const eventId = String(p.eventId ?? '').trim();
+    const want = p.passive === true || Boolean(msgId) || Boolean(eventId);
+    if (!want || !chatId)
+        return null;
+    const { hasLedger, rows } = passiveInbound(ledger, chatId, now);
+    const explicit = pickExplicitPassive({ msgId, eventId, receivedAt: p.receivedAt, rows, hasLedger, now });
+    if (explicit !== undefined)
+        return explicit;
+    const latest = rows[rows.length - 1];
+    return latest ? { msgId: String(latest.msgId), receivedAt: Number(latest.at) } : null;
+}
+/** `/v1/send` 入口：先取 ledger 再解析被动回复。 */
+export function resolveSendPassive({ body, ledgerOf, chatId }) {
+    const ledger = typeof ledgerOf === 'function' ? ledgerOf() : null;
+    return resolvePassiveReply({ body, ledger, chatId });
+}
+/** 群主动授权检查：返回 `{ ok, allowed, response? }`；被动回复或非群场景直接放行。 */
+export function checkGroupAuthz({ scene, passive, target, memory, aliasesOf }) {
+    if (scene !== 'group' || passive)
+        return { ok: true, allowed: true };
+    try {
+        const ok = Boolean(memory.hasAuthz(target, 'group_push', aliasesOf(target)));
+        if (ok)
+            return { ok: true, allowed: true };
+        return {
+            ok: false,
+            allowed: false,
+            response: { status: 403, body: { ok: false, error: 'forbidden', message: '这个群没有 group_push 授权，主动消息发不出去' } },
+        };
+    }
+    catch (e) {
+        return {
+            ok: false,
+            allowed: false,
+            response: { status: 500, body: { ok: false, error: 'internal', message: `查群授权失败：${e?.message ?? e}` } },
+        };
+    }
+}
 /** 048（P2-12）：钩子入参隔离副本；优先 structuredClone，遇函数/循环等不可克隆值回落递归复制。 */
 function cloneDecideValue(v, seen = new WeakMap()) {
     if (v === null || typeof v !== 'object')
@@ -307,7 +394,7 @@ export const MOOD_NUDGE_MAX = 0.5;
  *   `host.js` 里这些实例（mood / memory / channels / speakUp）都声明在本模块
  *   之后，直接传值会撞 TDZ。
  */
-export function createExtApiHooks({ cfgOf = () => ({}),
+export function createExtApiHooks({ cfgOf = () => ({}), 
 /**
  * 扩展注册的上下文段（`ext-prompt.js` 的实例）。
  *
@@ -315,13 +402,13 @@ export function createExtApiHooks({ cfgOf = () => ({}),
  * `/v1/prompt.context` 回 501 而不是假装成功——静默成功会让扩展以为
  * 自己注入生效了，排查时无从下手。
  */
-promptContextsOf = null,
+promptContextsOf = null, 
 /**
  * 宿主的向量能力（`embed.js` 的实例）。为 null 或 `enabled()` 为 false 时
  * `/v1/embed` 回 501 —— 让扩展明确知道"宿主没配向量"，自己回落纯关键词，
  * 而不是以为算出了空向量。
  */
-embedderOf = null,
+embedderOf = null, 
 /**
  * 扩展加长期规则的存储（`ext-rules.js` 的实例）。
  *
@@ -329,13 +416,13 @@ embedderOf = null,
  * 规则是「怎么做」。合成一个 store 会让「这段到底算资料还是约束」变得含糊，
  * 而模型对这两种东西的反应完全相反（资料照抄，约束照做）。
  */
-rulesOf = null, moodOf = () => ({}), moodTextOf = () => '',
+rulesOf = null, moodOf = () => ({}), moodTextOf = () => '', 
 /**
  * 心情写入口（`POST /v1/mood/nudge`，D5）：宿主的 `mood.set(patch)`（绝对值接口，
  * 自带落盘 / 历史 / updatedAt）。为 null（老宿主 / 单测未注入）时端点回 501
  * `not_configured`，不静默成功——否则扩展会以为心情改了。
  */
-moodSetOf = null, memoryOf = null, journalOf = null, aliasesOf = () => [], channelOf = null, speakUpOf = null,
+moodSetOf = null, memoryOf = null, journalOf = null, aliasesOf = () => [], channelOf = null, speakUpOf = null, 
 /**
  * 出站动作层（`createActionRunner` 的产物）。
  *
@@ -343,28 +430,28 @@ moodSetOf = null, memoryOf = null, journalOf = null, aliasesOf = () => [], chann
  * 不重复发」的去重、`onSent` 的冷却记录、以及 `requestId` 透传给账本。
  * 绕过它自己调 sendFile，这些都会静默缺失。
  */
-outActionsOf = null,
+outActionsOf = null, 
 /** 扩展数据根目录（`<dataDir>/extensions/<id>/` 的上一层）。发文件要校验越界 */
-dataDirOf = () => '',
+dataDirOf = () => '', 
 /**
  * 代发决断（brokerReview，014）。传**函数**：实例在 `host.js` 里比本模块晚创建。
  * 仅 `/v1/message` 回复目标为 `scene==='c2c' && target===ownerId` 时调用；为 null 时直发。
  */
-brokerReviewOf = null, agentFor = null, mount = null, onInbound = null, lastBucketOf = () => '', setupOf = () => ({}),
+brokerReviewOf = null, agentFor = null, mount = null, onInbound = null, lastBucketOf = () => '', setupOf = () => ({}), 
 /** 扩展主动消息通道（0.4）。由 host.js 注入，延迟取值避开 TDZ。 */
-proactiveQueueOf = null, proactiveDispatcherOf = null,
+proactiveQueueOf = null, proactiveDispatcherOf = null, 
 /** 扩展页面按钮的动作队列。宿主只排队，扩展自己来取，宿主不替它执行业务。 */
-uiActionsOf = null,
+uiActionsOf = null, 
 /**
  * 直连协议（`roost-host/1`）转发。**必须是函数**：`roost` / `caps` 在
  * `host.js` 里比 `createExtApiHooks()` 晚一千多行才创建，直接传值会撞 TDZ。
  * 返回 `{ rpc, caps }`；没连上时 `caps` 可能为 null，hook 会如实回 503。
  */
-roostOf = null,
+roostOf = null, 
 /** 主人 openid：扩展用 `target:"owner"` 时由宿主补，扩展自己拿不到 */
-ownerOf = () => '',
+ownerOf = () => '', 
 /** 「最近说话的群」解析（可选，仅 `target:"recent"` 时用） */
-resolveRecentGroupOf = null,
+resolveRecentGroupOf = null, 
 /**
  * 账本只读视图（`ledger-read.js` 的实例）。
  *
@@ -372,9 +459,9 @@ resolveRecentGroupOf = null,
  * 账本滚动 / 迁移时会漂，而且「同一个群在两条路里查出来不一样」这种问题
  * 最难查。
  */
-ledgerOf = null,
+ledgerOf = null, 
 /** 会话映射（`sessions.entry`），历史出口用它判「目标是不是群」 */
-sessionOf = null,
+sessionOf = null, 
 /**
  * 最近一个真实说话的会话（`chat_look` 的「当前会话」同口径）。
  *
@@ -1038,18 +1125,12 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                 }
                 voiceFile = v.file;
             }
-            let hasGroupAuthz = true;
-            if (scene === 'group') {
-                try {
-                    hasGroupAuthz = Boolean(memory().hasAuthz(target, 'group_push', aliasesOf(target)));
-                }
-                catch (e) {
-                    return bad(`查群授权失败：${e?.message ?? e}`, 500, 'internal');
-                }
-                if (!hasGroupAuthz) {
-                    return bad('这个群没有 group_push 授权，主动消息发不出去', 403, 'forbidden');
-                }
-            }
+            const passive = resolveSendPassive({ body, ledgerOf, chatId: target });
+            const passiveArgs = passive || {};
+            const authz = checkGroupAuthz({ scene, passive, target, memory: memory(), aliasesOf });
+            if (!authz.ok)
+                return authz.response;
+            const hasGroupAuthz = authz.allowed;
             const requestId = str(body?.requestId, 80);
             const out = { ok: true, scene, target, text: null, files: [], card: null, voice: null };
             try {
@@ -1062,6 +1143,7 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                         scene, target, text, hasGroupAuthz, requestId,
                         rawText: text,
                         dedupeExempt: body?.dedupeExempt === true,
+                        ...passiveArgs,
                     });
                     out.text = { ok: Boolean(r?.ok), id: String(r?.id ?? ''), message: r?.message ?? '' };
                     if (!r?.ok)
@@ -1080,7 +1162,7 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                     const run = typeof outActionsOf === 'function' ? outActionsOf() : null;
                     if (typeof run !== 'function')
                         return bad('出站动作层不可用', 500, 'internal');
-                    const r = await run({ text: '', extra: { files: checked, requestId }, scene, target });
+                    const r = await run({ text: '', extra: { files: checked, requestId }, scene, target, ...passiveArgs });
                     out.files = checked.map((f) => ({ file: f, ok: Boolean(r?.ok) }));
                     if (!r?.ok)
                         out.ok = false;
@@ -1091,7 +1173,7 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                  * 照抄 `ch.send` 会带多余键；幂等键本次不处理（另起议题）。
                  */
                 if (voiceFile) {
-                    const r = await ch.sendVoice({ scene, target, path: voiceFile });
+                    const r = await ch.sendVoice({ scene, target, path: voiceFile, ...passiveArgs });
                     out.voice = { ok: Boolean(r?.ok), id: String(r?.id ?? ''), message: r?.message ?? '' };
                     if (!r?.ok)
                         out.ok = false;
@@ -1103,6 +1185,7 @@ lastChatOf = () => '', log = () => { }, } = {}) {
                         target,
                         hasGroupAuthz,
                         requestId,
+                        ...passiveArgs,
                         card: {
                             title: String(card.title).trim(),
                             description: String(card.description).trim(),
